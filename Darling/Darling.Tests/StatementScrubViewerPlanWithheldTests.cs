@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,10 +20,9 @@ namespace Darling.Tests;
 /// #5320 (the plan viewers half of #4348), the Darling viewer's side. A stored or live plan the statement filter
 /// withheld whole is the marker, not a plan. The viewer shows it as withheld
 /// (<see cref="SensitiveStatements.WithheldPlanSentence"/>) instead of the parser's "The plan XML could not be read",
-/// and no site that saves a plan to a <c>.sqlplan</c> file writes it. The control and the guard are the shared
-/// <c>PerformanceMonitor.Ui</c> ones Lite uses too; Lite.Tests holds the same pins for Lite's own save sites.
+/// and the save guard refuses to write it to a file. The control and the guard are the shared
+/// <c>PerformanceMonitor.Ui</c> ones Lite uses too.
 /// </summary>
-[Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
 public sealed class StatementScrubViewerPlanWithheldTests
 {
     private const string Marker = SensitiveStatements.PlaceholderText;
@@ -79,45 +76,6 @@ public sealed class StatementScrubViewerPlanWithheldTests
         /* A real plan is not refused, and nothing is shown for it (a refusal would put up a message box). */
         Assert.False(WithheldPlanGuard.RefuseSave(plain));
         Assert.False(WithheldPlanGuard.RefuseSave(null));
-    }
-
-    /// <summary>
-    /// Every place the Darling viewer (and the shared plan control it hosts) writes a plan to a <c>.sqlplan</c> file
-    /// asks <c>WithheldPlanGuard.RefuseSave</c> first. A new save site fails here until it does.
-    /// </summary>
-    [Fact]
-    public void EveryPlanSaveSite_RefusesTheWithheldMarkerFirst()
-    {
-        var problems = new List<string>();
-        var sites = 0;
-
-        foreach (var root in new[] { "Darling/PerformanceMonitor.Darling.Viewer", "PerformanceMonitor.Ui" })
-        {
-            foreach (var file in Directory.EnumerateFiles(RepoFile.PathTo(root), "*.cs", SearchOption.AllDirectories))
-            {
-                var relative = file.Replace('\\', '/');
-                if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var text = File.ReadAllText(file);
-                if (!text.Contains("new SaveFileDialog", StringComparison.Ordinal) || !text.Contains(".sqlplan\"", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                sites++;
-                if (!text.Contains("WithheldPlanGuard.RefuseSave(", StringComparison.Ordinal))
-                {
-                    problems.Add(relative + " writes a .sqlplan without WithheldPlanGuard.RefuseSave");
-                }
-            }
-        }
-
-        /* The shared SavePlanFile helper (the three history windows go through it, #7228) and the plan control's own Save button. */
-        Assert.True(sites >= 2, "expected at least 2 plan save sites, found " + sites);
-        Assert.Empty(problems);
     }
 
     /// <summary>

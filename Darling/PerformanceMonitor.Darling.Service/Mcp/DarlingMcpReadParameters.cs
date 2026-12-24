@@ -13,13 +13,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The naive-UTC parameter-binding helpers the slice-3 diagnostic-depth readers share — the SAME
-/// bindings the merged slice-2 <see cref="DarlingDataReader"/> defines privately, lifted into one
-/// place so the four new domain readers (blocking, sessions, config-history, object-stats) bind
-/// identically without re-declaring them per file. Every timestamp binds
-/// <c>Kind=Unspecified</c> so it maps to the store's <c>timestamp without time zone</c> columns (a
-/// <c>Kind=Utc</c> DateTime maps to timestamptz and throws since Npgsql 6.0); the nullable-text
-/// binder activates a read's <c>$N::text IS NULL OR ...</c> "no filter" branch when the value is null.
+/// The naive-UTC parameter-binding helpers the diagnostic readers share. Every timestamp binds <c>Kind=Unspecified</c> to map to
+/// <c>timestamp without time zone</c> columns, because a <c>Kind=Utc</c> DateTime maps to timestamptz and throws since Npgsql 6.0.
+/// The nullable-text binder activates a read's <c>$N::text IS NULL OR ...</c> "no filter" branch.
 /// </summary>
 internal static class DarlingMcpReadParameters
 {

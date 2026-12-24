@@ -18,21 +18,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6130: the first sentence of an <c>unavailable</c> answer from a server that has had no recent collection at all.
-///
-/// <para>An <c>unavailable</c> read tells the caller to check the collector, to confirm pg_stat_statements is installed, to look at
-/// get_collection_health. All of that is advice for a server that IS being collected. A server whose last collection was days
-/// ago has a simpler explanation that outranks every one of them: nothing is reaching the store. So the answer says that first,
-/// with the last collection time.</para>
-///
-/// <para><b>One rule, shared with every headline surface.</b> A server counts as offline when
-/// <see cref="DarlingMcpDataTools.FreshnessStatus"/> says <c>Offline</c> for the instant of its newest SUCCESS collector run
-/// (#7167, <see cref="FreshnessSql"/>): only a run that reached the server is "heard from". <c>list_servers</c>, the Overview card, the
-/// sidebar dot, the fleet card and the Admin grid read the same newest SUCCESS run (#8464), so a server whose collectors all fail reads
-/// offline on every one of them and here; Lite's <c>GetLastSuccessfulCollectionAsync</c> is the same rule, so a read answers the same way in
-/// both products. The one read that still takes any collector row is <c>get_collection_health</c>'s <c>server_connection</c>, and the
-/// stored failed-connect flag every surface heals (<see cref="ConnectDownSinceSql.Healed"/>): there any collector row proves the connect
-/// worked, whatever the collector then found.</para>
+/// #6130: the first sentence of an <c>unavailable</c> answer from a server with no recent collection, which outranks the
+/// usual check-the-collector advice.
+/// <para>One rule, shared with every headline surface: a server is offline when
+/// <see cref="DarlingMcpDataTools.FreshnessStatus"/> says <c>Offline</c> for its newest SUCCESS collector run (#7167, #8464,
+/// <see cref="FreshnessSql"/>), and Lite's <c>GetLastSuccessfulCollectionAsync</c> is the same rule. The exception is
+/// <c>get_collection_health</c>'s <c>server_connection</c> and the stored failed-connect flag
+/// (<see cref="ConnectDownSinceSql.Healed"/>): there any collector row proves the connect worked.</para>
 /// </summary>
 internal static class DarlingServerOfflineNote
 {
@@ -57,9 +49,8 @@ internal static class DarlingServerOfflineNote
         """;
 
     /// <summary>
-    /// The sentence that opens an <c>unavailable</c> answer for a server that is offline by the SUCCESS-run rule, or null
-    /// when the server is not offline or when the read fails: a diagnostic on a path that already found nothing must not turn
-    /// that into an error.
+    /// The sentence that opens an <c>unavailable</c> answer for a server that is offline by the SUCCESS-run rule, or null when it is not offline
+    /// or the read fails: a diagnostic on a path that already found nothing must not turn that into an error.
     /// </summary>
     internal static async Task<string?> LeadAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime nowUtc, CancellationToken cancellationToken,
@@ -184,15 +175,13 @@ internal static class DarlingServerOfflineNote
         UnavailableAsync(postgres, serverId, displayName, message, null, cancellationToken);
 
     /// <summary>
-    /// #6155: <paramref name="answer"/>, when it says <c>empty</c> (the read looked and found nothing) for a server that is offline by
-    /// the SUCCESS-run rule, as an <c>unavailable</c> answer that opens with <see cref="LeadAsync"/>'s sentence. An offline server's
-    /// empty read is not a true negative: nothing has been arriving, so "no dead tuples", "no replication slots" or "nothing held the
-    /// xmin horizon" would be a healthy all-clear built from missing data. The original answer's own wording is dropped with its word.
-    /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) the <c>unavailable</c> answer is <see cref="McpHelpers.CollectedThroughStatus"/> instead (the offline lead, then the collected-through sentence).
-    /// Any other answer, any answer for a server that is not offline, and any answer whose window ends at or before the server's newest
-    /// collection (it is inside collected history, so its emptiness is a real finding), comes back unchanged.
-    /// With <paramref name="snapshotCollector"/> and <paramref name="windowStartUtc"/> (#9339) an <c>empty</c> answer for a server that is not
-    /// offline gains <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
+    /// #6155: turns an <c>empty</c> <paramref name="answer"/> for an offline server into an <c>unavailable</c> one opening with
+    /// <see cref="LeadAsync"/>'s sentence, because an all-clear built from missing data is not a true negative.
+    /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) it is
+    /// <see cref="McpHelpers.OfflineEmptyAnswer"/>'s answer instead. Any other answer, a server that is not offline, and a window
+    /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
+    /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
+    /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
     /// </summary>
     internal static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken,
@@ -214,28 +203,40 @@ internal static class DarlingServerOfflineNote
             if (snapshotCollector is not null && windowStartUtc is { } start)
             {
                 var gaps = await DarlingCollectionGapReader.ReadAsync(postgres, serverId, snapshotCollector, start, windowEndUtc, cancellationToken);
-                return CollectionGapNote.Apply(answer, snapshotCollector, gaps);
+                /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks too.
+                   #13036: it can replace the message, so the counted gaps go on after it. */
+                var watched = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, start, windowEndUtc, cancellationToken: cancellationToken);
+                return McpHelpers.WatchedStatus(CollectionGapNote.Apply(DarlingMcpWindowNotice.WithWatchSentence(answer, watched, windowEndUtc), snapshotCollector, gaps));
             }
 
-            return answer;
+            return McpHelpers.WatchedStatus(answer);
         }
 
         /* #7724: the window holds a collection (the server went quiet partway through it), so say what was collected through, not that nothing is known.
            A caller that does not pass its window start keeps the offline sentence. */
-        return McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, windowStartUtc, OfflineInsteadOfEmpty(lead)) ?? answer;
+        /* #13030: the newest collection can be another collector's, so the verdict the replaced answer carries on its own one is kept. */
+        var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(answer);
+        if (unwatched is null && watchedTo is null && snapshotCollector is not null && windowStartUtc is { } from && newest >= from && newest < windowEndUtc)
+        {
+            var verdict = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, from, windowEndUtc, cancellationToken: cancellationToken);
+            var notice = default(McpWindowNotice).Judged(verdict, windowEndUtc);
+            (unwatched, watchedTo) = McpHelpers.WatchOf(notice.WindowState, notice.TruncationNote, notice.EffectiveEnd);
+        }
+
+        return McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, windowStartUtc, OfflineInsteadOfEmpty(lead), unwatched, watchedTo)
+            ?? McpHelpers.WatchedStatus(answer);
     }
 
     /// <summary>
-    /// #7459: <see cref="EmptyAsync"/> for a read whose own answer to a window nobody looked at is already <c>unavailable</c>. That answer
-    /// reports a gap in collection, and on an offline server the reason is known, so the offline answer replaces it whichever of the two
-    /// words the read chose. Judged as of the window end, as <see cref="EmptyAsync"/> is, so a window inside collected history keeps the
-    /// read's own answer.
+    /// #7459: <see cref="EmptyAsync"/> for a read whose own answer to a window nobody looked at is already <c>unavailable</c>. On an offline server the
+    /// reason is known, so the offline answer replaces it whichever of the two words the read chose. Judged as of the window end, so a window inside
+    /// collected history keeps the read's own answer.
     /// </summary>
     internal static async Task<string> UnavailableOrEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken)
     {
         var lead = await LeadAsync(postgres, serverId, displayName, windowEndUtc, cancellationToken, windowEndUtc);
-        return lead is null ? answer : OfflineInsteadOfEmpty(lead);
+        return lead is null ? McpHelpers.WatchedStatus(answer) : OfflineInsteadOfEmpty(lead);
     }
 
     /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>
@@ -257,10 +258,9 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>
-    /// <paramref name="answer"/>, when it is an <c>unavailable</c> envelope for an offline server, with <see cref="LeadAsync"/>'s
-    /// sentence put in front of its <c>message</c>. Any other answer, and any answer for a server that is not offline, comes back unchanged.
-    /// With <paramref name="windowEndUtc"/> (#7724) offline is judged as of the read's window end, as <see cref="EmptyAsync"/> does, so an as_of
-    /// read of a window inside collected history keeps its own answer; without it, as of now.
+    /// <paramref name="answer"/>, when it is an <c>unavailable</c> envelope for an offline server, with <see cref="LeadAsync"/>'s sentence in front of its <c>message</c>.
+    /// Any other answer, and any answer for a server that is not offline, comes back unchanged.
+    /// With <paramref name="windowEndUtc"/> (#7724) offline is judged as of the window end, so an as_of read inside collected history keeps its own answer. Without it, as of now.
     /// </summary>
     internal static async Task<string> WithLeadAsync(
         string answer, NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken,

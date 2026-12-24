@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The selection a time-range slicer carries across a reload of its data. A reload (an auto-refresh, a filter change) rebuilds the
-/// buckets over a new span, and the host has loaded its grid for the whole window, so a narrowed selection that survives the reload
-/// has to reach the grid again or the highlight and the grid disagree. The carried selection is the same two instants on the new
-/// span, each clamped to it. A full-window selection is not carried, and a selection the new span no longer holds is dropped; in
-/// both cases the slicer shows the whole window, as the grid does.
+/// The selection a time-range slicer carries across a reload of its data. The grid is loaded for the whole window, so a narrowed
+/// selection that survives a reload must reach the grid again. It is the same two instants on the new span, each clamped to it.
+/// A full-window selection is not carried, and one the new span holds none of is dropped.
 /// </summary>
 public static class SlicerReloadSelection
 {

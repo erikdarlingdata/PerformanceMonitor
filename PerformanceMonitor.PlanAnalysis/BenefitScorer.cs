@@ -18,7 +18,6 @@ public static class BenefitScorer
     {
         "Filter Operator",      // Rule 1
         "Eager Index Spool",    // Rule 2
-        "Spill",                // Rule 7
         // Key Lookup / RID Lookup (Rule 10) handled separately by ScoreKeyLookupWarning
         "Scan With Predicate",  // Rule 11
         "Non-SARGable Predicate", // Rule 12
@@ -27,14 +26,8 @@ public static class BenefitScorer
     };
 
     /// <summary>
-    /// #4512 follow-up: measured directly against a depth-999 tree shaped like this walk's own
-    /// recursion (<see cref="ScoreNodeTree"/>), the same way <see cref="PlanAnalyzer.Analyze"/>
-    /// was measured. It survives on a 1 MB caller thread (the plan viewer's WPF UI thread size)
-    /// down to roughly 68 KB of stack, and on a 1.5 MB caller (the Darling service's
-    /// analysis-pass thread size) with the same margin — well over 2x below either real caller
-    /// size, so the analyze-then-score step needs no dedicated thread of its own. (No caller
-    /// wires this in yet; the margin holds regardless of which thread eventually calls it,
-    /// since it is measured against caller thread SIZE, not a specific call site.)
+    /// #4512: the node-tree walk (<see cref="ScoreNodeTree"/>) survives a depth-999 tree on a 1 MB caller thread with
+    /// well over 2x stack margin, so the analyze-then-score step needs no dedicated thread.
     /// </summary>
     public static void Score(ParsedPlan plan, CancellationToken cancellationToken = default)
     {
@@ -102,6 +95,11 @@ public static class BenefitScorer
                 _ => PlanWarningSeverity.Info,
             };
 
+            // The grant wait has its own warning, rated by the time waited. One wait, one severity.
+            if (wait.WaitType.Equals("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase))
+                severity = stmt.PlanWarnings.FirstOrDefault(w => w.WarningType == "Memory Grant Wait")?.Severity
+                    ?? severity;
+
             stmt.PlanWarnings.Add(new PlanWarning
             {
                 WarningType = "Wait: " + wait.WaitType,
@@ -115,11 +113,24 @@ public static class BenefitScorer
 
     private static string FormatWaitLatency(double ms)
     {
-        if (ms >= 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms / 1000:N2} s");
-        if (ms >= 10) return string.Create(CultureInfo.InvariantCulture, $"{ms:N0} ms");
-        if (ms >= 1) return string.Create(CultureInfo.InvariantCulture, $"{ms:N1} ms");
-        return string.Create(CultureInfo.InvariantCulture, $"{ms * 1000:N0} \u00b5s");
+        // The unit comes from the value as it will print, so 999.6 ms reads in seconds and not "1,000 ms".
+        static double Shown(double value, int decimals) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
+
+        if (Shown(ms * 1000, 0) < 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms * 1000:N0} \u00b5s");
+        if (Shown(ms, 1) < 10) return string.Create(CultureInfo.InvariantCulture, $"{ms:N1} ms");
+        if (Shown(ms, 0) < 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms:N0} ms");
+        return string.Create(CultureInfo.InvariantCulture, $"{ms / 1000:N2} s");
     }
+
+    /// <summary>A wait the statement had before it could run: RESOURCE_SEMAPHORE and
+    /// RESOURCE_SEMAPHORE_QUERY_COMPILE.</summary>
+    private static bool IsStatementStartWait(string waitType) =>
+        waitType.StartsWith("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The share of the time the user waited, wait and run together, that a wait before the
+    /// run took (#11673).</summary>
+    private static double WaitedBeforeStartPercent(long waitMs, long elapsedMs) =>
+        (double)waitMs / (elapsedMs + waitMs) * 100;
 
     private static void ScoreStatementWarnings(PlanStatement stmt)
     {
@@ -148,10 +159,13 @@ public static class BenefitScorer
                 // #7899: keyed on the analyzer's wait warning. The parser's separate "Memory Grant" warning
                 // (the engine's own grant note) says nothing about time waited, so it gets no benefit.
                 case "Memory Grant Wait": // Rule 9
-                    // Grant wait is the only part that affects this query's elapsed time
-                    if (elapsedMs > 0 && stmt.MemoryGrant?.GrantWaitTimeMs > 0)
+                    // The grant wait happens before the time QueryTimeStats/@ElapsedTime counts, so it is
+                    // not part of elapsedMs. Score it against the statement's whole duration, wait plus
+                    // elapsed. Wait over elapsed alone overstated it and clamped to 100 (#11673).
+                    // A plan with no QueryTimeStats has no timings to compare against, so it stays unscored.
+                    if (stmt.QueryTimeStats != null && stmt.MemoryGrant?.GrantWaitTimeMs > 0)
                     {
-                        var benefit = (double)stmt.MemoryGrant.GrantWaitTimeMs / elapsedMs * 100;
+                        var benefit = WaitedBeforeStartPercent(stmt.MemoryGrant.GrantWaitTimeMs, elapsedMs);
                         warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
                     }
                     break;
@@ -202,7 +216,7 @@ public static class BenefitScorer
             {
                 ScoreNestedLoopsWarning(warning, node, stmt);
             }
-            else if (warning.SpillDetails != null) // Rule 7
+            else if (PlanAnalyzer.IsSpillWarning(warning)) // Rule 7
             {
                 ScoreSpillWarning(warning, node, stmt);
             }
@@ -218,16 +232,8 @@ public static class BenefitScorer
             {
                 ScoreEstimateMismatchWarning(warning, node, stmt);
             }
-            // Rules that stay null: Scalar UDF (Rule 6, informational reference),
-            // Parallel Skew (Rule 8 — will be integrated per-operator later),
-            // Data Type Mismatch (Rule 13),
-            // Lazy Spool Ineffective (Rule 14), Join OR Clause (Rule 15),
-            // Many-to-Many Merge Join (Rule 17),
-            // Table Variable (Rule 22), Table-Valued Function (Rule 23),
-            // Top Above Scan (Rule 24), Row Goal (Rule 26),
-            // NOT IN with Nullable Column (Rule 28), Implicit Conversion (Rule 29),
-            // Wide Index Suggestion (Rule 30), Estimated Plan CE Guess (Rule 33),
-            // Nested Loops Inner Executions (Rule 41, estimates only, nothing measures a cost)
+            // Rules with no benefit score: 6, 8, 13, 14, 15, 17, 22, 23, 24, 26, 28, 29, 30, 33, and 41 (estimates
+            // only, nothing measures a cost).
         }
     }
 
@@ -302,7 +308,7 @@ public static class BenefitScorer
         if (stmtMs <= 0) return;
 
         long operatorMs;
-        if (warning.SpillDetails?.SpillType == "Exchange")
+        if (PlanAnalyzer.IsExchangeSpill(warning, node))
             operatorMs = GetParallelismOperatorElapsedMs(node);
         else
             operatorMs = PlanAnalyzer.GetOperatorOwnElapsedMs(node);
@@ -315,10 +321,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Generic operator-time scoring for rules where the fix would eliminate or
-    /// drastically reduce the operator's work: Key Lookup, RID Lookup,
-    /// Scan With Predicate, Non-SARGable Predicate, Eager Index Spool,
-    /// Scan Cardinality Misestimate.
+    /// Generic operator-time scoring for rules where the fix would eliminate or drastically reduce the operator's
+    /// work (lookups, scan with predicate, non-SARGable predicate, eager index spool, scan cardinality misestimate).
     /// </summary>
     private static void ScoreByOperatorTime(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -348,9 +352,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Rule 10: Key Lookup / RID Lookup — benefit includes the lookup operator's time,
-    /// plus the parent Nested Loops join when the NL only exists to drive the lookup
-    /// (inner child is the lookup, outer child is a seek/scan with no subtree).
+    /// Rule 10: Key Lookup / RID Lookup. Benefit includes the lookup operator's time, plus the parent Nested Loops when
+    /// it only exists to drive the lookup.
     /// </summary>
     private static void ScoreKeyLookupWarning(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -360,11 +363,7 @@ public static class BenefitScorer
         {
             var operatorMs = PlanAnalyzer.GetOperatorOwnElapsedMs(node);
 
-            // Check if the parent NL join is purely a lookup driver:
-            // - Parent is Nested Loops
-            // - Has exactly 2 children
-            // - This node (the lookup) is the inner child (index 1)
-            // - The outer child (index 0) is a simple seek/scan with no children
+            // The parent NL join is a pure lookup driver: 2 children, this node inner, the outer a childless seek/scan.
             var parent = node.Parent;
             if (parent != null
                 && parent.PhysicalOp == "Nested Loops"
@@ -405,10 +404,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Rule 5: Row Estimate Mismatch — benefit is the harmed operator's time.
-    /// If the mismatch caused a spill, benefit = spilling operator time.
-    /// If it caused a bad join choice, benefit = join operator time.
-    /// Otherwise, benefit is the misestimated operator's own time (conservative).
+    /// Rule 5: Row Estimate Mismatch. Benefit is the harmed operator's time: the spilling operator, else the join that
+    /// chose badly, else the misestimated operator's own time (conservative).
     /// </summary>
     private static void ScoreEstimateMismatchWarning(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -438,14 +435,13 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Walks up from a node with a bad row estimate to find the operator that was
-    /// harmed by it (spilling sort/hash, or join that chose the wrong strategy).
-    /// Returns null if no specific harm can be attributed.
+    /// Walks up from a node with a bad row estimate to the operator it harmed (a spilling sort/hash, or a join that
+    /// chose the wrong strategy). Null if no specific harm can be attributed.
     /// </summary>
     private static PlanNode? FindHarmedOperator(PlanNode node)
     {
         // The node itself has a spill — it harmed itself
-        if (node.Warnings.Any(w => w.SpillDetails != null))
+        if (PlanAnalyzer.HasSpillWarning(node))
             return node;
 
         // Walk up through transparent operators
@@ -472,7 +468,7 @@ public static class BenefitScorer
             }
 
             // Parent Sort/Hash that spilled
-            if (ancestor.Warnings.Any(w => w.SpillDetails != null))
+            if (PlanAnalyzer.HasSpillWarning(ancestor))
                 return ancestor;
 
             // Parent Sort/Hash with no spill — benign
@@ -507,14 +503,12 @@ public static class BenefitScorer
     // ---------------------------------------------------------------
 
     /// <summary>
-    /// Calculates MaxBenefitPercent for each wait type in the statement's wait stats.
-    /// Serial plans: simple ratio of wait time to elapsed time.
-    /// Parallel plans: proportional allocation across relevant operators (Joe's formula).
+    /// Calculates MaxBenefitPercent for each wait type in the statement's wait stats. Serial plans use the ratio of wait
+    /// time to elapsed time, parallel plans allocate proportionally across relevant operators.
     /// </summary>
     private static void ScoreWaitStats(PlanStatement stmt)
     {
         var elapsedMs = stmt.QueryTimeStats!.ElapsedTimeMs;
-        if (elapsedMs <= 0) return;
 
         var isParallel = stmt.DegreeOfParallelism > 1 && stmt.RootNode != null;
 
@@ -523,7 +517,7 @@ public static class BenefitScorer
         // uses sum-of-max-thread-cpu across operators and works for both.
         var operatorProfiles = new List<OperatorWaitProfile>();
         if (stmt.RootNode != null)
-            CollectOperatorWaitProfiles(stmt.RootNode, operatorProfiles);
+            CollectOperatorWaitProfiles(stmt.RootNode, isParallel, operatorProfiles);
 
         foreach (var wait in stmt.WaitStats)
         {
@@ -532,7 +526,22 @@ public static class BenefitScorer
             var category = ClassifyWaitType(wait.WaitType);
             double benefitPct;
 
-            if (IsExternalWait(wait.WaitType) && operatorProfiles.Count > 0)
+            if (IsStatementStartWait(wait.WaitType))
+            {
+                /* A wait for a memory grant, or for memory to compile with, holds up the statement and no
+                   operator, and elapsed leaves it out, as under the Memory Grant Wait warning. The grant's
+                   own GrantWaitTime is used when the plan has it, so the two findings give one figure. An
+                   elapsed time of 0 is a real one here (#7882). */
+                var grantWaitMs = stmt.MemoryGrant?.GrantWaitTimeMs ?? 0;
+                var waitMs = wait.WaitType.Equals("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase)
+                    && grantWaitMs > 0 ? grantWaitMs : wait.WaitTimeMs;
+                benefitPct = WaitedBeforeStartPercent(waitMs, elapsedMs);
+            }
+            else if (elapsedMs <= 0)
+            {
+                continue;
+            }
+            else if (IsExternalWait(wait.WaitType) && operatorProfiles.Count > 0)
             {
                 // External / preemptive waits (MEMORY_ALLOCATION_*, PREEMPTIVE_*): the worker
                 // is CPU-busy in kernel, so operator elapsed ≈ operator cpu and the wait
@@ -582,24 +591,48 @@ public static class BenefitScorer
         }
     }
 
+    /* Which operators and threads a parallel plan's wait is split over (#12797). CX waits are scored
+       from the parallelism gap and external waits from CPU, both above. For the rest:
+
+       Threads: an operator that ran on worker threads counts those threads only, because thread 0 is
+       the coordinator. An operator on thread 0 alone (a serial zone) counts only its own wait, own
+       elapsed less own CPU, because its counters also cover the parallel branch below it.
+
+       Operators, by category:
+         I/O              read a table from disk (physical, read-ahead, LOB), or spilled for IO_COMPLETION
+         WRITELOG         data modification operators
+         CPU              used CPU
+         Hash, Sort       the hash operators, the sorts
+         Latch            spools and spills
+         Lock and others  every operator
+       An exchange never counts, because its wait is other operators' time. The one exception is an
+       exchange that spilled, for the waits a spill causes (IO_COMPLETION and latches).
+
+       When no operator of the category measured a wait, the split is over every operator that is not
+       an exchange. A client wait (network) or a memory wait belongs to no operator, so it is the wait
+       over elapsed, as is every wait when no operator measured one. The RESOURCE_SEMAPHORE waits are
+       scored above: elapsed leaves them out, so they are the wait over elapsed plus the wait, in serial
+       plans too. */
+
     /// <summary>
-    /// Parallel wait benefit using Joe's formula:
-    /// benefit = (SUM relevant operator max waits) * (total_wait_for_type) / (SUM relevant operator total waits)
-    /// Then convert to % of statement elapsed time.
+    /// Parallel wait benefit = (SUM relevant operator max waits) * (total wait for type) / (SUM relevant operator
+    /// total waits), as a % of statement elapsed time.
     /// </summary>
     private static double CalculateParallelWaitBenefit(
         WaitStatInfo wait, string category,
         List<OperatorWaitProfile> profiles, long stmtElapsedMs)
     {
-        // Filter to operators relevant for this wait category
+        // A client wait or a memory wait belongs to no operator. For the rest, when no operator of the
+        // category measured a wait, the split is over every operator that is not an exchange (#12797).
         var relevant = new List<OperatorWaitProfile>();
-        foreach (var p in profiles)
+        if (category is not ("Network" or "Memory"))
         {
-            if (IsOperatorRelevantForCategory(p, category))
-                relevant.Add(p);
+            relevant.AddRange(profiles.Where(p => p.TotalWaitMs > 0 && IsOperatorRelevantForWait(p, wait.WaitType, category)));
+            if (relevant.Count == 0)
+                relevant.AddRange(profiles.Where(p => p.TotalWaitMs > 0 && !p.IsExchange));
         }
 
-        // If no operators match, fall back to simple ratio
+        // No operator measured a wait: simple ratio
         if (relevant.Count == 0)
             return (double)wait.WaitTimeMs / stmtElapsedMs * 100;
 
@@ -615,22 +648,14 @@ public static class BenefitScorer
             sumTotal += p.TotalWaitMs;
         }
 
-        if (sumTotal <= 0)
-            return (double)wait.WaitTimeMs / stmtElapsedMs * 100;
-
         var benefitMs = sumMax * wait.WaitTimeMs / sumTotal;
         return benefitMs / stmtElapsedMs * 100;
     }
 
     /// <summary>
-    /// Joe's formula for external/preemptive waits where the worker is CPU-busy in kernel
-    /// (MEMORY_ALLOCATION_*, PREEMPTIVE_*). The standard (elapsed-cpu) per-thread
-    /// wait accounting misses these because elapsed ≈ cpu for those threads. Use the
-    /// wait's share of total CPU, scaled by the plan's critical-path CPU.
-    ///   wait_cpu_share = wait_ms / total_cpu_ms
-    ///   sum_max_cpu = Σ max_thread_cpu across operators
-    ///   benefit_ms  = wait_cpu_share * sum_max_cpu
-    /// Then convert to % of statement elapsed.
+    /// Benefit for external/preemptive waits (MEMORY_ALLOCATION_*, PREEMPTIVE_*), where the worker is CPU-busy in kernel
+    /// and elapsed is about cpu, so the per-thread (elapsed - cpu) math misses them. benefit_ms = (wait_ms / total_cpu_ms)
+    /// * sum of max thread CPU across operators, as a % of statement elapsed.
     /// </summary>
     private static double CalculateExternalWaitBenefit(
         WaitStatInfo wait, List<OperatorWaitProfile> profiles,
@@ -652,9 +677,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// External / preemptive waits where the worker is CPU-busy in kernel rather than
-    /// descheduled. Their wait time counts toward the query's CPU time, so the usual
-    /// (elapsed - cpu) per-thread wait math misses them entirely.
+    /// External / preemptive waits, where the worker is CPU-busy in kernel rather than descheduled. Their wait time
+    /// counts toward CPU time, so the (elapsed - cpu) per-thread wait math misses them.
     /// </summary>
     public static bool IsExternalWait(string waitType)
     {
@@ -665,15 +689,24 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Determines if an operator is relevant for a given wait category.
+    /// Determines if an operator is relevant for a wait of the given type and category. The IO_COMPLETION waits
+    /// come from spills as much as from reads (#12703), so an operator that spills counts for them. The other
+    /// I/O waits need reads from disk. An exchange's wait is other operators' time, so it counts only when it
+    /// spilled, for the waits a spill causes (#12797).
     /// </summary>
-    private static bool IsOperatorRelevantForCategory(OperatorWaitProfile profile, string category)
+    private static bool IsOperatorRelevantForWait(OperatorWaitProfile profile, string waitType, string category)
     {
+        var spillWait = category == "Latch"
+            || waitType.Contains("IO_COMPLETION", StringComparison.OrdinalIgnoreCase);
+
+        if (profile.IsExchange)
+            return spillWait && profile.HasSpill;
+
         return category switch
         {
-            "I/O" => profile.HasPhysicalReads,
+            "I/O" when waitType.StartsWith("WRITELOG", StringComparison.OrdinalIgnoreCase) => profile.IsDataModification,
+            "I/O" => profile.HasDiskReads || (spillWait && profile.HasSpill),
             "CPU" => profile.HasCpuWork,
-            "Parallelism" => profile.IsExchange,
             "Hash" => profile.IsHashOperator,
             "Sort" => profile.IsSortOperator,
             "Latch" => profile.HasTempDbActivity,
@@ -688,19 +721,34 @@ public static class BenefitScorer
     /// Walks the operator tree and collects wait time profiles for each operator.
     /// Wait time per thread = max(0, elapsed - cpu) for that thread.
     /// </summary>
-    private static void CollectOperatorWaitProfiles(PlanNode node, List<OperatorWaitProfile> profiles)
+    private static void CollectOperatorWaitProfiles(PlanNode node, bool isParallel, List<OperatorWaitProfile> profiles)
     {
         if (node.HasActualStats && node.PerThreadStats.Count > 0)
         {
             long maxThreadWait = 0;
             long totalWait = 0;
 
-            foreach (var ts in node.PerThreadStats)
+            /* In a parallel plan thread 0 is the coordinator, so an operator that ran on workers counts
+               the workers only. An operator on thread 0 alone (a serial zone) holds the parallel branch
+               below it in its counters, so it counts its own elapsed less its own CPU (#12797). */
+            var hasWorkers = node.PerThreadStats.Any(t => t.ThreadId > 0);
+            if (isParallel && !hasWorkers)
             {
-                var threadWait = Math.Max(0, ts.ActualElapsedMs - ts.ActualCPUMs);
-                totalWait += threadWait;
-                if (threadWait > maxThreadWait)
-                    maxThreadWait = threadWait;
+                totalWait = maxThreadWait = Math.Max(0,
+                    PlanAnalyzer.GetOperatorOwnElapsedMs(node) - PlanAnalyzer.GetOperatorMaxThreadOwnCpuMs(node));
+            }
+            else
+            {
+                foreach (var ts in node.PerThreadStats)
+                {
+                    if (hasWorkers && ts.ThreadId == 0)
+                        continue;
+
+                    var threadWait = Math.Max(0, ts.ActualElapsedMs - ts.ActualCPUMs);
+                    totalWait += threadWait;
+                    if (threadWait > maxThreadWait)
+                        maxThreadWait = threadWait;
+                }
             }
 
             // Max per-thread SELF CPU (non-cumulative) — critical-path CPU contribution
@@ -709,25 +757,38 @@ public static class BenefitScorer
 
             if (totalWait > 0 || maxThreadWait > 0 || maxThreadCpu > 0)
             {
+                var isHash = node.PhysicalOp.StartsWith("Hash", StringComparison.OrdinalIgnoreCase)
+                          || node.PhysicalOp == "Adaptive Join";
+                var isSort = node.PhysicalOp.StartsWith("Sort", StringComparison.OrdinalIgnoreCase);
+                var hasSpill = PlanAnalyzer.HasSpillWarning(node);
                 profiles.Add(new OperatorWaitProfile
                 {
                     Node = node,
                     MaxThreadWaitMs = maxThreadWait,
                     TotalWaitMs = totalWait,
                     MaxThreadCpuMs = maxThreadCpu,
-                    HasPhysicalReads = node.ActualPhysicalReads > 0,
+                    // A cold scan reads ahead, and columnstore reads count as LOB. A sort or a hash
+                    // reads no table: pages it counts are its spill's (#12797).
+                    HasDiskReads = !isHash && !isSort
+                        && (node.ActualPhysicalReads > 0 || node.ActualReadAheads > 0
+                            || node.ActualLobPhysicalReads > 0 || node.ActualLobReadAheads > 0),
                     HasCpuWork = node.ActualCPUMs > 0,
                     IsExchange = node.PhysicalOp == "Parallelism",
-                    IsHashOperator = node.PhysicalOp.StartsWith("Hash", StringComparison.OrdinalIgnoreCase),
-                    IsSortOperator = node.PhysicalOp.StartsWith("Sort", StringComparison.OrdinalIgnoreCase),
-                    HasTempDbActivity = node.Warnings.Any(w => w.SpillDetails != null)
+                    IsDataModification = node.PhysicalOp.EndsWith(" Insert", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Update", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Delete", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Merge", StringComparison.OrdinalIgnoreCase),
+                    IsHashOperator = isHash,
+                    IsSortOperator = isSort,
+                    HasSpill = hasSpill,
+                    HasTempDbActivity = hasSpill
                                      || node.PhysicalOp.Contains("Spool", StringComparison.OrdinalIgnoreCase)
                 });
             }
         }
 
         foreach (var child in node.Children)
-            CollectOperatorWaitProfiles(child, profiles);
+            CollectOperatorWaitProfiles(child, isParallel, profiles);
     }
 
     /// <summary>
@@ -753,6 +814,7 @@ public static class BenefitScorer
             _ when wt == "ASYNC_NETWORK_IO" => "Network",
             _ when wt.Contains("MEMORY_ALLOCATION", StringComparison.Ordinal) => "Memory",
             _ when wt == "SOS_PHYS_PAGE_CACHE" => "Memory",
+            _ when wt.StartsWith("RESOURCE_SEMAPHORE", StringComparison.Ordinal) => "Memory",
             _ => "Other"
         };
     }
@@ -767,11 +829,14 @@ public static class BenefitScorer
         public long TotalWaitMs { get; init; }
         /// <summary>Max CPU time among this operator's threads (critical-path CPU for external-wait formula).</summary>
         public long MaxThreadCpuMs { get; init; }
-        public bool HasPhysicalReads { get; init; }
+        public bool IsDataModification { get; init; }
+        /// <summary>Read pages from disk, one at a time or ahead, in-row or LOB.</summary>
+        public bool HasDiskReads { get; init; }
         public bool HasCpuWork { get; init; }
         public bool IsExchange { get; init; }
         public bool IsHashOperator { get; init; }
         public bool IsSortOperator { get; init; }
+        public bool HasSpill { get; init; }
         public bool HasTempDbActivity { get; init; }
     }
 }

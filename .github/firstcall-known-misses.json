@@ -1,0 +1,29 @@
+{
+ "about": "Known first-call misses (#11715). Each entry names the nightly job and the tool (or exact row label) it covers, with either an `issue` or an `accepted` reason. An entry with an issue covers its misses only while that issue is open, so it leaves this list when the issue closes. An entry with `accepted` (one line, no issue) covers the read for good because the owner accepted it as slow (#11985), and it leaves only when the read stops missing.",
+ "entries": [
+  {
+   "job": "darling-first-call-budget",
+   "tool": "get_query_store_aborts",
+   "accepted": "2026-12-22 (#11220): under 4 s on a real store",
+   "note": "At or over the 6 s fail line at 7 days on some nightlies on the seeded store (3.6 to 6.0 s on nightlies 961 to 968)"
+  },
+  {
+   "job": "darling-first-call-budget",
+   "tool": "get_query_store_regressions",
+   "accepted": "Erik 2026-12-22 (#11220): on real stores the regressions read is under 5 s once the store has settled. The first read of a server soon after a restart can still take 6 to 10 s, and that is accepted",
+   "note": "Over the 6 s fail line on most nightlies on the seeded 7-day store (5.6 to 8.4 s as the web Queries tab sends it, nightlies 961 to 968)"
+  },
+  {
+   "job": "lite-first-call-budget",
+   "tool": "analyze_server",
+   "accepted": "Erik 2026-12-17: not a hot path, can live with it; real stores 3.3 to 4.3 s (#11985 dropped)",
+   "note": "Over the 6 s fail line on the seeded store (6.6 s on nightly 920), 3.3 to 4.3 s on a real store. The seed changes config options in every capture, so the config change attribution runs two more fact passes, and on a 4 core runner the call is bound by about 12 to 14 s of CPU work"
+  },
+  {
+   "job": "darling-first-call-budget-viewer",
+   "label": "Viewer Queries: GetQueryStoreComparisonAsync (compared to Yesterday)",
+   "accepted": "2026-12-22 (#11220): under the 6 s fail line on a real store",
+   "note": "Near the 6 s fail line at 24 hours on the seeded store (4.4 and 5.6 s on nightlies 968 and 965). A Query Store read from disk on a cold store. The daily table of #11493 serves whole UTC days, and a 24 hour window holds none"
+  }
+ ]
+}

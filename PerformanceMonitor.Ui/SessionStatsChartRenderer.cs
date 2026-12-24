@@ -14,18 +14,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared renderer for the Session Stats tab's server-wide session-status trend chart. The ScottPlot chart BODY
-/// was byte-identical between Lite's <c>ServerTab.SessionStats.cs</c> and Darling's
-/// <c>ViewerServerTab.SessionStats.cs</c> apart from the display-time projection, so it lives here once: it plots
-/// the seven fixed status series (Total / Running / Sleeping / Background / Dormant / Idle &gt;30m / Waiting for
-/// Memory), SKIPPING any series that is all-zero across the window, each on its own shared
-/// <see cref="ChartPalette"/> <c>Session*</c> key, Y-floored at 0 with a bottom legend. Each app constructs one
-/// with its own projection (Lite adds its settable UTC offset; Darling uses <c>ViewerTimeHelper.ForDisplay</c>)
-/// and passes the chart + hover + pre-computed display-time x-bounds; the store-specific data read, the chart
-/// init/dispose, and the summary strip (the non-chartable Top App / Top Host / Databases values, shaped by
-/// <see cref="SessionStatsSummary"/>) stay per-app. INTERNAL because it takes the internal
-/// <see cref="ChartHoverHelper"/> (both apps see it via Ui's InternalsVisibleTo). (The deprecated Full Dashboard
-/// keeps its own copy.)
+/// Shared renderer for the Session Stats tab's session-status trend chart. It plots the seven fixed status series (Total /
+/// Running / Sleeping / Background / Dormant / Idle &gt;30m / Waiting for Memory), skipping any series that is all-zero across
+/// the window, each on its <see cref="ChartPalette"/> <c>Session*</c> key, Y-floored at 0 with a bottom legend. The data
+/// read, chart init/dispose and summary strip (<see cref="SessionStatsSummary"/>) stay per-app. INTERNAL because it takes the
+/// internal <see cref="ChartHoverHelper"/> (apps reach it via InternalsVisibleTo).
 /// </summary>
 internal sealed class SessionStatsChartRenderer
 {
@@ -74,12 +67,11 @@ internal sealed class SessionStatsChartRenderer
     /// <param name="chartHelper">The app's chart clear/legend helper.</param>
     /// <param name="project">Turns a stored UTC sample time into the app's plotted X.</param>
     /// <param name="displayZone">
-    /// Set by an app whose chart X is the UTC instant (#4766): every sample is then plotted at its own UTC time
-    /// (<paramref name="project"/> is not applied) and the bottom axis prints whole wall-clock times of the zone
-    /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>). Omitted, the renderer plots <paramref name="project"/>'s
-    /// value and draws the axis exactly as it always has.
+    /// Set by an app whose chart X is the UTC instant (#4766): samples are plotted at their own UTC time
+    /// (<paramref name="project"/> is not applied) and the bottom axis prints wall-clock times of the zone
+    /// (<see cref="AxesExtensions.DateTimeTicksBottomUtc"/>).
     /// </param>
-    internal SessionStatsChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone = null)
+    internal SessionStatsChartRenderer(ChartRenderHelper chartHelper, Func<DateTime, DateTime> project, Func<TimeZoneInfo>? displayZone)
     {
         _chartHelper = chartHelper;
         _project = project;
@@ -90,10 +82,9 @@ internal sealed class SessionStatsChartRenderer
     private double PlotX(DateTime sampleUtc) => _displayZone is null ? _project(sampleUtc).ToOADate() : sampleUtc.ToOADate();
 
     /// <summary>
-    /// Renders the session-status trend: one scatter per status that is non-zero somewhere in the window (each on
-    /// its fixed palette key), the date axis bound to the pre-computed <paramref name="xMin"/>/<paramref
-    /// name="xMax"/> display-time bounds, Y floored at 0 with legend padding, and a bottom legend. Chart-only —
-    /// the caller owns the summary strip from the same ordered data.
+    /// Renders the session-status trend: one scatter per status that is non-zero somewhere in the window, the date axis bound
+    /// to <paramref name="xMin"/>/<paramref name="xMax"/>, Y floored at 0 with legend padding. Chart-only: the caller owns
+    /// the summary strip.
     /// </summary>
     internal void Render(
         ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, IReadOnlyList<ISessionStatsPoint> data,

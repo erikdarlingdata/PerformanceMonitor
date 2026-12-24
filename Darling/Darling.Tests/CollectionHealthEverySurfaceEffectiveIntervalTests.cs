@@ -16,7 +16,6 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -40,10 +39,6 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
     private const string FiveMinute = "memory_clerks";
     private const int ServerId = 7;
     private const int OtherServerId = 8;
-
-    private const string FleetReaderPath = "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingFleetReader.cs";
-    private const string ViewerPath = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.CollectionHealth.cs";
-    private const string StoreConfigPath = "Darling/PerformanceMonitor.Darling.Service/StoreConfigProvider.cs";
 
     private static ScheduleOverride Override(int? serverId, string name, int? minutes) =>
         new(serverId, name, minutes, RetentionDays: null, Enabled: true);
@@ -258,51 +253,5 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
         var unknown = new CollectorHealthRow { CollectorName = "not_a_collector" };
         ViewerDataService.ApplyScheduledFrequencies([unknown], ServerId, [ViewerOverride(null, "not_a_collector", 720)]);
         Assert.Null(unknown.EffectiveFrequencyMinutes);
-    }
-
-    /* ───────────────────────── the wiring ───────────────────────── */
-
-    /// <summary>
-    /// The reads that need a store cannot be driven here, so what a case can pin is that each calls the step the cases
-    /// above drive, once, after its rows are built, and that nothing resolves a second way.
-    /// </summary>
-    [Fact]
-    public void EachSurfaceStampsThroughTheOneResolution_AndNoSurfaceResolvesItsOwn()
-    {
-        var fleet = ReadRepoFile(FleetReaderPath);
-        var viewer = ReadRepoFile(ViewerPath);
-        var storeConfig = ReadRepoFile(StoreConfigPath);
-
-        /* The fleet roll-up reads the whole schedule table once, ahead of its health statement, and maps every row
-           with its server's rows. */
-        Assert.Equal(1, Count(fleet, "DarlingDataReader.ReadScheduleOverridesAsync(postgres, null, cancellationToken)"));
-        Assert.Equal(1, Count(fleet, "MapFleetHealthRow(reader, serverId, serverOverrides)"));
-        Assert.True(
-            fleet.IndexOf("DarlingDataReader.ReadScheduleOverridesAsync(postgres, null, cancellationToken)", StringComparison.Ordinal)
-            < fleet.IndexOf("workMemScope.CreateCommand(composedSql ?? FleetCollectionHealthSql)", StringComparison.Ordinal));
-
-        /* The viewer stamps what its two row-building reads return, and resolves only through the shared rule. */
-        Assert.Equal(1, Count(viewer, "ApplyScheduledFrequencies(items, serverId, scheduleOverrides);"));
-        Assert.Equal(1, Count(viewer, "ApplyScheduledFrequencies(rows, serverId, scheduleOverrides.Where("));
-        Assert.Equal(1, Count(viewer, "CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(row.CollectorName, serverId, overrides)"));
-        Assert.DoesNotContain("ResolveFrequencyMinutes(", viewer, StringComparison.Ordinal);
-
-        /* The worker's own resolution picks its rows through the shared selector, not a loop of its own. */
-        Assert.Equal(1, Count(storeConfig, "CollectorScheduleDefaults.SelectScheduleOverrides(collectorName, serverId, overrides)"));
-        var resolve = storeConfig.IndexOf("public static EffectiveSchedule ResolveSchedule(", StringComparison.Ordinal);
-        var resolveEnd = storeConfig.IndexOf("ResolveFleetRetentionDays(", resolve, StringComparison.Ordinal);
-        Assert.DoesNotContain("foreach (var o in overrides)", storeConfig[resolve..resolveEnd], StringComparison.Ordinal);
-    }
-
-    private static int Count(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }

@@ -19,9 +19,9 @@
  * only arithmetic here is the one the desktop does too: the file I/O strip is the read latency of every file at a bucket,
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
-import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip } from "../util.js";
+import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip, claimBlockedBy, claimLine } from "../util.js";
 import { chartZoomScope } from "../charts.js";
-import { gapThresholdMs, splitAtGaps, bucketMsOf } from "../chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
 
 /* The held zoom, one entry per server, valid for one scope (page address + preset range): the same rule charts.js keeps for its own
    charts, held here because the strips are one chart of five lines and the zoom is a span of time, not of a chart's points. */
@@ -68,6 +68,7 @@ const PLOT_H = 96;
 const STRIP_GAP = 8;
 const STRIP_H = HEADER_H + PLOT_H;
 const AXIS_H = 22;
+const stripsHeight = (count) => count * (STRIP_H + STRIP_GAP) + AXIS_H;
 const BRUSH_MIN_PX = 8;
 const DEFAULT_W = 1000;
 
@@ -163,7 +164,14 @@ export function buildStrips(reads) {
   };
   /* Blocking and deadlocks are events: a window with none is a true "nothing happened", said on the strip, but a read that FAILED is an error. */
   const blockNote = [reads.blocking, reads.deadlocks].find((r) => r && r.kind === "error");
-  blocking.note = blockNote ? blockNote.message : "No blocking or deadlocks in this window.";
+  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range takes its place, named for its series. */
+  const claims = [["Blocking", reads.blocking], ["Deadlocks", reads.deadlocks]]
+    .map(([label, res]) => [label, claimBlockedBy(res)])
+    .filter(([, text]) => text)
+    .map(([label, text]) => [label, claimLine(text)]);
+  const sayBoth = (part) => (claims.length === 2 && claims[0][1].full === claims[1][1].full ? claims[0][1][part] : claims.map(([label, line]) => label + ": " + line[part]).join(" "));
+  blocking.note = blockNote ? blockNote.message : claims.length ? sayBoth("short") : "No blocking or deadlocks in this window.";
+  if (!blockNote && claims.length && sayBoth("full") !== blocking.note) blocking.noteDetail = sayBoth("full");
   /* #7921: the strip has two reads. A failed one is named for its series, so when the other read answers points the header says which line is
      missing instead of the strip reading as "no blocking". */
   blocking.errorNote = [failedNote(reads.blocking, blocking.series[0].label), failedNote(reads.deadlocks, "Deadlocks")].filter(Boolean).join(" ") || null;
@@ -342,7 +350,7 @@ export function drawStrips(strips, domain, width, onZoom) {
   const plotR = W - M_RIGHT;
   const plotW = plotR - plotL;
   const span = domain.to - domain.from;
-  const H = strips.length * (STRIP_H + STRIP_GAP) + AXIS_H;
+  const H = stripsHeight(strips.length);
   const x = (t) => plotL + ((t - domain.from) / span) * plotW;
   const root = svg("svg", { class: "overview-strips", width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Overview strips on a shared time axis" });
   root.style.touchAction = "pan-y";
@@ -412,6 +420,12 @@ export function drawStrips(strips, domain, width, onZoom) {
     if (!hasData) {
       const none = svg("text", { class: "strip-none", x: plotL + plotW / 2, y: py0 + PLOT_H / 2 + 4, "text-anchor": "middle" });
       none.textContent = s.note || "No samples in this window.";
+      /* #12948: the whole sentence behind a shortened line, as the line's tooltip: a drawn text has no room for "More detail". */
+      if (s.noteDetail) {
+        const whole = svg("title", {});
+        whole.textContent = s.noteDetail;
+        none.appendChild(whole);
+      }
       g.appendChild(none);
     } else {
       for (const c of clipped) {
@@ -468,10 +482,10 @@ export function drawStrips(strips, domain, width, onZoom) {
 
   /* The shared time axis under the last strip. */
   const axisTop = strips.length * (STRIP_H + STRIP_GAP) - STRIP_GAP;
-  const ticks = Math.max(2, Math.min(8, Math.floor(plotW / 90)));
+  const ticks = Math.min(8, xTickIntervals(plotW, [domain.from, domain.from + span / 2, domain.to].map((t) => timeLabel(t, span))));
   const axisG = svg("g", { class: "axis" });
   for (let i = 0; i <= ticks; i++) {
-    const t = domain.from + (span * i) / ticks;
+    const t = domain.from + (ticks ? (span * i) / ticks : 0);
     const lab = svg("text", { x: x(t), y: axisTop + 15, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" });
     lab.textContent = timeLabel(t, span);
     axisG.appendChild(lab);
@@ -571,6 +585,8 @@ const READS = [
  * out together; a strip whose read failed keeps its error on its own row while the others draw.
  */
 export function fillOverviewStrips(body, server, ctx) {
+  /* #12569: the height the loading body holds (app.css `.loading-strips`) is the drawn height of the strips buildStrips makes. */
+  body.style?.setProperty?.("--strips-h", stripsHeight(buildStrips({}).length) + "px");
   (async () => {
     const asked = windowFromHours(ctx.hours);
     const baselineStart = new Date(asked ? asked.windowStart : Date.now() - ctx.hours * 3600000).toISOString();

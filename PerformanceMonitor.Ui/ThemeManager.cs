@@ -19,30 +19,12 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Manages the application color theme (Dark / Light / CoolBreeze) by swapping the merged resource
-    /// dictionary at runtime — and, since #3577 (arm B), applies the operator's per-theme color overrides
-    /// from <c>theme-overrides.json</c> on the way in.
-    ///
-    /// <para><b>How an override reaches the screen.</b> A theme with no overrides loads exactly as it always
-    /// has: the compiled dictionary at <c>pack://application:,,,/Themes/{Theme}Theme.xaml</c>. A theme WITH
-    /// overrides is regenerated instead: the same file's XAML text (each app embeds its three theme files a
-    /// second time as plain text for this) has its overridden <c>&lt;Color&gt;</c> declarations rewritten
-    /// by <see cref="ThemeXamlRewriter"/> and is parsed with <see cref="XamlReader"/>, so every brush and
-    /// every style setter inside the dictionary resolves against the new value. The class remarks on
-    /// <see cref="ThemeXamlRewriter"/> explain why it has to be the text and not a merged override
-    /// dictionary or an in-place brush edit. Either way the result is ONE dictionary in
-    /// <c>Application.Current.Resources.MergedDictionaries</c>, and every <c>{DynamicResource}</c> in the
-    /// app repaints — the same live swap the theme combo has always done, with no restart.</para>
-    ///
-    /// <para><b>Nothing here can take the app down.</b> The overrides file is read before the first window
-    /// exists. A missing or unreadable file, an unknown key, a bad value, a theme text that fails to parse
-    /// — each is reported through <see cref="LogWarning"/> and the theme falls back to the compiled
-    /// dictionary for that Apply. An operator who breaks the file gets the stock theme and a log line, not
-    /// a crash at startup.</para>
-    ///
-    /// <para><b>Opt-in per app.</b> An app that never sets <see cref="OverridesFilePath"/> (the deprecated
-    /// Dashboard, the tests) gets the pre-#3577 behaviour exactly: compiled dictionary, no file, no
-    /// watcher.</para>
+    /// Manages the color theme (Dark, Light, CoolBreeze) by swapping the merged resource dictionary at runtime, with the
+    /// per-theme color overrides from <c>theme-overrides.json</c> (#3577). Overrides rewrite the embedded XAML
+    /// (<see cref="ThemeXamlRewriter"/>).
+    /// <para>Nothing here takes the app down: a bad file or theme text is reported through <see cref="LogWarning"/> and that
+    /// Apply falls back to the compiled dictionary.</para>
+    /// <para>Opt-in: without <see cref="OverridesFilePath"/> there is no file and no watcher.</para>
     /// </summary>
     public static class ThemeManager
     {
@@ -61,9 +43,8 @@ namespace PerformanceMonitor.Ui
            --------------------------------------------------------------------------------------------- */
 
         /// <summary>
-        /// The per-user overrides file (<c>theme-overrides.json</c>) — set by each app at startup, BEFORE
-        /// its first <see cref="Apply"/>, to a path under its own settings directory (Lite: beside
-        /// settings.json; the Darling viewer: beside viewer-settings.json). Null leaves the feature off.
+        /// The per-user overrides file (<c>theme-overrides.json</c>), set by each app at startup before its first
+        /// <see cref="Apply"/>, under its own settings directory. Null leaves the feature off.
         /// </summary>
         public static string? OverridesFilePath { get; set; }
 
@@ -74,16 +55,8 @@ namespace PerformanceMonitor.Ui
         public static Action<string>? LogInfo { get; set; }
 
         /// <summary>
-        /// The source of a theme's XAML TEXT, by theme name — the input to a regeneration. Defaults to the
-        /// embedded copy in the running app's assembly (<c>Themes/{Theme}Theme.xaml</c>, embedded by each
-        /// app's project file). Replaceable so the loader can be exercised against a file on disk or a
-        /// string, which is what the tests do; there is no other seam into the regeneration.
-        ///
-        /// <para>Swapping the provider empties <see cref="StockPalette"/>'s cache. The cache is keyed by theme
-        /// name and the palette it holds was read through whichever provider was current at the time, so a
-        /// test that installed its own text and then asked for the stock palette would otherwise get the
-        /// previous provider's answer back, silently (review note on #3606). In the app the provider is set
-        /// once and the clear never runs.</para>
+        /// A theme's XAML text by name, the input to a regeneration. Defaults to the embedded copy, replaceable by tests.
+        /// <para>Swapping it empties <see cref="StockPalette"/>'s cache, which is keyed by theme name (#3606).</para>
         /// </summary>
         public static Func<string, string?> ThemeXamlTextProvider
         {
@@ -101,17 +74,14 @@ namespace PerformanceMonitor.Ui
         public static ThemeColorOverrideSet Overrides { get; private set; } = ThemeColorOverrideSet.Empty;
 
         /// <summary>
-        /// How the watcher re-reads the file after an outside edit. <see cref="File.ReadAllText(string)"/> in
-        /// the app; replaceable so a test can make the read fail the way a real disk does
-        /// (<see cref="UnauthorizedAccessException"/>, <see cref="IOException"/>) and prove the failure is a
-        /// log line and not a crash. This is the only seam into the reload path.
+        /// How the watcher re-reads the file after an outside edit. Replaceable so a test can make the read fail like a real
+        /// disk (<see cref="UnauthorizedAccessException"/>, <see cref="IOException"/>) and prove it logs and does not crash.
         /// </summary>
         public static Func<string, string> OverridesFileReader { get; set; } = File.ReadAllText;
 
         /// <summary>
-        /// How many consecutive <see cref="IOException"/>s the watcher treats as "the editor is still
-        /// writing" before it gives up on this change and says so. Each retry is another debounce interval
-        /// away; a file still locked after two seconds is a different problem from a save in progress.
+        /// How many consecutive <see cref="IOException"/>s the watcher treats as "the editor is still writing" before it
+        /// gives up. Each retry is another debounce interval.
         /// </summary>
         public const int MaxReloadRetries = 5;
 
@@ -157,10 +127,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Writes <paramref name="colors"/> as <paramref name="theme"/>'s block of the overrides file and
-        /// re-applies. An empty set removes the block (Reset to default). Returns false when nothing reached
-        /// disk — already reported through <see cref="LogWarning"/> — in which case nothing was re-applied
-        /// either, so the screen keeps saying what the file says.
+        /// Writes <paramref name="colors"/> as <paramref name="theme"/>'s block of the overrides file and re-applies. An empty
+        /// set removes the block (Reset to default). False when nothing reached disk (reported through
+        /// <see cref="LogWarning"/>), in which case nothing was re-applied.
         /// </summary>
         public static bool SaveOverridesAndApply(string theme, IReadOnlyDictionary<string, Color> colors)
         {
@@ -181,9 +150,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Makes sure the overrides file exists so "Open file" has something to open, writing a skeleton
-        /// with an empty block for <paramref name="theme"/> when it does not. Returns the path, or null when
-        /// the feature is off or the file could not be created.
+        /// Makes sure the overrides file exists for "Open file", writing a skeleton with an empty block for
+        /// <paramref name="theme"/> if not. Returns the path, or null when the feature is off or the file could not be created.
         /// </summary>
         public static string? EnsureOverridesFileExists(string theme)
         {
@@ -220,9 +188,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The theme's stock palette — the twelve exposed colors as the theme file declares them, before any
-        /// override. What the Settings rows show as the default and what Reset returns to. Read from the
-        /// embedded text; falls back to the compiled dictionary when the text is unavailable.
+        /// The theme's stock palette: the twelve exposed colors as the theme file declares them, before any override. Read from
+        /// the embedded text, falling back to the compiled dictionary when the text is unavailable.
         /// </summary>
         public static IReadOnlyDictionary<string, Color> StockPalette(string theme)
         {
@@ -269,12 +236,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Watches <see cref="OverridesFilePath"/> and re-applies the current theme when someone edits the
-        /// file outside the app — the "Open file" button hands the operator an editor, and what they save
-        /// there should show up without a restart. Debounced, because an editor's save is several
-        /// filesystem events; and a write that produces the text already loaded (our own save, an edit that
-        /// changed nothing) is recognised by content and ignored, so the app's own writes never re-apply
-        /// twice. Call once, from the UI thread, after the first Apply. A no-op when the feature is off.
+        /// Watches <see cref="OverridesFilePath"/> and re-applies the current theme when the file is edited outside the app.
+        /// Debounced, because an editor's save is several filesystem events. A write that produces the text already loaded
+        /// (our own save) is recognised by content and ignored. Call once, from the UI thread, after the first Apply.
         /// </summary>
         public static void WatchOverridesFile()
         {
@@ -317,10 +281,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The dictionary for <paramref name="theme"/> with the current overrides applied: the compiled
-        /// dictionary when there are none, or when regeneration is not possible; the regenerated one
-        /// otherwise. Public so a caller can build a themed dictionary without touching
-        /// <c>Application.Current</c> — the seam the loader tests use.
+        /// The dictionary for <paramref name="theme"/> with the current overrides applied: the compiled one when there are none
+        /// or regeneration is not possible, otherwise the regenerated one. Public so tests can build one without
+        /// <c>Application.Current</c>.
         /// </summary>
         public static ResourceDictionary BuildDictionary(string theme)
         {
@@ -338,10 +301,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The regeneration: theme text → rewritten text → parsed dictionary. Null, with the reason
-        /// reported, when any step cannot complete — the caller falls back to the compiled dictionary.
-        /// Separate from <see cref="BuildDictionary"/> so a test can drive it with its own text and
-        /// overrides and inspect the result.
+        /// The regeneration: theme text, rewritten text, parsed dictionary. Null, with the reason reported, when a step cannot
+        /// complete, and the caller falls back to the compiled dictionary. Separate from <see cref="BuildDictionary"/> so a test
+        /// can drive it with its own text.
         /// </summary>
         public static ResourceDictionary? TryBuildRegenerated(string theme, IReadOnlyDictionary<string, Color> overrides)
         {
@@ -394,12 +356,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #8144: the text styles both apps share (page title, panel title, panel subtitle, KPI value, empty hint). It lives in this
-        /// assembly, so one URI serves Lite and the Viewer. <see cref="Apply"/> merges it after the color theme.
-        /// <para>Built on each read, like <see cref="ThemeUri"/>, and not in a static field initializer: a <c>pack://</c> URI parses only
-        /// after WPF has registered the pack scheme, which an <c>Application</c> does when it is built. This type's initializer can run
-        /// before that, in a process whose first touch of the type is a plain member such as <see cref="OverridesFilePath"/>, and a
-        /// pack URI built there throws <see cref="UriFormatException"/> and fails the type for the rest of the process (#8170).</para>
+        /// #8144: the text styles both apps share. <see cref="Apply"/> merges it after the color theme.
+        /// <para>Built on each read: a <c>pack://</c> URI parses only after an <c>Application</c> registers the scheme, so a static
+        /// initializer would fail the type (#8170).</para>
         /// </summary>
         public static Uri SharedStylesUri => new("pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml");
 
@@ -520,11 +479,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// One pass of the watcher's reload: read the file, compare it to what is loaded, re-apply if it
-        /// differs. Never throws for a read that fails — the watcher is a convenience, the file still applies
-        /// on the next Apply or restart, and this runs on the dispatcher's timer with no caller to catch for
-        /// it. Internal so a test can drive it with a failing <see cref="OverridesFileReader"/> and no
-        /// watcher, no dispatcher and no window.
+        /// Where a theme's compiled dictionary is loaded from. A test host has no <c>Themes/</c> folder, so a test points this at
+        /// the app assembly's pack URI to drive <see cref="Apply"/>, then restores <see cref="ThemeUri"/>.
         /// </summary>
         internal static ReloadOutcome ReloadFromDiskIfChanged()
         {

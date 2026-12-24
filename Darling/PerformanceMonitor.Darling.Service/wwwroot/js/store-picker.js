@@ -20,10 +20,11 @@
 import { el, mount, apiGet, currentStore, setStore, setFrontDoor, frontDoor, storeHash, splitStoreHash, networkErrorText } from "./util.js";
 import { setStoreScope } from "./viewer-local.js";
 import { peekSession, getSession, onFirstGoodSession } from "./views-api.js";
+import { askBeforeLeaving } from "./unsaved-edits.js";
 
 const REMEMBER_KEY = "darling.frontDoor.store";
 
-/* [{ name, health, server_count, last_ok_utc, admin_writes_off, managed_store }] from the last /api/front-door read. */
+/* [{ name, health, server_count, postgres_count, last_ok_utc, admin_writes_off, managed_store }] from the last /api/front-door read. */
 let stores = [];
 let pickerHost = null;
 
@@ -95,6 +96,8 @@ export async function refreshStores() {
       name: s.name,
       health: typeof s.health === "string" ? s.health : "ok",
       server_count: Number.isFinite(s.server_count) ? s.server_count : null,
+      /* #12567: how many of server_count are PostgreSQL, so the Fleet page sizes a loading section by the right band. Null when not said. */
+      postgres_count: Number.isFinite(s.postgres_count) ? s.postgres_count : null,
       last_ok_utc: typeof s.last_ok_utc === "string" ? s.last_ok_utc : null,
       admin_writes_off: s.admin_writes_off === true,
       managed_store: s.managed_store === true,
@@ -187,7 +190,7 @@ function paintPicker() {
     })
   );
   if (currentStore()) select.value = currentStore();
-  select.addEventListener("change", () => switchStore(select.value));
+  select.addEventListener("change", () => switchStore(select.value, () => { select.value = currentStore(); }));
   mount(pickerHost, [
     el("label", { class: "store-picker-label", for: "store-picker-select", text: "Store" }),
     select,
@@ -197,8 +200,10 @@ function paintPicker() {
 
 /** Picks another store and reloads the page on the same route inside it. A full reload, because the views list, the alert
     counts and the other things the shell holds for the page all belong to the store that was left. */
-export function switchStore(name) {
+export function switchStore(name, onStay) {
   if (!name || name === currentStore()) return;
+  /* Asked before the store changes: an editor that stays must still save to its own store. */
+  if (askBeforeLeaving(() => switchStore(name), onStay)) return;
   const route = splitStoreHash(location.hash).hash || "#/fleet";
   chooseStore(name);
   location.hash = storeHash(route, name);

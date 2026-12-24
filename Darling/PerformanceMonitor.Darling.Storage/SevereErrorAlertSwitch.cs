@@ -9,10 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V328 (#8890): the Severe Error alert's switch on <c>config.config_alert_settings</c>, <c>severe_error_enabled</c> (<c>boolean NOT NULL DEFAULT FALSE</c>),
-/// so an existing store keeps the alert off, like the other alerts that can fire on upgrade. A catalog-only add, idempotent, no backfill (the DEFAULT fills the
-/// singleton row). The column is the viewer probe's sentinel. An older build never reads it and has no Severe Error alert, so rolling back past this rung
-/// loses the alert and nothing else.
+/// V328 (#8890): the Severe Error alert's switch, <c>severe_error_enabled</c> (<c>boolean NOT NULL DEFAULT FALSE</c>) on
+/// <c>config.config_alert_settings</c>, so an existing store keeps the alert off. Catalog-only, idempotent, no backfill.
+/// The column is the viewer probe's sentinel.
 /// </summary>
 public static class SevereErrorAlertSwitch
 {

@@ -233,6 +233,12 @@ public sealed class MigrationRungObjectsLiveTests
             var record = Assert.Single(await ServiceStartHistory.ReadAsync(source, 10, serviceHost: null, ct));
             Assert.All(record.Rungs, r => Assert.True(r.FreshInstall));
 
+            /* The purge also clears the version rows of the hosts it removes, and this small ladder makes no version table. */
+            await using (var versions = source.CreateCommand("CREATE SCHEMA IF NOT EXISTS config; " + ServiceVersionTable.CreateSql))
+            {
+                await versions.ExecuteNonQueryAsync(ct);
+            }
+
             await ServiceStartHistory.PurgeAsync(source, T0.AddDays(ServiceStartHistory.RetentionDays + 2), ct);
             Assert.Equal(0, await CountAsync(source, "SELECT count(*) FROM collect.service_start_rung_objects", ct));
             Assert.Equal(0, await CountAsync(source, "SELECT count(*) FROM collect.service_start_rungs", ct));

@@ -18,15 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The externally supplied password key (#8006): the <c>passwordKey</c> setting in darling.json names a
-/// <c>file:</c> or <c>env:</c> reference the service loads its password key from, instead of generating and
-/// keeping a key file in the credentials directory.
-///
-/// <para><see cref="LoadFromSetting"/> is the one loader every caller reaches: the start through
-/// <see cref="DarlingPasswordKeyRuntime"/>, and the CLI, <c>--validate-config</c> and the diagnostics through
-/// <see cref="LoadConfigured"/> and <see cref="DescribeForValidation"/>. So the setting is read, refused and parsed the
-/// same way everywhere. With the setting it reads only the reference and never generates, writes or falls back to the
-/// key file; without it, <see cref="LoadConfigured"/> is exactly <see cref="DarlingPasswordKeyFile.Load"/>.</para>
+/// The external password key (#8006): darling.json's <c>passwordKey</c> names a <c>file:</c> or <c>env:</c> reference.
+/// <see cref="LoadFromSetting"/> is the one loader. With the setting it never generates, writes or falls back to the key file.
 /// </summary>
 public static class DarlingPasswordKeySource
 {
@@ -34,9 +27,8 @@ public static class DarlingPasswordKeySource
     public const string SettingName = "passwordKey";
 
     /// <summary>
-    /// The validation problem for a literal <c>passwordKey</c>. A constant on purpose: the sentence never repeats the
-    /// value, because that value would be the key. It says the prefix must come first because a padded reference such as
-    /// <c>" file:/x"</c> is refused as a literal too, and its author did write a reference.
+    /// The validation problem for a literal <c>passwordKey</c>. Constant so the sentence never repeats the value, which would
+    /// be the key. The prefix must come first because a padded reference such as <c>" file:/x"</c> is refused as a literal too.
     /// </summary>
     public const string LiteralRefusal = "passwordKey must be a file: or env: reference to the password key, never the key itself, and must begin with file: or env: with nothing before it, not even a space. Put the key in a secret file or an environment variable and point passwordKey at it.";
 
@@ -71,10 +63,9 @@ public static class DarlingPasswordKeySource
         "it does not load as a password key (an RSA-3072 key with the public exponent 65537)";
 
     /// <summary>
-    /// The password key this service uses, by its configuration. With <c>passwordKey</c> set (non-blank, the rule
-    /// <see cref="DarlingConfig.Validate"/> uses) it is <see cref="LoadFromSetting"/>, checked against the credentials
-    /// directory when <paramref name="configPath"/> is known. Without it, and with no config path, there is nothing to
-    /// look at. Otherwise it is <see cref="DarlingPasswordKeyFile.Load"/> on the credentials directory, unchanged.
+    /// The password key by configuration. With <c>passwordKey</c> set (non-blank, as <see cref="DarlingConfig.Validate"/>
+    /// uses) it is <see cref="LoadFromSetting"/>, checked against the credentials directory when
+    /// <paramref name="configPath"/> is known. Otherwise <see cref="DarlingPasswordKeyFile.Load"/> on the credentials directory.
     /// </summary>
     internal static PasswordKeyFileLoad LoadConfigured(DarlingConfig config, string? configPath, ILogger logger)
     {
@@ -102,16 +93,9 @@ public static class DarlingPasswordKeySource
     private static readonly Dictionary<string, string> s_captured = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #8006 review: with <c>passwordKey: env:NAME</c>, reads the variable once into a private holder and removes it from
-    /// this process's environment, so no process the service starts afterwards (the managed PostgreSQL's pg_ctl and
-    /// postgres, icacls, PowerShell) inherits the key. <see cref="LoadFromSetting"/> then reads the held value for that
-    /// name. The service calls it right after each load of darling.json, before that path starts any child process:
-    /// clearing after the key is read would be too late, because the managed store starts first. The CLI verbs never
-    /// call it: they are short-lived, start no managed store, and read the variable directly as before.
-    ///
-    /// <para>Does nothing without the setting, for a <c>file:</c> reference or a literal (the reference rule
-    /// <see cref="Load"/> uses), and for a variable that is unset or blank, so the later load refuses it with the same
-    /// sentence as before. A second call for a name already captured finds the variable gone and keeps the held value.</para>
+    /// #8006: for <c>passwordKey: env:NAME</c>, holds the value privately and removes the variable so no child process (managed
+    /// PostgreSQL, icacls, PowerShell) inherits the key. The service calls it after each load of darling.json and before any child
+    /// starts (the managed store starts first). CLI verbs never call it. A second call keeps the held value.
     /// </summary>
     internal static void CaptureForService(DarlingConfig config)
     {
@@ -162,11 +146,10 @@ public static class DarlingPasswordKeySource
     }
 
     /// <summary>
-    /// The lines <c>--validate-config</c> prints about <c>passwordKey</c>: none when the setting is unset. Otherwise one
-    /// <c>WARNING: </c> line for each check a <c>file:</c> key failed that does not stop it loading (the same Warnings the
-    /// start logs), then <c>passwordKey: password key {fingerprint}</c> when the key loads, or <c>WARNING: </c> and the
-    /// refusal. A warning, not a failure, because the start refuses such a key without stopping collection. The key is
-    /// loaded only to work out its fingerprint, and is disposed and zeroed before this returns.
+    /// The lines <c>--validate-config</c> prints about <c>passwordKey</c>: none when unset. Otherwise a <c>WARNING: </c> line per
+    /// failed non-fatal <c>file:</c> check, then <c>passwordKey: password key {fingerprint}</c> when the key loads, or
+    /// <c>WARNING: </c> and the refusal. A warning, not a failure, because the start refuses such a key without stopping
+    /// collection. The key is zeroed before this returns.
     /// </summary>
     internal static IReadOnlyList<string> DescribeForValidation(DarlingConfig config, string? configPath)
     {
@@ -204,25 +187,14 @@ public static class DarlingPasswordKeySource
     }
 
     /// <summary>
-    /// Reads the password key a <c>passwordKey</c> reference names. It never throws, generates or writes.
-    ///
-    /// <para>A key: <c>Present</c> true, <c>Untrusted</c> false, <c>Refusal</c> null, <c>Pkcs8</c> the key (the
-    /// caller's copy, to zero when done), <c>Path</c> the reference. Every problem (a literal, a <c>file:</c> path
-    /// inside <paramref name="credentialsDirectory"/>, a target that cannot be read, text that is not a usable key):
-    /// <c>Present</c> true, <c>Untrusted</c> true, <c>Pkcs8</c> null and a <c>Refusal</c> that names
-    /// <c>passwordKey</c> and the target, never the text. <c>Path</c> is the reference, except for a literal, where it
-    /// is <see cref="SettingName"/>: the literal would be the key.</para>
-    ///
-    /// <para>A <c>file:</c> key is read through <see cref="DarlingPasswordKeyFileReader"/>: one that is not a regular
-    /// file, is larger than the key file's limit or that others could write is refused (on Windows, so is one in a folder
-    /// accounts beyond SYSTEM, Administrators and the service account can change), and each check that only warns
-    /// (another owner, a second name, read access for others, an open directory) is logged at Warning, naming the path
-    /// and the check.</para>
+    /// Reads the key a <c>passwordKey</c> reference names. Never throws, generates or writes.
+    /// On any problem the result is <c>Untrusted</c> with a <c>Refusal</c> naming <c>passwordKey</c> and the target, never the text,
+    /// and <c>Path</c> is <see cref="SettingName"/> for a literal, since the literal would be the key. The caller zeroes <c>Pkcs8</c>.
+    /// A <c>file:</c> key is checked by <see cref="DarlingPasswordKeyFileReader"/>.
     /// </summary>
     /// <param name="reference">The setting's value: <c>file:&lt;path&gt;</c> or <c>env:&lt;NAME&gt;</c>.</param>
     /// <param name="credentialsDirectory">The service's credentials directory
-    /// (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>), which a <c>file:</c> path must stay out of; null when it is
-    /// not known.</param>
+    /// (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>), which a <c>file:</c> path must stay out of. Null when unknown.</param>
     /// <param name="logger">Where a successful read is noted.</param>
     public static PasswordKeyFileLoad LoadFromSetting(string reference, string? credentialsDirectory, ILogger logger) =>
         Load(reference, credentialsDirectory, logger, warnings: null);
@@ -334,11 +306,10 @@ public static class DarlingPasswordKeySource
     }
 
     /// <summary>
-    /// Parses key text: base64 of a PKCS#8 DER RSA private key, or one <c>-----BEGIN PRIVATE KEY-----</c> PEM block,
-    /// after a leading UTF-8 BOM and surrounding whitespace are dropped. The key must pass
-    /// <see cref="DarlingPasswordKeyFile.CheckPkcs8"/> and load through <see cref="PasswordPrivateKey.FromPkcs8"/>.
-    /// Returns the key (the caller zeroes it) and a null problem, or no key and a clause starting "it ..." that says
-    /// what is wrong without repeating any of the text. Every buffer it decodes into and does not return is zeroed.
+    /// Parses key text: base64 of a PKCS#8 DER RSA private key, or one <c>-----BEGIN PRIVATE KEY-----</c> PEM block, after
+    /// a leading UTF-8 BOM and whitespace are dropped. The key must pass <see cref="DarlingPasswordKeyFile.CheckPkcs8"/> and
+    /// load through <see cref="PasswordPrivateKey.FromPkcs8"/>. Returns the key (the caller zeroes it), or a clause starting
+    /// "it ..." that never repeats the text. Buffers it does not return are zeroed.
     /// </summary>
     internal static (byte[]? Pkcs8, string? Problem) ParseKeyText(string text)
     {
@@ -470,12 +441,9 @@ public static class DarlingPasswordKeySource
         IsInsideAsWritten(path, directory) || ReachesThroughALink(path, directory);
 
     /// <summary>
-    /// True when the file <paramref name="path"/> names is in <paramref name="directory"/> by what is on disk rather than
-    /// by its text: its real path (every link followed, <see cref="DarlingOwnedSecrets.RealPath"/>) is under the
-    /// directory's real path, or it IS the key file there, by volume and file ID (<see cref="FileIdentity"/>), which also
-    /// sees a hard link, a Windows short name and a case variant. Such a key would otherwise be accepted, and then the
-    /// leftover-file note and the open-directory guard would treat the file in use as a stray to delete or rename.
-    /// Never throws: anything that cannot be resolved counts as not inside, which leaves the text comparison's answer.
+    /// True when <paramref name="path"/> is in <paramref name="directory"/> on disk: by real path, or by file ID matching the key
+    /// file there (catches hard links, short names, case variants). Without this, the key in use looks like a stray to the
+    /// leftover-file note and the open-directory guard. Never throws: unresolvable counts as not inside.
     /// </summary>
     private static bool ReachesThroughALink(string path, string directory)
     {

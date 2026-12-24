@@ -255,8 +255,13 @@ public sealed class StoreVacuumStalledTests
             + "Move the job that takes the lock away from the times autovacuum works on the table, or run VACUUM on the table after the job. "
             + "When every autovacuum worker is busy, raise autovacuum_vacuum_cost_limit and autovacuum_max_workers, or run VACUUM on the table at a quiet hour. "
             + "autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart before PostgreSQL 18. "
+            + "If the store runs on Windows and autovacuum_vacuum_cost_delay is below 16 ms, the delay sleeps about one timer tick, 12 to 16 ms, "
+            + "so autovacuum runs slower than its cost limit and delay say. "
+            + "Set autovacuum_vacuum_cost_delay = 20ms and autovacuum_vacuum_cost_limit = 2000 for the same nominal rate. "
             + "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. "
-            + "The service does not manage these settings, so there is nothing for them in darling.json, and darling-managed.conf is rewritten on every start.",
+            + "On a Windows store the service writes autovacuum_vacuum_cost_delay and autovacuum_vacuum_cost_limit to darling-managed.conf, "
+            + "and a line of yours below the include or in ALTER SYSTEM wins over it. "
+            + "The service does not manage autovacuum_max_workers, so there is nothing for it in darling.json, and darling-managed.conf is rewritten on every start.",
             DarlingSelfAlertEvaluator.BuildVacuumStalledDetail(Stalled(), managedStore: true));
     }
 
@@ -271,6 +276,9 @@ public sealed class StoreVacuumStalledTests
             + "with the store's autovacuum settings and write budget. "
             + "When every autovacuum worker is busy, raise autovacuum_vacuum_cost_limit and autovacuum_max_workers, or run VACUUM on the table at a quiet hour. "
             + "autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart before PostgreSQL 18. "
+            + "If the store runs on Windows and autovacuum_vacuum_cost_delay is below 16 ms, the delay sleeps about one timer tick, 12 to 16 ms, "
+            + "so autovacuum runs slower than its cost limit and delay say. "
+            + "Set autovacuum_vacuum_cost_delay = 20ms and autovacuum_vacuum_cost_limit = 2000 for the same nominal rate. "
             + "Change them on the store's PostgreSQL.",
             DarlingSelfAlertEvaluator.BuildVacuumStalledDetail(new StoreVacuumStalledReading(1, 1, 0, "collect.big", 50, true), managedStore: false));
     }

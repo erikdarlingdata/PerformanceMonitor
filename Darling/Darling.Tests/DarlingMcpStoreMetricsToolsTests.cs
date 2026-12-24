@@ -1286,7 +1286,7 @@ public sealed class DarlingMcpStoreMetricsToolsTests
         Assert.Contains("1 object row is for objects that no longer exist (dropped or retired since their last row) and are excluded from these sums", dropped, StringComparison.Ordinal);
         Assert.Contains("That is history, not a sweep failure", dropped, StringComparison.Ordinal);
         Assert.Contains($"stays its newest for {StoreSelfMetrics.RetentionDays} days", dropped, StringComparison.Ordinal);
-        Assert.Contains("The most recent: perfmon_baseline (continuous_aggregate, last row 2026-09-10T04:00:00.0000000)", dropped, StringComparison.Ordinal);
+        Assert.Contains("The most recent: perfmon_baseline (continuous_aggregate, last row 2026-09-10T04:00:00.0000000Z)", dropped, StringComparison.Ordinal);
         Assert.DoesNotContain("did not reach them", dropped, StringComparison.Ordinal);
         Assert.DoesNotContain("Store self-metrics sweep", dropped, StringComparison.Ordinal);
         Assert.DoesNotContain("no verdict", dropped, StringComparison.Ordinal);
@@ -1706,7 +1706,7 @@ public sealed class DarlingMcpStoreMetricsToolsTests
         using var timed = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpStoreMetricsTools.DailyGrowthEntry(growth.Single())));
         var entry = timed.RootElement;
         Assert.Equal("2026-08-02", entry.GetProperty("day").GetString());
-        Assert.Equal(new DateTime(2026, 8, 2, 9, 5, 0).ToString("o"), entry.GetProperty("metric_time").GetString());
+        Assert.Equal(new DateTime(2026, 8, 2, 9, 5, 0, DateTimeKind.Utc).ToString("o"), entry.GetProperty("metric_time").GetString());
         Assert.Equal(1, entry.GetProperty("span_days").GetInt32());
         Assert.True(entry.GetProperty("partial").GetBoolean());
         Assert.Equal(500L, entry.GetProperty("delta_bytes").GetInt64());

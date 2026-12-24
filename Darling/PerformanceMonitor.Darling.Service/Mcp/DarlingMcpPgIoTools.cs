@@ -27,11 +27,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgIoTools
 {
     /// <summary>
-    /// Explains what a <c>context</c> value means, because it is the dimension with no SQL Server
-    /// counterpart and the one that changes what you do about a number.
-    /// <para>#2530 moved the prose to <see cref="DarlingPgIoReader.ContextMeaning"/>, beside the query that
-    /// produces the value it explains, so the MCP surface and the WPF viewer's I/O tab print one copy of it
-    /// rather than two that drift. Kept as a delegating member because this file's tests name it.</para>
+    /// Explains what a <c>context</c> value means, the dimension with no SQL Server counterpart. The prose lives in <see cref="DarlingPgIoReader.ContextMeaning"/>
+    /// so the MCP surface and the Viewer share one copy (#2530). This delegating member stays because tests name it.
     /// </summary>
     internal static string ContextMeaning(string? context) => DarlingPgIoReader.ContextMeaning(context);
 
@@ -60,17 +57,25 @@ public sealed class DarlingMcpPgIoTools
     }
 
     /// <summary>
-    /// #7459: the status and finding for a window with no pg_stat_io activity. The collector stores cumulative counters and the read differences
-    /// them, so two or more successful runs in the window and no movement is a measurement (empty). Fewer than two runs is a window nobody measured
-    /// (unavailable), which the old text called an idle server's empty answer while hedging that the collector may not have run.
+    /// #7459: the status and finding for a window with no pg_stat_io activity. The collector stores cumulative counters and the read differences them,
+    /// so two or more successful runs with no movement is a measurement (empty), and fewer than two is a window nobody measured (unavailable).
+    /// #12948: "no counter moved" also needs a window watched to its end, else the watched-range sentence stands in its place.
     /// </summary>
-    internal static (string Status, string Finding) EmptyWindowAnswer(CollectorRunFacts runFacts, int hoursBack)
+    internal static (string Status, string Finding) EmptyWindowAnswer(CollectorRunFacts runFacts, int hoursBack, McpWindowNotice notice)
     {
         var runs = runFacts.SuccessfulRunsInWindow ?? 0;
         if (runs >= CollectorRunFacts.RunsForDeltaBaseline)
         {
-            return ("empty", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"No (backend_type, object, context) combination recorded read, write, extend or hit activity in this window: the pg_io_stats collector ran successfully {CountText.Plural(runs, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and no counter moved between them."));
+            return ("empty", notice.QuietUnlessCut(
+                factual: string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"No (backend_type, object, context) combination recorded read, write, extend or hit activity in this window: the pg_io_stats collector ran successfully {CountText.Plural(runs, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}"),
+                coveredClaim: " and no counter moved between them."));
+        }
+
+        /* #12948: with no part of the window watched, the sentence says why (every run failed, no run, not registered yet). */
+        if (notice is { WatchSentence: { } sentence, EffectiveStart: null })
+        {
+            return ("unavailable", sentence + " This is a collection gap, not an all-clear: check collection health.");
         }
 
         return ("unavailable", string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -129,13 +134,13 @@ public sealed class DarlingMcpPgIoTools
                    the collector took at least two snapshots in it. With fewer, nobody looked and the word is unavailable. */
                 var runFacts = await DarlingCollectorRunFactsReader.ReadAsync(
                     postgres, resolved.ServerId, "pg_io_stats", now.AddHours(-hours_back), now, cancellationToken);
-                var (emptyStatus, emptyFinding) = EmptyWindowAnswer(runFacts, hours_back);
 
                 /* #4966: the nothing-found word is an empty answer, so it carries the window floor under hints. #7459: the unavailable word
                    is the same read with nothing found, so it asks the same probe (emptyAnswer is about the rows, not the word): with no
                    row and no run in the window the notice then says the window was not covered, instead of hints that call it covered. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_io_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
+                var (emptyStatus, emptyFinding) = EmptyWindowAnswer(runFacts, hours_back, emptyNotice);
                 return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
@@ -164,23 +169,14 @@ public sealed class DarlingMcpPgIoTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store — the same
-    /// reason the plan tools' <c>BuildPlansJson</c> is separate.
-    ///
-    /// <para><c>timingSetting</c> is the target's own <c>track_io_timing</c> from <c>pg_server_config</c>,
-    /// or null when the configuration has not been collected — in which case whether any non-zero time
-    /// appears in the window is the only evidence available and is used, stated as inference.</para>
-    ///
-    /// <para><b>The denominators are the window's, not the page's</b> (#3541 A7). <paramref name="page"/>
-    /// carries <c>WindowTotalReads</c> and <c>WindowTotalReadTimeMs</c> from the same statement as its rows, and
-    /// <c>pct_of_total_reads</c> / <c>pct_of_total_read_time</c> divide by THOSE. The previous shape divided by
-    /// the sums of the rows fetched, so at <c>limit = 3</c> the three shares summed to 100% and read as "these
-    /// three combinations are all the I/O". The page's own sums still travel as <c>returned_reads</c> /
-    /// <c>returned_read_time_ms</c>, and the ratios of page to window are stated once each.</para>
-    ///
-    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows; the extra one is the truncation signal
-    /// and is cut before the projection. The timing inference below runs over the CUT rows: the sentinel is
-    /// not on the page, so it must not decide anything the page reports.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para><c>timingSetting</c> is the target's <c>track_io_timing</c> from <c>pg_server_config</c>, or null when not collected:
+    /// then a non-zero time in the window is the only evidence and is stated as inference.</para>
+    /// <para>Denominators are the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalReads</c> and
+    /// <c>WindowTotalReadTimeMs</c> from the same statement. The page's own sums are <c>returned_reads</c> and
+    /// <c>returned_read_time_ms</c>.</para>
+    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows. The extra one signals truncation and is cut before the
+    /// projection and the timing inference.</para>
     /// </summary>
     internal static string BuildIoJson(
         string serverName,
@@ -255,7 +251,7 @@ public sealed class DarlingMcpPgIoTools
                 bytes_source = r.ByteCountersTracked
                     ? "measured"
                     : (r.OpBytes > 0 ? "estimated_from_block_size" : "unavailable"),
-                stats_reset = r.StatsReset,
+                stats_reset = McpHelpers.FormatUtcInstant(r.StatsReset),
             };
         })
         .ToList();

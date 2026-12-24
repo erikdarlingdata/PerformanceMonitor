@@ -22,12 +22,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over the record of the service's background pass steps (#9411): what <c>collect.store_pass_steps</c> holds, one row per step
-/// of the hourly store-maintenance tick, the 15-minute Query Store compose rollup and the hourly store self-metrics tick. It answers
-/// "what was the service doing at 02:10", which until now took a search of the service host's log.
-///
-/// <para>A tool of its own beside <c>get_store_log</c>: that read is what the store's PostgreSQL complained about, this one is what
-/// the service's own passes did, and the two are lined up by time.</para>
+/// The read over the service's background pass steps (#9411): <c>collect.store_pass_steps</c>, one row per step of the hourly
+/// store-maintenance tick, the 15-minute Query Store compose rollup and the hourly store self-metrics tick. It answers what the
+/// service was doing at a given time. It sits beside <c>get_store_log</c>, which is what PostgreSQL complained about.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStorePassStepsTools

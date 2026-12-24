@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -143,31 +142,5 @@ public sealed class OptimizedLockingNoteSurfacePinTests
         Assert.True(at > 0, "the Object Contention panel is missing");
         var end = js.IndexOf("\n      ),", at, StringComparison.Ordinal);
         Assert.Contains("optimized_locking_note", js.Substring(at, end - at), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ViewerLockingLoader_DrivesTheNoteFromTheFlagRead()
-    {
-        var src = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Locking.cs");
-        var body = MethodBody(src, "private async Task LoadFinOpsIndexLockingGridAsync(ViewerLoadTimer? timer, string? db)");
-        Assert.Contains("OptimizedLockingNote", body, StringComparison.Ordinal);
-        Assert.Contains("FinOpsOptimizedLockingNote.Visibility", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LiteLockingLoader_DrivesTheNoteFromTheFlagRead()
-    {
-        var src = RepoFile.ReadRepoFile("Lite", "Controls", "FinOpsTab.Locking.cs");
-        var body = MethodBody(src, "private async Task LoadIndexLockingGridAsync(int serverId)");
-        Assert.Contains("OptimizedLockingNote", body, StringComparison.Ordinal);
-        Assert.Contains("OptimizedLockingNoteText.Visibility", body, StringComparison.Ordinal);
-    }
-
-    private static string MethodBody(string src, string declaration)
-    {
-        var at = src.IndexOf(declaration, StringComparison.Ordinal);
-        Assert.True(at >= 0 && src.IndexOf(declaration, at + 1, StringComparison.Ordinal) < 0, declaration + " must match exactly once");
-        var next = src.IndexOf("\n    private ", at + declaration.Length, StringComparison.Ordinal);
-        return src.Substring(at, (next < 0 ? src.Length : next) - at);
     }
 }

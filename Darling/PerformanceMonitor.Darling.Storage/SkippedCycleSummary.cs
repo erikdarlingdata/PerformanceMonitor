@@ -14,10 +14,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5735: one server's skipped-slot rows (<see cref="CollectionCycleRow"/>) over the trailing
-/// <see cref="SkippedCycleReader.Window"/>. <see cref="Count"/> 0 means none: every other field is then null (and
-/// <see cref="SlotsSkipped"/> 0). The twin of Lite's <c>SkippedCycleSummary</c> (#5643, PR #5730). On Darling a slot is one
-/// scheduled run of one collector, summed across the server's collectors; on Lite it is a whole cycle.
+/// #5735: one server's skipped-slot rows (<see cref="CollectionCycleRow"/>) over the trailing <see cref="SkippedCycleReader.Window"/>.
+/// <see cref="Count"/> 0 means none, and every other field is then null (<see cref="SlotsSkipped"/> 0). The twin of Lite's
+/// <c>SkippedCycleSummary</c> (#5643, PR #5730). On Darling a slot is one scheduled run of one collector, summed across the server's
+/// collectors. On Lite it is a whole cycle.
 /// </summary>
 public sealed class SkippedCycleSummary
 {
@@ -47,12 +47,11 @@ public sealed class SkippedCycleSummary
 }
 
 /// <summary>
-/// #5735: the read behind the MCP <c>skipped_cycles</c> block, the web panel and the Viewer's Collection Health line.
-/// One statement, one bounded range scan: <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>
-/// serves the equality on the collector and the range on the time, and the two <c>OVER ()</c> aggregates read every
-/// matching row in the window (the writer coalesces them to one per server per five minutes, so at most a few hundred
-/// in 24 hours) before the <c>LIMIT 1</c>; it is not a single seek. It is never memoised: the block shows what the
-/// loop just did, and the one-minute collector-health memo would show a row a minute late.
+/// #5735: the read behind the MCP <c>skipped_cycles</c> block, the web panel and the Viewer's Collection Health line. One bounded
+/// range scan: <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves the collector equality
+/// and the time range, and the two <c>OVER ()</c> aggregates read every matching row in the window before the <c>LIMIT 1</c>, so it
+/// is not a single seek. Never memoised: the block shows what the loop just did, and the one-minute collector-health memo would
+/// show a row a minute late.
 /// </summary>
 public static class SkippedCycleReader
 {
@@ -83,10 +82,9 @@ ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
 
     /// <summary>
-    /// This server's skipped-slot rows in the <see cref="Window"/> ending at <paramref name="asOfUtc"/> (default now), or from <paramref name="windowStartUtc"/> when given.
-    /// The deadline comes from the caller: the MCP tool passes <c>McpCommandDeadlines.ReadSeconds</c> like every other read
-    /// in <c>get_collection_health</c>, the Viewer its interactive budget. The default is the named storage band, never a
-    /// bare literal.
+    /// This server's skipped-slot rows in the <see cref="Window"/> ending at <paramref name="asOfUtc"/> (default now), or from
+    /// <paramref name="windowStartUtc"/> when given. The caller supplies the deadline: the MCP tool passes
+    /// <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its interactive budget.
     /// </summary>
     public static async Task<SkippedCycleSummary> GetSkippedCycleSummaryAsync(
         NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc = null,

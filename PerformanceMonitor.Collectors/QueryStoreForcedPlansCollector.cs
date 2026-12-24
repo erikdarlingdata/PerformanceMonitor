@@ -16,43 +16,23 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The plans Query Store has forced (#5632), per database, every pass. The <c>query_store</c> collector reads only
-/// plans that RAN since its last pass (<c>WatermarkColumn => "last_execution_time"</c>), so a forced plan the engine
-/// ignores, or that never runs, never reaches the store. This reads <c>sys.query_store_plan</c> itself, where
-/// <c>is_forced_plan = 1</c>, a handful of rows per database, so the store can say whether a force works.
+/// The plans Query Store has forced, per database, every pass (#5632). The <c>query_store</c> collector reads only plans that ran since its
+/// last pass, so an ignored force never reaches the store otherwise.
 ///
-/// <para><b>One marker row per database per pass, with no plan</b> (every payload column but <c>database_name</c>
-/// NULL), written even when the database has no forced plan. It is how a reader tells a force that was REMOVED (gone
-/// from the newest capture of a database that was captured) from a database that was not captured. The precedent is
-/// <see cref="PlanCorrectionCollector"/>'s enablement-only row.</para>
+/// <para>Every pass writes a marker row per database (every payload column but <c>database_name</c> NULL), even with no forced plan, so a
+/// reader tells a removed force from a database not captured. Databases are those <see cref="QueryStoreCollector"/>
+/// collects.</para>
 ///
-/// <para><b>Which databases.</b> The ones <see cref="QueryStoreCollector"/> collects: Query Store in a usable state
-/// (<c>actual_state IN (1, 2, 4)</c> and not a readable secondary) and the same vendor-name screen. The state check
-/// runs inside each database's own statement, so the enumeration is one cheap <c>sys.databases</c> read instead of a
-/// probe cursor.</para>
+/// <para>Never join <c>sys.query_store_plan</c> and <c>sys.query_store_query</c> in one statement, since that join is expensive on a
+/// primary (#6221). The plan read is bounded by <see cref="MaxRowsPerDatabase"/> and no XML is read. The variant check
+/// is in the store (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044,
+/// #3107).</para>
 ///
-/// <para><b>Load, and what it never reads (#6221).</b> Per database one statement over <c>sys.query_store_plan</c> alone with
-/// <c>is_forced_plan = 1</c>, bounded by <see cref="MaxRowsPerDatabase"/>, then a second statement that takes each forced row's object id
-/// from <c>sys.query_store_query</c>. The two views are never joined in one statement: on a primary that join took 20 s for 162 forced
-/// plans in one database, against 0.6 s for this whole body (measured on a production primary; a read-only replica showed 0.1 s for the
-/// join, because it has no in-memory Query Store data). It reads NO plan XML: not the column, not a <c>CHARINDEX</c> over it. #6171
-/// searched the XML of every later plan of every forced query on every pass to find variants and plan guides (#6160). On one production
-/// store with about 300 forced plans per server the pass took 17 to 86 s; removing the XML read alone did not fix it there, the view join
-/// was most of the time. The variant check lives in the store now (<c>DarlingForcedPlanStateReader</c>): the Query Store collector already
-/// fetches the XML of every plan that ran and stores it once, and the reader looks at the stored XML of the later plans that ran in the
-/// window it judges. A plain table on every store (<see cref="StaysPlainTable"/>): the volume is a few rows per database per pass, the
-/// same grid decision as the attention table (#3035, #3044, #3107).</para>
+/// <para>An OBJECT-scoped <c>USE PLAN</c> guide in the query's own database is found by <c>scope_object_id</c> alone. One named in a later
+/// plan's XML is found store-side. <see cref="Row.VariantPlanIds"/> is always NULL, but the reader honors stored
+/// values.</para>
 ///
-/// <para><b>Plan guides.</b> A <c>USE PLAN</c> plan guide on the forced query is read from <c>sys.plan_guides</c> in the same database: an
-/// OBJECT-scoped guide by <c>scope_object_id</c> = the query's <c>object_id</c> (the guide may cover another statement of the same object:
-/// the scope is the only match, no query text is compared). That reads no plan XML. A guide that a later plan names in its XML
-/// (<c>PlanGuideName</c>) is found by the store-side reader. Only guides in the query's own database are seen here.</para>
-///
-/// <para><b>Variants.</b> <see cref="Row.VariantPlanIds"/> is always NULL now; the column stays (no migration), and the reader still
-/// honors a value that an older collector wrote.</para>
-///
-/// <para><b>Version gates.</b> <c>plan_forcing_type_desc</c> is SQL Server 2017 and later (and always on Azure), read as
-/// a typed NULL below that, the way <see cref="QueryStoreCollector"/> gates the same column.</para>
+/// <para><c>plan_forcing_type_desc</c> needs SQL Server 2017 or Azure, else it is a typed NULL.</para>
 /// </summary>
 public sealed class QueryStoreForcedPlansCollector : CollectorDefinitionBase<QueryStoreForcedPlansCollector.Row>
 {
@@ -78,11 +58,7 @@ public sealed class QueryStoreForcedPlansCollector : CollectorDefinitionBase<Que
         public DateTime? LastExecutionTimeUtc { get; set; }
         public DateTime? LastCompileStartTimeUtc { get; set; }
 
-        /// <summary>
-        /// #6160: the plan ids of the same query, newer than the forced plan, whose stored XML carries <c>UsePlan="1"</c> and no
-        /// <c>PlanGuideName</c>, as a comma-separated list (<c>12,15</c>). Always NULL from this collector since #6221, which reads no plan
-        /// XML on the monitored server; the store-side reader finds variants in the stored plans. Rows an older collector wrote still carry it.
-        /// </summary>
+        /// <summary>#6160: plan ids of the same query newer than the forced plan, comma-separated. Always NULL since #6221 (no plan XML is read here).</summary>
         public string? VariantPlanIds { get; set; }
 
         /// <summary>#6160: the name of an OBJECT-scoped <c>USE PLAN</c> plan guide that covers the forced query (see the class remarks); NULL when none was found.</summary>
@@ -174,11 +150,9 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
         => new(QueryStoreCollector.ProductVersionProbeText);
 
     /// <summary>
-    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into
-    /// <c>[db].sys.sp_executesql</c>, Azure runs it as-is). The eligibility gate returns NO result set for a database
-    /// whose Query Store is off, in error or a readable secondary, so such a database writes nothing (not captured is
-    /// not the same as no forced plans). Otherwise it returns ONE all-NULL marker row, always, then every forced plan
-    /// (the marker is how a reader tells the capture happened). <c>is_forced_plan = 1</c> is the only filter.
+    /// The per-database read, one body for both paths (on-prem quote-doubles it into <c>[db].sys.sp_executesql</c>,
+    /// Azure runs it as-is). A database whose Query Store is off, in error or a readable secondary returns no result
+    /// set, so it writes nothing. Otherwise it returns one all-NULL marker row, then every forced plan.
     /// </summary>
     internal static string BuildPayloadBody(CollectorContext context)
     {

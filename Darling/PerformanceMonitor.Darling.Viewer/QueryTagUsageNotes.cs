@@ -15,10 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #6831: the sentences the Query Tag Usage view puts under a section, in the viewer's own clock and words. The MCP tool says the same edges as
-/// a note with raw 100 ns UTC stamps and the relation names it read (<c>collect.query_stats_io_hourly (hourly rollup)</c>), for a caller that
-/// parses them. A person reading this window gets the edges as fields (<see cref="HourlyWindowEdges.Describe"/>) worded like the web page's
-/// <c>edgesText</c>, every instant through <see cref="ViewerTimeHelper"/> (the display mode and time zone the person chose) and no table names.
+/// #6831: the sentences the Query Tag Usage view puts under a section, in the viewer's clock and words. The MCP tool gives the
+/// same edges as a note with raw 100 ns UTC stamps and relation names for a caller that parses them. This window words them as
+/// the web page's <c>edgesText</c> does (<see cref="HourlyWindowEdges.Describe"/>), every instant through
+/// <see cref="ViewerTimeHelper"/> and with no table names.
 /// </summary>
 public static class QueryTagUsageNotes
 {
@@ -26,9 +26,8 @@ public static class QueryTagUsageNotes
     public const string StampFormat = "yyyy-MM-dd HH:mm";
 
     /// <summary>
-    /// Renders an instant for a read over <paramref name="serverCount"/> servers. One server keeps its own clock, as every grid on that server's
-    /// tab does. Several servers have no one clock, so the instant is read on the fleet-wide rule (local time or UTC). Either way the zone's label
-    /// follows the time, so the note never leaves the reader to guess which clock it used.
+    /// Renders an instant for a read over <paramref name="serverCount"/> servers. One server keeps its own clock. Several have no
+    /// one clock, so the fleet-wide rule (local time or UTC) applies. The zone's label follows the time either way.
     /// </summary>
     public static Func<DateTime, string> Stamper(int serverCount) => serverCount == 1
         ? utc =>
@@ -68,9 +67,9 @@ public static class QueryTagUsageNotes
     }
 
     /// <summary>
-    /// #6865: the fleet read leaves out the hours that wait for the hourly builder, so the section is the newest span that needs none of them.
-    /// <paramref name="edgesNote"/> is the tier and edges sentence the same read produced (<see cref="QueryStore"/>), if any: it stays, after the backlog
-    /// sentence, the order the tool's keys and the page give them.
+    /// #6865: the fleet read leaves out the hours that wait for the hourly builder, so the section is the newest span that needs
+    /// none of them. <paramref name="edgesNote"/>, the tier and edges sentence from the same read (<see cref="QueryStore"/>), follows
+    /// the backlog sentence, the order the tool's keys and the page give.
     /// </summary>
     public static string QueryStoreBacklog(DateTime servedStart, int hoursLeftOut, int hoursWaiting, Func<DateTime, string> at, string? edgesNote = null)
     {

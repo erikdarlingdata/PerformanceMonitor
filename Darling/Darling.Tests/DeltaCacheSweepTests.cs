@@ -24,7 +24,8 @@ namespace Darling.Tests;
 public sealed class DeltaCacheSweepTests
 {
     private const int ServerId = 7;
-    private const string Group = "query_stats_exec";
+    /* Not a windowed family: those keep idle baselines (#12625). */
+    private const string Group = "wait_stats_time";
     private const int Gap = CollectorDeltaCalculator.DefaultMaxGapSeconds;
     private static readonly DateTime T0 = new(2026, 11, 5, 8, 0, 0, DateTimeKind.Unspecified);
 

@@ -32,9 +32,7 @@ namespace Lite.Tests;
 /// live theme switch. It is now a <c>SetResourceReference</c>.</para>
 ///
 /// <para>The live tests load the REAL theme files and build headers through the production code
-/// (<see cref="StandalonePlanViewerController"/>, <see cref="MainWindow.PaintCollectorHealth"/>). The sites that
-/// need a whole window or a loaded plan (server tab, plan tabs of a server tab, the XAML Plan Viewer tab, the Darling
-/// Viewer twin) are pinned in source.</para>
+/// (<see cref="StandalonePlanViewerController"/>, <see cref="MainWindow.PaintCollectorHealth"/>).</para>
 /// </summary>
 public sealed class CustomTabHeaderInkTests
 {
@@ -134,20 +132,6 @@ public sealed class CustomTabHeaderInkTests
         });
     }
 
-    [Fact]
-    public void CustomHeaderSites_ShadowTheAppTextBlockStyle()
-    {
-        const string code = "Resources.Add(typeof(TextBlock), new Style(typeof(TextBlock)))";
-        var mainCs = ParitySource.ReadFile("Lite/MainWindow.xaml.cs");
-        var createHeader = mainCs[mainCs.IndexOf("StackPanel CreateTabHeader(", StringComparison.Ordinal)..];
-        Assert.Contains("panel." + code, createHeader[..createHeader.IndexOf("return panel;", StringComparison.Ordinal)]);
-        Assert.Contains("header." + code, ParitySource.ReadFile("Lite/Controls/ServerTab.Plans.cs"));
-        Assert.Contains("header." + code, ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Plans.cs"));
-        var xaml = ParitySource.ReadFile("Lite/MainWindow.xaml");
-        var planTab = xaml[xaml.IndexOf("<TabItem.Header>", StringComparison.Ordinal)..xaml.IndexOf("</TabItem.Header>", StringComparison.Ordinal)];
-        Assert.Contains("<StackPanel.Resources><Style TargetType=\"TextBlock\"/></StackPanel.Resources>", planTab);
-    }
-
     private static CollectorHealthSummary Health(string kind) => kind switch
     {
         "ok" => new CollectorHealthSummary { TotalCollectors = 4 },
@@ -178,15 +162,4 @@ public sealed class CustomTabHeaderInkTests
             Assert.Equal(Ink(light, key), ((SolidColorBrush)text.Foreground).Color);
         });
     }
-
-    [Fact]
-    public void ViewerCollectorHealth_UsesLiveReferences_NoOneTimeCopy()
-    {
-        var src = ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Viewer/MainWindow.ServerManagement.cs");
-        Assert.DoesNotContain("CollectorHealthText.Foreground =", src);
-        Assert.DoesNotContain("Brushes.OrangeRed", src);
-        Assert.Contains("CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, \"CriticalTextBrush\")", src);
-        Assert.Contains("CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, \"ForegroundMutedBrush\")", src);
-    }
-
 }

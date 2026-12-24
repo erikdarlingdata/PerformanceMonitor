@@ -67,6 +67,8 @@ PerformanceMonitor.Darling.Service.exe --disable-collector schema_objects --serv
 
 The collector reads the databases of its database scope. With no scope it reads every user database the login can enter; the databases in a server's excluded list are never read. To track one database, set the scope from MCP with `set_collector_databases` (`collector_name: "schema_objects"`, `databases: "SalesDb"`), or in the Viewer's Collector Schedules window, in the Databases column. Closed versions are kept 30 days; `--set-collector-retention` changes that fleet-wide.
 
+After the baseline a database is read in full only when an event or a gap calls for it. To also read every database in full every so many days (1 to 3650), set [`schemaFullReadDays`](configuration.md#schemafullreaddays-integer-optional) in `darling.json`. It is off by default.
+
 ## Turn on column selectivity (`column_stats`)
 
 The third collector that ships **off** is `column_stats`, column selectivity for the tables and views that schema tracking follows (#8798). It answers "how selective is this column, or this combination of columns?" from the statistics SQL Server keeps, so nobody has to sign in to the server to count distinct values. Darling only, SQL Server and Azure SQL Database targets.

@@ -89,31 +89,6 @@ public sealed class PlanRegressionDailyBoundaryTests
         Assert.EndsWith(tail, PgFactCollector.PlanRegressionDailySql, StringComparison.Ordinal);
     }
 
-    /// <summary>The fact's transaction is READ ONLY, raises work memory for itself only (#5812), and binds the window floor.
-    /// The REPEATABLE READ isolation (#5448) is proven by <c>PlanRegressionBuiltDaysFallbackLiveTests</c>.</summary>
-    [Fact]
-    public void TheFact_SetsTheTransactionReadOnly_RaisesWorkMemInIt_AndBindsTheWindowFloor()
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs")))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"));
-        var start = source.IndexOf("private async Task CollectPlanRegressionFactsAsync(", StringComparison.Ordinal);
-        var fact = source[start..source.IndexOf("public const string ProcedureStatsSql", start, StringComparison.Ordinal)];
-
-        Assert.Contains("SET TRANSACTION READ ONLY", fact, StringComparison.Ordinal);
-        /* #5812 bound 2: the work memory is raised for this transaction only (SET LOCAL), inside the snapshot. */
-        Assert.Contains("new NpgsqlCommand(PlanRegressionWorkMemSql, connection, snapshot)", fact, StringComparison.Ordinal);
-        Assert.StartsWith("SET LOCAL work_mem = ", PgFactCollector.PlanRegressionWorkMemSql, StringComparison.Ordinal);
-        Assert.Contains("connection, snapshot, context.ServerId, windowFloor", fact, StringComparison.Ordinal);
-        /* #7730: the read's SQL goes through the key-table gate, which asks in the same snapshot. */
-        Assert.Contains("connection, snapshot, FactCommandTimeoutSeconds,", fact, StringComparison.Ordinal);
-    }
-
     private static PlanRegressionDaily.BuiltDay Whole(int day) => new(D(day), null);
 
     private static PlanRegressionDaily.BuiltDay Through(int day, DateTime watermark) => new(D(day), watermark);

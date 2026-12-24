@@ -12,36 +12,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One cached plan identity (#5158): the content digest the store holds for it (null for a plan over the
-/// capture cap, which has no stored plan), its measured size, whether a commit has proved it, and when this
-/// host last saw the identity. <paramref name="RenderedOrdinal"/> is the caller's own count of the run that
-/// rendered the plan (a collector that expires entries by age in runs keeps one); it is never refreshed by a hit,
-/// and is 0 when the caller keeps none. <paramref name="Shape"/> is the caller's own key for the plan's shape
-/// (#5158: what stays the same when a plan's bytes change only because its memory grant was adjusted in place); null
-/// when the caller keeps none or could not compute one.
+/// One cached plan identity (#5158): content digest (null for a plan over the capture cap), measured size, commit-proved flag,
+/// last seen. <paramref name="RenderedOrdinal"/> is the run that rendered it, not refreshed by a hit. <paramref name="Shape"/>
+/// is what stays the same when only the memory grant changes the plan's bytes. Unkept: 0 and null.
 /// </summary>
 internal readonly record struct PlanDigestEntry(
     string? Digest, long? Bytes, bool Confirmed, DateTime LastSeenUtc, long RenderedOrdinal = 0, string? Shape = null);
 
 /// <summary>
-/// What the host remembers about statement plans it has already committed, keyed by whatever identity a
-/// collector uses for "this exact plan" (#5158). One instance per server, held by the runner for the service's
-/// lifetime, so a restart starts empty and each server renders its plans once more.
-///
-/// <para><b>Why the host's own commits and no store probe.</b> A probe before rendering costs a store round
-/// trip per run, and #2831 measured that cost as client-side time rather than store time (query_store's
-/// probe was about half its wall time even after #3216). The commit is already proof: an entry is
-/// <see cref="Confirmed"/> only after the batch that wrote its digest committed, so a hit means the store
-/// holds the plan and nothing needs asking.</para>
-///
-/// <para><b>Lifecycle.</b> <see cref="AddPending"/> records a plan this run rendered, unusable until
-/// <see cref="ConfirmPending"/> runs after the commit; <see cref="DiscardPending"/> drops it when the write
-/// failed. <see cref="Evict"/> removes digests the store reported missing (compared case-insensitively:
-/// <c>PayloadDimensionWriter.FlushAsync</c> reports upper-case hex), and <see cref="Prune"/> forgets
-/// identities unseen for a while so the map follows the plan cache instead of growing.</para>
-///
-/// <para>Free of any collector's key shape: <typeparamref name="TKey"/> only needs value equality.
-/// Thread-safe per instance.</para>
+/// The statement plans this host has committed, keyed by a collector's "this exact plan" identity (#5158). One per server,
+/// in memory. No store probe (#2831): an entry is <see cref="Confirmed"/> only after the writing batch committed.
+/// <see cref="Evict"/> drops digests the store reports missing, case-insensitive: <c>PayloadDimensionWriter.FlushAsync</c>
+/// reports upper-case hex. Thread-safe per instance.
 /// </summary>
 internal sealed class PlanDigestCache<TKey>
     where TKey : IEquatable<TKey>
@@ -83,8 +65,7 @@ internal sealed class PlanDigestCache<TKey>
 
     /// <summary>
     /// Records a plan this run rendered. <paramref name="digest"/> is null for a plan over the cap.
-    /// <paramref name="renderedOrdinal"/> is the caller's count of this run, kept for <see cref="PlanDigestEntry.RenderedOrdinal"/>;
-    /// <paramref name="shape"/> is kept for <see cref="PlanDigestEntry.Shape"/>.
+    /// <paramref name="renderedOrdinal"/> and <paramref name="shape"/> are kept for <see cref="PlanDigestEntry"/>.
     /// </summary>
     public void AddPending(TKey key, string? digest, long? bytes, DateTime nowUtc, long renderedOrdinal = 0, string? shape = null)
     {
@@ -152,10 +133,9 @@ internal sealed class PlanDigestCache<TKey>
     }
 
     /// <summary>
-    /// Removes every entry (confirmed or pending) holding one of <paramref name="digests"/>, so the next
-    /// sighting re-renders. The comparison ignores case.
+    /// Removes every entry (confirmed or pending) holding one of <paramref name="digests"/>, ignoring case, so the next
+    /// sighting re-renders.
     /// </summary>
-    /// <returns>How many entries were removed.</returns>
     public int Evict(IEnumerable<string> digests)
     {
         ArgumentNullException.ThrowIfNull(digests);

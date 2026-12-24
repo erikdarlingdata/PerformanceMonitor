@@ -17,9 +17,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7657: what the worker publishes for the Socket Mode listener: how to read the opened app-level token, the opened bot token and
-/// the live routes. The worker owns the settings (it opens the sealed tokens and reloads them from the store), and the listener's host
-/// is a separate hosted service, so the readers cross here as one immutable record. Null until the worker has opened the settings.
+/// #7657: what the worker publishes for the Socket Mode listener: the opened app-level token, the opened bot token and the live
+/// routes. The listener's host is a separate hosted service, so the readers cross as one immutable record. Null until the
+/// worker has opened the settings.
 /// </summary>
 public sealed class SlackListenerRuntimeState
 {
@@ -44,11 +44,10 @@ public sealed class SlackListenerRuntimeState
 }
 
 /// <summary>
-/// #7657: the hosted service that owns the Socket Mode listener's lifetime. The app-level token alone turns the listener on: every
-/// <see cref="SupervisorPollInterval"/> the supervisor reads the opened token the worker published, starts the listener when a token
-/// is set and none runs, stops it when the token is cleared, and restarts it when either token changed (<see cref="DecideAction"/>). A
-/// blank token means off; there is no other setting. The supervisor also logs the listener's counters and writes them to the status
-/// file the diagnostics bundle reads (<see cref="SlackListenerStatusFile"/>). Registered always and self-gating, as the other hosts are.
+/// #7657: the hosted service that owns the Socket Mode listener's lifetime. Every <see cref="SupervisorPollInterval"/> it reads
+/// the published app-level token, starts the listener when a token is set and none runs, stops it when the token is cleared,
+/// and restarts it when either token changed (<see cref="DecideAction"/>). A blank token means off. It also logs the listener's
+/// counters and writes them to the status file (<see cref="SlackListenerStatusFile"/>).
 /// </summary>
 public sealed class SlackSocketModeHostService : BackgroundService
 {

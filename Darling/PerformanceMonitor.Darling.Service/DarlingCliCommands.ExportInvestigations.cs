@@ -114,12 +114,9 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// <c>--export-investigations &lt;file&gt;</c> (#6236): writes every investigation case that has feedback, one JSON object per line, to
-    /// the file: the alert, the brief and evidence the agent was given, the report it wrote and the verdict and note a person recorded.
-    /// Collected text is masked at <c>mcp.dataDetail</c>, as <c>get_investigation_reports</c> masks it. Exit codes are
-    /// <see cref="CollectorToggleExitCode"/>'s: 1 for a usage, configuration or file problem, 2 when the store cannot be read.
-    /// </summary>
+    /// <summary><c>--export-investigations &lt;file&gt;</c> (#6236): writes every investigation case that has feedback, one JSON object per line.
+    /// Collected text is masked at <c>mcp.dataDetail</c>, as <c>get_investigation_reports</c> masks it.
+    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s: 1 for a usage, configuration or file problem, 2 when the store cannot be read.</summary>
     public static async Task<int> ExportInvestigationsAsync(string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
         const string Verb = "--export-investigations";

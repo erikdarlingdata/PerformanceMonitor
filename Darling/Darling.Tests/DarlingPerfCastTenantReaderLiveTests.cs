@@ -723,7 +723,7 @@ VALUES (7100, $1, $2, $3, 'db_log', 2, 'db_log_log', 'LOG', 20, 200, -1, 'L:\', 
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['scratch_*', 'audit'])", ServerId, Server);
-            /* Runs: one cut by 30 rows, one at the candidate cap, one with no drain count, one stored whole, and one cut run after as_of. */
+            /* Runs: one cut by 30 rows, one at the candidate cap, one near it, one with no drain count, one stored whole, and one cut run after as_of. */
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
 VALUES (1, $1, $2, 'query_stats', $3, 5, 'SUCCESS', 70, 100),
@@ -731,7 +731,8 @@ VALUES (1, $1, $2, 'query_stats', $3, 5, 'SUCCESS', 70, 100),
        (3, $1, $2, 'query_stats', $3 + interval '2 hours', 5, 'SUCCESS', 50, NULL),
        (4, $1, $2, 'query_stats', $3 + interval '3 hours', 5, 'SUCCESS', 40, 40),
        (5, $1, $2, 'query_stats', $4, 5, 'SUCCESS', 1, 900),
-       (6, $1, $2, 'wait_stats', $3, 5, 'SUCCESS', 1, 900)",
+       (6, $1, $2, 'wait_stats', $3, 5, 'SUCCESS', 1, 900),
+       (7, $1, $2, 'query_stats', $3 + interval '4 hours', 5, 'SUCCESS', 1999, 1999)",
                 ServerId, Server, DarlingMcpTestData.Naive(Day.AddHours(1)), DarlingMcpTestData.Naive(Day.AddHours(6)));
             /* A gap: a row whose interval reaches back past half an hour. */
             await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(5), 1_000_000, intervalSeconds: 2400);
@@ -742,7 +743,7 @@ VALUES (1, $1, $2, 'query_stats', $3, 5, 'SUCCESS', 70, 100),
             Assert.Equal(new[] { "scratch_*", "audit" }, facts.ExcludedDatabases!.ToArray());
             Assert.Equal(2, facts.RunsCut);
             Assert.Equal(30 + 1200, facts.RowsCut);
-            Assert.Equal(1, facts.RunsAtCandidateCap);
+            Assert.Equal(2, facts.RunsAtCandidateCap);
             Assert.Equal(1, facts.RunsWithoutDrainCount);
             Assert.Equal(new[] { DateTime.SpecifyKind(Day.AddHours(3), DateTimeKind.Utc) }, facts.GapHoursUtc);
             Assert.Equal(500, facts.UnnamedDatabaseCpuMs);

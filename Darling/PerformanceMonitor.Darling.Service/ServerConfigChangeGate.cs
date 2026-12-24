@@ -17,14 +17,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #11009: <c>server_config</c> is checked hourly, and a check stores a capture only when it differs from the server's
-/// newest stored capture or that capture is a day old or more. Each capture is every <c>sys.configurations</c> row, so an
-/// hourly full write would multiply the table's volume 24 times for the same information, and every read of the table
-/// scans the open chunks (the one index is on <c>capture_time</c>). The daily full write stays, so the table's newest
-/// row is never more than a day old for the data window floor, the freshness checks and every reader.
-///
-/// <para>The comparison reads the store, never memory, so a restart or a reconnect compares against what was stored.
-/// Every column the readers show is compared: name, value, value in use, and the two flags the table keeps.</para>
+/// #11009: <c>server_config</c> is checked hourly, but a capture (every <c>sys.configurations</c> row) is stored only when it
+/// differs from the newest stored one or that one is a day old. Hourly full writes would multiply the table 24 times. The daily
+/// write keeps the newest row under a day old for the data window floor, freshness checks and every reader.
+/// <para>Compares against the store, never memory, so restarts and reconnects compare correctly. Every reader column is compared:
+/// name, value, value in use, and both flags.</para>
 /// </summary>
 internal static class ServerConfigChangeGate
 {
@@ -98,8 +95,7 @@ internal static class ServerConfigChangeGate
 
     /// <summary>
     /// Whether a check at <paramref name="nowUtc"/> stores <paramref name="rows"/>. A collector scheduled daily or slower
-    /// (an override that holds the old daily value, or 0) stores every run as before: its cadence already is the
-    /// daily capture, so the comparison would only add a read.
+    /// stores every run: its cadence already is the daily capture, so the comparison would only add a read.
     /// </summary>
     internal static async Task<bool> ShouldWriteAsync(
         NpgsqlConnection connection, int serverId, int configuredFrequencyMinutes, IReadOnlyList<ServerConfigCollector.Row> rows,

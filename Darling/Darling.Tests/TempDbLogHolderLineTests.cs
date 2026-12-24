@@ -191,7 +191,7 @@ public sealed class TempDbLogHolderLineTests
             Assert.Equal(99, root.GetProperty("log_holder_session_id").GetInt32());
             Assert.Equal("app_user", root.GetProperty("log_holder_login_name").GetString());
             Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
-            Assert.Equal(DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(AsOf, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
             Assert.False(root.TryGetProperty("peak_log_holder", out _));
         }
 
@@ -203,7 +203,7 @@ public sealed class TempDbLogHolderLineTests
             Assert.Equal(87, root.GetProperty("log_holder_session_id").GetInt32());
             Assert.Equal("etl_login", root.GetProperty("log_holder_login_name").GetString());
             Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
-            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
             var note = root.GetProperty("log_holder_note").GetString()!;
             Assert.Equal(TempDbLogHolderLine.BuildHistorical(spikeHolder), note);
             Assert.Contains("Peak tempdb log holder at 2026-11-16 11:50:00 UTC: session 87", note, StringComparison.Ordinal);
@@ -223,7 +223,7 @@ public sealed class TempDbLogHolderLineTests
             Assert.Equal(87, peak.GetProperty("session_id").GetInt32());
             Assert.Equal("etl_login", peak.GetProperty("login_name").GetString());
             Assert.Equal(95.0, peak.GetProperty("log_used_percent").GetDouble());
-            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), peak.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Utc).ToString("o"), peak.GetProperty("captured_at").GetString());
             Assert.Equal(TempDbLogHolderLine.BuildHistorical(spikeHolder), peak.GetProperty("note").GetString());
         }
 
@@ -237,7 +237,7 @@ public sealed class TempDbLogHolderLineTests
             var peak = root.GetProperty("peak_log_holder");
             Assert.Equal("ACTIVE_TRANSACTION", peak.GetProperty("log_reuse_wait_desc").GetString());
             Assert.Equal(88.5, peak.GetProperty("log_used_percent").GetDouble());
-            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), peak.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Utc).ToString("o"), peak.GetProperty("captured_at").GetString());
         }
     }
 
@@ -309,7 +309,7 @@ public sealed class TempDbLogHolderLineTests
         Assert.Equal(22, worst.GetProperty("session_id").GetInt32());
         Assert.Equal("login_b_10369", worst.GetProperty("login_name").GetString());
         Assert.Equal(80.0, worst.GetProperty("log_used_percent").GetDouble());
-        Assert.Equal(DateTime.SpecifyKind(tB, DateTimeKind.Unspecified).ToString("o"), worst.GetProperty("captured_at").GetString());
+        Assert.Equal(DateTime.SpecifyKind(tB, DateTimeKind.Utc).ToString("o"), worst.GetProperty("captured_at").GetString());
         Assert.Equal(TempDbLogHolderLine.BuildHistorical(worstB, openingWord: "Worst"), worst.GetProperty("note").GetString());
         Assert.DoesNotContain("login_b_10369", worst.GetProperty("note").GetString()!, StringComparison.Ordinal);
 

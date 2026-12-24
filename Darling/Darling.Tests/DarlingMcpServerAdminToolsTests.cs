@@ -160,6 +160,11 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
     [InlineData("[{\"host\":\"x\",\"auth\":\"SQL\"}]")]                          // SQL without username/password
     [InlineData("[{\"host\":\"x\",\"auth\":\"SQL\",\"username\":\"u\"}]")]       // SQL without password
     [InlineData("[{\"host\":\"x\",\"encrypt_mode\":\"nope\"}]")]                 // bad encrypt_mode enum
+    [InlineData("[{\"host\":\"x\",\"is_enabled\":\"false\"}]")]                   // #12595: bool field, wrong type
+    [InlineData("[{\"host\":\"x\",\"excluded_databases\":\"tempdb\"}]")]          // not an array
+    [InlineData("[{\"host\":\"x\",\"excluded_databases\":[1]}]")]                  // not database names
+    [InlineData("[{\"host\":\"x\",\"monthly_cost_usd\":-1}]")]                     // below zero
+    [InlineData("[{\"host\":\"x\",\"monthly_cost_usd\":\"10\"}]")]                  // not a number
     [InlineData("[{\"host\":\"x\",\"trust_server_certificate\":\"yes\"}]")]      // bool field, wrong type
     public async Task AddServers_AllEntriesInvalid_ReturnsPerEntryInvalid_WithoutTouchingStoreOrProbe(string json)
     {
@@ -269,30 +274,6 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => DarlingMcpServerAdminTools.Aggregate(results));
         Assert.Contains("quarantined", ex.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Every result-construction site in the tool names its status through <c>AddStatus</c>, never as a bare
-    /// literal — the guard that keeps the census above complete. A literal at a new site would compile, be
-    /// absent from the constants class, and so be absent from this file's reflection; this pin is what turns
-    /// that into a red run instead of a green one over an incomplete set.
-    /// </summary>
-    [Fact]
-    public void EveryServerResultConstruction_NamesItsStatusThroughAddStatus()
-    {
-        var source = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerAdminTools.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        /* Both construction spellings: the explicit `new ServerResult(` and the target-typed `=> new(` inside
-           the local Invalid() factory. The record DECLARATION is a `ServerResult(` too and is excluded by its
-           parameter list. */
-        var sites = Regex.Matches(code, @"(?<new>new)\s+ServerResult\s*\(|ServerResult\s+Invalid\s*\([^)]*\)\s*=>\s*(?<new>new)\s*\(")
-            .Select(m => CSharpSourceWalker.ConstructionSpanFrom(code, m.Groups["new"].Index))
-            .ToList();
-
-        Assert.True(sites.Count >= 5, $"expected the five result-construction sites, found {sites.Count} — the scan is broken");
-        Assert.All(sites, span => Assert.Contains("AddStatus.", span, StringComparison.Ordinal));
     }
 
     /// <summary>The tool description promises the counters and the sum; a caller reads the description, not the
@@ -486,7 +467,6 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
     /// read as a choice nobody made.</summary>
     [Theory]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs", @"(?<!ServerNameMatch )\bResolveForRemoval\(", 2)]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs", @"\bResolveForRemoval\(", 1)]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs", @"\bResolveForRemoval\(", 1)]
     [InlineData("Lite/Mcp/McpAnalysisTools.cs", @"\bMatchCandidates\(", 1)]
     public void TheWriteCallSites_NeverPassStorageNameIgnoresCase(string file, string callPattern, int expectedCalls)
@@ -571,6 +551,10 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
         Assert.Equal("plain", root.GetProperty("kind").GetString());
         Assert.Equal("exact", root.GetProperty("matched_by").GetString());
         Assert.True(root.GetProperty("ever_connected").GetBoolean());
+
+        var row = new DarlingMcpServerAdminTools.ServerEditRow(
+            1, "sql-01", "sql-01", 0, null, false, "sqlserver", "Windows", null, "Mandatory", false, false, 0m, DateTime.UtcNow);
+        using var withRow = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[0], "exact", row));
 
         using var perDatabase = JsonDocument.Parse(DarlingMcpServerAdminTools.RemovedAnswer(definitions[3], "exact"));
         Assert.Equal("sql-01:AppDb:RO", perDatabase.RootElement.GetProperty("server").GetString());

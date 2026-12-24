@@ -72,6 +72,9 @@ public sealed class DefaultTraceTempDbAutoGrowsDroppedTests : IClassFixture<Shar
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Assert.Equal(50, root.GetProperty("total_events").GetInt32());
+
+        /* #11913: event_time is de-skewed to UTC (EventTimeUtc), so every event carries the Z. */
+        Assert.All(root.GetProperty("events").EnumerateArray(), e => Assert.EndsWith("Z", e.GetProperty("event_time").GetString(), StringComparison.Ordinal));
         var byEvent = root.GetProperty("by_event").EnumerateArray().Single();
         Assert.Equal("Data File Auto Grow", byEvent.GetProperty("event_name").GetString());
         Assert.Equal(50, byEvent.GetProperty("count").GetInt32());

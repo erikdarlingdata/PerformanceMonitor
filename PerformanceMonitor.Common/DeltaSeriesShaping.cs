@@ -30,67 +30,23 @@ public enum DeltaBasis
 }
 
 /// <summary>
-/// One collected point of a perfmon series, as the store hands it to a chart: when it was collected, the delta
-/// the collector stored for the interval that ended there (NULL on a gauge row since V132 / v62, which stores
-/// no delta), the seconds that interval covered under the three-state rule (#2234 / #3540): a positive
-/// <paramref name="IntervalSeconds"/> is the measured sweep gap; <c>0</c> is the calculator's "no delta
-/// knowable" marker (first sighting, counter reset, a gap past the measured 3600 s policy — in practice a
-/// restart), and the <c>Delta</c> beside it is a fabricated zero, not a measurement; <c>null</c> is a row from
-/// before the family stored an interval at all, or a gauge row that has none — and the raw counter value,
-/// which is what a <see cref="DeltaBasis.Level"/> series plots.
+/// One point of a perfmon series. <paramref name="IntervalSeconds"/> is three-state (#2234, #3540): positive is the
+/// measured gap, <c>0</c> means no delta is knowable (the <c>Delta</c> is a fabricated zero), <c>null</c> none stored.
 /// </summary>
-/// <param name="Time">The collection time, in whatever clock the caller's X axis uses.</param>
-/// <param name="Delta">The stored per-interval delta (already summed across instances where the read does that);
-/// null on a gauge row, which stores none.</param>
-/// <param name="IntervalSeconds">The stored interval under the three-state rule; see the type remarks.</param>
-/// <param name="Value">The stored raw <c>cntr_value</c> (summed across instances where the read does that) — the
-/// reading a gauge plots. Optional because the latch/spinlock grids that reuse this helper's rules have no such
-/// column; a <see cref="DeltaBasis.Level"/> series handed null here plots NaN rather than inventing a level.</param>
+/// <param name="Time">Collection time, in the caller's X-axis clock.</param>
+/// <param name="Delta">Stored per-interval delta, null on a gauge row.</param>
+/// <param name="IntervalSeconds">The stored interval.</param>
+/// <param name="Value">Raw <c>cntr_value</c>, plotted by a <see cref="DeltaBasis.Level"/> series (null plots NaN).</param>
 public readonly record struct DeltaSample(DateTime Time, long? Delta, long? IntervalSeconds, long? Value = null);
 
 /// <summary>
-/// The shaping every chart of a DIFFERENCED series does before it hands arrays to ScottPlot (#3653 A7, the
-/// viewer half of #3540's keystone), in one place both viewers call so the two SKUs cannot drift on it and
-/// so it can be executed on a Mac: this type has no <c>System.Windows</c> and no ScottPlot dependency, so
-/// the mactest harness runs its pins against the built <c>PerformanceMonitor.Common.dll</c>.
-///
-/// <para><b>What it fixes.</b> The perfmon chart in both viewers plotted <c>delta_cntr_value</c> under a Y
-/// axis labelled "Value" while the reader had fetched <c>MAX(sample_interval_seconds)</c> onto the same row
-/// and left it unused — so <c>Batch Requests/sec</c> drew the number of batches in a ~300 s sweep, not a
-/// per-second rate, and a restart's fabricated (0, 0) drew as a genuine trough. <see cref="Shape"/> divides
-/// a rate counter's delta by the stored interval, leaves a non-rate counter's delta alone but says so in
-/// the label, and renders the unknowable point as <see cref="double.NaN"/> — which ScottPlot 5 draws as a
-/// line break, so a restart reads as absence rather than as zero, exactly as #1944's cadence-derived gap
-/// markers already do for a collection gap (<c>PerformanceMonitor.Ui.TimeSeriesGaps</c>; that rule works
-/// on X spacing, this one on the stored interval, and the two compose because <c>TimeSeriesGaps</c> never
-/// looks at Y).</para>
-///
-/// <para><b>The classification is the STORED TYPE, and the name-suffix proxy is only its NULL fallback</b>
-/// (Darling V132 / Lite v62; before the rung the proxy was the whole rule). <see cref="BasisFor(string?, int?)"/>
-/// reads the row's <c>cntr_type</c> through <see cref="PerfmonCounterTypes"/>: a rate id
-/// (<c>PERF_COUNTER_BULK_COUNT</c>) is <see cref="DeltaBasis.PerSecond"/>, a gauge id
-/// (<c>PERF_COUNTER_LARGE_RAWCOUNT</c>) is <see cref="DeltaBasis.Level"/> — the raw value plots as the level
-/// it is, which the proxy could never do — and every other id (the average/fraction/base family, or one this
-/// vocabulary has never seen) is <see cref="DeltaBasis.PerInterval"/>. Only when the type is NULL — a row
-/// written before the rung, or a point whose instance rows disagree on type (see the readers) — does
-/// <see cref="BasisFor(string?)"/> read the counter NAME: a name ending in <c>/sec</c> (Batch Requests/sec,
-/// Log Bytes Flushed/sec, Transactions/sec, ...) or in <c>/s)</c> (the <c>Version Cleanup rate (KB/s)</c>
-/// pair) is a rate counter, and everything else is plotted as its raw per-interval delta under an axis that
-/// says "Δ per interval". The proxy's known mis-classes stand exactly where the proxy still applies:
-/// <c>Temp Tables Creation Rate</c> and <c>Lock Wait Time (ms)</c> are bulk counts without the suffix and a
-/// pre-rung row of theirs plots per interval (an honest label on a less useful number); a pre-rung gauge
-/// row plots its meaningless delta per interval, as it did the day #3702 shipped — the fallback is chosen
-/// so that history renders as the operator last saw it, and the type decides the moment a row carries one.
-/// The wait-statistics object's <c>Lock waits</c> / <c>Page latch waits</c> family mixes a rate, a gauge and
-/// an average across its INSTANCES; the trend reads sum those instances into one point and report a type
-/// only when the instances agree, so that family stays on the proxy and plots per interval — the honest
-/// end state for it is one series per instance, a picker change and its own lane.</para>
-///
-/// <para><b>What it does not do.</b> It does not touch a series that is already rated in SQL (the wait,
-/// latch, spinlock, file-I/O and query trends divide by the stored interval in their reads and DROP the
-/// unknowable row, #3540/#3595), does not decide the cadence gap rule (that stays <c>TimeSeriesGaps</c>),
-/// and does not divide a <c>PERF_AVERAGE_BULK</c> numerator by its base — the store holds no join to the
-/// base row, so that family's delta is plotted per interval and named as such.</para>
+/// Shaping for charts of differenced series (#3653, #3540), free of <c>System.Windows</c> and ScottPlot so mactest can pin
+/// it. The unknowable point is <see cref="double.NaN"/>, which draws as a line break.
+/// <para>The basis comes from the stored counter type (<see cref="PerfmonCounterTypes"/>). A NULL type falls back to the
+/// name (<see cref="BasisFor(string?)"/>), which misreads bulk counts without a <c>/sec</c> suffix. The
+/// <c>Lock waits</c> and <c>Page latch waits</c> family mixes kinds, so it stays on the name.</para>
+/// <para>Not for series already rated in SQL, not the cadence gap rule (<c>TimeSeriesGaps</c>, #1944), and no
+/// <c>PERF_AVERAGE_BULK</c> division, since the store has no join to the base row.</para>
 /// </summary>
 public static class DeltaSeriesShaping
 {
@@ -114,11 +70,8 @@ public static class DeltaSeriesShaping
     /// <summary>The Y label when every plotted series is a gauge's level (V132 / v62).</summary>
     public const string LevelAxisLabel = "value (gauge)";
 
-    /// <summary>The Y label when the picker mixes bases — the one honest label for one axis carrying more than
-    /// one kind of number: the parts present, in this order, joined by <see cref="MixedAxisSeparator"/>. The
-    /// full three-way spelling is <c>per second · Δ per interval · value</c>; a two-way mix carries only its two
-    /// parts. Short, because the label is drawn rotated along the plot's height and a long one is shrunk and cut
-    /// there (#8224); the legend names each counter, and a counter's name carries its own unit. Composed by
+    /// <summary>The Y label when the picker mixes bases: the parts present, in this order, joined by
+    /// <see cref="MixedAxisSeparator"/>. Short because the rotated label is shrunk and cut when long (#8224). Composed by
     /// <see cref="YAxisLabel"/>, never read as a whole.</summary>
     public static readonly IReadOnlyDictionary<DeltaBasis, string> MixedAxisParts = new Dictionary<DeltaBasis, string>
     {
@@ -143,13 +96,8 @@ public static class DeltaSeriesShaping
     public const string UnrecordedIntervalDisplay = "not stored";
 
     /// <summary>
-    /// The classification a chart uses: the STORED type when the row has one, the name proxy when it does not.
-    /// <see cref="PerfmonCounterKind.Rate"/> → <see cref="DeltaBasis.PerSecond"/>; <see cref="PerfmonCounterKind.Gauge"/>
-    /// → <see cref="DeltaBasis.Level"/>; <see cref="PerfmonCounterKind.Other"/> → <see cref="DeltaBasis.PerInterval"/>;
-    /// a NULL type → <see cref="BasisFor(string?)"/>. Callers hand the SERIES' type — the trend reads report a
-    /// type per point only where the counter's instance rows agree, and a counter's type does not change, so any
-    /// point's non-null type is the series' type and a gauge's whole history plots as a level the moment one row
-    /// carries the type (its pre-rung rows stored the value too).
+    /// The stored type when present, else the name proxy. A counter's type does not change, so any point's non-null type
+    /// classifies the whole series.
     /// </summary>
     public static DeltaBasis BasisFor(string? counterName, int? cntrType) => PerfmonCounterTypes.Kind(cntrType) switch
     {
@@ -160,11 +108,9 @@ public static class DeltaSeriesShaping
     };
 
     /// <summary>
-    /// The rate-vs-not proxy, now the NULL-type fallback only: <see cref="DeltaBasis.PerSecond"/> when the
-    /// counter's trimmed name ends in <see cref="RateSuffix"/> or <see cref="RateSuffixParenthesised"/>, else
-    /// <see cref="DeltaBasis.PerInterval"/>. Never <see cref="DeltaBasis.Level"/> — a name is no evidence of a
-    /// gauge, and a pre-rung gauge row's stored delta plots per interval as it did before the rung. A null or
-    /// empty name is per interval — there is no evidence for a rate.
+    /// The NULL-type fallback: <see cref="DeltaBasis.PerSecond"/> when the trimmed name ends in <see cref="RateSuffix"/> or
+    /// <see cref="RateSuffixParenthesised"/>, else <see cref="DeltaBasis.PerInterval"/>. Never <see cref="DeltaBasis.Level"/>,
+    /// since a name is no evidence of a gauge.
     /// </summary>
     public static DeltaBasis BasisFor(string? counterName)
     {
@@ -181,29 +127,11 @@ public static class DeltaSeriesShaping
     }
 
     /// <summary>
-    /// The plotted Y for every sample, parallel to the input. A <see cref="DeltaBasis.Level"/> series plots each
-    /// sample's <see cref="DeltaSample.Value"/> — the gauge's reading — and reads neither the delta nor the
-    /// interval: a gauge row stores no delta (NULL since V132 / v62), and a pre-rung gauge row's (0, 0) marker was
-    /// a claim about a delta nobody should have taken, not about the level, so it does not break the line. A
-    /// null value plots NaN. The two delta bases follow the three-state interval rule:
-    /// <list type="bullet">
-    /// <item>delta <c>null</c> → <see cref="double.NaN"/>: a row with no delta (a gauge row summed into a
-    /// delta series, which the readers' type rule should not let happen) has nothing to plot.</item>
-    /// <item>interval <c>0</c> → <see cref="double.NaN"/> for BOTH delta bases. The delta beside a 0 is the
-    /// calculator's fabricated zero, so it is not a value at all — and NaN is what breaks the line there.</item>
-    /// <item>interval <c>n &gt; 0</c> → <c>delta / n</c> for <see cref="DeltaBasis.PerSecond"/>, <c>delta</c>
-    /// for <see cref="DeltaBasis.PerInterval"/>.</item>
-    /// <item>interval <c>null</c> (a pre-column row) → for <see cref="DeltaBasis.PerInterval"/> the raw delta
-    /// (the interval does not enter); for <see cref="DeltaBasis.PerSecond"/> the delta over the seconds to
-    /// the PREVIOUS sample in this list — the same LAG fallback every SQL-side reader in the repo uses for a
-    /// pre-column row — and NaN for the first sample, which has no previous (the SQL readers' LAG is NULL
-    /// there and they drop the row; a fabricated first-point rate is #3642's class). A non-positive spacing
-    /// (duplicate timestamps) is likewise NaN rather than a division by zero.</item>
-    /// </list>
-    /// Callers hand samples in ascending time order, the order every trend read here returns. For the perfmon
-    /// family the NULL arm is the rule's completeness, not a population: <c>perfmon_stats</c> has carried the
-    /// column since its first schema (pre-#2234 rows carried a fabricated 60 — the configured cadence — which
-    /// no row-level rule can detect, and which raw retention has aged out).
+    /// The plotted Y per sample. <see cref="DeltaBasis.Level"/> plots <see cref="DeltaSample.Value"/>. For delta bases:
+    /// a null delta or interval <c>0</c> is NaN, <c>n &gt; 0</c> is <c>delta / n</c> (per second) or <c>delta</c>.
+    /// A null interval (pre-column row) is the raw delta per interval, and per second is delta over the gap to the previous
+    /// sample, NaN for the first (#3642) or a non-positive spacing.
+    /// Samples must be in ascending time order.
     /// </summary>
     public static double[] Shape(IReadOnlyList<DeltaSample> samples, DeltaBasis basis)
     {
@@ -261,13 +189,9 @@ public static class DeltaSeriesShaping
     }
 
     /// <summary>
-    /// The one per-second division: a delta over the seconds it covers when that span is positive, else
-    /// <c>null</c>. <see cref="Shape"/> rates every <see cref="DeltaBasis.PerSecond"/> point through it once it has
-    /// chosen the span (the stored interval, or for a row that never stored one the spacing to the previous sample),
-    /// and a surface that shows one collection rather than a series (the latest-snapshot perfmon tools, a bucketed
-    /// trend point) hands it the stored interval directly: an interval of 0 (no delta was knowable), a NULL one (a
-    /// lone row has no previous sample to fall back on) or a missing delta gives <c>null</c>, where a chart breaks
-    /// its line. One division, so a snapshot and a chart cannot disagree on a rate.
+    /// The one per-second division: a delta over the seconds it covers when that span is positive, else <c>null</c>.
+    /// <see cref="Shape"/> and the snapshot surfaces (latest-snapshot perfmon tools, bucketed trend points) all use it, so a
+    /// snapshot and a chart cannot disagree on a rate. An interval of 0, a NULL one or a missing delta gives <c>null</c>.
     /// </summary>
     public static double? PerSecond(long? delta, double? intervalSeconds) =>
         delta is long d && intervalSeconds is > 0 ? d / intervalSeconds.Value : null;
@@ -279,10 +203,9 @@ public static class DeltaSeriesShaping
         basis == DeltaBasis.PerInterval ? counterName + PerIntervalLegendSuffix : counterName;
 
     /// <summary>
-    /// The one Y-axis label for a chart carrying the given bases: <see cref="PerSecondAxisLabel"/> when all
-    /// are rates, <see cref="PerIntervalAxisLabel"/> when all are deltas, <see cref="LevelAxisLabel"/> when all
-    /// are gauges, the <see cref="MixedAxisParts"/> present joined by <see cref="MixedAxisSeparator"/> when
-    /// more than one basis is plotted, <see cref="EmptyAxisLabel"/> when nothing was plotted.
+    /// The one Y-axis label for the given bases: the per-second, per-interval or level label when all agree, the
+    /// <see cref="MixedAxisParts"/> present joined by <see cref="MixedAxisSeparator"/> for a mix, <see cref="EmptyAxisLabel"/>
+    /// when nothing was plotted.
     /// </summary>
     public static string YAxisLabel(IEnumerable<DeltaBasis> plottedBases)
     {
@@ -307,10 +230,8 @@ public static class DeltaSeriesShaping
     }
 
     /// <summary>
-    /// The largest finite value in a shaped series, or <paramref name="fallback"/> when there is none —
-    /// for the chart's Y ceiling. Spelled out rather than <c>Enumerable.Max</c> because a NaN's ordering
-    /// under <c>Max</c> is an implementation detail this code should not lean on, and an all-NaN series
-    /// (a window holding only a restart) must still give the axis a number.
+    /// The largest finite value in a shaped series, or <paramref name="fallback"/> when there is none, for the chart's Y ceiling.
+    /// Not <c>Enumerable.Max</c>, whose NaN ordering is an implementation detail, and an all-NaN series must still give a number.
     /// </summary>
     public static double MaxFinite(IEnumerable<double> values, double fallback)
     {
@@ -327,9 +248,8 @@ public static class DeltaSeriesShaping
     }
 
     /// <summary>
-    /// A snapshot grid's delta cell under the same rule: <c>null</c> when the row's stored interval is the
-    /// 0 marker (the delta beside it is fabricated and the cell must not read "0"), the stored delta
-    /// otherwise — including for a NULL interval, whose delta is real.
+    /// A snapshot grid's delta cell: <c>null</c> when the stored interval is the 0 marker (the delta is fabricated), the
+    /// stored delta otherwise, including for a NULL interval.
     /// </summary>
     public static long? ReadableDelta(long delta, int? intervalSeconds) =>
         intervalSeconds == 0 ? null : delta;

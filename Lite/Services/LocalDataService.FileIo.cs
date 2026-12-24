@@ -19,10 +19,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Gets the latest file I/O stats snapshot with computed latency.
-    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = every database) limits the ROWS of the newest capture. The
-    /// capture is the server's newest whatever the filter, so a filtered and an unfiltered call carry the same
-    /// <c>collection_time</c>. Darling's <c>GetLatestFileIoStatsAsync</c> is the twin.</para>
+    /// Gets the latest file I/O stats snapshot with computed latency. #5244: <paramref name="databaseNames"/> (null or empty = every database)
+    /// limits the ROWS of the newest capture, which is the server's newest whatever the filter, so a filtered and an unfiltered call carry the
+    /// same <c>collection_time</c>. Twin: Darling's <c>GetLatestFileIoStatsAsync</c>.
     /// </summary>
     public async Task<List<FileIoRow>> GetLatestFileIoStatsAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
@@ -89,9 +88,8 @@ ORDER BY (delta_stall_read_ms + delta_stall_write_ms) DESC, database_name, file_
     internal static readonly string FileIoLatencyTrendSql = FileIoLatencyTrendSqlFor("");
 
     /// <summary>
-    /// The ranking and rating CTEs (<c>file_totals</c>, <c>ranked_files</c>, <c>top_files</c>, <c>rated</c>) that
-    /// <see cref="FileIoLatencyTrendSqlFor"/> and <see cref="FileIoOverviewLatencyTrendSqlFor"/> share, so both read the
-    /// same ten-plus-ten files and rate the same rows (#6970).
+    /// The ranking and rating CTEs that <see cref="FileIoLatencyTrendSqlFor"/> and <see cref="FileIoOverviewLatencyTrendSqlFor"/> share, so
+    /// both read the same files and rate the same rows (#6970).
     /// </summary>
     private static string FileIoLatencyRatedCtesFor(string dbClause) => $@"
 WITH file_totals AS (
@@ -159,9 +157,8 @@ rated AS (
 )";
 
     /// <summary>
-    /// #5312: the latency statement with the saved database filter's <see cref="BuildDbInClause"/> predicate in the
-    /// top-files ranking, so the top ten are ranked among the chosen databases only (the later join to the ranking
-    /// narrows every other CTE). <paramref name="dbClause"/> "" is the statement as it always read.
+    /// #5312: the latency statement with the saved database filter's <see cref="BuildDbInClause"/> predicate in the top-files ranking, so the
+    /// top ten rank among the chosen databases only. <paramref name="dbClause"/> "" is the unfiltered statement.
     /// </summary>
     internal static string FileIoLatencyTrendSqlFor(string dbClause) => $@"{FileIoLatencyRatedCtesFor(dbClause)}
 SELECT
@@ -186,18 +183,12 @@ HAVING COUNT(rated_reads) > 0
 ORDER BY lower(database_name), database_name, file_name, 3";
 
     /// <summary>
-    /// Gets file I/O latency trend data broken down by file for charting (the top 10 files by reads and the top 10 by writes).
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (<c>seriesCount</c>
-    /// always 1 into <see cref="TrendBuckets.AutoMinutes"/>). The top-10 ranking (<c>top_files</c>) stays an
-    /// unbucketed scan of the whole call window, exactly as before — only the per-collection SELECT beneath it
-    /// buckets. Latency is a ratio (summed stall over summed operations), not a rate, so unlike throughput it
-    /// needs no interval arithmetic; a <c>rated</c> row is simply one whose stored interval is not the #3540
-    /// sentinel 0, nulled (not filtered) so an unrated row still counts toward <c>collection_count</c> — the
-    /// same reason <see cref="WaitTrendsSql"/> keeps its unrated rows in its CTE instead of excluding them
-    /// outright. <c>HAVING</c> drops a bucket with no rated row, so it stays absent, not 0. When EVERY bucket
-    /// the whole call returned holds exactly one physical collection, each point is stamped at its bucket's raw
-    /// <c>first_collection_time</c> instead of the <c>time_bucket</c> grid line; a single merged bucket
-    /// anywhere (any file) keeps <c>bucket_start</c> throughout.</para>
+    /// File I/O latency trend by file (top 10 by reads and top 10 by writes).
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s budget per series. <c>top_files</c> ranks over the whole
+    /// window unbucketed. A row whose stored interval is the #3540 sentinel 0 is nulled, not filtered, so it still counts
+    /// toward <c>collection_count</c> (see <see cref="WaitTrendsSql"/>). <c>HAVING</c> drops a bucket with no rated row, so
+    /// it is absent, not 0. Points stamp at <c>first_collection_time</c> only when every bucket of every file holds one
+    /// collection, else at <c>bucket_start</c>.</para>
     /// </summary>
     public async Task<List<FileIoTrendPoint>> GetFileIoLatencyTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -269,14 +260,10 @@ ORDER BY lower(database_name), database_name, file_name, 3";
     }
 
     /// <summary>
-    /// #6970: the Overview timeline's I/O Latency row draws one ops-weighted read-latency line, so it needs one row per
-    /// bucket, not one per file per bucket. This is <see cref="FileIoLatencyTrendSqlFor"/> with its final SELECT folded to
-    /// the line: the same ranking and rating CTEs and the same per-file bucket, then summed stall and reads over the file
-    /// buckets that had reads, which is what <c>IoLatencyWeighting.Weighted</c> does to the per-file points (a file bucket
-    /// with no reads takes no part). A bucket whose files all had no reads still comes back, with 0 stall and 0 reads,
-    /// because the line draws it as 0. Groups are (bucket_start, first_collection_time) so the caller can stamp the line
-    /// the way the per-file read does: at <c>first_collection_time</c> when <c>max_collection_count</c> is 1 on every
-    /// row, otherwise at <c>bucket_start</c>.
+    /// #6970: the Overview I/O Latency line, one row per bucket: <see cref="FileIoLatencyTrendSqlFor"/> summed over the file
+    /// buckets that had reads, as <c>IoLatencyWeighting.Weighted</c> does. A bucket with no reads comes back as 0 stall and
+    /// 0 reads (drawn as 0). The caller stamps at <c>first_collection_time</c> when <c>max_collection_count</c> is 1 on every
+    /// row, else at <c>bucket_start</c>.
     /// </summary>
     internal static string FileIoOverviewLatencyTrendSqlFor(string dbClause) => $@"{FileIoLatencyRatedCtesFor(dbClause)},
 file_buckets AS (
@@ -300,12 +287,9 @@ FROM file_buckets
 GROUP BY bucket_start, first_collection_time
 ORDER BY bucket_start, first_collection_time";
 
-    /// <summary>
-    /// The Overview timeline's I/O Latency row (#6970): one point per time, the read latency weighted by reads across the
-    /// ranked files. Returns the same series as grouping <see cref="GetFileIoLatencyTrendAsync"/>'s points by
-    /// <c>CollectionTime</c> and collapsing each group through <c>IoLatencyWeighting.Weighted</c>, without a row per file
-    /// per bucket. Same window, bucket width and singleton-stamping rule as that read. The File I/O tab keeps the per-file read.
-    /// </summary>
+    /// <summary>The Overview timeline's I/O Latency row (#6970): one point per time, the read latency weighted by reads across the ranked files.
+    /// The same series as grouping <see cref="GetFileIoLatencyTrendAsync"/>'s points by <c>CollectionTime</c> through
+    /// <c>IoLatencyWeighting.Weighted</c>, without a row per file per bucket. Same window, bucket width and singleton-stamping rule as that read.</summary>
     public async Task<List<FileIoOverviewPoint>> GetFileIoOverviewLatencyTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
         using var _q = TimeQuery("GetFileIoOverviewLatencyTrendAsync", "v_file_io_stats top-10 files by reads and by writes, one weighted row per bucket");
@@ -351,13 +335,9 @@ ORDER BY bucket_start, first_collection_time";
             .ToList();
     }
 
-    /// <summary>
-    /// Whether this server has EVER recorded a file I/O sample, ignoring any window.
-    /// <para>Lets an empty I/O trend say WHICH kind of nothing it found — see
-    /// <c>LocalDataService.HasAnyMemoryStatAsync</c> for the reasoning. Reads <c>v_file_io_stats</c>, the
-    /// same source <see cref="GetFileIoLatencyTrendAsync"/> reads. Darling's twin is
-    /// <c>DarlingTrendReader.HasAnyFileIoStatAsync</c>.</para>
-    /// </summary>
+    /// <summary>Whether this server has EVER recorded a file I/O sample, ignoring any window, so an empty I/O trend can say WHICH kind of
+    /// nothing it found (see <c>LocalDataService.HasAnyMemoryStatAsync</c>). Reads <c>v_file_io_stats</c>, the source of
+    /// <see cref="GetFileIoLatencyTrendAsync"/>. Twin: <c>DarlingTrendReader.HasAnyFileIoStatAsync</c>.</summary>
     public async Task<bool> HasAnyFileIoStatAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();
@@ -439,17 +419,12 @@ HAVING COUNT(rated_seconds) > 0
 ORDER BY file_label, 2";
 
     /// <summary>
-    /// Gets file I/O throughput trend data (MB/s) broken down by file for charting.
-    /// Divides by each row's stored sample_interval_seconds; a pre-v60 row that never recorded one falls
-    /// back to the LAG() over collection_time this read always used (#3540).
-    /// <para>#3653 (#3540 rule 1, readers NULL-not-0 on unknowable): the two rate arms end at <c>END</c>,
-    /// not <c>ELSE 0</c>.</para>
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES. The LAG-derived
-    /// interval is computed once over the RAW per-collection rows (<c>with_interval</c>), before bucketing —
-    /// a bucket's rate is summed bytes over summed rated seconds (time-weighted, never an average of
-    /// per-collection rates), and a bucket with no rated collection is dropped (<c>HAVING</c>), same as the
-    /// per-collection read always dropped that collection. Singleton stamping follows
-    /// <see cref="WaitTrendsSql"/>'s rule.</para>
+    /// File I/O throughput trend (MB/s) by file. Divides by the stored sample_interval_seconds. A pre-v60 row without one
+    /// falls back to LAG() over collection_time (#3540).
+    /// <para>#3653: an unknowable rate is NULL, not 0.</para>
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s budget per series. The LAG interval is computed over raw rows
+    /// before bucketing. A bucket's rate is summed bytes over summed rated seconds, and one with no rated collection is
+    /// dropped. Singleton stamping follows <see cref="WaitTrendsSql"/>.</para>
     /// </summary>
     public async Task<List<FileIoThroughputPoint>> GetFileIoThroughputTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -541,13 +516,10 @@ HAVING COUNT(rated_reads) > 0
 ORDER BY file_name, 2";
 
     /// <summary>
-    /// Gets file I/O latency trend data for tempdb files only, broken down by file name.
-    /// <para>#4234: bucketed the same way as <see cref="GetFileIoLatencyTrendAsync"/> — see that method's doc
-    /// for the rated/HAVING/singleton-stamping rules; this read has no top-10 ranking pass (tempdb's own file
-    /// count is already small) and no queued-latency columns (this table's caller chart never drew them).
-    /// <c>DatabaseName</c> carries the FILE name here, not the database (always <c>tempdb</c>) — preserved
-    /// exactly as the pre-#4234 reader mapped it, since <c>ServerTab.Charts.UpdateTempDbFileIoChart</c> groups
-    /// its series on that field.</para>
+    /// Gets file I/O latency trend data for tempdb files only, by file name. Bucketed like <see cref="GetFileIoLatencyTrendAsync"/> (#4234, see
+    /// its doc for the rated/HAVING/singleton rules), with no top-10 ranking pass (tempdb's file count is small) and no queued-latency columns.
+    /// <c>DatabaseName</c> carries the FILE name here, not the database (always <c>tempdb</c>), because
+    /// <c>ServerTab.Charts.UpdateTempDbFileIoChart</c> groups its series on that field.
     /// </summary>
     public async Task<List<FileIoTrendPoint>> GetTempDbFileIoTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {

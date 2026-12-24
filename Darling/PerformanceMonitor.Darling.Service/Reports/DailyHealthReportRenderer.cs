@@ -17,13 +17,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>
-/// Renders a <see cref="DailyHealthReportData"/> two ways (#7041): short plain text for Slack, Teams and the generic webhook, and
-/// HTML for email. Both leave out empty sections and give a healthy server with nothing to report one line.
-///
-/// <para>The text stays inside <see cref="TextLimit"/>, which is under the smallest of those channels' limits (Slack's section text
-/// object is 3000 characters), and says "and N more servers" when it had to stop. The HTML uses inline CSS only, with no scripts and
-/// no external images, and every collected string (server, database and job names, alert text) goes through
-/// <see cref="WebUtility.HtmlEncode(string?)"/>.</para>
+/// Renders a <see cref="DailyHealthReportData"/> as short plain text for Slack, Teams and the generic webhook, and as HTML for
+/// email (#7041). The text stays inside <see cref="TextLimit"/>. The HTML uses inline CSS only, and every collected string goes
+/// through <see cref="WebUtility.HtmlEncode(string?)"/>.
 /// </summary>
 internal static class DailyHealthReportRenderer
 {
@@ -45,6 +41,12 @@ internal static class DailyHealthReportRenderer
         "full_backup" => "No recent full backup",
         "log_backup" => "No recent log backup",
         "checkdb" => "No recent CHECKDB",
+        /* #12056: the Aurora and RDS event kinds, in the words the section lists them. */
+        "failover" => "Failover",
+        "restart" => "Restart",
+        "parameter_change" => "Parameter change",
+        "maintenance" => "Maintenance",
+        "low_storage" => "Low storage",
         _ => kind,
     };
 
@@ -146,12 +148,37 @@ internal static class DailyHealthReportRenderer
                 d.Volume + " " + Gb(d.FreeGb) + " GB free (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
         }
 
+        if (server.InstanceEvents.Count > 0)
+        {
+            /* The list is oldest first, so the newest events are its tail: the first five would hide a failover behind "and N more" (#12056). */
+            var shown = server.InstanceEvents.TakeLast(TextItemCap).ToList();
+            sb.Append("\n  Instance events: ")
+              .Append(string.Join(", ", shown.Select(e => KindLabel(e.Kind) + " " + Utc(e.EventTimeUtc))))
+              .Append(MoreEvents(server, shown.Count));
+        }
+
+        if (server.Capacity.Count > 0)
+        {
+            sb.Append("\n  Capacity: ").Append(Capped(server.Capacity.Select(CapacityLine)));
+        }
+
         if (server.CollectionProblems.Count > 0)
         {
             sb.Append("\n  Collection: ").Append(Capped(server.CollectionProblems));
         }
 
         return sb.ToString();
+    }
+
+    private static string CapacityLine(DailyHealthCapacityItem item) =>
+        item.What + " reaches its limit on " + item.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        + " (" + item.DaysLeft.ToString(CultureInfo.InvariantCulture) + (item.DaysLeft == 1 ? " day left)" : " days left)");
+
+    /// <summary>" and N more" when the period holds more events than the section shows, counting the ones the read left out too (#12056).</summary>
+    private static string MoreEvents(DailyHealthServerReport server, int shown)
+    {
+        var more = Math.Max(server.InstanceEventTotal, server.InstanceEvents.Count) - shown;
+        return more > 0 ? " and " + more.ToString(CultureInfo.InvariantCulture) + " more" : "";
     }
 
     /// <summary>" (9 held)" after a metric's count when some of its rows were held back from paging (#7086), and nothing when none were.</summary>
@@ -240,6 +267,20 @@ internal static class DailyHealthReportRenderer
             {
                 Row(sb, "Low disk", string.Join("<br/>", server.LowDisk.Select(d =>
                     E(d.Volume) + " - " + Gb(d.FreeGb) + " GB free of " + Gb(d.TotalGb) + " GB (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
+            }
+
+            if (server.InstanceEvents.Count > 0)
+            {
+                Row(sb, "Instance events", string.Join("<br/>", server.InstanceEvents.Select(e =>
+                    E(KindLabel(e.Kind)) + " - " + E(Utc(e.EventTimeUtc))
+                    + (string.IsNullOrWhiteSpace(e.SourceId) ? "" : ", " + E(e.SourceId))
+                    + (string.IsNullOrWhiteSpace(e.Message) ? "" : ": " + E(Clip(e.Message, MessageCap)))))
+                    + E(MoreEvents(server, server.InstanceEvents.Count)));
+            }
+
+            if (server.Capacity.Count > 0)
+            {
+                Row(sb, "Capacity", string.Join("<br/>", server.Capacity.Select(c => E(CapacityLine(c)))));
             }
 
             if (server.CollectionProblems.Count > 0)

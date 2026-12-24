@@ -352,3 +352,11 @@ bab1c4114b PerformanceMonitor.Darling.Tests.HostObjectRollupLiveTests
 ec5535c1a2 Darling.Tests.QsCaptureModeRouteKnobToastRungTests
 b1a5999ded Darling.Tests.CollectionOutputBesideCostTests
 d9274d2e43 Darling.Tests.CollectionOutputBesideCostTests
+# #12531: the tests that failed these rows read product source as text and were retired, so the class no longer names the changed files.
+52b659cee2 Darling.Tests.DarlingAnomalyBaselineTests
+f36b0a75bb Darling.Tests.DarlingAnomalyBaselineTests
+213fe55c69 Darling.Tests.DarlingAnomalyBaselineTests
+29411369ab Darling.Tests.PerfmonCounterTypeRungTests
+d118681de9 Darling.Tests.PerfmonCounterTypeRungTests
+6c4c795759 Darling.Tests.McpZeroIsAMeasurementTests
+ec5535c1a2 Darling.Tests.TimeHonestyRungTests

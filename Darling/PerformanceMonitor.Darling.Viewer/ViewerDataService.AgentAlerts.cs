@@ -37,10 +37,9 @@ public sealed partial class ViewerDataService
     public const int AgentAlertsHoursBack = 24;
 
     /// <summary>
-    /// The server's SQL Server Agent alerts and the gaps in them over the <paramref name="hoursBack"/> hours ending at
-    /// <paramref name="windowEndUtc"/>. The reader and the status are the ones the MCP tool calls, so both surfaces say the same words.
-    /// With no capture the answer follows the tool's order: the engine gap (<c>not_collected</c>), then the collector's latest named
-    /// skip or its switched-off route (<c>precondition</c>), then <c>unavailable</c>.
+    /// The server's SQL Server Agent alerts and their gaps over the <paramref name="hoursBack"/> hours ending at
+    /// <paramref name="windowEndUtc"/>, using the reader and status the MCP tool calls so both surfaces say the same words. With no
+    /// capture the order is the tool's: <c>not_collected</c>, then <c>precondition</c>, then <c>unavailable</c>.
     /// </summary>
     public async Task<ViewerAgentAlertsRead> ReadAgentAlertsAsync(
         DarlingServer server, DateTime windowEndUtc, int hoursBack = AgentAlertsHoursBack, CancellationToken cancellationToken = default)
@@ -51,7 +50,10 @@ public sealed partial class ViewerDataService
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         if (read.HasCapture)
         {
-            var status = AgentAlertStatus.Evaluate(read.Alerts);
+            /* #11361: the same resolver as the service's surfaces, so a covered severity reads the same on every one. */
+            var covered = await SevereErrorCoverage.IsCoveredAsync(
+                _dataSource, server.ServerId, DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            var status = AgentAlertStatus.Evaluate(read.Alerts, covered);
             return new ViewerAgentAlertsRead(status.Word, null, status, read);
         }
 
@@ -68,7 +70,9 @@ public sealed partial class ViewerDataService
             () => GetServiceStartedAsync(cancellationToken));
         if (!string.IsNullOrEmpty(text))
         {
-            return new ViewerAgentAlertsRead(ViewerAgentAlertsRead.Precondition, text, null, read);
+            /* #12900: a server with no collection at all stays unavailable, as on the web. */
+            var status = text == ViewerServerTab.NothingCollectedNote(server.DisplayName) ? ViewerAgentAlertsRead.Unavailable : ViewerAgentAlertsRead.Precondition;
+            return new ViewerAgentAlertsRead(status, text, null, read);
         }
 
         return new ViewerAgentAlertsRead(

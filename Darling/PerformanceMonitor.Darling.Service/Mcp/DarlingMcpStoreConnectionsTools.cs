@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
@@ -21,10 +22,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_connections</c> (#9437): the monitoring STORE's own connection pressure, a minute at a time. Darling-only and served by the
-/// central store host with the rest of the <c>get_store_*</c> family: Lite keeps its data in DuckDB and has no PostgreSQL store to sample.
-/// A new tool rather than a block of <c>get_store_metrics</c> because that read is hourly and size-shaped, and this one is per minute and
-/// answers a different question: who held the slots when a client could not get one.
+/// <c>get_store_connections</c> (#9437): the monitoring store's own connection pressure, a minute at a time, answering who held
+/// the slots when a client could not get one. Darling-only: Lite has no PostgreSQL store to sample.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreConnectionsTools
@@ -72,6 +71,60 @@ public sealed class DarlingMcpStoreConnectionsTools
         "No returned minute has a host figure. The service reads available memory only for a managed store on its own Windows host, "
         + "and reads no CPU percent or disk queue for any store, so a bring-your-own or compose store has none of the three.";
 
+    /// <summary>
+    /// #11927: the <c>host_load</c> verdict and its note for the minutes a reply shows. <c>available</c> means all three counters carry a
+    /// number on every shown minute, <c>not_available</c> that none does on any, and <c>partial</c> everything between. The note names each
+    /// missing counter, so a null never reads as an idle host. The service reads no CPU percent and no disk queue for any store
+    /// (<c>DarlingWorker.ReadStoreHostLoad</c>), so a reply is <c>partial</c> at best.
+    /// </summary>
+    internal static (string Status, string? Note) HostLoad(IReadOnlyList<DarlingStoreConnectionsReader.Minute> shown)
+    {
+        var total = shown.Count;
+        var cpu = shown.Count(m => m.HostCpuPercent != null);
+        var memory = shown.Count(m => m.HostAvailableMemoryBytes != null);
+        var queue = shown.Count(m => m.HostDiskQueue != null);
+
+        if (cpu == total && memory == total && queue == total)
+        {
+            return ("available", null);
+        }
+
+        if (cpu == 0 && memory == 0 && queue == 0)
+        {
+            return ("not_available", HostLoadNotAvailableText);
+        }
+
+        var missing = new List<string>();
+        if (cpu == 0)
+        {
+            missing.Add("cpu_percent is null on every returned minute because the service reads no CPU percent for any store");
+        }
+        else if (cpu < total)
+        {
+            missing.Add($"cpu_percent is null on {total - cpu} of {total} returned minutes because the host read gave no figure on those minutes");
+        }
+
+        if (memory == 0)
+        {
+            missing.Add("available_memory_bytes is null on every returned minute because the service reads it only for a managed store on its own Windows host");
+        }
+        else if (memory < total)
+        {
+            missing.Add($"available_memory_bytes is null on {total - memory} of {total} returned minutes because the host read gave no figure on those minutes");
+        }
+
+        if (queue == 0)
+        {
+            missing.Add("disk_queue is null on every returned minute because the service reads no disk queue for any store");
+        }
+        else if (queue < total)
+        {
+            missing.Add($"disk_queue is null on {total - queue} of {total} returned minutes because the host read gave no figure on those minutes");
+        }
+
+        return ("partial", "Host load is partial, and a null is a figure not read, never an idle host: " + string.Join("; ", missing) + ".");
+    }
+
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_store_connections"), Description(
@@ -79,10 +132,10 @@ public sealed class DarlingMcpStoreConnectionsTools
         + "application, state and wait type, and slots_available (max_connections less the reserved slots less the backends counted). "
         + "Use it when a client could not get a connection. Newest minute first. <<GUIDE>> "
         + "Reads collect.store_connection_samples and collect.store_connection_slots, which the service fills once a minute from pg_stat_activity (client backends only) and keeps for 14 days. "
-        + "slots_available is stored raw and goes below zero when superusers use the reserved slots. A role that is not a superuser and not in pg_read_all_stats sees empty state and wait columns for other roles' backends: the counts stay right. "
+        + "slots_available is stored raw and goes below zero when superusers use the reserved slots. A role that is not a superuser and not in pg_read_all_stats sees empty state and wait columns for other roles' backends. Those are still counted, and can include some of their background workers, so slots_available can read low for such a role. "
         + "role and application are exact-match filters. With a filter, only minutes that have a matching group are returned, so limit counts those minutes, and each minute's slots block still describes the whole store. "
         + "group_by folds each minute's groups to role, application or state (sums of backends, the other columns null). none keeps the full grain. "
-        + "host_load says available or not_available for the returned minutes: available_memory_bytes is filled only for a managed store on the service's own host, cpu_percent and disk_queue are never read, and a figure not read is null. "
+        + "host_load says available (all three host figures on every returned minute), partial or not_available for the returned minutes: available_memory_bytes is filled only for a managed store on the service's own host, cpu_percent and disk_queue are never read, and a figure not read is null. host_load_note names each missing figure and why, so a null is never an idle host. "
         + "truncated is true when more minutes lie in the window than limit. "
         + "The reply is held to the 32,768-byte response budget, newest minutes first and whole minutes only: budget_truncated is true when minutes were left off the end for the budget, "
         + "and budget_note says how many of how many fit and the call that reads the older ones (an as_of earlier than oldest_returned_sample_time, or a group_by fold, or a role or application filter). "
@@ -100,9 +153,8 @@ public sealed class DarlingMcpStoreConnectionsTools
         GetStoreConnections(postgres, hours_back, limit, role, application, group_by, as_of, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_store_connections under an explicit <paramref name="responseByteBudget"/> (#10085): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole minutes that fit it, the web viewer's <c>/api/read</c> mirror
-    /// passes null and keeps every minute of the page.
+    /// get_store_connections under an explicit <paramref name="responseByteBudget"/> (#10085). The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole minutes that fit. The web mirror passes null and keeps every minute.
     /// </summary>
     internal static async Task<string> GetStoreConnections(
         NpgsqlDataSource postgres, int hours_back, int limit, string? role, string? application, string group_by, string? as_of, int? responseByteBudget,
@@ -179,7 +231,7 @@ public sealed class DarlingMcpStoreConnectionsTools
             {
                 var shown = minutes.Take(kept).ToList();
                 var cut = kept < minutes.Count;
-                var hostLoadAvailable = shown.Any(m => m.HostCpuPercent != null || m.HostAvailableMemoryBytes != null || m.HostDiskQueue != null);
+                var hostLoad = HostLoad(shown);
                 var oldestShownAt = shown[shown.Count - 1].SampleTime;
                 var oldestShown = McpHelpers.FormatEffectiveStart(oldestShownAt);
 
@@ -201,8 +253,8 @@ public sealed class DarlingMcpStoreConnectionsTools
                             + "Folding each minute's groups with group_by, or filtering by role or application, fits more minutes in one answer.")
                         : null,
                     oldest_returned_sample_time = McpHelpers.FormatEffectiveStart(oldestShownAt),
-                    host_load = hostLoadAvailable ? "available" : "not_available",
-                    host_load_note = hostLoadAvailable ? null : HostLoadNotAvailableText,
+                    host_load = hostLoad.Status,
+                    host_load_note = hostLoad.Note,
                     minutes = shown.Select(m => new
                     {
                         sample_time = Iso(m.SampleTime),

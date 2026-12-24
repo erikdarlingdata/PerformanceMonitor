@@ -19,14 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Column maxima for the in-grid <see cref="PerformanceMonitor.Ui.BarChartCell"/>s on the Top Queries
-/// grid + the CPU-by-database bar-cards — the viewer copy of Lite's <c>ServerTab.BarCells.cs</c>. Each
-/// bar fills to <c>value / max</c> for its column; recomputed whenever the grid's ItemsSource changes
-/// (initial load + every filter, since the <see cref="DataGridFilterManager{T}"/> re-assigns
-/// ItemsSource) via a DependencyPropertyDescriptor so we don't hook each setter. The cells bind these
-/// by RelativeSource to the host ViewerServerTab. The descriptor is watched only while the tab is loaded
-/// (#8566), and each load recomputes, so rows a refresh set while the tab was switched away from are
-/// counted when it is selected again.
+/// Column maxima for the in-grid <see cref="PerformanceMonitor.Ui.BarChartCell"/>s on the Top Queries grid and the
+/// CPU-by-database bar-cards, the viewer copy of Lite's <c>ServerTab.BarCells.cs</c>. Each bar fills to <c>value / max</c>.
+/// Maxima are recomputed when the grid's ItemsSource changes (the <see cref="DataGridFilterManager{T}"/> re-assigns it on every
+/// filter) via a DependencyPropertyDescriptor, watched only while the tab is loaded (#8566). Each load recomputes, so rows a
+/// refresh set while the tab was switched away are counted when it is selected again.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -90,10 +87,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Builds the per-database CPU bar-cards from the currently displayed query rows — no new query, just
-    /// an aggregation of what the grid already holds. A database's color is a STABLE alphabetical index,
-    /// so it keeps its color no matter how the bars are ranked; the bars are ordered by value (largest
-    /// first). Mirror of Lite's RefreshByDbCards.
+    /// Builds the per-database CPU bar-cards from the displayed query rows, with no new query. A database's color is a STABLE
+    /// alphabetical index so it keeps its color whatever the ranking, and the bars are ordered by value. Mirror of Lite's RefreshByDbCards.
     /// </summary>
     private void RefreshByDbCards(List<ViewerQueryStatsRow> items)
     {

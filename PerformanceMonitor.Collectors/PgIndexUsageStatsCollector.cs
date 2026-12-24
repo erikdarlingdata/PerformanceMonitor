@@ -15,53 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-index usage — is this index earning its keep (#2541).
-/// <para><b>An unused index costs more on PostgreSQL than on SQL Server</b>, which is the reason this is
-/// not simply <c>get_index_usage</c>'s twin. On both engines a never-scanned index costs write throughput
-/// and space. On PostgreSQL it ALSO participates in every <c>VACUUM</c>: index cleanup is a large share of
-/// vacuum work, so a dead index directly slows the maintenance that <see cref="PgAutovacuumStatsCollector"/>
-/// and <see cref="PgWraparoundStatsCollector"/> exist to watch. A dead index on a hot table is a vacuum
-/// problem as much as a write problem.</para>
-///
-/// <para><b>What is collected is deliberately more than <c>idx_scan</c>.</b> "Nobody scans it" is the easy
-/// half; "and it is safe to drop" is the half that has to survive contact with a real schema, and the
-/// catalog facts that decide it are cheap to carry and impossible to reconstruct later. So every row
-/// carries whether the index backs a constraint, is a primary key, is unique, is the replica identity, is
-/// partial, is an expression index, and its full <c>pg_get_indexdef</c> text. Without those a read can only
-/// say "unused", and <b>"unused" is not "droppable"</b> — see the note on
-/// <see cref="PayloadColumns"/>.</para>
-///
-/// <para><b><c>stats_reset</c> travels with every row</b> rather than being joined from
-/// <see cref="PgDatabaseStatsCollector"/> at read time. <c>idx_scan</c> is cumulative since the statistics
-/// were last reset, so "0 scans" means nothing without the reset timestamp beside it: reporting an index
-/// whose database was reset an hour ago as unused is exactly the wrong advice, and it is the advice a
-/// scan count alone produces. The value is per database and identical for every row of one collection, so
-/// carrying it costs one scalar subquery per cycle and makes the row self-contained — a cross-collector
-/// join could not be relied on, because <c>pg_database_stats</c> is a separate collector that can be
-/// disabled, gated off, or simply not have a sample in the same window.</para>
-///
-/// <para><b>This collector's census is the REPORTABLE SUBSET, not the whole index population</b> — which
-/// is why it returns FEWER rows than <see cref="PgIndexBloatCollector"/> for the same target on the same
-/// day (1,517 against 2,500 measured on the first production target, a 65% difference; #3158). The gap is
-/// entirely <see cref="MinimumIndexBytes"/>: every row in it was under 64 kB, and nothing appears here that
-/// is missing from there, so this set is a strict subset. <c>pg_index_bloat</c> applies NO size floor and is
-/// the answer to "how many indexes does this instance have"; this one applies a deliberate floor because
-/// usage statistics for an 8 kB index are noise. Both censuses are correct for their own purpose — the
-/// defect #3158 recorded was that nothing said so from either end.</para>
-///
-/// <para>The counter-intuitive direction is a red herring worth naming, because it invites the wrong
-/// conclusion twice: <c>pg_index_bloat</c> is btree-ONLY and still returns 983 more rows than this
-/// all-access-method collector. On that target every index is a btree, so its access-method filter costs it
-/// nothing there. Not relkind, not partitioned parents versus partitions, not materialized views, not
-/// schema filtering — one floor accounts for the whole gap.</para>
-///
-/// <para>Runs once per database: <c>pg_stat_user_indexes</c> shows only the connected database's indexes,
-/// with no cross-database equivalent — the same constraint that makes
-/// <see cref="PgAutovacuumStatsCollector"/> a fan-out. The CADENCE, though, is inherited from
-/// <c>index_object_stats</c> — the SQL Server collector answering the same question — and is DAILY rather
-/// than that sibling's hourly: "has anything scanned this index" is a structural question about a schema,
-/// not a rate, so an hourly sample would re-record the same catalog facts 24 times a day and pay 24x the
-/// fan-out connections to do it.</para>
+/// Per-index usage (#2541). "Unused" is not "droppable", so rows also carry what can make a drop unsafe and the index definition.
+/// <c>stats_reset</c> travels with every row because <c>idx_scan</c> is cumulative since it, and <c>pg_database_stats</c> may be disabled.
+/// A strict subset of <see cref="PgIndexBloatCollector"/>'s census: the whole gap is <see cref="MinimumIndexBytes"/> (#3158).
+/// Runs once per database. Daily, since whether anything scans an index is a structural question.
 /// </summary>
 public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase<PgIndexUsageStatsCollector.Row>
 {
@@ -72,30 +29,10 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
     }
 
     /// <summary>
-    /// Indexes at or above this size are collected. Below it there is nothing to model: the entire argument
-    /// for dropping an unused index is the write amplification, the space, and the vacuum cleanup it costs,
-    /// and all three scale with its size. 64 KB is eight pages — an empty btree is one page and a btree over
-    /// a few thousand narrow rows is well under this, so the floor removes the rows whose finding would be
-    /// "you could reclaim 16 KB" without removing any index whose removal would be worth doing.
-    /// <para>This is a fan-out cost control, and it is the whole of one: the alternative of collecting every
-    /// index in every database scales with schema size on exactly the large clusters where the fan-out is
-    /// already the expensive part (#2468 was this shape for query_store). An INVALID index is kept
-    /// regardless of size — a failed <c>CREATE INDEX CONCURRENTLY</c> is a finding at any size, because the
-    /// planner will not use it while writes still maintain it.</para>
-    ///
-    /// <para><b>This floor is the ENTIRE difference between this collector's census and
-    /// <see cref="PgIndexBloatCollector"/>'s</b> (#3158), and it is deliberately not aligned with it.
-    /// Measured on the first production target, same server, same day, anti-joined on
-    /// (database, schema, table, index): 1,517 rows in both, 983 in <c>pg_index_bloat</c> only, and ZERO
-    /// here only. Every one of the 983 was under this floor — the largest was 57,344 bytes against a floor
-    /// of 65,536 — so this census is a strict subset of that one. The floor earns its place here (usage
-    /// statistics for an 8 kB index are noise) and its absence earns its place there (a bloat census must
-    /// be complete to be a census). Anyone tempted to align the two should read #3158 first: the answer was
-    /// documentation, not a query change.</para>
-    ///
-    /// <para><b>The <c>OR NOT is_valid</c> escape is UNEXERCISED in production, and is recorded as such.</b>
-    /// It has produced zero rows on the one target measured — there are no invalid indexes there — so the
-    /// arm is reasoned rather than observed. Not a defect; worth knowing before anyone relies on it.</para>
+    /// Indexes at or above this size (eight pages) are collected, a fan-out cost control (#2468) since the row count scales with schema
+    /// size.
+    /// An INVALID index is kept at any size: the planner ignores it while writes still maintain it. This floor is the entire difference
+    /// from <see cref="PgIndexBloatCollector"/>'s census, so read #3158 before aligning the two.
     /// </summary>
     internal const long MinimumIndexBytes = 65536;
 
@@ -122,7 +59,8 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
         int ColumnCount,
         string IndexDefinition,
         DateTime? LastScan,
-        DateTime? StatsReset);
+        DateTime? StatsReset,
+        bool? IsAttached = null);
 
     /* VERSION FLOORS, measured against live PostgreSQL 13, 14, 15, 16, 17 and 18 rather than read out of the
        documentation, by listing the actual columns of the actual catalogs on each major. Exactly one column
@@ -153,6 +91,8 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
        re-evaluated by the filter and the ordering. The outer WHERE reads the computed column. */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
+        /* relispartition on an index, PostgreSQL 10 and later: the copy of a partitioned parent's index, which DROP INDEX refuses on its own. */
+        var attached = postgresMajorVersion >= 10 ? "ic.relispartition" : "false";
         var lastScan = postgresMajorVersion >= 16
             ? "(i.last_idx_scan AT TIME ZONE 'UTC')"
             : "NULL::timestamp";
@@ -181,7 +121,8 @@ SELECT
     s.column_count,
     s.index_definition,
     s.last_scan,
-    s.stats_reset
+    s.stats_reset,
+    s.is_attached
 FROM
 (
     SELECT
@@ -209,7 +150,8 @@ FROM
         pg_get_indexdef(i.indexrelid)                                    AS index_definition,
         {lastScan}                                                       AS last_scan,
         ((SELECT d.stats_reset FROM pg_catalog.pg_stat_database AS d
-          WHERE d.datname = current_database()) AT TIME ZONE 'UTC')      AS stats_reset
+          WHERE d.datname = current_database()) AT TIME ZONE 'UTC')      AS stats_reset,
+        {attached}                                                       AS is_attached
     FROM pg_catalog.pg_stat_user_indexes AS i
     JOIN pg_catalog.pg_index AS x
       ON x.indexrelid = i.indexrelid
@@ -228,34 +170,21 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
     public override string Name => "pg_index_usage_stats";
 
     /// <summary>
-    /// <c>pg_index_usage_stats</c> shadows no <c>pg_catalog</c> object. That is checked rather than assumed,
-    /// because <c>pg_catalog</c> is searched implicitly and FIRST: a store table named after a catalog view
-    /// breaks <c>CREATE INDEX</c> with 42809 and makes every unqualified read resolve to the MONITORING
-    /// store's own copy. <c>CollectorTableCatalogShadowTests</c> asserts it against a live catalog.
+    /// <c>pg_index_usage_stats</c> shadows no <c>pg_catalog</c> object. <c>pg_catalog</c> is searched implicitly and FIRST, so a store table named after a catalog
+    /// view breaks <c>CREATE INDEX</c> with 42809 and makes every unqualified read resolve to the monitoring store's own copy.
+    /// <c>CollectorTableCatalogShadowTests</c> asserts it against a live catalog.
     /// </summary>
     public override string TargetTable => "pg_index_usage_stats";
 
     /// <summary>
-    /// Writers only, and for exactly the reason <see cref="PgAutovacuumStatsCollector"/> is: on a standby
-    /// the counters this collector exists to read are the STANDBY's own, and they are not the writer's.
-    /// <para>An index the primary's workload scans a million times an hour reads as <c>idx_scan = 0</c> on a
-    /// replica that nobody queries — and this collector's entire output is a judgement about whether a zero
-    /// means "drop it". Collecting a replica's zeros would produce a confidently wrong "this index is
-    /// unused" for an index that is load-bearing on the writer, which is the single worst answer this
-    /// surface can give. Gating off is the safe direction here: a missing answer sends someone looking,
-    /// a wrong one sends them to <c>DROP INDEX</c>.</para>
-    /// <para>This differs from <see cref="PgBlockingCollector"/> and <see cref="PgIoStatsCollector"/>, which
-    /// run ON standbys because the standby's own numbers are the finding there. Copying either gate by
-    /// reflex is the mistake; the question is whose counters answer the question being asked.</para>
+    /// Writers only: a standby's counters are its own, so an index the primary scans heavily can read <c>idx_scan = 0</c> there, and a
+    /// false zero leads to <c>DROP INDEX</c>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 
     /// <summary>
-    /// <c>pg_stat_user_indexes</c> is scoped to the connected database and PostgreSQL has no cross-database
-    /// read, so this is necessarily a fan-out — the second one, after
-    /// <see cref="PgAutovacuumStatsCollector"/>. On PostgreSQL a fan-out is one CONNECTION per database per
-    /// cycle, which is why the schedule is DAILY here rather than that collector's hourly; see the cadence
-    /// note in the class remarks.
+    /// <c>pg_stat_user_indexes</c> is scoped to the connected database and PostgreSQL has no cross-database read, so this is a fan-out of one CONNECTION per
+    /// database per cycle (as <see cref="PgAutovacuumStatsCollector"/>). The schedule is daily for that reason, see the class remarks.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
@@ -331,6 +260,8 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
            crash recovery and an immediate shutdown discard them without writing a reset, and from PG15 the
            column then stays NULL. The read has to say so, and has to watch the counter itself fall. */
         new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
+        /* True when the index is attached to a partitioned index of the parent table. NULL in rows collected before the column existed. */
+        new CollectorColumn("is_attached", CollectorColumnType.Boolean),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -366,7 +297,8 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
                    since the counters were reset; stats_reset is NULL until the first reset ever. A -1
                    sentinel is not available to a timestamp and a zero date would read as a real instant. */
                 LastScan: reader.IsDBNull(21) ? null : reader.GetDateTime(21),
-                StatsReset: reader.IsDBNull(22) ? null : reader.GetDateTime(22)));
+                StatsReset: reader.IsDBNull(22) ? null : reader.GetDateTime(22),
+                IsAttached: reader.IsDBNull(23) ? null : reader.GetBoolean(23)));
         }
 
         return rows;
@@ -412,6 +344,7 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
             .Value(row.ColumnCount)
             .Value(row.IndexDefinition)
             .Value(row.LastScan)
-            .Value(row.StatsReset);
+            .Value(row.StatsReset)
+            .Value(row.IsAttached);
     }
 }

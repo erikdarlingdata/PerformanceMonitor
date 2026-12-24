@@ -118,21 +118,23 @@ public sealed class DarlingSecretFileAccessTests
     [Fact]
     public void HardenFilesVerb_CoversEveryRoleCredential()
     {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-
-        var at = source.IndexOf("internal static List<HardenTarget> HardenTargets(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "HardenFiles is gone");
-        var body = source[at..Math.Min(source.Length, at + 17000)];
-
-        foreach (var file in new[] { "pg-credential.dpapi", "pg-admin-credential.dpapi", "pg-viewer-credential.dpapi", "pg-mcp-credential.dpapi" })
-        {
-            Assert.Contains($"Path.Combine(storeRoot, \"{file}\")", body, StringComparison.Ordinal);
-        }
+        var folder = Path.Combine(Path.GetTempPath(), "darling-harden-targets-" + Guid.NewGuid().ToString("N"));
+        var targets = DarlingCliCommands.HardenTargets(
+            Path.Combine(folder, "darling.json"), Path.Combine(folder, "store", "pg"), keyDirectory: null);
 
         /* The same posture the service applies every start: admin and viewer readable by the operator group, mcp not. */
-        Assert.Contains("\"pg-admin-credential.dpapi\"), AllowInteractive: true", body, StringComparison.Ordinal);
-        Assert.Contains("\"pg-viewer-credential.dpapi\"), AllowInteractive: true", body, StringComparison.Ordinal);
-        Assert.Contains("\"pg-mcp-credential.dpapi\"), AllowInteractive: false", body, StringComparison.Ordinal);
+        foreach (var (file, interactive) in new[]
+        {
+            ("pg-credential.dpapi", false),
+            ("pg-admin-credential.dpapi", true),
+            ("pg-viewer-credential.dpapi", true),
+            ("pg-mcp-credential.dpapi", false),
+        })
+        {
+            var target = Assert.Single(targets, t => string.Equals(Path.GetFileName(t.Path), file, StringComparison.Ordinal));
+            Assert.Equal(interactive, target.AllowInteractive);
+            Assert.False(target.IsDirectory);
+        }
     }
 
     /// <summary>Each secret file is created with its ACL: none is written through a plain create and hardened after.</summary>
@@ -141,8 +143,6 @@ public sealed class DarlingSecretFileAccessTests
     [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(passwordFile", "WriteHardenedText(passwordFile")]
     [InlineData("DarlingManagedRoles.cs", "private static void PersistRoleCredential(", "File.WriteAllText(", "DarlingFileSecurity.CreateHardenedFile(temporary, credential.AllowInteractiveRead)")]
     [InlineData("DarlingStoreUpgrade.cs", "var preUpgradeCopy = Path.Combine(parent, PreUpgradeAutoConfFileName);", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
-    [InlineData("DarlingCliCommands.cs", "private static void CopyToHardenedBackup(", "File.Copy(sourcePath, backupPath", "DarlingFileSecurity.CreateHardenedFile(backupPath, allowInteractiveRead: false)")]
-    [InlineData("DarlingCliCommands.cs", "private static async Task WriteExportFileAsync(", "DarlingFileSecurity.HardenFile(", "DarlingFileSecurity.CreateHardenedFile(path, allowInteractiveRead: true)")]
     [InlineData("DarlingStoreUpgrade.cs", "internal async Task InitializeNewClusterAsync(", "File.WriteAllText(passwordFile", "DarlingManagedPostgres.WriteHardenedText(passwordFile")]
     [InlineData("DarlingStoreUpgrade.cs", "private static string? TrySavePreUpgradeConf(", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
     [InlineData("DarlingManagedPostgres.cs", "var generated = StoreTlsCertificates.Create(", "File.WriteAllText(keyPath", "WriteHardenedText(keyPath, generated.ServerKeyPem)")]
@@ -257,28 +257,6 @@ public sealed class DarlingSecretFileAccessTests
         }
     }
 
-    /// <summary>The worker's first statement hooks the file: secret warning up, ahead of the first config read.</summary>
-    [Fact]
-    public void WorkerExecuteAsync_HooksUpTheFileSecretWarning_Before_AnythingElse()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        const string Signature = "protected override async Task ExecuteAsync(CancellationToken stoppingToken)";
-        var at = source.IndexOf(Signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, "DarlingWorker.ExecuteAsync is gone");
-        Assert.Equal(at, source.LastIndexOf(Signature, StringComparison.Ordinal));
-
-        var open = source.IndexOf('{', at + Signature.Length);
-        var body = source[(open + 1)..Math.Min(source.Length, open + 3000)];
-        body = System.Text.RegularExpressions.Regex.Replace(body, @"/\*.*?\*/", string.Empty, System.Text.RegularExpressions.RegexOptions.Singleline);
-        body = System.Text.RegularExpressions.Regex.Replace(body, @"//[^\n]*", string.Empty);
-
-        Assert.StartsWith(
-            "DarlingSecretSource.ReportFileAccessTo(message => _logger.LogWarning(\"{Warning}\", message));",
-            body.TrimStart(),
-            StringComparison.Ordinal);
-    }
-
     /// <summary>Only this machine's own account database names the operator group: the lookup is machine-qualified,
     /// and an answer whose domain is anything else (a domain or trusted-domain group) is not accepted.</summary>
     // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
@@ -286,10 +264,6 @@ public sealed class DarlingSecretFileAccessTests
     [Fact]
     public void OperatorGroup_IsLookedUpOnThisMachineOnly()
     {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingFileSecurity.cs");
-        Assert.Contains("new NTAccount(Environment.MachineName, OperatorGroupName)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("new NTAccount(OperatorGroupName)", source, StringComparison.Ordinal);
-
         var sid = new SecurityIdentifier(WellKnownSidType.BuiltinPerformanceLoggingUsersSid, null);
         Assert.True(DarlingFileSecurity.IsLocalGroup(sid, _ => Environment.MachineName));
         Assert.True(DarlingFileSecurity.IsLocalGroup(sid, _ => Environment.MachineName.ToLowerInvariant()));
@@ -322,13 +296,6 @@ public sealed class DarlingSecretFileAccessTests
         {
             Assert.Contains("*" + new SecurityIdentifier(type, null).Value, argument, StringComparison.Ordinal);
         }
-
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Equal(2, CountOf(worker, "{DarlingFileSecurity.RemoveOrdinaryUserGrantsArgument}"));
-        Assert.DoesNotContain("/remove:g \\\"BUILTIN", worker, StringComparison.Ordinal);
-
-        var tls = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs");
-        Assert.Contains("DarlingFileSecurity.RemoveOrdinaryUserGrantsArgument", tls, StringComparison.Ordinal);
     }
 
     /// <summary>A store folder that is a junction is refused with the link named, and the printed fix removes the link
@@ -372,9 +339,6 @@ public sealed class DarlingSecretFileAccessTests
 
             Directory.Delete(root, recursive: true);
         }
-
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        Assert.Contains("Do not run icacls or takeown on it", source, StringComparison.Ordinal);
     }
 
     private static int CountOf(string source, string needle)

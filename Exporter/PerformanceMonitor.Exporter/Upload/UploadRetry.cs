@@ -4,10 +4,9 @@ namespace PerformanceMonitor.Exporter.Upload;
 public static class UploadRetry
 {
     /// <summary>
-    /// Attempts per file. A large multipart upload once failed on a single bad part with a checksum error and the same
-    /// upload then succeeded from another machine; TransferUtility does not retry a failed part and aborts the whole
-    /// upload, so one bad part cost the whole export. Re-uploading the file is safe: it overwrites the same key, and
-    /// the manifest is uploaded only after every file.
+    /// Attempts per file. TransferUtility does not retry a failed multipart part and aborts the whole upload, and a single
+    /// bad part (checksum error) once failed an export that then succeeded elsewhere. Re-uploading is safe: it overwrites the
+    /// same key and the manifest goes last.
     /// </summary>
     public const int MaxUploadAttempts = 3;
 
@@ -15,9 +14,8 @@ public static class UploadRetry
     public static TimeSpan DefaultDelay(int failedAttempt) => TimeSpan.FromSeconds(failedAttempt == 1 ? 10 : 30);
 
     /// <summary>
-    /// Runs <paramref name="upload"/> up to <see cref="MaxUploadAttempts"/> times, waiting 10 s and then 30 s between
-    /// attempts. It does not retry on cancellation or on an exception <paramref name="isPermanent"/> accepts, which a
-    /// retry cannot fix. The last failure is thrown.
+    /// Runs <paramref name="upload"/> up to <see cref="MaxUploadAttempts"/> times, waiting between attempts.
+    /// It does not retry on cancellation or on an exception <paramref name="isPermanent"/> accepts. The last failure is thrown.
     /// </summary>
     public static async Task WithRetryAsync(
         Func<Task> upload, string key, TextWriter output, CancellationToken ct, Func<Exception, bool> isPermanent, Func<int, TimeSpan>? delayForAttempt = null)

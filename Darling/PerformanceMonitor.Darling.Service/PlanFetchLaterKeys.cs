@@ -12,17 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9535: the plans one server's plan fetch phase skipped on their own (a lock timeout or a command timeout on a
-/// single-key ask), kept across runs so the next run asks for them last. A plan that takes longer than the command
-/// timeout to render stays in the same chunk every run, and asked first it would spend the budget of every run on one
-/// key. Asked after every other key, and only while budget remains, it costs the others nothing.
-///
-/// <para>The set holds at most <c>capacity</c> identities, the phase's own cap on plans per run: a full set drops its
-/// oldest entry for a new one. A key leaves the set when a fetch command answers it. An entry whose plan no longer
-/// appears in a run stays until it is pushed out, and matches nothing meanwhile. It holds identities only, never the
-/// rows the keys came from.</para>
+/// #9535: plans one server's fetch phase skipped on their own (lock or command timeout on a single-key ask), so the next run asks for
+/// them last and a too-slow plan does not spend every run's budget. Holds at most <c>capacity</c> identities (the per-run plan cap),
+/// dropping the oldest. A key leaves when a fetch command answers it.
 /// </summary>
-/// <typeparam name="TId">The identity of a plan, compared by value.</typeparam>
 internal sealed class PlanFetchLaterKeys<TId> where TId : notnull
 {
     private readonly int _capacity;

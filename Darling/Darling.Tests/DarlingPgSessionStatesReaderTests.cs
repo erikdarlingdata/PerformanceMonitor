@@ -18,8 +18,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the session-states read (#2540): that the rollup keys on the reuse-safe backend identity rather than
-/// the pid, that the ordering puts a proven horizon holder above a merely long transaction, and — the
+/// Pins the session-states read (#2540): that the ordering puts a proven horizon holder above a merely long transaction, and — the
 /// assertion this whole surface exists for — that the causal claim is gated on the horizon age and REFUSED
 /// where the age says the session pinned nothing.
 /// </summary>
@@ -203,21 +202,10 @@ public class DarlingPgSessionStatesReaderTests
 
     // ── The rollup ───────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// The rollup keys on backend_id, NOT on pid, and that is the whole reason the collector builds a
-    /// synthetic identity. Pids are reused: on a busy instance the same number can be two different backends
-    /// inside one retention window, and a pid-keyed group would silently average them into one session that
-    /// never existed.
-    /// <para>Verified against the shipped SQL on a live store with a fixture where pid 100 is two different
-    /// backends: the read returns two rows.</para>
-    /// </summary>
-    [Fact]
-    public void RollsUpPerBackendIdentityRatherThanPerPid()
-    {
-        Assert.Contains("GROUP BY s.backend_id", Squeezed, StringComparison.Ordinal);
-        Assert.Contains("DISTINCT ON (backend_id)", Squeezed, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY s.pid", Squeezed, StringComparison.Ordinal);
-    }
+    /* #11776: the rollup keys on backend_id, NOT on pid (pids are reused: one number can be two backends inside a retention window), and
+       a capture is truncated when the collector's pre-limit count exceeds the rows it stored. Both are asserted on rows by
+       PgSessionStatesOnePassLiveTests: pid 100 is two backends and reads as two rows, and a capture of four rows stored of ten counted
+       marks the backends in it truncated. */
 
     /// <summary>
     /// Peaks, not averages. The finding is how far this went, and an average over a hundred samples of a
@@ -274,29 +262,9 @@ public class DarlingPgSessionStatesReaderTests
             "a proven horizon holder must outrank a merely long transaction");
     }
 
-    /// <summary>
-    /// Nullable join columns compare with IS NOT DISTINCT FROM. Plain <c>=</c> is NULL for a NULL operand,
-    /// so it silently DROPS the row rather than matching it.
-    /// </summary>
-    [Fact]
-    public void JoinsOnNullableColumnsUseIsNotDistinctFrom()
-    {
-        Assert.Contains("l.backend_id IS NOT DISTINCT FROM r.backend_id", Squeezed, StringComparison.Ordinal);
-        Assert.Contains("c.collection_id IS NOT DISTINCT FROM s.collection_id", Squeezed, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Truncation is derived by comparing the collector's own pre-limit count against the rows it actually
-    /// stored, per capture. Without it, an instance parking thousands of sessions reports whatever fitted
-    /// under the cap as if it were the whole picture.
-    /// </summary>
-    [Fact]
-    public void TruncationIsDerivedPerCaptureFromThePreLimitCount()
-    {
-        Assert.Contains("count(*)::bigint AS rows_stored", Squeezed, StringComparison.Ordinal);
-        Assert.Contains(
-            "bool_or(c.reportable_sessions > c.rows_stored)", Squeezed, StringComparison.Ordinal);
-    }
+    /* #11776: the backends with no backend id form one group of their own (read as backend 0), and truncation is derived per capture
+       from the collector's own pre-limit count against the rows it stored. Both are asserted on rows by
+       PgSessionStatesOnePassLiveTests. */
 
     /// <summary>
     /// EVERY column the collector stores is read back by some read.
@@ -317,7 +285,9 @@ public class DarlingPgSessionStatesReaderTests
         var unread = PgSessionStatesCollector.Instance.PayloadColumns
             .Select(c => c.Name)
             .Where(name => !Sql.Contains(name, StringComparison.Ordinal)
-                           && !CountsSql.Contains(name, StringComparison.Ordinal))
+                           && !CountsSql.Contains(name, StringComparison.Ordinal)
+                           /* #12363: the statement-comment tags are read by the tag rollup, the read that matches a comment rule against them. */
+                           && !PerformanceMonitor.Darling.Storage.QueryTagRollupSql.PgSessionSamplesSql.Contains(name, StringComparison.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
 
@@ -382,6 +352,7 @@ public class DarlingPgSessionStatesReaderTests
             IdleInTransactionSamples: idleInTransactionSamples,
             HorizonHolderSamples: horizonHolderSamples,
             PeakStateDurationMs: peakStateDurationMs,
+            PeakIdleInTransactionDurationMs: idleInTransactionSamples > 0 ? peakStateDurationMs : -1,
             PeakXactDurationMs: peakStateDurationMs,
             PeakQueryDurationMs: peakStateDurationMs,
             PeakBackendDurationMs: peakStateDurationMs + 1_000,

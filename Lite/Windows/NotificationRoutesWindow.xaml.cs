@@ -23,10 +23,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// The scoped notification routes manager (#5750): the list, plus Add, Edit, Toggle and Delete over
-/// <see cref="DuckDbNotificationRouteStore"/>. Destinations live in Windows Credential Manager and are never shown here,
-/// only a set or not-set marker per channel. Every write first asks <see cref="PendingRestoreNotice.Refuse"/>, because a
-/// pending archive restore of the <c>notification_routes</c> table would otherwise be overwritten by the restore.
+/// The scoped notification routes manager (#5750) over <see cref="DuckDbNotificationRouteStore"/>. Destinations live in
+/// Windows Credential Manager and are never shown, only a set or not-set marker. Every write first asks
+/// <see cref="PendingRestoreNotice.Refuse"/>, so a pending restore of <c>notification_routes</c> is not overwritten.
 /// </summary>
 public partial class NotificationRoutesWindow : Window
 {

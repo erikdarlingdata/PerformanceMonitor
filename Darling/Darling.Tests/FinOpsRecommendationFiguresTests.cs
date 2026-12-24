@@ -179,8 +179,12 @@ public sealed class FinOpsRecommendationFiguresTests
         InEnUs(() =>
         {
             var quarter = Assert.Single(FinOpsRecommendationFigures.VmRightSizing(90m, "w", 2, 16384, 4095, 16, "m", 1000m));
-            Assert.Contains("from 16GB to 4GB", quarter.Finding, StringComparison.Ordinal);
-            Assert.Equal(225m, quarter.EstMonthlySavings);   // 1000 * (1 - 4096/16384) * 0.30
+            Assert.Contains("from 16GB to 8GB", quarter.Finding, StringComparison.Ordinal);   // never below the 8 GB floor
+            Assert.Equal(150m, quarter.EstMonthlySavings);   // 1000 * (1 - 8192/16384) * 0.30
+
+            var large = Assert.Single(FinOpsRecommendationFigures.VmRightSizing(90m, "w", 2, 65536, 4095, 16, "m", 1000m));
+            Assert.Contains("from 64GB to 16GB", large.Finding, StringComparison.Ordinal);   // a quarter of the RAM, above the floor
+            Assert.Equal(225m, large.EstMonthlySavings);     // 1000 * (1 - 16384/65536) * 0.30
 
             var half = Assert.Single(FinOpsRecommendationFigures.VmRightSizing(90m, "w", 2, 16384, 4096, 16, "m", 1000m));
             Assert.Contains("from 16GB to 8GB", half.Finding, StringComparison.Ordinal);

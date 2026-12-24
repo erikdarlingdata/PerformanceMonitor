@@ -27,9 +27,9 @@ public sealed partial class InvestigationRequestStore
     public const int MaxForceChecks = 26;
 
     /// <summary>
-    /// Journals <c>action_done</c> with <c>recorded_late</c> for a force whose reply was lost and which the server shows forced when read again
-    /// (#5632), so <see cref="DueForceChecksSql"/>, which joins on <c>action_done</c>, opens its checks. On a fresh connection with no
-    /// cancellation, skipped when the call already has its <c>action_done</c>. True when the call has an <c>action_done</c> afterwards.
+    /// Journals <c>action_done</c> with <c>recorded_late</c> for a force whose reply was lost and which the server shows forced
+    /// on a re-read (#5632), so <see cref="DueForceChecksSql"/> opens its checks. It runs on a fresh connection with no
+    /// cancellation and skips a call that already has its <c>action_done</c>.
     /// </summary>
     public Task<bool> RecordForceTookEffectAsync(Guid requestId, int serverId, string agentId, long calledId, string? afterJson, string note) =>
         RecordLateDoneAsync(requestId, serverId, "agent:" + agentId, calledId, afterJson, note, Now());
@@ -50,13 +50,10 @@ public sealed partial class InvestigationRequestStore
     public const int ForceCheckPlansShown = 10;
 
     /// <summary>
-    /// The forces an agent made that may still get a check (#5632, step 8, rules 1 to 3). $1 now. One row per <c>action_done</c> of a
-    /// <c>plan_force</c> an agent called, whose force time (the <c>action_done</c> row's time) is within 25 hours, and that has not been
-    /// undone, has no later done unforce or force of the same query on the same server and database (by journal order), and has no check
-    /// whose numbers already showed it removed. Columns: called id, the request that placed it, server, database, query id (text),
-    /// plan id (text), force time, the plan forced before (JSON text, null when none), the highest check number opened, whether a check is
-    /// open or claimed, and the starts of the first two successful <c>query_store</c> passes that began at or after the force.
-    /// A pass's <c>collection_time</c> is when the run was logged, after it finished, so its start is that minus its <c>duration_ms</c>.
+    /// The forces an agent made that may still get a check (#5632). $1 now. One row per <c>action_done</c> of an agent-called
+    /// <c>plan_force</c> within 25 hours, not undone, with no later done unforce or force of the same query, and no check whose
+    /// numbers showed it removed. A <c>query_store</c> pass's <c>collection_time</c> is when the run was logged, after it
+    /// finished, so its start is that minus its <c>duration_ms</c>.
     /// </summary>
     internal static readonly string DueForceChecksSql = @"
 SELECT c.journal_id, c.request_id, c.server_id,
@@ -109,10 +106,9 @@ ORDER BY d.event_time, c.journal_id
 LIMIT 100";
 
     /// <summary>
-    /// A check request (rule 4): copied from the request that placed the force, as <see cref="OpenFollowUpSql"/> copies a follow-up, but
-    /// it names the force and its number in <c>force_check_of</c> and <c>force_check_no</c> and never sets <c>follow_up_of</c>, so the
-    /// request that placed the force keeps its one follow-up for the agent's own <c>follow_up_at</c>. A second open of the same check is
-    /// answered with no row. $1 new id, $2 source request, $3 now, $4 the force's called id, $5 the check number.
+    /// A check request (rule 4), copied from the request that placed the force as <see cref="OpenFollowUpSql"/> copies a
+    /// follow-up. It sets <c>force_check_of</c> and never <c>follow_up_of</c>, so the placing request keeps its one follow-up.
+    /// A second open of the same check answers no row. $1 new id, $2 source request, $3 now, $4 called id, $5 check number.
     /// </summary>
     internal const string OpenForceCheckSql = @"
 INSERT INTO config.investigation_requests
@@ -161,11 +157,8 @@ RETURNING route_id, server_id, server_name";
         DateTime ForcedAt, string? BeforeForcedPlan, int HighestOpened, bool HasOpen, DateTime[] PassStarts);
 
     /// <summary>
-    /// The plan-force check sweep (#5632, step 8): for each force an agent made that still has checks to come (<see cref="DueForceChecksSql"/>),
-    /// opens at most one check request, never while an earlier check of that force is open or claimed, with its numbers frozen in the
-    /// <see cref="ForceCheckEvidenceSection"/> section, and journals one <c>follow_up</c> event for it, once per force and check number.
-    /// It never counts against the route's caps, it reads the store only, and it never changes a force: the agent decides. Returns the
-    /// checks opened. The clock is the sweep's <paramref name="now"/>.
+    /// The plan-force check sweep (#5632): opens at most one check request per force, never while an earlier check of that
+    /// force is open or claimed. It never counts against the route's caps and never changes a force. Returns the checks opened.
     /// </summary>
     private async Task<int> SweepForceChecksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         CancellationToken cancellationToken)
@@ -276,9 +269,8 @@ RETURNING route_id, server_id, server_name";
         + "the stored numbers cannot split them, so 'since the force' counts whole intervals whose last execution is after it (the interval starts are listed).";
 
     /// <summary>
-    /// The numbers of one check (#5632, step 8, rule 6), frozen at open: the force, the check's place and trigger, what each plan of the query
-    /// did since the force (the reader's, so its state, failures and ignored rule), what each did in the 24 hours before it, the old plan, and the
-    /// gap between average and maximum duration of the forced plan on both sides.
+    /// The numbers of one check (#5632), frozen at open, with the gap between average and maximum duration of the forced plan
+    /// on both sides of the force.
     /// </summary>
     private async Task<JsonObject> ForceCheckContentAsync(ForceCheckCandidate force, string serverName, int checkNo, string trigger, DateTime now,
         CancellationToken cancellationToken)

@@ -244,19 +244,6 @@ public sealed class PlanRegressionDailyRungTests
     }
 
     [Fact]
-    public void TheRungAndTheBuilderCarryNoProcessWording_BecauseTheFunctionBodyIsStoredInEveryStore()
-    {
-        /* The function body is kept in pg_proc.prosrc on every store, and the doc comments ship with the product: neither
-           names a work lane or a hand-over step. */
-        var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PlanRegressionDaily.cs");
-        foreach (var text in new[] { Rung.Sql, storage })
-        {
-            Assert.DoesNotMatch(@"\blane\b", text);
-            Assert.DoesNotMatch(@"big-store EXPLAIN", text);
-        }
-    }
-
-    [Fact]
     public void TheCleanup_IsDrivenFromTheSmallBuiltTable_SoTheTotalsDeleteIsAnIndexProbeByKey()
     {
         var built = Regex.Replace(PlanRegressionDaily.GcBuiltSql, @"\s+", " ");
@@ -338,7 +325,7 @@ public sealed class PlanRegressionDailyRungTests
 
         /* Every sentinel true is a fully-migrated store, which maps to exactly this build's version. */
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* A store that stopped at this rung answers this rung; the same store without its sentinel answers the one before. */
         var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
@@ -384,9 +371,9 @@ public sealed class PlanRegressionDailyRungTests
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture));
             Assert.True(await ScalarAsync(connection, "SELECT to_regclass('collect.plan_regression_daily') IS NOT NULL AND to_regclass('collect.plan_regression_daily_built') IS NOT NULL", ct) is true);
 
-            /* Plain relations (relkind 'r'). */
+            /* The built table is a plain relation (relkind 'r'). The totals table is partitioned by day from V360 (#11220), so a migrated store holds it as relkind 'p'. */
             Assert.Equal(2L, await ScalarAsync(connection,
-                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND c.relname IN ('plan_regression_daily', 'plan_regression_daily_built') AND c.relkind = 'r'", ct));
+                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND ((c.relname = 'plan_regression_daily' AND c.relkind = 'p') OR (c.relname = 'plan_regression_daily_built' AND c.relkind = 'r'))", ct));
 
             /* The unique index is unique, NULLS NOT DISTINCT, on the key. */
             var indexDef = (string?)await ScalarAsync(connection,

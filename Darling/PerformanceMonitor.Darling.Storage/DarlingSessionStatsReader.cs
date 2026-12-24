@@ -20,19 +20,16 @@ public sealed record SessionStatRow(
     int DormantCount, long? TotalCpuTimeMs, long? TotalReads, long? TotalWrites, long? TotalLogicalReads);
 
 /// <summary>
-/// The per-application session snapshot read the web's <c>get_session_stats</c> endpoint (the MCP tool) and the Viewer's
-/// Sessions by Application grid share (#6388), moved here from the Service project's <c>DarlingSessionReader</c>
-/// unchanged except that the command deadline is passed in.
+/// The per-application session snapshot read the <c>get_session_stats</c> MCP tool and the Viewer's Sessions by Application grid
+/// share (#6388). The command deadline is passed in.
 /// </summary>
 public static class DarlingSessionStatsReader
 {
     /// <summary>
-    /// The latest per-application session_stats snapshot — Lite's <c>GetLatestSessionStatsAsync</c>: every
-    /// program_name at the newest collection, most connections first. connection_count is bigint; the
-    /// running/sleeping/dormant counts are integer; the cumulative totals are nullable bigint. $1 server_id,
-    /// $2 collection_time: the newest snapshot <see cref="GetLatestSnapshotTimeAsync"/> resolved in its own round trip,
-    /// bound as a literal so the planner excludes every other chunk at plan time instead of building a subplan per
-    /// retained chunk for a correlated <c>MAX(collection_time)</c> (#8013, the shape #4245 gave the database-size reads).
+    /// The latest per-application session_stats snapshot, as Lite's <c>GetLatestSessionStatsAsync</c>: every program_name at the newest
+    /// collection, most connections first. $1 server_id, $2 collection_time: the newest snapshot <see cref="GetLatestSnapshotTimeAsync"/>
+    /// resolved in its own round trip, bound as a literal so the planner excludes other chunks at plan time instead of building a
+    /// subplan per retained chunk for a correlated <c>MAX(collection_time)</c> (#8013, #4245).
     /// </summary>
     public const string LatestSql = """
         SELECT
@@ -70,11 +67,9 @@ public static class DarlingSessionStatsReader
         WHERE server_id = $1
         """;
 
-    /// <summary>#8013: the newest <c>session_stats</c> snapshot for one server. A windowed probe first (the last two
-    /// days, generous over the five-minute collection cadence), falling back to an unbounded probe only when the window is
-    /// empty, so a server whose collection stopped earlier still resolves its newest snapshot. The windowed probe's MAX, when
-    /// it finds any row, IS the true unbounded MAX, so the result equals an unbounded <c>MAX(collection_time)</c> in every
-    /// case. Null when the server has no session history at all.</summary>
+    /// <summary>#8013: the newest <c>session_stats</c> snapshot for one server. A windowed probe first (the last two days), falling
+    /// back to an unbounded probe only when the window is empty, so a server whose collection stopped earlier still resolves. The
+    /// windowed MAX, when it finds a row, is the true MAX. Null when the server has no session history.</summary>
     public static async Task<DateTime?> GetLatestSnapshotTimeAsync(
         NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {

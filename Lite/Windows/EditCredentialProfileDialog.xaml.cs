@@ -15,9 +15,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Add/Edit editor for a single <see cref="CredentialProfile"/>. Offers only the three profile-eligible
-/// auth types (SqlServer / ServicePrincipal / ManagedIdentity). Secrets are entered into a PasswordBox
-/// and stored only in Windows Credential Manager via <see cref="ProfileManager"/> — never in profiles.json.
+/// Add/Edit editor for a single <see cref="CredentialProfile"/>, offering only the profile-eligible auth types. Secrets are
+/// entered into a PasswordBox and stored only in Windows Credential Manager via <see cref="ProfileManager"/>, never in profiles.json.
 /// </summary>
 public partial class EditCredentialProfileDialog : Window
 {
@@ -93,6 +92,13 @@ public partial class EditCredentialProfileDialog : Window
         ManagedIdentityPanel.Visibility = ManagedIdentityAuthRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>
+    /// Whether a blank secret is refused: on an add, when the sign-in type changes (the stored secret belongs to the other type)
+    /// and when no secret is stored. Otherwise a blank secret keeps the stored one (#12972).
+    /// </summary>
+    private bool NeedsSecret(string authType) =>
+        _existing == null || _existing.AuthType != authType || !_profileManager.HasStoredSecret(_existing);
+
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var name = NameBox.Text.Trim();
@@ -122,9 +128,7 @@ public partial class EditCredentialProfileDialog : Window
                 StatusText.Text = "Client (Application) ID is required for service principal profiles.";
                 return;
             }
-            // On add (or when no stored secret yet), require the secret. On edit, a blank secret means
-            // "leave the stored secret unchanged".
-            if (_existing == null && string.IsNullOrEmpty(secret))
+            if (string.IsNullOrEmpty(secret) && NeedsSecret(authType))
             {
                 StatusText.Text = "Client secret is required for service principal profiles.";
                 return;
@@ -146,7 +150,7 @@ public partial class EditCredentialProfileDialog : Window
                 StatusText.Text = "Username is required for SQL Server profiles.";
                 return;
             }
-            if (_existing == null && string.IsNullOrEmpty(secret))
+            if (string.IsNullOrEmpty(secret) && NeedsSecret(authType))
             {
                 StatusText.Text = "Password is required for SQL Server profiles.";
                 return;
@@ -171,21 +175,26 @@ public partial class EditCredentialProfileDialog : Window
             }
             else
             {
-                _existing.Name = name;
-                _existing.AuthType = authType;
-                _existing.Username = username;
-                _existing.AzureClientId = azureClientId;
-                _existing.AzureTenantId = azureTenantId;
-                _existing.ManagedIdentityClientId = miClientId;
+                /* A copy: a refused or failed save leaves the listed profile as it is (#12972). */
+                var edited = new CredentialProfile
+                {
+                    Id = _existing.Id,
+                    Name = name,
+                    AuthType = authType,
+                    Username = username,
+                    AzureClientId = azureClientId,
+                    AzureTenantId = azureTenantId,
+                    ManagedIdentityClientId = miClientId
+                };
 
                 // A blank secret on edit leaves the stored secret unchanged (pass null username so
                 // UpdateProfile skips the re-store); a non-blank one updates it.
                 if (string.IsNullOrEmpty(secret))
-                    _profileManager.UpdateProfile(_existing);
+                    _profileManager.UpdateProfile(edited);
                 else
-                    _profileManager.UpdateProfile(_existing, username, secret);
+                    _profileManager.UpdateProfile(edited, username, secret);
 
-                SavedProfile = _existing;
+                SavedProfile = edited;
             }
 
             DialogResult = true;

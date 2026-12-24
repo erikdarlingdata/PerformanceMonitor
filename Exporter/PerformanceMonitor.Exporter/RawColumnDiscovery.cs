@@ -6,9 +6,8 @@ namespace PerformanceMonitor.Exporter;
 public static class RawColumnDiscovery
 {
     /// <summary>
-    /// Returns the column names for a raw `collect` table, in ordinal order, with
-    /// `server_id` removed. Requires an open connection; used both for real runs and for
-    /// `--dry-run`, which is allowed to connect only to discover columns, not to read data.
+    /// Returns the column names for a raw `collect` table in ordinal order, with `server_id` removed. Needs an open connection,
+    /// also for `--dry-run`, which may connect only to discover columns.
     /// </summary>
     public static async Task<List<string>> DiscoverAsync(NpgsqlConnection connection, string table, CancellationToken ct)
     {

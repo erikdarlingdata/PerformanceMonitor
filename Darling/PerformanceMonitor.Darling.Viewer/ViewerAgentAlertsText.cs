@@ -24,14 +24,17 @@ public sealed record ViewerAgentAlertRow(
     string FiredInWindow, string TimesFired, string LastFired, DateTime? LastFiredAt = null);
 
 /// <summary>
-/// The words of the Agent Alerts tab (#6874), as functions of <see cref="ViewerAgentAlertsRead"/>. They match the Configuration
-/// tab on the web page: the same empty sentences, the same column words, "yes" and "no" for a flag and a dash for an unknown. The last
-/// fired time is the monitored server's own clock, as msdb stores it and the web page shows it, so it carries no zone and is written in the current culture's date and time format (#7243), sorted by the time itself.
+/// The words of the Agent Alerts tab (#6874), as functions of <see cref="ViewerAgentAlertsRead"/>. They match the web page's
+/// Configuration tab ("yes"/"no" flags, a dash for unknown). The last fired time is the monitored server's own clock as msdb
+/// stores it, with no zone, in the current culture's format (#7243), sorted by the time itself.
 /// </summary>
 public static class ViewerAgentAlertsText
 {
     /// <summary>What the gaps list says when the status is ok.</summary>
     public const string NoGaps = "No gaps. Every severity from 19 to 25 and every error from 823 to 825 has an enabled alert that tells an operator.";
+
+    /// <summary>What the gaps list says when the status is ok and the Severe Error alert covers some of the list (#11361).</summary>
+    public const string NoGapsBesideCoverage = "No gaps. Every other required severity and error has an enabled alert that tells an operator.";
 
     /// <summary>What the alert list says when the newest capture holds no alert.</summary>
     public const string NoAlertsDefined = "No SQL Server Agent alert is defined on this instance.";
@@ -48,10 +51,9 @@ public static class ViewerAgentAlertsText
     private const string Dash = "—";
 
     /// <summary>
-    /// The status line: the alert setup word, the alerts defined and when the newest capture was taken. The capture time is stored
-    /// naive UTC and is stamped to the second with its zone's label on the same clock as the tab's "Last refreshed" stamp (#8576), through
-    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/>: this machine's zone in Local mode, UTC in every
-    /// other mode. It used to read the server's own offset next to a refresh stamp in UTC, so one tab showed two clocks.
+    /// The status line: alert setup word, alerts defined and the newest capture time. The capture time is naive UTC, stamped
+    /// to the second with its zone label on the same clock as the tab's "Last refreshed" stamp (#8576), through
+    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/>: local zone in Local mode, UTC otherwise.
     /// </summary>
     public static string StatusLine(ViewerAgentAlertsRead read)
     {
@@ -64,8 +66,21 @@ public static class ViewerAgentAlertsText
         var captured = capture.NewestCapture is { } t
             ? ViewerTimeHelper.FormatFleetWide(t, "yyyy-MM-dd HH:mm:ss", ViewerTimeHelper.CurrentDisplayMode)
             : Dash;
-        return string.Create(CultureInfo.InvariantCulture,
+        var line = string.Create(CultureInfo.InvariantCulture,
             $"Alert setup: {SetupWord(read.InstanceStatus)}   Alerts defined: {capture.Alerts.Count}   Captured: {captured}");
+        return CoveredLine(read.InstanceStatus) is { Length: > 0 } covered ? line + Environment.NewLine + covered : line;
+    }
+
+    /// <summary>What the Severe Error alert covers in place of an Agent alert (#11361), or empty when it covers nothing. Under the status line, so the
+    /// reason a severity or error is not in the gap list is on the tab.</summary>
+    public static string CoveredLine(AgentAlertInstanceStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        var severities = status.CoveredSeverities.Count > 0 ? "severity " + string.Join(", ", status.CoveredSeverities) : "";
+        var errors = status.CoveredErrors.Count > 0 ? "error " + string.Join(", ", status.CoveredErrors) : "";
+        // One sentence with an "and" between the two lists, no semicolon.
+        var covered = severities.Length > 0 && errors.Length > 0 ? severities + " and " + errors : severities + errors;
+        return covered.Length == 0 ? "" : "Covered by the Severe Error alert: " + covered + ".";
     }
 
     /// <summary>
@@ -110,7 +125,8 @@ public static class ViewerAgentAlertsText
     public static string GapsEmptyText(ViewerAgentAlertsRead read)
     {
         ArgumentNullException.ThrowIfNull(read);
-        return read.InstanceStatus is null ? NoData : NoGaps;
+        return read.InstanceStatus is null ? NoData
+            : CoveredLine(read.InstanceStatus).Length > 0 ? NoGapsBesideCoverage : NoGaps;
     }
 
     /// <summary>The sentence under the alerts list when it has no row.</summary>

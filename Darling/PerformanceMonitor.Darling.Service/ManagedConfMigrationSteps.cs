@@ -15,10 +15,8 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The pure file-I/O building blocks for the #4215 migration's wiring (#4336): backing up the original
-/// <c>postgresql.conf</c>, writing the two new files in the order the crash-safety argument depends on, and
-/// stamping the data directory once the write is verified. Startup integration, the <c>pg_file_settings</c>
-/// snapshot, and verification itself are covered separately.
+/// File-I/O building blocks for the #4215 migration (#4336): back up <c>postgresql.conf</c>, write the two new
+/// files in the order crash safety depends on, and stamp the data directory once the write is verified.
 /// </summary>
 internal static class ManagedConfMigrationSteps
 {
@@ -35,15 +33,10 @@ internal static class ManagedConfMigrationSteps
 
     /// <summary>
     /// Backs up <paramref name="postgresqlConfPath"/> to <c>postgresql.conf.pre-4215.&lt;utcNow&gt;.bak</c> in
-    /// <paramref name="dataDir"/> (rule 1) and returns the backup a failed attempt restores from. When the
-    /// NEWEST backup matching that pattern already holds the file's current bytes — an earlier attempt's
-    /// snapshot, restored by that attempt's failure or never overwritten — this makes no second one and
-    /// returns that path, so a re-run converges on the same original, not a mid-migration state. When the
-    /// file differs from the newest backup, the difference is an edit made between attempts, and a restore
-    /// from the old snapshot would throw that edit away: a new backup is taken, and the older ones stay as
-    /// they are. It used to return the OLDEST backup whatever the file held, and a later attempt's failure
-    /// then put the first attempt's snapshot back. A resumed attempt restores from the newest backup for
-    /// the same reason.
+    /// <paramref name="dataDir"/> (rule 1) and returns the backup a failed attempt restores from. If the newest
+    /// matching backup already holds the file's current bytes, no second one is made and that path is returned.
+    /// If the file differs from it, an edit happened between attempts, so a new backup is taken and the older ones stay.
+    /// A resumed attempt restores from the newest backup for the same reason.
     /// </summary>
     internal static string BackupOriginal(string dataDir, string postgresqlConfPath, DateTime utcNow)
     {
@@ -74,17 +67,16 @@ internal static class ManagedConfMigrationSteps
     }
 
     /// <summary>
-    /// Test seam: when non-null, <see cref="WriteTwoSteps"/> invokes this after step 1 (the managed file)
-    /// succeeds and before step 2 (<c>postgresql.conf</c>) is attempted, so a test can force the crash the
-    /// two-step design is meant to survive. Production callers leave this null.
+    /// Test seam: invoked by <see cref="WriteTwoSteps"/> after step 1 (the managed file) and before step 2
+    /// (<c>postgresql.conf</c>) to force the crash the two-step design must survive. Production leaves it null.
     /// </summary>
     internal static Action? FailBetweenSteps;
 
     /// <summary>
-    /// Writes the managed file, then <c>postgresql.conf</c>, each atomically (rule 4). The managed file goes
-    /// first because it is harmless while nothing includes it yet; a crash after step 1 but before step 2
-    /// leaves the old <c>postgresql.conf</c> in force and a re-run of this method converges on the same bytes
-    /// in both files. If step 1 fails, this throws before touching <c>postgresql.conf</c> at all.
+    /// Writes the managed file, then <c>postgresql.conf</c>, each atomically (rule 4). The managed file goes first
+    /// because it is harmless while nothing includes it. A crash between the steps leaves the old
+    /// <c>postgresql.conf</c> in force, and a re-run converges on the same bytes. A step 1 failure throws before
+    /// <c>postgresql.conf</c> is touched.
     /// </summary>
     internal static void WriteTwoSteps(string dataDir, string managedConfText, string newPostgresqlConfText)
     {
@@ -118,10 +110,8 @@ internal static class ManagedConfMigrationSteps
     }
 
     /// <summary>
-    /// Writes the verified stamp atomically. Its content is the SHA-256 of <paramref name="managedConfText"/>
-    /// (the bytes the caller just wrote, or is about to write, to <c>darling-managed.conf</c>) and the rule
-    /// version this build stamps with, one per line, so <see cref="IsVerified"/> can tell a stale stamp from
-    /// the current one without re-deriving anything.
+    /// Writes the verified stamp atomically: the SHA-256 of <paramref name="managedConfText"/> and the rule version, one
+    /// per line, so <see cref="IsVerified"/> can tell a stale stamp from a current one.
     /// </summary>
     internal static void WriteVerifiedStamp(string dataDir, string managedConfText)
     {
@@ -140,11 +130,9 @@ internal static class ManagedConfMigrationSteps
     }
 
     /// <summary>
-    /// True only if the stamp exists, parses into a sha256 and a rule line, the sha256 equals the SHA-256 of
-    /// the CURRENT <c>darling-managed.conf</c> bytes on disk, and the rule equals <see cref="RuleVersion"/>.
-    /// Every other case — no stamp, an unparsable stamp, a hash mismatch (the managed file was hand-edited or
-    /// the stamp is stale), a rule mismatch, or no managed file to hash at all — is false. A stamp that cannot
-    /// be proven current is treated exactly like a missing one.
+    /// True only if the stamp parses into a sha256 and a rule line, the sha256 equals the SHA-256 of the current
+    /// <c>darling-managed.conf</c> bytes, and the rule equals <see cref="RuleVersion"/>. Every other case, including
+    /// no stamp or no managed file, is false: a stamp that cannot be proven current counts as missing.
     /// </summary>
     internal static bool IsVerified(string dataDir)
     {
@@ -215,12 +203,10 @@ internal static class ManagedConfMigrationSteps
     private const char FieldValueTag = 'V';
 
     /// <summary>
-    /// Writes <see cref="PendingFileName"/> atomically (#4336): the BEFORE snapshot (tab-separated,
-    /// one row per line, every field escaped so a tab or newline INSIDE a setting's own value round-trips
-    /// exactly — <see cref="EncodeField(string?)"/>) plus, on its own leading line, the prior managed-file text (null
-    /// when none existed — a fresh initdb'd store migrating for the first time). This is the risk this
-    /// method exists to cover: "the pending file is the only record of 'before' after a crash." If it cannot
-    /// be written, the caller must abort before <see cref="BackupOriginal"/> — nothing has changed yet.
+    /// Writes <see cref="PendingFileName"/> atomically (#4336): the before snapshot (tab-separated, each field escaped
+    /// by <see cref="EncodeField(string?)"/> so tabs and newlines in a value round-trip) and, on the leading line, the prior
+    /// managed-file text (null for a first migration). After a crash this file is the only record of "before", so a failed
+    /// write must abort before <see cref="BackupOriginal"/>.
     /// </summary>
     internal static void WritePending(string dataDir, IReadOnlyList<FileSettingRow> before, string? priorManagedText)
     {
@@ -249,12 +235,9 @@ internal static class ManagedConfMigrationSteps
     }
 
     /// <summary>
-    /// Reads back what <see cref="WritePending"/> wrote. False (with both out parameters empty/null) when
-    /// there is no pending file at all — the normal case, or one already cleaned up by
-    /// <see cref="DeletePending"/> — or when the pending file exists but its content cannot be parsed as
-    /// the format <see cref="WritePending"/> writes (#4336): a corrupt or truncated field never throws here,
-    /// it is reported the same as a missing file, so the caller's PendingVerify handling can name the
-    /// reason itself.
+    /// Reads back what <see cref="WritePending"/> wrote. False (outputs empty or null) when there is no pending file, or
+    /// when its content cannot be parsed (#4336). A corrupt or truncated field never throws, so the caller's PendingVerify
+    /// handling can name the reason itself.
     /// </summary>
     internal static bool TryReadPending(
         string dataDir,
@@ -342,14 +325,10 @@ internal static class ManagedConfMigrationSteps
     }
 
     /// <summary>
-    /// Restores the pre-migration state (#4336, the mismatch and the after-snapshot-throws paths
-    /// alike): <paramref name="backupPath"/>'s bytes go back to <c>postgresql.conf</c> atomically, and
-    /// <paramref name="priorManagedText"/> — null when no managed file existed before this run — either
-    /// replaces <c>darling-managed.conf</c> (a prior migration's file, restored verbatim) or is left absent
-    /// when null (nothing ever included it, so leaving it missing is the byte-identical restore; a stray file
-    /// nothing references is not itself a mismatch, but not writing one when none existed keeps the directory
-    /// exactly as it was). Never touches the backup or the pending file — the caller deletes those once this
-    /// returns.
+    /// Restores the pre-migration state (#4336), on a mismatch or an after-snapshot throw: <paramref name="backupPath"/>'s
+    /// bytes go back to <c>postgresql.conf</c> atomically. A non-null <paramref name="priorManagedText"/> replaces
+    /// <c>darling-managed.conf</c> verbatim. Null leaves it absent, which keeps the directory as it was. Never touches
+    /// the backup or pending file, the caller deletes those.
     /// </summary>
     internal static void RestoreOriginal(string dataDir, string backupPath, string? priorManagedText)
     {
@@ -387,11 +366,9 @@ internal static class ManagedConfMigrationSteps
         }
     }
 
-    /// <summary>Encodes one pending-file field (#4336): a leading <see cref="FieldNullTag"/> for a
-    /// null value, or <see cref="FieldValueTag"/> followed by <paramref name="value"/> with backslash escaped
-    /// first, then tab and newline — so a setting containing either round-trips through
-    /// <see cref="DecodeField"/> exactly (the same tab/newline round-trip risk <c>EscapeConfValue</c> covers, here for the
-    /// pending file's own tab-separated format).</summary>
+    /// <summary>Encodes one pending-file field (#4336): <see cref="FieldNullTag"/> for null, else
+    /// <see cref="FieldValueTag"/> then <paramref name="value"/> with backslash escaped first, then tab and newline, so
+    /// <see cref="DecodeField"/> round-trips it exactly.</summary>
     private static string EncodeField(string? value)
     {
         if (value is null)

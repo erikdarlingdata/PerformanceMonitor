@@ -24,13 +24,10 @@ public partial class LocalDataService
        Lite trend reader. collection_time is stored in UTC, so the window uses GetTimeRange (UTC). */
 
     /// <summary>
-    /// The CPU Scheduler pressure trend: the runnable / blocked / queued task counts per collection over
-    /// the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234; a gauge, so a
-    /// bucket's value is the plain average of its collections — no delta math, matching the pre-bucket
-    /// point-in-time read). #5710: <c>raw</c> is ONE row per <c>collection_time</c> (a collection written before the collector fix can be split across
-    /// several rows; see <see cref="CpuSchedulerCollectionSql"/>), so <c>collection_count</c> counts collections. A bucket holding exactly one
-    /// physical collection is stamped at that collection's own raw time rather than the bucket grid when
-    /// EVERY bucket this call returned is such a singleton (ruling item 3).
+    /// The CPU Scheduler pressure trend: runnable / blocked / queued task counts per collection, bucketed to
+    /// <see cref="TrendBudget.Chart"/>'s point budget (#4234). A gauge, so a bucket's value is the plain average of its collections.
+    /// #5710: <c>raw</c> is ONE row per <c>collection_time</c> (see <see cref="CpuSchedulerCollectionSql"/>), so <c>collection_count</c>
+    /// counts collections. A bucket holding one physical collection is stamped at its own raw time when EVERY bucket returned is such a singleton.
     /// </summary>
     public async Task<List<CpuSchedulerTrendPoint>> GetCpuSchedulerTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -87,11 +84,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The bucketed CPU-scheduler trend statement text (#4234), pulled out of
-    /// <see cref="GetCpuSchedulerTrendAsync"/> so its shape is checkable without a live DuckDB. $1
-    /// server_id, $2/$3 the UTC window (also the GREATEST clamp so the first bucket never renders
-    /// earlier than the window), $4 the bucket width in minutes. A NULL count counts as 0 in the
-    /// average, exactly as the per-collection read always counted it in C#.
+    /// The bucketed CPU-scheduler trend statement text (#4234), separate from <see cref="GetCpuSchedulerTrendAsync"/> so its shape is
+    /// checkable without a live DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp so the first bucket never starts
+    /// before the window), $4 the bucket width in minutes. A NULL count counts as 0 in the average.
     /// </summary>
     internal static string CpuSchedulerTrendSql => $@"
 WITH raw AS
@@ -123,11 +118,9 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// The CPU Scheduler latest-snapshot statement (#5710): the newest <c>collection_time</c> in the window is found
-    /// first, then ALL of its rows are combined into one (<see cref="CpuSchedulerCollectionSql"/>), because a
-    /// collection written before the collector fix can be split across several rows that each cover some of the
-    /// schedulers. Sums are added, the average is the summed total over <c>scheduler_count</c> (the online count), the
-    /// request and memory column groups each come from one stored row, the other single-row DMV columns take their MAX. $1 server_id, $2/$3 the UTC window.
+    /// The CPU Scheduler latest-snapshot statement (#5710): finds the newest <c>collection_time</c> in the window, then combines ALL its rows
+    /// into one (<see cref="CpuSchedulerCollectionSql"/>), because a collection written by the older collector can be split across several
+    /// rows that each cover some schedulers. $1 server_id, $2/$3 the UTC window.
     /// </summary>
     internal static string CpuSchedulerSnapshotSql => $@"
 WITH newest AS
@@ -165,14 +158,9 @@ SELECT
 FROM newest";
 
     /// <summary>
-    /// The CPU Scheduler latest-snapshot: the single most recent cpu_scheduler_stats row in the window
-    /// (every scheduler / worker / NUMA / OS-memory pressure column + the collector's CASE-computed
-    /// warning flags), feeding the metric grid. Returns null when the window holds no snapshot.
-    /// #5710: the rows of the newest <c>collection_time</c> are combined into one (see
-    /// <see cref="CpuSchedulerSnapshotSql"/>), which replaces the #3936 <c>collection_id DESC</c> tiebreak: with
-    /// every same-instant row folded into one, no physical row order can change the answer. This is also Lite's
-    /// <c>get_cpu_scheduler_pressure</c> MCP tool's read (McpPlanCacheSchedulerTools), so the fix covers both
-    /// surfaces.
+    /// The CPU Scheduler latest snapshot: the most recent cpu_scheduler_stats row in the window, feeding the metric grid. Null when the window
+    /// holds no snapshot. #5710: the rows of the newest <c>collection_time</c> are combined into one (<see cref="CpuSchedulerSnapshotSql"/>),
+    /// so no physical row order can change the answer. Also the read behind Lite's <c>get_cpu_scheduler_pressure</c> MCP tool (McpPlanCacheSchedulerTools).
     /// </summary>
     public async Task<CpuSchedulerSnapshot?> GetCpuSchedulerSnapshotAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -238,11 +226,8 @@ public class CpuSchedulerTrendPoint : ICpuSchedulerTrendPoint
     public int QueuedRequests { get; set; }
 }
 
-/// <summary>The most recent CPU-scheduler snapshot in the window — every column the cpu_scheduler_stats
-/// collector captures (scheduler / worker / NUMA / OS-memory pressure), feeding the CPU Scheduler tab's
-/// latest-snapshot metric grid and its warning highlights. Implements <see cref="ICpuSchedulerSnapshot"/> so
-/// the shared <see cref="CpuSchedulerMetrics"/> projection reads it directly (its double / double? averaged
-/// columns satisfy the interface as-is).</summary>
+/// <summary>The most recent CPU-scheduler snapshot in the window, feeding the CPU Scheduler tab's metric grid and warning highlights.
+/// Implements <see cref="ICpuSchedulerSnapshot"/> so the shared <see cref="CpuSchedulerMetrics"/> projection reads it directly.</summary>
 public class CpuSchedulerSnapshot : ICpuSchedulerSnapshot
 {
     public DateTime CollectionTime { get; set; }
@@ -275,10 +260,9 @@ public class CpuSchedulerSnapshot : ICpuSchedulerSnapshot
 }
 
 /// <summary>
-/// One row of the CPU Scheduler latest-snapshot grid (#4966): the shared metric row plus when the snapshot it reads was
-/// collected. The shared <see cref="PerformanceMonitor.Common.ICpuSchedulerSnapshot"/> leaves the time out on purpose (each app keeps its own
-/// time handling), so Lite adds it here: every row of one snapshot carries that snapshot's collection time, in the display
-/// zone to the second as <see cref="CollectionTimeLocal"/>, and the column sorts by <see cref="CollectionTime"/>.
+/// One row of the CPU Scheduler latest-snapshot grid (#4966): the shared metric row plus when its snapshot was collected.
+/// <see cref="PerformanceMonitor.Common.ICpuSchedulerSnapshot"/> leaves the time out (each app keeps its own time handling), so Lite adds it:
+/// <see cref="CollectionTimeLocal"/> in the display zone to the second, and the column sorts by <see cref="CollectionTime"/>.
 /// </summary>
 public sealed class CpuSchedulerGridRow
 {

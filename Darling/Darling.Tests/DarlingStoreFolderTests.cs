@@ -2067,6 +2067,70 @@ public sealed class DarlingStoreContentsGateTests
         }
     }
 
+    private static string ConfFileReadableByUsers(string store, string name)
+    {
+        var path = Path.Combine(store, "pg", name);
+        File.WriteAllText(path, "x");
+        var info = new FileInfo(path);
+        var security = info.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(s_users, FileSystemRights.Read, AccessControlType.Allow));
+        info.SetAccessControl(security);
+        return path;
+    }
+
+    /// <summary>The settings files the managed server reads at start are judged and tightened like pg.log: a start that
+    /// finds the store folder's ACL already right does not push it to them, so one that carries Users read from
+    /// somewhere else is given the protected ACL here. The files that are not there are no problem.</summary>
+    [Theory]
+    [InlineData("postgresql.conf")]
+    [InlineData("postgresql.auto.conf")]
+    [InlineData("pg_hba.conf")]
+    [InlineData("pg_ident.conf")]
+    [InlineData("darling-managed.conf")]
+    public void AConfFileReadableByUsers_IsTightened_AndTheStoreIsAccepted(string name)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var store = NewStore();
+        try
+        {
+            var path = ConfFileReadableByUsers(store, name);
+            Assert.True(DarlingFileSecurity.IsReadableByOrdinaryUsers(path), "the file starts out readable by Users");
+
+            Assert.Null(Problem(store));
+
+            Assert.False(DarlingFileSecurity.IsReadableByOrdinaryUsers(path), "and is tightened by the check");
+        }
+        finally
+        {
+            Remove(store);
+        }
+    }
+
+    [Fact]
+    public void AConfFileTheServiceCannotRestrict_IsRefused_WithTheReason()
+    {
+        const string reason = "access is denied";
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var store = NewStore();
+        try
+        {
+            var path = ConfFileReadableByUsers(store, "pg_hba.conf");
+
+            var problem = DarlingManagedPostgres.StoreContentsProblem(
+                store, Path.Combine(store, "pg"), Path.Combine(store, "pg.log"), Path.Combine(store, "logs"),
+                (item, isDirectory, anchor) => item == path ? reason : null);
+
+            Assert.NotNull(problem);
+            Assert.Contains(path, problem, StringComparison.Ordinal);
+            Assert.Contains("could not be restricted", problem, StringComparison.Ordinal);
+            Assert.Contains(reason, problem, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Remove(store);
+        }
+    }
+
     /// <summary>An install whose Log On account was changed still has the store owned by, and granting, the account
     /// Windows derives from the service name. It is accepted while the service runs as another account.</summary>
     [Fact]

@@ -35,12 +35,6 @@ public sealed class CollectionCaveatsRungTests
 {
     private const int RungVersion = 141;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V142 (#4196,
-    /// the index_object_stats server_time index) appended its own — so this is a position within the
-    /// signature rather than its end, the handoff <see cref="CheckpointsTimedRungTests"/> made to this file one
-    /// rung ago.</summary>
-    private const int ProbeOrdinal = 116;
-
     private const string TableName = "analysis_collection_caveats";
 
     private static PgMigrations.Migration V141 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);

@@ -9,16 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7590, #8464: the registry's <c>connect_down_since</c> as every reader takes it, healed in the statement that reads it. The flag is
-/// the first failure of the current outage and is cleared by one write per connect that is allowed to fail, so a reader never trusts it
-/// alone: a collector row newer than the flag proves a later connect worked, because a collector runs only over an open connection, and a
-/// flag older than the server's newest collector row reads as NULL. Any collector row proves the connect, a failed one included: a server
-/// whose login connects but lacks VIEW SERVER STATE writes a PERMISSIONS row every cycle, and it is connected. This is the test
-/// <c>MarkConnectFailedSql</c> applies before it keeps a stored flag and the one <c>get_collection_health</c>'s <c>server_connection</c>
-/// read applies, so the Overview card, the sidebar dot, <c>list_servers</c>, the Admin grid, the fleet card, every offline note and
-/// <c>get_collection_health</c> agree on whether the service can connect. The newest SUCCESS run, which those readers band freshness and
-/// print "last collected" from (<c>CollectionRunSql.SuccessfulCollectorRun</c>), answers a different question: a server can connect and
-/// still collect nothing.
+/// #7590, #8464: <c>connect_down_since</c> as every reader takes it. A newer collector row, failed ones included (a login lacking VIEW
+/// SERVER STATE writes PERMISSIONS rows), proves a later connect, so the flag reads NULL. <c>MarkConnectFailedSql</c> and
+/// <c>get_collection_health</c> apply the same test. The newest SUCCESS run answers a different question.
 /// </summary>
 public static class ConnectDownSinceSql
 {

@@ -8,25 +8,20 @@
 
 using System;
 using Amazon;
+using Amazon.CloudWatch;
 using Amazon.PI;
 using Amazon.RDS;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Builds the AWS clients the RDS readers use, for a server that has its own AWS role or none (#5452).
-///
-/// <para><b>A server with no role</b> gets the SDK's default credential chain, exactly as before the roles existed.
-/// <b>A server with a role</b> gets a client bound to the credentials <see cref="AwsRoleCredentialCache.For"/> hands back,
-/// and <c>For</c> checks the allow list and the partition before it returns, so a refused role throws
-/// <see cref="AwsRoleAssumeException"/> before any client is built or any AWS call is made.</para>
-///
-/// <para><b>A role is never read with the process credentials.</b> The public constructors still take a plain
-/// <c>Func&lt;string, IAmazonRDS&gt;</c> (and the PI twin), a shape that cannot say which role to read under. Such a factory
-/// is adapted so that it serves a server with no role as it always did and refuses a server that has one, with an
-/// <see cref="InvalidOperationException"/>: a caller that hands in its own factory and then names a role has asked for
-/// something the factory cannot do, and answering it with the host's own credentials would read the wrong account. The
-/// default factories with no cache refuse a role the same way.</para>
+/// Builds the AWS clients the RDS readers use, for a server with its own AWS role or none (#5452).
+/// <para>No role gets the SDK's default chain. A role gets a client bound to <see cref="AwsRoleCredentialCache.For"/>'s credentials, which
+/// checks the allow list and partition first, so a refused role throws <see cref="AwsRoleAssumeException"/> before any client or AWS
+/// call.</para>
+/// <para>A role is never read with the process credentials. A plain factory (the public <c>Func&lt;string, IAmazonRDS&gt;</c> constructors,
+/// the PI twin, or a default with no cache) cannot say which role, so it throws <see cref="InvalidOperationException"/> for a server that
+/// has one, because the host's credentials would read the wrong account.</para>
 /// </summary>
 internal static class AwsRoleClients
 {
@@ -58,6 +53,19 @@ internal static class AwsRoleClients
         return (region, role) => role is null
             ? new AmazonPIClient(RegionEndpoint.GetBySystemName(region))
             : new AmazonPIClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
+    }
+
+    /// <summary>The CloudWatch client factory (#12056), with the same rules as <see cref="Rds"/>: the default credential chain for a server with no role, the server's role otherwise.</summary>
+    internal static Func<string, AwsRoleKey?, IAmazonCloudWatch> CloudWatch(Func<string, IAmazonCloudWatch>? processFactory, AwsRoleCredentialCache? roles)
+    {
+        if (processFactory is not null)
+        {
+            return (region, role) => role is null ? processFactory(region) : throw new InvalidOperationException(NoRoleSupportMessage);
+        }
+
+        return (region, role) => role is null
+            ? new AmazonCloudWatchClient(RegionEndpoint.GetBySystemName(region))
+            : new AmazonCloudWatchClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
     }
 
     private static AwsRoleCredentialCache RequireRoles(AwsRoleCredentialCache? roles)

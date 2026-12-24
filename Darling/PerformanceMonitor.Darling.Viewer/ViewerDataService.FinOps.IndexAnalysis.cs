@@ -37,10 +37,8 @@ public sealed partial class ViewerDataService
     public const string ServerCompressionInfoSql = DarlingFinOpsIndexAnalysisReader.ServerCompressionInfoSql;
 
     /// <summary>
-    /// The analysis-relevant projection of one <c>v_index_object_stats</c> row — the viewer's own read-layer
-    /// shape (NOT the collector Row: the Common contract is deliberately collector-free), mapped into
-    /// <see cref="IndexCleanupIndexInput"/> by <see cref="MapToIndexInput"/>. Booleans are nullable because the
-    /// Postgres columns are; the mapper collapses a NULL flag to <c>false</c> (an absent guard is not a guard).
+    /// The analysis-relevant projection of one <c>v_index_object_stats</c> row, mapped into
+    /// <see cref="IndexCleanupIndexInput"/> by <see cref="MapToIndexInput"/>. Booleans are nullable like the columns, and a NULL flag maps to <c>false</c>.
     /// </summary>
     public sealed record IndexObjectStatsRow
     {
@@ -222,11 +220,8 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// One recommendation row for the Index Analysis detail grid — a flat, display-formatted projection of the
-/// Common <see cref="IndexCleanupRecommendation"/>. <see cref="ActionDisplay"/> collapses (Action, ResultKind)
-/// into the single operation label the tab filters by (DISABLE / MAKE UNIQUE / MERGE / DROP CONSTRAINT /
-/// COMPRESS / REVIEW); REVIEW rows carry an empty <see cref="Script"/> (informational only — a recognized-but-
-/// not-consolidated Reverse Duplicate / Equal-Except-Filter relationship).
+/// One recommendation row for the Index Analysis detail grid, a display-formatted projection of <see cref="IndexCleanupRecommendation"/>.
+/// <see cref="ActionDisplay"/> collapses (Action, ResultKind) into the operation label the tab filters by. REVIEW rows have an empty <see cref="Script"/>.
 /// </summary>
 public sealed class IndexCleanupRecommendationRow
 {
@@ -272,9 +267,8 @@ public sealed class IndexCleanupRecommendationRow
 }
 
 /// <summary>
-/// One reclaimable-space rollup row for the Index Analysis summary grid — a flat projection of the Common
-/// <see cref="IndexCleanupRollup"/> plus its scope label (a database name, or "ALL DATABASES" for the overall
-/// total). Mirrors sp_IndexCleanup's <c>#index_reporting_stats</c> DATABASE row.
+/// One reclaimable-space rollup row for the Index Analysis summary grid: <see cref="IndexCleanupRollup"/> plus its scope label
+/// (a database name, or "ALL DATABASES"). Mirrors sp_IndexCleanup's <c>#index_reporting_stats</c> DATABASE row.
 /// </summary>
 public sealed class IndexCleanupRollupRow
 {

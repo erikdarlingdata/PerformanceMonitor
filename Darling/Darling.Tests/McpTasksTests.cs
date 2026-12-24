@@ -147,7 +147,9 @@ public sealed class McpTasksTests
             headers[ProbeHeader] = probe;
         }
 
-        var options = new McpClientOptions();
+        /* The default 5 s discover probe falls back to initialize on a busy machine, and that protocol version has no tasks:
+           the call then answers in place, with no task handle. */
+        var options = new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan };
         if (withTasks)
         {
             options.Capabilities = new ClientCapabilities
@@ -193,6 +195,7 @@ public sealed class McpTasksTests
         Assert.True(answer.IsTask, "a client that sent the Tasks extension gets a task handle");
         Assert.Equal(McpTaskStatus.Working, answer.TaskCreated!.Status);
         Assert.Equal((TimeSpan?)McpTasks.FinishedResultLifetime, answer.TaskCreated.TimeToLive);
+        Assert.Equal((int)McpTasks.PollInterval.TotalMilliseconds, answer.TaskCreated.PollIntervalMs);
 
         var finished = await UntilFinishedAsync(tasks, answer.TaskCreated.TaskId);
         Assert.Equal(synchronous, TextOf(Assert.IsType<CompletedTaskResult>(finished)));

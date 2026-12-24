@@ -17,32 +17,19 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health-overview MCP tools — get_server_summary (Lite's one-shot per-server health), get_daily_summary
-/// (the Dashboard's daily rollup for ONE day) and get_daily_summary_range (#2484: the same rollup across a
-/// span of days, which is what the Performance Calendar's month grid draws) — served over Darling's Postgres
-/// store, the same names those SKUs expose. All read through <see cref="DarlingHealthReader"/> (STORED reads,
-/// no live monitored-server hit). get_server_summary is the fast "is this server OK" check — current SQL CPU,
-/// memory, recent blocking, recent deadlocks — before drilling in; the two daily reads fold a day's signals
-/// into the SHARED composite health band (<c>DailyHealthBandCalculator</c>), so an agent gets the same
-/// Healthy / Warning / Critical verdict the Performance Calendar shows.
-///
-/// <para><b>Why the range is a SIBLING rather than a wider get_daily_summary.</b> Three reasons, and the first
-/// is mechanical. (1) The response SHAPE is the contract: get_daily_summary returns a flat object of scalars,
-/// which is what a stat tile consumes and what its own description promises; a range returns rows. A single
-/// tool that returned either depending on whether a span argument arrived would make every consumer branch on
-/// a parameter it may not have sent. (2) They are different questions with different defaults: "how was
-/// Tuesday" versus "which of the last thirty days were bad", the second of which is a screening read whose
-/// answer is the shape of the month rather than one day's numbers. (3) get_daily_summary is a shipped name on
-/// both SKUs; changing its payload shape would break callers for no gain. The two share the ONE aggregate
-/// underneath (<c>DailySummarySql.RangeSql</c>), which is what stops them ever disagreeing about a day. The web
-/// server page used to fetch both, the tile beside the month grid; since #3905 it draws the tile from the
-/// range's anchor-day row, one fetch for two panels, which changes neither tool.</para>
+/// The health-overview MCP tools: get_server_summary (Lite's per-server health), get_daily_summary (the Dashboard's rollup for one day) and
+/// get_daily_summary_range (#2484, a span of days, drawn by the Performance Calendar). Stored reads through
+/// <see cref="DarlingHealthReader"/>, with the daily reads using <c>DailyHealthBandCalculator</c> so an agent gets the calendar's verdict.
+/// <para>The range is a sibling because the response shape is the contract (flat scalars against rows), defaults differ and
+/// get_daily_summary ships on both SKUs. Both share <c>DailySummarySql.RangeSql</c>, so they agree about a day. The web server page draws
+/// the tile from the range's anchor-day row (#3905).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHealthTools
@@ -50,7 +37,7 @@ public sealed class DarlingMcpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Lite's (#3541 A10); the cross-SKU census pins them
     /// equal (so the PostgreSQL not_collected answer, #7159, is not named here: Lite has no PostgreSQL targets; the envelope itself says it). Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_summary"), Description(ServerSummaryDescription)]
@@ -83,6 +70,10 @@ public sealed class DarlingMcpHealthTools
                     "unavailable",
                     $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
 
+            var now = DateTime.UtcNow;
+            var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
+                postgres, [resolved.ServerId], new HashSet<int>(), now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
+
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -90,13 +81,16 @@ public sealed class DarlingMcpHealthTools
                 /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
                    collection of ANY collector — a live collection log beside a dead CPU collector made a
                    day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
-                cpu_captured_at = summary.CpuCapturedAt?.ToString("o"),
+                cpu_captured_at = McpHelpers.FormatUtcInstant(summary.CpuCapturedAt),
                 memory_mb = summary.MemoryMb,
-                memory_captured_at = summary.MemoryCapturedAt?.ToString("o"),
+                memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCapturedAt),
                 blocking_count = summary.BlockingCount,
+                /* #12948: a 0 is a measurement only when its collector watched the window to its end. */
+                blocking_measured = summary.BlockingCount > 0 || CardWatchReader.BlockingWatched(watched, resolved.ServerId, isPostgres: false),
                 deadlock_count = summary.DeadlockCount,
+                deadlocks_measured = summary.DeadlockCount > 0 || CardWatchReader.DeadlocksWatched(watched, resolved.ServerId, isPostgres: false),
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,
-                last_collection = summary.LastCollectionTime?.ToString("o")
+                last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -127,7 +121,7 @@ public sealed class DarlingMcpHealthTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention (collected or no_run_record) the band stands on real zeros, no_run_record too; only its collection-error share has no denominator. <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. reasons lists the lines that say why the day has its band (the desktop calendar's day detail) and drills names the drill-downs that fit the day (Deadlocks, Blocking, TopQueries). A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), past_horizon (before the horizon but some signal table still holds rows - the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded - banded on the counts as read, which are measurements there; the collection-error share has no denominator). unique_queries is null (NOT 0) when the rollup tier that answers a day older than the raw window never materialized this server's day while the rollup's source still holds the day's rows - 'not carried at this tier', not 'no queries ran' - and days_missing names that day (empty otherwise); the service repairs such a day at its next start, and the band does not read this count.")]
+    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention the band stands on real zeros, but a quiet partly_watched or no_run_record day watched under an hour is NoData (see data_note). <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. reasons lists the lines that say why the day has its band (the desktop calendar's day detail) and drills names the drill-downs that fit the day (Deadlocks, Blocking, TopQueries). A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), partly_watched (the blocking or deadlock collector did not watch the whole day: its zero covers only the watched part, data_note says which, and a quiet day of which neither watched an hour has health_band=NoData), past_horizon (before the horizon but some signal table still holds rows - the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded - banded on the counts as read, except that a quiet day of which nobody watched an hour is NoData; the collection-error share has no denominator). unique_queries is null (NOT 0) when the rollup tier that answers a day older than the raw window never materialized this server's day while the rollup's source still holds the day's rows - 'not carried at this tier', not 'no queries ran' - and days_missing names that day (empty otherwise); the service repairs such a day at its next start, and the band does not read this count.")]
     public static async Task<string> GetDailySummary(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -197,10 +191,10 @@ public sealed class DarlingMcpHealthTools
                    spelling. */
                 overall_health = row.HealthBand.ToString(),
                 health_band = row.HealthBand.ToString(),
-                /* #3541 A9: collected, past_horizon or no_run_record here (purged returned above); the note
+                /* #3541 A9: collected, partly_watched, past_horizon or no_run_record here (purged returned above); the note
                    says what the zeros are on a non-collected day, null on a collected one. */
                 data_state = DailySummaryRetention.Label(row.DataState),
-                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent) : null,
+                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent, row.Watch) : null,
                 retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                 /* #8572: the store's numeric carries sixteen decimals (9387.6560000000000000); the source is whole milliseconds, so three places. */
                 total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
@@ -244,7 +238,7 @@ public sealed class DarlingMcpHealthTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet (Healthy), so a gap is a COLLECTION gap. status empty: no collected day in range but the server has history elsewhere; status unavailable: nothing was ever collected. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went - scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy, not missing), so a gap in the returned days is a gap in COLLECTION - INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do - the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy - a purged day's zeros are absences, and days_before_horizon counts both kinds. A day inside retention with no collector run recorded is data_state=no_run_record - it keeps its band (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict. A window older than the raw query window answers unique_queries from a rollup tier; a day that tier never materialized for this server while the rollup's source still holds the day's rows carries unique_queries=null (NOT 0 - 'not carried at this tier', not 'no queries ran') and is listed in days_missing (empty when every day was carried); the service repairs such days at its next start, and the band does not read this count The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
+    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet, so a gap is a COLLECTION gap. status unavailable: no collected day in range. partly_watched: a zero covers only the watched part; a quiet day watched under an hour is NoData. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went - scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy, not missing, once an hour of it was watched), so a gap in the returned days is a gap in COLLECTION - INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do - the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy - a purged day's zeros are absences, and days_before_horizon counts both kinds. A day inside retention with no collector run recorded is data_state=no_run_record - it keeps its band (an alert-only day is Warning), with the caveat that the error share has no denominator, except that a quiet day of which nobody watched an hour is NoData. A day the blocking or deadlock collector did not watch whole is data_state=partly_watched: its zero covers only the watched part, data_note says which, and partly_watched_day_count counts such days. A span without one collected day answers status=unavailable. Purged and past_horizon rows carry no verdict. A window older than the raw query window answers unique_queries from a rollup tier; a day that tier never materialized for this server while the rollup's source still holds the day's rows carries unique_queries=null (NOT 0 - 'not carried at this tier', not 'no queries ran') and is listed in days_missing (empty when every day was carried); the service repairs such days at its next start, and the band does not read this count The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
     public static async Task<string> GetDailySummaryRange(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -257,8 +251,8 @@ public sealed class DarlingMcpHealthTools
 
     /// <summary>
     /// get_daily_summary_range under an explicit <paramref name="responseByteBudget"/> (#8682): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest days that fit it, the web viewer's
-    /// <c>/api/read</c> mirror passes null and keeps its whole span, because the Performance Calendar draws every day it asked for.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest days that fit, the web viewer's <c>/api/read</c> mirror passes null and
+    /// keeps its whole span, because the Performance Calendar draws every day it asked for.
     /// </summary>
     internal static async Task<string> GetDailySummaryRange(
         NpgsqlDataSource postgres,
@@ -330,9 +324,10 @@ public sealed class DarlingMcpHealthTools
                 var everCollected = await DarlingDataReader.HasAnyCollectionLogAsync(postgres, resolved.ServerId, cancellationToken);
                 return everCollected
                     ? McpHelpers.Status(
-                        "empty",
+                        "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") })
+                        /* The web calendar still opens for a server that has days outside the range (#13018). */
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd"), collected_elsewhere = true })
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
@@ -364,7 +359,7 @@ public sealed class DarlingMcpHealthTools
                 retention_horizon = range.RetentionHorizon.ToString("yyyy-MM-dd"),
                 days_before_horizon = shown.Count(row => row.DataState is DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
                 purged_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Purged),
-                collected_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Collected),
+                collected_day_count = shown.Count(row => row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.PartlyWatched),
                 days = shown.Select(row => new
                 {
                     summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -372,7 +367,7 @@ public sealed class DarlingMcpHealthTools
                     overall_health = row.HealthBand.ToString(),
                     health_band = row.HealthBand.ToString(),
                     data_state = DailySummaryRetention.Label(row.DataState),
-                    data_note = DailySummaryRetention.Note(row.DataState, range.RetentionHorizon, row.SignalSourcesPresent),
+                    data_note = DailySummaryRetention.Note(row.DataState, range.RetentionHorizon, row.SignalSourcesPresent, row.Watch),
                     total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
                     top_wait_type = row.TopWaitType,
                     unique_queries = row.UniqueQueries,
@@ -399,8 +394,9 @@ public sealed class DarlingMcpHealthTools
                 budget_truncated = cut,
                 budget_note = cut
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest days first", "days",
-                        $"The oldest {rows.Count - kept:#,0} days are not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
+                        $"The oldest {CountText.Plural(rows.Count - kept, "day")} {(rows.Count - kept == 1 ? "is" : "are")} not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
                     : null,
+                partly_watched_day_count = shown.Count(row => row.DataState == DailySummaryDataState.PartlyWatched),
             }, McpHelpers.JsonOptions);
             }
 

@@ -37,19 +37,16 @@ public static partial class DarlingWebEndpoints
     internal const string PersonalTokensUnavailableCode = "personal_tokens_unavailable";
 
     /// <summary>
-    /// The personal MCP token routes (#8737). They run on the store owner connection, as the people routes do: the table grants nothing to any
-    /// request login. All of them answer 404 <c>personal_tokens_unavailable</c> when <paramref name="settings"/> or <paramref name="snapshot"/>
-    /// is null (the feature is off or cannot be served here), and 503 when the owner connection is not published yet or the store has not been
-    /// migrated to the table (<see cref="PersonalTokenStore.IsMissingTable"/>).
-    /// <para><c>GET /api/mcp-tokens</c> answers <c>{tokens, truncated, max_lifetime_days, allowed_roles}</c>: the caller's own rows, or with
-    /// <c>?all=1</c> (an admin seat only) every row with its <c>subject</c>; <see cref="PersonalTokenStore.ListLimit"/> rows at most, live ones first, with
-    /// <c>truncated</c> true when rows were left out (dead rows first, then the oldest live ones). <c>POST /api/mcp-tokens</c> with <c>{name, lifetime_days, role}</c> answers 201
-    /// <c>{token, record}</c> (the body is at most <see cref="MaxCreateBodyBytes"/> bytes, else 400 <c>bad_request</c>), the one place the value ever appears, or 429 <c>too_many_recent</c> once the person has created
-    /// <see cref="PersonalTokenStore.RecentCreatesPerSlot"/> times the cap in the last 24 hours. <c>POST /api/mcp-tokens/{id}/revoke</c> answers 204; a token that is absent,
-    /// already dead or not the caller's is one 404 answer, so it never shows that an id exists. Each POST needs a JSON content type. After a
-    /// successful write the service log line is written, then the snapshot is refreshed before the answer, so the MCP gate sees the change at once.
-    /// The write has committed by then, so the refresh runs on the host's stopping token, not the request's: a caller that goes away cannot leave a
-    /// revoked token live in the gate until the next tick (the sign-in path does the same).</para>
+    /// The personal MCP token routes (#8737), on the store owner connection like the people routes, as no request login is granted
+    /// the table. 404 <c>personal_tokens_unavailable</c> when <paramref name="settings"/> or <paramref name="snapshot"/> is null,
+    /// 503 when the owner connection is unpublished or the table is missing (<see cref="PersonalTokenStore.IsMissingTable"/>).
+    /// <para><c>GET /api/mcp-tokens</c>: the caller's rows, or every row with <c>subject</c> under <c>?all=1</c> (admin only), at
+    /// most <see cref="PersonalTokenStore.ListLimit"/>, live first. <c>POST /api/mcp-tokens</c>: 201 is the one place the token
+    /// value appears, body over <see cref="MaxCreateBodyBytes"/> is 400, and more than
+    /// <see cref="PersonalTokenStore.RecentCreatesPerSlot"/> times the cap in 24 hours is 429. <c>POST .../{id}/revoke</c>: an
+    /// absent, dead or foreign token is one 404 so it never shows an id exists. Each POST needs a JSON content type. A write
+    /// refreshes the snapshot before answering, on the host's stopping token, so a departed caller cannot leave a revoked token
+    /// live.</para>
     /// </summary>
     internal static void MapPersonalTokens(WebApplication app, StoreOwnerSource? ownerSource, DarlingPersonalTokenSnapshot? snapshot,
         PersonalTokenSettings? settings, ILogger logger, TimeProvider clock)

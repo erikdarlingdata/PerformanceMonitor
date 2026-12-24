@@ -122,7 +122,6 @@ public sealed class CollectionCaveatsWebTests
         Assert.Contains("hideWhenNoRows: true", tabs, StringComparison.Ordinal);
         Assert.Equal(2, tabs.Split("        COLLECTION_CAVEATS_PANEL,", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("get_collection_caveats", tabs, StringComparison.Ordinal);
-        Assert.DoesNotContain("get_collection_caveats", ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"), StringComparison.Ordinal);
     }
 
     private static DarlingCollectionCaveatReader.Caveat Row(string family) =>

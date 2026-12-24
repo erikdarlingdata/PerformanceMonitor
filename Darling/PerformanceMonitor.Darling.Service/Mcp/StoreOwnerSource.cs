@@ -11,13 +11,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service's own (store owner) data source, handed to the one MCP tool that has to read a monitored server's remediation slot (#5632,
-/// step 7). The <c>mcp</c> store role cannot read that column by design, so the worker publishes the data source it already holds, the way
-/// it publishes the monitored-server registry (<see cref="MonitoredServerRegistryState"/>). No tool exposes it: it is a service
-/// parameter, so a client cannot supply one, and <see cref="DarlingMcpPlanForceTools"/> reads one server's login
-/// name and secret reference to hand to the remediation code. The secret itself is resolved in that code, never read here.
-/// The web host also uses this source outside its read pool to load and activate sealed managed-group tokens;
-/// ordinary requests read only group metadata through the web role. No endpoint exposes the owner data source.
+/// The service's own (store owner) data source, handed to the one MCP tool that reads a monitored server's remediation slot (#5632).
+/// The <c>mcp</c> store role cannot read that column, so the worker publishes the data source it holds, as it does the server registry
+/// (<see cref="MonitoredServerRegistryState"/>). <see cref="DarlingMcpPlanForceTools"/> reads one server's login name and secret reference
+/// from it and the remediation code resolves the secret. The web host also uses it outside its read pool to load and activate sealed
+/// managed-group tokens. No tool or endpoint exposes it.
 /// </summary>
 public sealed class StoreOwnerSource
 {

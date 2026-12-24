@@ -19,11 +19,7 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 
 namespace PerformanceMonitorLite.Controls;
 
-/// <summary>
-/// #5993 part B: the query-tag filter in the header, the "Assign query tag..." menu item on the Queries grids and the
-/// "Resource use by tag" window. The tag column and the filter come from the #5992 readers (see <see cref="QueryTagGrid"/>);
-/// this file only wires them to the tab.
-/// </summary>
+/// <summary>#5993 part B: the query-tag filter, the "Assign query tag..." menu item and the "Resource use by tag" window.</summary>
 public partial class ServerTab
 {
     /// <summary>The tag filter choice the Queries grids read with: null (all), "Untagged" or a tag path.</summary>
@@ -40,7 +36,7 @@ public partial class ServerTab
             QueryTagFilterCombo.ItemsSource = choices;
             QueryTagFilterCombo.SelectedItem = choices.Contains(_queryTagChoice ?? QueryTagGrid.AllChoice) ? _queryTagChoice ?? QueryTagGrid.AllChoice : QueryTagGrid.AllChoice;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] query tag list failed: {ex.Message}");
         }
@@ -64,7 +60,7 @@ public partial class ServerTab
         }
 
         _queryTagChoice = next;
-        await RefreshAllDataAsync();
+        await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
     private async void AssignQueryTag_Click(object sender, RoutedEventArgs e)
@@ -115,6 +111,6 @@ public partial class ServerTab
         var servers = new ServerManager(App.SharedConfigDirectory).GetEnabledServers()
             .Select(s => (RemoteCollectorService.GetServerId(s), RemoteCollectorService.GetServerNameForStorage(s))).ToList();
         var here = (_serverId, RemoteCollectorService.GetServerNameForStorage(_server));
-        new QueryTagUsageWindow(_dataService, here, servers) { Owner = Window.GetWindow(this) }.Show();
+        new QueryTagUsageWindow(_dataService, here, servers, _serverClock) { Owner = Window.GetWindow(this) }.Show();
     }
 }

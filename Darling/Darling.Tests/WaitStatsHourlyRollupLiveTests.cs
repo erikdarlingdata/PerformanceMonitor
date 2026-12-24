@@ -113,14 +113,14 @@ public sealed class WaitStatsHourlyRollupLiveTests
         Assert.Contains("wait_stats_hourly", HourlySql(firstDay), StringComparison.Ordinal);
 
         /* The relation is in the store but the coverage says it is not: the read must not name it, and must still answer the raw rows. */
-        const string types = "int, timestamp, timestamp, timestamp";
+        const string types = DailySummaryRunBinder.PrepareTypes;
         var start = firstDay.AddHours(1);
         var end = today.AddDays(1);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_raw; DROP TABLE IF EXISTS pg_temp.ws_roll; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE ws_raw_q({types}) AS {RawSql(start)}", ct);
         await ExecuteAsync(connection, $"PREPARE ws_roll_q({types}) AS {DailySummarySql.RangeSqlFor(RetentionTier.Daily, Coverage(DailyOnly), start)}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({Args(start, end)})", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         Assert.True(await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_raw", ct) > 0);
         Assert.Equal(0L, await ScalarAsync<long>(connection, "SELECT count(*) FROM (SELECT * FROM ws_raw EXCEPT SELECT * FROM ws_roll) AS x", ct));
         Assert.Equal(0L, await ScalarAsync<long>(connection, "SELECT count(*) FROM (SELECT * FROM ws_roll EXCEPT SELECT * FROM ws_raw) AS x", ct));
@@ -194,18 +194,15 @@ public sealed class WaitStatsHourlyRollupLiveTests
 
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
-    private static string Args(DateTime start, DateTime end)
-        => $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
-
     /// <summary>EXCEPT both ways between the raw statement and the hourly statement over [start, end); returns the row count.</summary>
     private static async Task<long> AssertSameRowsAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
+        const string types = DailySummaryRunBinder.PrepareTypes;
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_raw; DROP TABLE IF EXISTS pg_temp.ws_roll; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE ws_raw_q({types}) AS {RawSql(start)}", ct);
         await ExecuteAsync(connection, $"PREPARE ws_roll_q({types}) AS {HourlySql(start)}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({Args(start, end)})", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
 
         var rows = await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_raw", ct);
         Assert.Equal(rows, await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_roll", ct));
@@ -218,8 +215,8 @@ public sealed class WaitStatsHourlyRollupLiveTests
     private static async Task<(long AtLeast, long AtMost)> RawWaitRowsAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> waitChunks, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"PREPARE ws_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return (ExplainBuffers.RowsReadAtLeast(plan, waitChunks), ExplainBuffers.RowsReadAtMost(plan, waitChunks));
     }
 

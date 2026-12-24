@@ -115,22 +115,21 @@ public sealed record PgExtensionCensusGridRow(
 }
 
 /// <summary>
-/// #6388: the panels the web had and the Viewer lacked. Resource Semaphore Pressure and Resource Semaphore sit on a new
-/// Memory &gt; Resource Semaphore sub-tab (the web puts them on its Memory Grants tab), Plan Cache by Type under the Plan Cache
-/// chart, and Sessions by Application under the Session Stats chart. Each grid shows the rows the shared store read returns
-/// (<see cref="ViewerDataService"/>'s <c>WebSqlPanels</c> reads), over the toolbar's window where the web's panel has one.
-/// An empty grid says so in the neighbours' words, and the engine-gap note replaces them where the collector does not run on
-/// this server.
+/// #6388: the panels the web had and the Viewer lacked. Resource Semaphore Pressure and Resource Semaphore sit on the Memory &gt;
+/// Resource Semaphore sub-tab, Plan Cache by Type under the Plan Cache chart, and Sessions by Application under the Session
+/// Stats chart. Each grid shows the rows of the shared <see cref="ViewerDataService"/> <c>WebSqlPanels</c> read, over the toolbar
+/// window where the web panel has one. Where the collector does not run on this server, the engine-gap note replaces the grid.
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>Loads the Resource Semaphore sub-tab: the window aggregate and the newest snapshot, read concurrently.</summary>
-    private async Task LoadResourceSemaphoreAsync(ViewerLoadTimer? timer = null)
+    private async Task LoadResourceSemaphoreAsync(ViewerLoadTimer? timer = null, int readsBeside = 0)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var reads = MemoryReads;
 
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        /* #11847: readsBeside counts the reads another sub-tab's loader has in flight with these (the Memory tab starts them together). */
+        using var readFanOut = ViewerReadFanOut.Of(2 + readsBeside);
         /* #9112: both reads are named on the load's clock (Memory's, which calls this), the grid builds are named client steps. */
         var windowTask = Timed(timer, "Resource Semaphore window read", reads.SemaphoreWindow(startUtc, endUtc));
         var latestTask = Timed(timer, "Resource Semaphore snapshot read", reads.SemaphoreLatest(startUtc, endUtc));

@@ -94,7 +94,7 @@ WHERE i % 2 = 0;";
         /// <summary>The three counts in the budget note: minutes read, minutes that fit, minutes left out.</summary>
         internal (int Read, int Fit, int LeftOut) NoteCounts()
         {
-            var match = Regex.Match(Note ?? string.Empty, @"TRUNCATED: ([\d,]+) minutes were read; only ([\d,]+) fit the ([\d,]+)-byte response budget .*?so ([\d,]+) were left out\.");
+            var match = Regex.Match(Note ?? string.Empty, @"TRUNCATED: ([\d,]+) minutes were read; only ([\d,]+) fit the ([\d,]+)-byte response budget .*?so ([\d,]+) (?:was|were) left out\.");
             Assert.True(match.Success, "The budget note does not have the shared page-cut shape: " + Note);
             int Count(int group) => int.Parse(match.Groups[group].Value.Replace(",", string.Empty, StringComparison.Ordinal), CultureInfo.InvariantCulture);
             return (Count(1), Count(2), Count(4));

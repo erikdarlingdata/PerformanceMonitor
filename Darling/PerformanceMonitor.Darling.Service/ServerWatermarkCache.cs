@@ -12,13 +12,9 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One cached watermark entry for a (server, collector) pair (#4197 part b).
-///
-/// Carries the plain timestamp watermark, the numeric (bigint) twin job_history uses, and the #3778
-/// UTC-twin frame flag together, because <see cref="FromUtcColumn"/> is not a derived fact recomputable
-/// from <see cref="Value"/> alone — it decides which column a definition's dedup compares against on a
-/// given run, so caching the value without its frame would let a later run compare a UTC-stamped value
-/// against a local-stamped one, exactly the cross-frame comparison the frame flag exists to prevent.
+/// One cached watermark entry for a (server, collector) pair (#4197 part b). <see cref="FromUtcColumn"/> is not recomputable
+/// from <see cref="Value"/>: it decides which column a definition's dedup compares against, so caching the value without its
+/// frame could compare a UTC-stamped value against a local-stamped one (#3778).
 /// </summary>
 internal readonly record struct ServerWatermarkEntry(
     DateTime? Value,
@@ -26,24 +22,13 @@ internal readonly record struct ServerWatermarkEntry(
     long? NumericValue);
 
 /// <summary>
-/// In-memory cache of each server's per-collector watermark, keyed the same way as
-/// <see cref="DarlingCollectorRunner"/>'s other per-server-and-collector dictionaries (#4197 part b).
-///
-/// <para><b>Seed:</b> the first read for a (server, collector) pair, or the first after
-/// <see cref="InvalidateServer"/>/<see cref="Invalidate"/>, still goes to the store via the runner's
-/// existing <c>GetLastCollectedTimeAsync</c>/<c>GetLastCollectedTimeWithFrameAsync</c>/
-/// <c>GetLastCollectedInstanceIdAsync</c> methods — this type holds the answer, it does not read it.</para>
-///
-/// <para>Query Store's per-database watermark is cached separately, by <c>DatabaseWatermarkCache</c>.</para>
-///
-/// <para><b>Advance:</b> after a batch COMMITS, the caller computes the max watermark value over the rows
-/// that batch actually wrote and calls <see cref="Advance"/>, which keeps the GREATER of that and the
-/// cached value. A batch that writes zero rows must not call <see cref="Advance"/> at all — the cache is
-/// then unchanged, which is the same as calling it with the old value.</para>
-///
-/// <para><b>Invalidate:</b> any fault in a run (collection, dedup, write, or cancel) drops the entry so the
-/// next run re-seeds from the store, because a watermark that advances past uncommitted rows skips events
-/// (data loss), while one that merely lags only re-collects duplicates — the correct failure direction.</para>
+/// In-memory cache of each server's per-collector watermark, keyed like <see cref="DarlingCollectorRunner"/>'s other per-pair
+/// dictionaries (#4197). It does not read: a miss (first use or after <see cref="InvalidateServer"/>/<see cref="Invalidate"/>) goes to
+/// the store via <c>GetLastCollectedTimeAsync</c>. Query Store's per-database watermark is in <c>DatabaseWatermarkCache</c>.
+/// <para><b>Advance:</b> only after a batch COMMITS, with the max over the rows written. The cache keeps the greater. An empty batch
+/// must not call <see cref="Advance"/>.</para>
+/// <para><b>Invalidate:</b> any fault (collection, dedup, write or cancel) drops the entry so the next run re-seeds. A watermark past
+/// uncommitted rows loses events, while a lagging one only re-collects duplicates.</para>
 /// </summary>
 internal sealed class ServerWatermarkCache
 {
@@ -61,10 +46,8 @@ internal sealed class ServerWatermarkCache
         => _entries[(serverId, collector)] = new ServerWatermarkEntry(value, fromUtcColumn, numericValue);
 
     /// <summary>
-    /// Advances the cached watermark to the greater of the batch's own max value and whatever is already
-    /// cached. Never moves the value backwards — that only happens through <see cref="Invalidate"/> plus a
-    /// reseed from the store's true MAX. A miss (nothing cached yet) seeds with the batch's value directly,
-    /// so a run that only ever advances (never explicitly seeds first) still ends up with the right value.
+    /// Advances the cached watermark to the greater of the batch's own max value and what is cached. It never moves backwards
+    /// except through <see cref="Invalidate"/> plus a reseed from the store's true MAX. A miss seeds with the batch's value.
     /// </summary>
     public void Advance(int serverId, string collector, DateTime? batchMaxValue, bool fromUtcColumn, long? batchMaxNumericValue)
     {
@@ -93,9 +76,9 @@ internal sealed class ServerWatermarkCache
         => _entries.TryRemove((serverId, collector), out _);
 
     /// <summary>
-    /// Drops every cached entry for a server — a reconnect (mirrors <see cref="DarlingCollectorRunner"/>'s
-    /// existing <c>OnServerReconnected</c> for the Azure master-access verdict) or a re-add under the same
-    /// <c>server_id</c>, where the store's real MAX may now sit anywhere relative to whatever was cached.
+    /// Drops every cached entry for a server on a reconnect (like <see cref="DarlingCollectorRunner"/>'s
+    /// <c>OnServerReconnected</c>) or a re-add under the same <c>server_id</c>, where the store's real MAX may sit anywhere
+    /// relative to what was cached.
     /// </summary>
     public void InvalidateServer(int serverId)
     {

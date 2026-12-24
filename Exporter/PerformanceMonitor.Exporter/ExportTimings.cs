@@ -16,13 +16,44 @@ public sealed record ExportTimingSnapshot(
     double? ParseMs,
     long? ContentFetchCalls,
     long? ContentRowsFetched,
-    long? ContentBytesFetched);
+    long? ContentBytesFetched,
+    IReadOnlyDictionary<string, double>? PhaseMs = null);
 
 /// <summary>
-/// Accumulates the pieces that <c>store_query_elapsed_ms</c> lumps together, for one exporter run:
-/// time inside store calls, connection open, window-cache builds, local parsing, pacing sleeps, and
-/// how much content was fetched. One instance per table export; an exporter wraps each store call
-/// and each parse step in it instead of carrying its own stopwatches.
+/// Manifest field names of the local phases timed with <see cref="ExportTimings.Phase{T}(string, Func{T})"/>, each written
+/// as an optional key next to <c>store_read_ms</c>. A phase's time includes the phases it contains
+/// (<see cref="ContentLoopMs"/> contains the content fetches, pacing sleeps, <c>parse_ms</c> and <see cref="RowAppendMs"/>).
+/// </summary>
+public static class ExportPhases
+{
+    /// <summary>Reading the key rows out of the DuckDB window file(s) and merging them, after the window cache is built.</summary>
+    public const string KeyMergeMs = "key_merge_ms";
+
+    /// <summary>Opening the run's state store (the DuckDB file state/exported_keys.duckdb), before the state filters.</summary>
+    public const string StateOpenMs = "state_open_ms";
+
+    /// <summary>The state-store filters for the table's keys and feature digests (one DuckDB anti-join per call).</summary>
+    public const string StateFilterMs = "state_filter_ms";
+
+    /// <summary>The plan-fetch gate over the surviving keys (plan_shape).</summary>
+    public const string PlanFetchGateMs = "plan_fetch_gate_ms";
+
+    /// <summary>Resolving Query Store keys to content digests or text (plan_map / query text store reads), wall time.</summary>
+    public const string ContentResolveMs = "content_resolve_ms";
+
+    /// <summary>The content fetch loop end to end, from the first batch to the last row appended.</summary>
+    public const string ContentLoopMs = "content_loop_ms";
+
+    /// <summary>Appending rows to the parquet writers inside the content loop, including each chunk's part-file write.</summary>
+    public const string RowAppendMs = "row_append_ms";
+
+    /// <summary>Hashing the written parquet file for the manifest.</summary>
+    public const string Sha256Ms = "sha256_ms";
+}
+
+/// <summary>
+/// Accumulates the pieces <c>store_query_elapsed_ms</c> lumps together for one table export: store calls, connect,
+/// window-cache builds, parsing, pacing sleeps and content fetched.
 /// </summary>
 public sealed class ExportTimings
 {
@@ -34,6 +65,7 @@ public sealed class ExportTimings
     private long _contentFetchCalls;
     private long _contentRowsFetched;
     private long _contentBytesFetched;
+    private readonly Dictionary<string, long> _phaseTicks = new(StringComparer.Ordinal);
 
     /// <param name="pacer">The pacer whose <see cref="ContentFetchPacer.TotalSleepMs"/> is reported as <c>pace_sleep_ms</c>. Null when the exporter does not pace.</param>
     public ExportTimings(ContentFetchPacer? pacer = null)
@@ -86,6 +118,42 @@ public sealed class ExportTimings
         }
     }
 
+    /// <summary>Runs one local step and adds its time to the phase <paramref name="phase"/> (an <see cref="ExportPhases"/> name).</summary>
+    public T Phase<T>(string phase, Func<T> work)
+    {
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            return work();
+        }
+        finally
+        {
+            AddPhase(phase, Stopwatch.GetTimestamp() - start);
+        }
+    }
+
+    /// <summary>Runs one awaited step and adds its wall time to <paramref name="phase"/>.</summary>
+    public async Task PhaseAsync(string phase, Func<Task> work)
+    {
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            AddPhase(phase, Stopwatch.GetTimestamp() - start);
+        }
+    }
+
+    /// <summary>Adds <paramref name="elapsedTicks"/> (<see cref="Stopwatch.GetTimestamp"/> units) to <paramref name="phase"/>.</summary>
+    public void AddPhase(string phase, long elapsedTicks) =>
+        _phaseTicks[phase] = _phaseTicks.GetValueOrDefault(phase) + elapsedTicks;
+
+    /// <summary>The phases recorded so far, in milliseconds. Null when none was recorded, so the entry keeps its old JSON shape.</summary>
+    public IReadOnlyDictionary<string, double>? PhaseSnapshot() =>
+        _phaseTicks.Count == 0 ? null : _phaseTicks.ToDictionary(kv => kv.Key, kv => ToMs(kv.Value), StringComparer.Ordinal);
+
     /// <summary>Adds the time a window cache's <c>GetOrBuildAsync</c> spent building (called by the cache only when this call built it).</summary>
     public void AddWindowCacheBuild(long elapsedTicks) => _windowCacheBuildTicks += elapsedTicks;
 
@@ -131,9 +199,8 @@ public sealed class ExportTimings
     }
 
     /// <summary>
-    /// One paced content fetch: <paramref name="fetch"/> runs inside <see cref="StoreReadAsync{T}"/>
-    /// (so its time is store read time, not pacing), the result is counted as one content-fetch call,
-    /// and <paramref name="pacer"/> sleeps afterwards as for every content batch.
+    /// One paced content fetch: <paramref name="fetch"/> runs inside <see cref="StoreReadAsync{T}"/> (its time is store read
+    /// time), counts as one content-fetch call, and <paramref name="pacer"/> sleeps afterwards.
     /// </summary>
     public Task<Dictionary<string, (string?, byte[]?)>> PacedContentFetchAsync(
         ContentFetchPacer pacer, Func<Task<Dictionary<string, (string?, byte[]?)>>> fetch, CancellationToken ct) =>
@@ -152,10 +219,8 @@ public sealed class ExportTimings
     private static double ToMs(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     /// <summary>
-    /// The fields to put on a manifest entry. <paramref name="includeParse"/> and
-    /// <paramref name="includeWindowCache"/> say whether this table has a parse step or reads a window
-    /// cache at all; when it does not, the field is null rather than 0. Content counters are included
-    /// only when <paramref name="includeContent"/> is set.
+    /// The fields for a manifest entry. <paramref name="includeParse"/> and <paramref name="includeWindowCache"/> say whether
+    /// the table has that step (null rather than 0 when not). Content counters need <paramref name="includeContent"/>.
     /// </summary>
     public ExportTimingSnapshot Snapshot(bool includeParse, bool includeWindowCache, bool includeContent = true) => new(
         StoreReadMs: ToMs(_storeReadTicks),
@@ -165,5 +230,6 @@ public sealed class ExportTimings
         ParseMs: includeParse ? ToMs(_parseTicks) : null,
         ContentFetchCalls: includeContent ? _contentFetchCalls : null,
         ContentRowsFetched: includeContent ? _contentRowsFetched : null,
-        ContentBytesFetched: includeContent ? _contentBytesFetched : null);
+        ContentBytesFetched: includeContent ? _contentBytesFetched : null,
+        PhaseMs: PhaseSnapshot());
 }

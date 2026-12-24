@@ -16,12 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects raw system_health Extended Events (Stage 1 capture) via the shared
-    /// <see cref="SystemHealthEventsCollector"/> definition (the built-in-session ring-buffer read, the
-    /// six-event filter, the event_time watermark, and the raw-XML storage all live there — the
-    /// cross-SKU parity contract). Unlike the deadlock collector there is NO XE session lifecycle:
-    /// system_health is the Database Engine's always-on session, so nothing is created or started here,
-    /// just read. Not collected on Azure SQL DB (the definition's AppliesTo skips the cycle).
+    /// Collects raw system_health Extended Events via <see cref="SystemHealthEventsCollector"/>. system_health is always
+    /// on, so no session is created or started here. Not collected on Azure SQL DB.
     /// </summary>
     private Task<int> CollectSystemHealthEventsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(SystemHealthEventsCollector.Instance, server, cancellationToken);

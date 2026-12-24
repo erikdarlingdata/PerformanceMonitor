@@ -18,11 +18,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public static class PgExtensionPanelText
 {
     /// <summary>
-    /// Leads with the ACTIONABLE count: extensions this product can use that are available on the server and not installed in the
-    /// database the server entry connects to. <paramref name="rows"/> must be that one database's rows (or every database's when
-    /// <paramref name="entryDatabase"/> is null): <c>pg_extension</c> is per database while the server's offer is cluster-wide,
-    /// so a count over the rows of every database counts an extension missing from the <c>postgres</c> maintenance database as
-    /// missing where the monitoring needs it.
+    /// Leads with the ACTIONABLE count: usable extensions available on the server and not installed in the database the entry
+    /// connects to. <paramref name="rows"/> must be that database's rows (or every database's when
+    /// <paramref name="entryDatabase"/> is null), because <c>pg_extension</c> is per database and the offer is cluster-wide.
     /// </summary>
     public static string Headline(IReadOnlyList<DarlingPgExtensionAvailabilityReader.PgExtensionRow> rows, string? entryDatabase)
     {

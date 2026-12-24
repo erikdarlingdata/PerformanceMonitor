@@ -23,10 +23,9 @@ namespace PerformanceMonitor.PlanAnalysis;
 public static partial class ReproScriptBuilder
 {
     /// <summary>
-    /// The valid <c>SET TRANSACTION ISOLATION LEVEL</c> arguments (uppercased). A captured isolation level that
-    /// is not one of these — the snapshot collector records <c>Unspecified</c> (level 0) and <c>???</c> (out of
-    /// range) for sessions with no explicit level — is NOT valid T-SQL, so the repro skips the SET rather than
-    /// emit a statement that fails to parse (the query then runs under the connection's default isolation).
+    /// The valid <c>SET TRANSACTION ISOLATION LEVEL</c> arguments (uppercased). The snapshot collector
+    /// records <c>Unspecified</c> and <c>???</c> for sessions with no explicit level, which is not valid T-SQL,
+    /// so the repro skips the SET and the query runs under the connection's default.
     /// </summary>
     private static readonly HashSet<string> s_validIsolationLevels = new(StringComparer.Ordinal)
     {
@@ -136,14 +135,27 @@ public static partial class ReproScriptBuilder
 
         /* Check for local variables: query has parameter prefix but plan has no/few parameters */
         var trimmedQuery = queryText.Trim();
-        var cleanedQuery = StripParameterPrefix(trimmedQuery);
+        /* The PLAN PER VALUE hint of a plan variant's text does not run, so the script leaves it out (#12723). */
+        var cleanedQuery =PlanPerValueHint.Remove(StripParameterPrefix(trimmedQuery));
         if (trimmedQuery.StartsWith("(@", StringComparison.Ordinal) && parameters.Count == 0 && !string.IsNullOrEmpty(planXml))
         {
             warnings.Add("Query has parameter declarations but no parameters found in plan. This typically indicates local variables without sniffed values.");
         }
 
+        /* The first statement of a cached module plan carries the module's header (#12920). SQL Server refuses it in this
+           script: a header must open its batch, and sp_executesql takes none beside a parameter list. */
+        var headerNames = VariableReferenceScanner.HeaderDeclaredNames(cleanedQuery);
+        if (VariableReferenceScanner.OpensWithHeader(cleanedQuery))
+        {
+            var undeclared = headerNames.Except(safeParameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase).ToList();
+            var declare = undeclared.Count > 0 ? $" and declare {string.Join(", ", undeclared)} with values" : "";
+            warnings.Add($"Query text starts with a procedure or function header, so this script does not run as it is. Remove the header{declare} before executing.");
+        }
+
         /* Check for @variables in query text that aren't in the extracted parameters */
-        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters);
+        var unresolvedVars = FindUnresolvedVariables(cleanedQuery, parameters)
+            .Except(headerNames, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         if (unresolvedVars.Count > 0)
         {
             warnings.Add($"Variables in query without values: {string.Join(", ", unresolvedVars)}. These may be local variables: fill in values before executing.");
@@ -234,7 +246,7 @@ public static partial class ReproScriptBuilder
                    with wrong data */
                 var value = string.IsNullOrEmpty(p.CompiledValue) || !IsSafeLiteral(p.CompiledValue)
                     ? "?"
-                    : p.CompiledValue;
+                    : KeepBackslashBreaks(p.CompiledValue);
                 return $"    {p.Name} = {value}";
             });
 
@@ -248,7 +260,7 @@ public static partial class ReproScriptBuilder
             /* Plan was available but had no parameters — query is not parameterized —
                or none of its parameters could be declared, and the warnings say why. */
             sb.AppendLine(parameters.Count == 0
-                ? "/* No parameters found in plan cache */"
+                ? "/* No parameter values found in the plan */"
                 : "/* No parameters declared: see the warnings above */");
             sb.AppendLine(cleanedQuery);
             if (!cleanedQuery.EndsWith(';'))
@@ -434,12 +446,11 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Where the statement starts in text that opens with an <c>sp_executesql</c> declaration list,
-    /// such as <c>(@p1 int, @p2 decimal(18,2))SELECT …</c>. Returns 0 when the text has no list,
-    /// and -1 when the list never closes: a plan cuts statement text off at 4,000 characters, and
-    /// the declarations for a long IN list can fill all of them. The list ends at the parenthesis
-    /// that closes its first one, so the parentheses of a type are counted, not taken for the end.
-    /// A statement cannot begin with <c>(@</c>, so that opening always means a list.
+    /// Where the statement starts in text that opens with an <c>sp_executesql</c> declaration list such as
+    /// <c>(@p1 int, @p2 decimal(18,2))SELECT …</c>. Returns 0 when there is no list, and -1 when it never
+    /// closes: a plan cuts statement text at 4,000 characters and a long IN list's declarations can fill
+    /// them. Type parentheses are counted so they are not taken for the end. A statement cannot begin with
+    /// <c>(@</c>, so that opening always means a list.
     /// </summary>
     private static int DeclarationListEnd(string text)
     {
@@ -489,18 +500,46 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Escapes single quotes in SQL strings for use inside N'...' literals.
+    /// Escapes text for use inside an N'...' literal: quotes, and a backslash before a line break,
+    /// which would otherwise join a comment's next line, such as a WHERE, to the comment.
     /// </summary>
     private static string EscapeSqlString(string value)
     {
-        return value.Replace("'", "''");
+        return KeepBackslashBreaks(value.Replace("'", "''"));
     }
 
     /// <summary>
-    /// Makes text safe inside the header's block comment. "*/" would close the comment and
-    /// "/*" would open a nested one (T-SQL block comments nest), so both are split with a
-    /// space. Line breaks become spaces too, so each value stays on one line of the header
-    /// and cannot put GO on a line of its own there.
+    /// What to write inside a '...' literal so its backslashes and line breaks arrive as they are. To the server a
+    /// backslash right before a line break continues the string: it removes a backslash before CRLF or LF together
+    /// with the break, and one before a lone CR on its own. So such a backslash is written twice, followed by a
+    /// break for the second one to take. Takes contents or a whole literal; quotes are the caller's to double.
+    /// </summary>
+    private static string KeepBackslashBreaks(string literal)
+    {
+        var written = new StringBuilder(literal.Length);
+        for (var i = 0; i < literal.Length; i++)
+        {
+            written.Append(literal[i]);
+            if (literal[i] != '\\' || i + 1 == literal.Length) continue;
+
+            if (literal[i + 1] == '\n')
+            {
+                written.Append("\\\n");
+            }
+            else if (literal[i + 1] == '\r')
+            {
+                /* A lone CR survives a continuation, so the second backslash takes a CRLF before it. */
+                written.Append("\\\r\n");
+            }
+        }
+
+        return written.ToString();
+    }
+
+    /// <summary>
+    /// Makes text safe inside the header's block comment. "*/" would close it and "/*" would open a nested
+    /// one (T-SQL block comments nest), so both are split with a space. Line breaks become spaces so GO
+    /// cannot land on a line of its own.
     /// </summary>
     private static string CommentSafe(string? text)
     {
@@ -514,9 +553,8 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Validates a parameter name from plan XML as a plain @identifier. Simple and
-    /// forced parameterization name parameters @0, @1, ..., so the first character
-    /// after @ may be a digit. Anything else is dropped from the generated script.
+    /// Validates a plan-XML parameter name as a plain @identifier. Simple and forced parameterization name
+    /// parameters @0, @1, so a digit may follow the @. Anything else is dropped from the script.
     /// </summary>
     private static bool IsValidParameterName(string name)
     {
@@ -525,13 +563,10 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Validates a parameter data type from plan XML: 1 to 3 dot-separated parts,
-    /// each a bracketed name or a plain identifier, plus an optional (size),
-    /// (precision, scale) or (max) suffix. Structural, not just a character
-    /// allowlist, so a malformed type (for example one with trailing text after a
-    /// close paren) is dropped with the existing warning here, instead of riding
-    /// along inside the @params literal where SQL Server itself refuses the
-    /// combined parameter definition.
+    /// Validates a plan-XML parameter data type: 1 to 3 dot-separated parts, each a bracketed name or plain
+    /// identifier, plus an optional (size), (precision, scale) or (max). Structural, so a malformed type
+    /// (trailing text after a close paren) is dropped here, not left in the @params literal where SQL
+    /// Server refuses the combined definition.
     /// </summary>
     private static bool IsValidDataType(string dataType)
     {
@@ -544,9 +579,9 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Accepts a compiled value only when it's a single self-contained literal:
-    /// NULL, a number, a 0x binary value, or one complete N'...' string with every
-    /// embedded quote doubled. Such values can't escape the @param = value slot.
+    /// Accepts a compiled value only as a single self-contained literal: NULL, a number, a 0x binary value,
+    /// or one complete N'...' string with every embedded quote doubled. Such values cannot escape the
+    /// @param = value slot.
     /// </summary>
     private static bool IsSafeLiteral(string value)
     {
@@ -570,47 +605,29 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Finds @variables in query text that aren't in the extracted parameter list.
+    /// Finds the @variables the query text reads that aren't in the extracted parameter list.
     /// These are likely local variables without sniffed values.
     /// </summary>
     private static List<string> FindUnresolvedVariables(string queryText, List<QueryParameter> parameters)
     {
         var unresolved = new List<string>();
         var extractedNames = new HashSet<string>(parameters.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-
-        /* The @variable references in the query's code: a name inside a literal or a comment is not one. */
         var seenVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var varName in VariableReferenceScanner.Scan(queryText))
+        /* ScanReads leaves out literals, comments, @@ functions and names that only get a value, such as a
+           called procedure's own parameter names. */
+        foreach (var varName in VariableReferenceScanner.ScanReads(queryText))
         {
-            /* Skip if already seen or if it's in the extracted parameters */
-            if (seenVars.Contains(varName) || extractedNames.Contains(varName))
-            {
-                continue;
-            }
-
-            /* Skip common system variables */
-            if (varName.Equals("@@ROWCOUNT", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@ERROR", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@IDENTITY", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@TRANCOUNT", StringComparison.OrdinalIgnoreCase) ||
-                varName.Equals("@@FETCH_STATUS", StringComparison.OrdinalIgnoreCase) ||
-                varName.StartsWith("@@", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            seenVars.Add(varName);
-            unresolved.Add(varName);
+            if (!extractedNames.Contains(varName) && seenVars.Add(varName))
+                unresolved.Add(varName);
         }
 
         return unresolved;
     }
 
     /// <summary>
-    /// Matches a control character or a Unicode line/paragraph separator. A database
-    /// name has no legitimate reason to contain one; when it does, the USE line is
-    /// skipped rather than emitted with an embedded line break.
+    /// Matches a control character or a Unicode line/paragraph separator. A database name containing one
+    /// skips the USE line instead of emitting an embedded line break.
     /// </summary>
     [GeneratedRegex(@"[\p{Cc}\u2028\u2029]", RegexOptions.None, matchTimeoutMilliseconds: PlanRegex.TimeoutMilliseconds)]
     private static partial Regex DatabaseNameHasControlCharsRegex();

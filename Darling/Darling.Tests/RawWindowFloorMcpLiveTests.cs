@@ -161,6 +161,58 @@ public sealed class RawWindowFloorMcpLiveTests
         }
     }
 
+    /// <summary>
+    /// #12547: <c>get_query_store_top</c> on the raw tier takes its data start from <c>query_store_stats</c>. The other two
+    /// raw tables in the same store start earlier, so a probe that names one of them reports the wrong instant. A window that
+    /// rows reach past reports no late start.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreTop_TakesItsDataStartFromQueryStoreStats_AndStaysQuietOnACoveredWindow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live raw-window-floor test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
+
+            var first = now.AddHours(-5);
+            await PlantQueryStoreAsync(connection, ct, first);
+            await PlantQueryStoreAsync(connection, ct, now.AddMinutes(-5));
+            await PlantQueryAsync(connection, ct, now.AddHours(-10));
+            await PlantProcedureAsync(connection, ct, now.AddHours(-15));
+
+            var cut = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 24)).RootElement;
+            /* The probe under test runs only when the raw tier answered. */
+            Assert.Equal("raw", cut.GetProperty("history_source").GetString());
+            Assert.True(cut.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Utc).ToString("o"), cut.GetProperty("effective_start").GetString());
+
+            /* Covered: a row from before the window's start (three hours back, a two-hour ask). */
+            var covered = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 2)).RootElement;
+            Assert.Equal("raw", covered.GetProperty("history_source").GetString());
+            Assert.False(covered.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, covered.GetProperty("truncation_note").ValueKind);
+            AssertUtcStamp(covered.GetProperty("effective_start").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>A round-trip ISO-8601 stamp that names UTC: it ends in Z and reads back as a UTC instant.</summary>
     private static void AssertUtcStamp(string? stamp)
     {
@@ -181,30 +233,17 @@ public sealed class RawWindowFloorMcpLiveTests
               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, Db, "dbo", "usp_Floor", "SQL_STORED_PROCEDURE", "0xPROCH", "0xPROCPLANH", 5L, 900_000L, 900_000L);
 
+    private static Task PlantQueryStoreAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, min_dop, max_dop, last_execution_time)
+              VALUES ($1,$2,$3,$4,$5,7,70,'Regular','0xAB','0xCD','SELECT 1',100,5000,4000,800,0,40,250,1,4,$2)",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, Db);
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var sql = string.Join(" ", new[] { "query_stats", "procedure_stats" }.Select(tbl => $"DELETE FROM {tbl} WHERE server_id = {ServerId};"));
+        var sql = string.Join(" ", new[] { "query_stats", "procedure_stats", "query_store_stats" }.Select(tbl => $"DELETE FROM {tbl} WHERE server_id = {ServerId};"));
         sql += $" DELETE FROM servers WHERE server_id = {ServerId};";
         using var cleanup = new NpgsqlCommand(sql, connection);
         await cleanup.ExecuteNonQueryAsync(ct);
-    }
-}
-
-/// <summary>
-/// #4231: <c>query_stats</c> and <c>procedure_stats</c> reach their window floor through the shared probe
-/// (<see cref="RawWindowFloor"/>) and their truncation disclosure is run by the live tests above. No test runs
-/// the <c>query_store_stats</c> read's truncation, so its call into the shared probe stays pinned here.
-/// </summary>
-[Trait("Stage", "Guard")]
-public sealed class RawWindowFloorSharedHelperSourcePinTests
-{
-    private static string ReaderSource => RepoFile.ReadRepoFile(
-        "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-
-    [Fact]
-    public void EveryRawTableFloor_RoutesThroughTheSharedHelper()
-    {
-        var source = ReaderSource;
-        Assert.Contains("RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.QueryStoreStats,", source, StringComparison.Ordinal);
     }
 }

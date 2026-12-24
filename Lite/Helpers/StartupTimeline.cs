@@ -16,11 +16,8 @@ using System.Threading;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// #9853 - the time each start-up phase takes, written as one log line once the store is open. A first start after Setup took
-/// about 25 s on a clean machine against under 2 s later, and the log only showed the two ends of the gap. The first phase is
-/// the time from process start to <c>OnStartup</c>, so it covers the runtime and WPF loading before any of our code runs.
-/// Each later phase is the time since the mark before it. A mark is one clock read and one list add, so the cost is the
-/// same whether the start is fast or slow, and nothing marks after <see cref="Report"/>.
+/// #9853: the time each start-up phase takes, written as one log line once the store is open. The first phase runs from process start to <c>OnStartup</c>,
+/// so it covers runtime and WPF loading before any of our code runs. Each later phase is the time since the mark before it. Nothing marks after <see cref="Report"/>.
 /// </summary>
 public sealed class StartupTimeline
 {
@@ -30,10 +27,9 @@ public sealed class StartupTimeline
     public const string BeforeWindowShowPhase = "main window created, up to the Show call";
 
     /// <summary>
-    /// A windowed start's first mark in the <c>Loaded</c> handler. <c>Loaded</c> can run inside <c>Show()</c>, and the store open
-    /// that follows can finish before <c>Show()</c> returns, which is when the line is written. So the span from
-    /// <see cref="BeforeWindowShowPhase"/> to this mark is the window's show whichever side of the return <c>Loaded</c> lands on,
-    /// and a mark placed after <c>Show()</c> could find no timeline.
+    /// A windowed start's first mark in the <c>Loaded</c> handler. <c>Loaded</c> can run inside <c>Show()</c> and the store open can finish before
+    /// <c>Show()</c> returns, which is when the line is written, so a mark placed after <c>Show()</c> could find no timeline.
+    /// The span from <see cref="BeforeWindowShowPhase"/> to this mark is the window's show whichever side of the return <c>Loaded</c> lands on.
     /// </summary>
     public const string WindowShowPhase = "main window Show, up to the Loaded event";
 

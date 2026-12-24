@@ -28,9 +28,8 @@ internal static class ProposalDisplay
     private const int HandleChars = 18;
 
     /// <summary>
-    /// A one-line target for the list, built from the target AFTER <c>mcp.dataDetail</c> has been applied to it, so a value the masker withheld
-    /// or replaced (a statement-class value such as a plan guide's <c>definition</c>) is never read from the unmasked target. Only names, ids and
-    /// times are used, never a statement, a hint or a module body. A member the target does not carry is left out of the line.
+    /// A one-line target for the list, built from the target after <c>mcp.dataDetail</c> has been applied, so a value the masker withheld or replaced
+    /// is never read from the unmasked target. Only names, ids and times are used, never a statement, hint or module body.
     /// </summary>
     internal static string TargetLine(string tool, JsonNode? maskedTarget)
     {

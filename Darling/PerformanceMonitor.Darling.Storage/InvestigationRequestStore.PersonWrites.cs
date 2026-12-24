@@ -121,10 +121,9 @@ RETURNING note_id, created_at";
     }
 
     /// <summary>
-    /// Closes a request with a reason and journals <c>closed</c> against <paramref name="actor"/> (<c>person:&lt;login&gt;</c>), in one
-    /// transaction. False when the request is gone, already closed or expired (nothing is written then). Throws
-    /// <see cref="ArgumentException"/> for a blank or over-long actor or reason. A login that may not write throws
-    /// <see cref="PostgresException"/> (42501).
+    /// Closes a request and journals <c>closed</c> against <paramref name="actor"/> (<c>person:&lt;login&gt;</c>) in one
+    /// transaction. False when the request is gone, already closed or expired. Throws <see cref="ArgumentException"/> for a
+    /// blank or over-long actor or reason, and <see cref="PostgresException"/> (42501) for a login that may not write.
     /// </summary>
     public async Task<bool> CloseRequestAsync(Guid requestId, string actor, string reason, CancellationToken cancellationToken = default)
     {
@@ -162,9 +161,9 @@ RETURNING note_id, created_at";
     }
 
     /// <summary>
-    /// Writes a note as a person: approved as written, author <paramref name="actor"/> (<c>person:&lt;login&gt;</c>), expiring after
-    /// <paramref name="days"/> (90 by default, 365 at most). Journals <c>note_written</c>. Returns the new note's id. Throws
-    /// <see cref="ArgumentException"/> for a value the rules refuse. A login that may not write throws <see cref="PostgresException"/> (42501).
+    /// Writes an approved note as a person, expiring after <paramref name="days"/> (365 at most). Journals <c>note_written</c>.
+    /// Throws <see cref="ArgumentException"/> for a value the rules refuse, and <see cref="PostgresException"/> (42501) for a
+    /// login that may not write.
     /// </summary>
     public async Task<long> WriteNoteAsync(
         int? serverId, string? metricName, string noteText, string actor, int days = InvestigationPersonWrites.NoteDefaultDays,

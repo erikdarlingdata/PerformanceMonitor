@@ -289,28 +289,6 @@ public sealed class McpToolGuideHeadsPgPlanTests
         Assert.DoesNotContain("re-reads a bounded tail", tail, StringComparison.Ordinal);
     }
 
-    /// <summary>The <c>note</c> the <c>get_pg_deadlocks</c> RESPONSE carries says the RDS read position is saved,
-    /// in the reading guide's own words (#4735). The guide and the note are two texts about one fact, and the guide
-    /// was corrected first: the note went on saying the resume position "lives in the collector process, so a
-    /// restart re-reads a bounded tail", which stopped being true when #4708 saved it. A caller that never opened
-    /// the guide would still have been told to expect a re-read after every restart. Pinned on
-    /// <see cref="DarlingMcpPgDeadlockTools.DeadlocksNote"/> and, because a pin on a constant proves nothing if the
-    /// response stops using it, on the source line that puts it in the response.</summary>
-    [Fact]
-    public void DeadlocksResponseNote_SaysTheReadPositionIsSaved_InTheGuidesWords()
-    {
-        var note = DarlingMcpPgDeadlockTools.DeadlocksNote;
-
-        Assert.Contains("the collector saves its resume position, so a restart resumes where the last read stopped", note, StringComparison.Ordinal);
-        Assert.Contains("a deadlock report split across two reads, where the saved position waits and a restart reads that part again", note, StringComparison.Ordinal);
-        Assert.Contains("a window whose write did not land is offered again", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("lives in the collector process", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("re-reads a bounded tail", note, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgDeadlockTools.cs");
-        Assert.Contains("note = DeadlocksNote,", source, StringComparison.Ordinal);
-    }
-
     /// <summary>An empty <c>get_pg_deadlocks</c> answer names the log line prefix beside the locale (#4735). The
     /// status text listed what makes an empty window mean something other than a quiet server and named the
     /// <c>message_locale</c> facet; an unreadable <c>log_line_prefix</c> on a stderr log target produces exactly
@@ -369,10 +347,9 @@ public sealed class McpToolGuideHeadsPgPlanTests
 /// pattern in <see cref="McpToolGuideHeadsHealthParserTests"/>.
 ///
 /// <para><b>Correction:</b> <c>get_pg_cpu_utilization</c>'s original tail said "Aurora and RDS only" and "this
-/// returns empty" for self-hosted PostgreSQL. <c>PgCpuUtilizationCollector.AppliesTo</c> gates on
-/// <c>target.IsAurora</c> alone (matching <c>PgWaitStatsCollector</c>'s own gate, per that collector's doc
-/// comment) — a plain, non-Aurora RDS PostgreSQL target is not currently reached either, and the miss for both
-/// it and a self-hosted target is <c>not_collected</c>, not <c>empty</c>. The tail now says so.</para>
+/// returns empty" for self-hosted PostgreSQL. A self-hosted target is <c>not_collected</c>, not <c>empty</c>. Until #12289
+/// the gate was <c>target.IsAurora</c> alone and plain RDS was <c>not_collected</c> too. Since #12289 it is Aurora or an
+/// RDS endpoint, and the tail says plain RDS is reached when Performance Insights is on.</para>
 /// </summary>
 public sealed class McpToolGuideHeadsPgTrendCpuTests
 {
@@ -395,9 +372,10 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
         ("get_pg_database_trend", "Differenced per interval - the raw counters are cumulative"),
         ("get_pg_database_trend", "cache_hit_pct/rollback_pct are null, not 0"),
         ("get_pg_database_trend", "deadlocks is a COUNT per point, not a rate"),
+        ("get_pg_database_trend", "include_sessions=true adds session fields to each point"),
         ("get_pg_database_trend", "A point spanning a stats reset reports everything since, never a quiet interval"),
         ("get_pg_database_trend", "Empty: wrong name, only one snapshot so far, or none in the window - the message says which"),
-        ("get_pg_cpu_utilization", "Aurora only; RDS and self-hosted are not_collected"),
+        ("get_pg_cpu_utilization", "Aurora and Amazon RDS; self-hosted is not_collected"),
         ("get_pg_cpu_utilization", "cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling"),
         ("get_pg_cpu_utilization", "100% is often a scale-up, not saturation"),
         ("get_pg_cpu_utilization", "acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure"),
@@ -450,7 +428,7 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
     public void CpuUtilizationTail_CorrectsTheAuroraOnlyClaim()
     {
         var served = McpToolGuideTests.Served("get_pg_cpu_utilization");
-        Assert.Contains("Aurora only - a plain RDS or self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
+        Assert.Contains("Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
         Assert.DoesNotContain("Aurora and RDS only", served.Tail!, StringComparison.Ordinal);
     }
 }

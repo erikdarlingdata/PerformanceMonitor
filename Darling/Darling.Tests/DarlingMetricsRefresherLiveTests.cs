@@ -151,6 +151,33 @@ public sealed class DarlingMetricsRefresherLiveTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => refresher.RefreshAsync(ct));
     }
 
+    /// <summary>#11710: the refresh is the service's own read, so its slot counts in the route's background_admitted and never in
+    /// admitted, which stays the visitors' reads of /api/fleet.</summary>
+    [Fact]
+    public async Task Refresh_TakesItsSlotAsABackgroundAdmission_NotAsAVisitorsRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live metrics refresher tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServerWithDataAsync(postgres, LiveClock.Now(), ct);
+
+        var admission = new ReadAdmission(TimeProvider.System, waitCap: TimeSpan.Zero, logger: null, maxHeavyReads: 1);
+        /* A light read passes with no slot and counts nowhere, so the route is made heavy for the refresh to take one. */
+        admission.SetTable(new Dictionary<(ReadSurface, string, string), long>
+        {
+            [(ReadSurface.Web, DarlingMetricsRefresher.AdmissionRoute, ReadWindowBand.OneHour)] = ReadAdmission.HeavyThresholdMs + 1,
+        });
+        var refresher = new DarlingMetricsRefresher(
+            _ => Task.FromResult<NpgsqlDataSource?>(postgres), admission, registry: null, Collecting(), TimeProvider.System, new CapturingTestLogger());
+
+        await refresher.RefreshAsync(ct);
+
+        var route = Assert.Single(admission.Stats().Routes);
+        Assert.Equal(("web", DarlingMetricsRefresher.AdmissionRoute, 0L, 1L), (route.Surface, route.Route, route.Admitted, route.BackgroundAdmitted));
+    }
+
     [Fact]
     public async Task BeforeCollecting_ScrapeAnswersMetaOnly_AndTouchesNoStore()
     {

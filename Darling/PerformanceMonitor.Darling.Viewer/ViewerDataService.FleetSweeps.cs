@@ -16,12 +16,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The reads the Fleet Sweeps tab makes (#6390), the same ones the web's sweeps page makes: the same
-/// <see cref="FleetSweepStore"/> reads and the same <see cref="FleetSweepPresentation"/> builders the web's
-/// <c>/api/sweeps</c> routes and <c>get_sweep_reports</c> call, so the Viewer and the web show the same rows.
-/// Read only: the tab never writes, and the fleet sweep tables are the service's alone. Each method returns the
-/// builder's JSON node as the web serves it; the tab reads its fields (tick-scale sweep ids ride as strings, as on
-/// the web, because they are past the range a double holds exactly).
+/// The reads the Fleet Sweeps tab makes (#6390): the <see cref="FleetSweepStore"/> reads and <see cref="FleetSweepPresentation"/> builders
+/// the web's <c>/api/sweeps</c> routes and <c>get_sweep_reports</c> call. Read only, as the fleet sweep tables are the service's alone.
+/// Each method returns the builder's JSON node as the web serves it, with tick-scale sweep ids as strings because a double cannot hold them exactly.
 /// </summary>
 public sealed partial class ViewerDataService
 {

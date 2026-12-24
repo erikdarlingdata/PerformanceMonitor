@@ -39,11 +39,57 @@ GRANT ALTER ANY EVENT SESSION TO [YourLogin];
    the collector records a PERMISSIONS skip instead. */
 GRANT ALTER TRACE TO [YourLogin];
 
-/* Optional: lets the app bootstrap 'blocked process threshold (s)' to 5 when it is still 0.
-   sp_configure + RECONFIGURE require ALTER SETTINGS; without it the bootstrap is logged and
-   skipped, blocked process reports stay empty, and you set the threshold yourself (or via an
-   RDS Parameter Group). Blocking stays visible either way through the DMV blocking snapshot. */
-GRANT ALTER SETTINGS TO [YourLogin];
+/* Optional: lets the login change any server option. Needed only if you want the app to set
+   'blocked process threshold (s)' to 5 itself when it is still 0, because the block below sets it.
+   sp_configure + RECONFIGURE require ALTER SETTINGS; without it the app logs the statement to run
+   and skips the bootstrap. Blocking stays visible either way through the DMV blocking snapshot. */
+-- GRANT ALTER SETTINGS TO [YourLogin];
+
+/* Sets 'blocked process threshold (s)' to 5 when it is 0, so the blocked-process Extended Events
+   session raises reports. A threshold you have already set is left alone. Run it as an administrator;
+   RDS has no sp_configure for it (use the DB parameter group).
+   sp_configure is per instance, so run this block on every availability group replica and failover partner.
+   RECONFIGURE also applies any other pending sp_configure change. */
+DECLARE
+    @threshold integer,
+    @show_advanced integer;
+
+SELECT
+    @threshold = CONVERT(integer, c.value_in_use)
+FROM sys.configurations AS c
+WHERE c.name = N'blocked process threshold (s)';
+
+SELECT
+    @show_advanced = CONVERT(integer, c.value_in_use)
+FROM sys.configurations AS c
+WHERE c.name = N'show advanced options';
+
+IF @threshold = 0
+BEGIN
+    IF @show_advanced = 0
+    BEGIN
+        EXECUTE sys.sp_configure
+            N'show advanced options',
+            1;
+
+        RECONFIGURE;
+    END;
+
+    EXECUTE sys.sp_configure
+        N'blocked process threshold (s)',
+        5;
+
+    RECONFIGURE;
+
+    IF @show_advanced = 0
+    BEGIN
+        EXECUTE sys.sp_configure
+            N'show advanced options',
+            0;
+
+        RECONFIGURE;
+    END;
+END;
 
 /* Optional: SQL Agent job monitoring + failed-job alerts. Direct table grants, deliberately
    NOT SQLAgentReaderRole: that role gates the sp_help_job* procedures, which this product
@@ -215,6 +261,23 @@ PerformanceMonitor.Darling.Service.exe --grant-script <server-name> --column-sta
 
 The service's connection test (`test_connect`) checks the grant only when `column_stats` is enabled for that server with an explicit database list, and only on SQL Server targets. It then names each listed database where the login has no `SELECT`, with the statements that add it. The CLI's `--test-connection` does not check it, because it reads no collector settings, and neither does the Viewer's Add Server dialog, which has none yet.
 
+### Report server execution log (optional)
+
+Darling only. Applies to SQL Server targets that host a Reporting Services or Power BI Report Server catalog database. Optional, for the `ssrs_execution_log` collector, which is off by default. The collector reads the view `dbo.ExecutionLog3` in each catalog database. With no database list for the collector it looks at the online databases whose name starts with `ReportServer` (not the `...TempDB` ones); with a list it looks only at the listed ones. Without a list it reads every such database that has the view, so on an instance that holds a `ReportServer` database that is not yours, list the databases to read.
+
+The view reads the catalog's own tables through ownership chaining, so `SELECT` on the view is enough. In each catalog database:
+
+```sql
+USE [YourReportServerDatabase];
+IF DATABASE_PRINCIPAL_ID(N'YourLogin') IS NULL
+    CREATE USER [YourLogin] FOR LOGIN [YourLogin];
+GRANT SELECT ON dbo.ExecutionLog3 TO [YourLogin];
+```
+
+Without a user in the catalog database, the collection run notes that the login has no user there. With a user but without the grant, the run records a permissions failure (error 229). A database without the view is skipped.
+
+The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. A parameter whose name contains `pass`, `pwd`, `secret`, `token`, `credential`, `connectionstring`, `connstr`, `apikey`, `accesskey`, `privatekey`, `signingkey` or `encryptionkey`, or whose whole name is `key` (case and the separators `_`, `-`, `.` and space ignored, so `ProductKey` and `KeyDate` stay visible), has its value withheld whatever the value is, because that filter reads SQL text and does not recognise a bare secret. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
+
 ### Error log read (CHECKDB)
 
 The CHECKDB part of the protection collector reads the SQL Server error log with `sp_readerrorlog` and `sp_enumerrorlogs`. Both run under `VIEW SERVER STATE`, which the grants above already include, so there is no new grant. A login without `VIEW SERVER STATE` cannot run the protection collector's main query at all. On SQL Server 2022, a login that has only `VIEW SERVER PERFORMANCE STATE` reads the backups but gets the error log read refused (error 27219). The database protection row then shows a `precondition` that names `VIEW SERVER STATE`. See [CHECKDB Overdue and Availability Groups](darling/alerts-and-notifications.md#checkdb-overdue-and-availability-groups).
@@ -233,7 +296,11 @@ GRANT ALTER ANY DATABASE EVENT SESSION TO [YourLogin];
 
 The third grant, `ALTER ANY DATABASE EVENT SESSION`, lets the monitor create its Extended Events sessions in the database. Without it, the Extended Events collectors have no session to read.
 
-The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. To collect tempdb data, create a server login in `master`, add it to the `##MS_ServerStateReader##` server role, and map it into the database. A contained user cannot be put in that role.
+The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. A contained user also cannot be put in the server role that can read them, `##MS_ServerStateReader##`. To collect tempdb data, use a server login instead:
+
+1. In `master`, create the login and add it to the `##MS_ServerStateReader##` server role.
+2. In `master`, run `CREATE USER [YourLogin] FOR LOGIN [YourLogin];`. Without that user, the login cannot open `master`.
+3. Map the login into the database that you monitor.
 
 For [Managed Identity or Service Principal](authentication.md#authentication) authentication, create the contained user from the identity's display name instead of a password — an Azure AD admin must already be configured on the logical server:
 
@@ -295,6 +362,11 @@ Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants a
 - The `pg_stat_statements` extension, for the `pg_statement_stats` collector.
 
 The exact statements are in the Darling operator guide, in [Permissions on a PostgreSQL target](darling/postgresql-targets.md#permissions-on-a-postgresql-target).
+
+Two managed services need a cloud permission as well, for the identity that Darling uses there:
+
+- Amazon RDS and Aurora: the IAM actions in the [first-target runbook](postgres-first-target-runbook.md#iam-for-the-collectors-that-call-aws-server-log-cpu-and-host-memory). Instance events need `rds:DescribeEvents`, and CloudWatch signals need `cloudwatch:GetMetricData`.
+- Azure Database for PostgreSQL flexible server: the **Monitoring Reader** role, for CPU and memory from Azure Monitor. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
 
 ### Optional Darling logins
 

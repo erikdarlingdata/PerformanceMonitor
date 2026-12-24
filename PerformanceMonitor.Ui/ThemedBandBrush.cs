@@ -14,18 +14,15 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8221: the severity bands (healthy, warning, critical, unknown) are written as the Dark theme's pale tones, which are 1.4:1 to 2.5:1
-    /// as text on a Light or Cool Breeze card ("Healthy" and "SYNCHRONIZED" read pale green on white). On those themes each band takes the
-    /// theme's own status brush, which is 4.5:1 or better on the card (#3609). Both apps' fleet cards and Availability Group cards use this
-    /// one table. A view that paints from it must be bound again after a theme change, since the brush is a frozen copy.
+    /// The severity bands are the Dark theme's pale tones, 1.4:1 to 2.5:1 as text on a Light or Cool Breeze card (#8221).
+    /// On those themes each band takes the theme's status brush (4.5:1 or better, #3609). A view painting from this
+    /// table is bound again after a theme change, since the brush is a frozen copy.
     /// </summary>
     public static class ThemedBandBrush
     {
         /// <summary>
-        /// The stale and awaiting amber. It has no status brush of its own, and the Warning brush is an orange-brown on the light themes.
-        /// Blocking and elevated (#FFB74D) take that Warning brush, so they stay orange as they are on Dark, and the amber starts from its own
-        /// Dark color and is darkened until the text reads 4.5:1, which leaves it a yellow-brown olive. That keeps Dark's hue order
-        /// (blocking toward orange, stale toward yellow) and the two card borders clearly apart.
+        /// The stale and awaiting amber. It has no status brush of its own, and Warning is orange-brown on the light themes.
+        /// It starts from its Dark color and is darkened until the text reads 4.5:1, so it stays apart from the Warning-brush bands.
         /// </summary>
         private const string AmberBand = "#FFD54F";
 

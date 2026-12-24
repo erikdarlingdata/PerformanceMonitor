@@ -21,9 +21,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store reads behind <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window (the shared
-/// <see cref="ObjectUsageWindowRead"/> statement and mapper), fed to the shared <see cref="ObjectUsageWindow"/>; its module executions from the per-day summary (<c>collect.object_executions_daily</c>); and its newest
-/// object list (<c>collect.object_inventory</c>). Stored reads only, no live monitored-server hit.
+/// The store reads behind <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window (the
+/// shared <see cref="ObjectUsageWindowRead"/> statement and mapper) fed to <see cref="ObjectUsageWindow"/>, its module executions
+/// from the per-day summary (<c>collect.object_executions_daily</c>), and its newest object list (<c>collect.object_inventory</c>).
+/// Stored reads only.
 /// </summary>
 internal static class DarlingObjectUsageReader
 {
@@ -44,11 +45,10 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The days of the window on which the daily Query Store summary held anything for THIS database, whether or not a module ran: the oldest,
-    /// the newest and how many. Per database and not per server, because Query Store is per database: a database with Query Store off (or
-    /// read-only, or skipped by the collector) has no such day while its neighbours on the same server do, and reading the server's days would
-    /// report full coverage for it with every module "Not executed in window". The count shows a hole between the oldest and newest day.
-    /// $1 server_id, $2 database_name, $3 the first day.
+    /// The days of the window on which the daily Query Store summary held anything for THIS database, whether or not a module ran:
+    /// the oldest, the newest and how many. Per database because Query Store is per database: a database with it off, read-only or
+    /// skipped has no such day while its neighbours do, and server days would report full coverage with every module "Not executed
+    /// in window". The count shows a hole between the oldest and newest day. $1 server_id, $2 database_name, $3 the first day.
     /// </summary>
     internal static readonly string ExecutionDaysSql = $"""
         SELECT min(d.day), max(d.day), count(*)
@@ -59,10 +59,10 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The database's Query Store capture mode in the window, from the stored health snapshots (V137's <c>query_capture_mode</c>): the newest
-    /// one that is not <c>ALL</c> where there is one, otherwise the newest. A mode other than <c>ALL</c> at any point in the window means rare
-    /// or cheap statements may have gone unrecorded, so it wins over a later <c>ALL</c>. No row when none was stored. A day of slack before
-    /// the window start keeps a snapshot just before it. $1 server_id, $2 database_name, $3 the window start.
+    /// The database's Query Store capture mode in the window, from the stored health snapshots (V137's <c>query_capture_mode</c>):
+    /// the newest one that is not <c>ALL</c> if any, otherwise the newest, since a mode other than <c>ALL</c> at any point means rare
+    /// or cheap statements may have gone unrecorded. No row when none was stored. A day of slack before the window start keeps a
+    /// snapshot just before it. $1 server_id, $2 database_name, $3 the window start.
     /// </summary>
     internal const string CaptureModeSql = """
         SELECT h.query_capture_mode
@@ -100,19 +100,13 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The names Query Store statements referenced over the window that can be objects of THIS database (#8784 part 2): names statements run
-    /// in it wrote with no database part (or its own), and names statements run in any other database of the server wrote with its name as
-    /// the database part, so a view read only from another database counts. The database part is compared ignoring case, as SQL Server
-    /// compares database names on a default collation: the summary stores it folded by <c>ObjectReferenceAggregator.FoldName</c>, and $4 is
-    /// the asked name folded the same way, so the read and the build fold in one place (#8784 review). The schema and name come back as
-    /// first seen where the build kept that spelling, and folded otherwise. $1 server_id, $2 database_name, $3 the first day, $4 the database
-    /// name folded.
+    /// The names Query Store statements referenced over the window that can be objects of this database (#8784): unqualified or
+    /// own-database names written in it, and names written in other databases with its name, compared ignoring case
+    /// (stored folded by <c>ObjectReferenceAggregator.FoldName</c>, $4 folded the same way). $1 server_id, $2
+    /// database_name, $3 first day, $4 database name folded.
     ///
-    /// <para><b>Two arms, each on its own index</b> (#8784 review). One <c>OR</c> over both could seek only on <c>server_id</c>, so every call
-    /// read every database's rows for the server across the window. The same-database arm seeks the primary key on
-    /// <c>(server_id, database_name, referenced_database)</c>; the cross-database arm seeks <c>idx_object_references_daily_cross_database</c>
-    /// <c>(server_id, referenced_database, day) WHERE referenced_database &lt;&gt; ''</c>, and repeats that predicate so the planner can prove
-    /// the partial index applies.</para>
+    /// <para>Two arms, each on its own index, because one <c>OR</c> could seek only on <c>server_id</c>. The cross-database arm repeats
+    /// <c>referenced_database &lt;&gt; ''</c> so the planner can use the partial index.</para>
     /// </summary>
     internal static readonly string ReferencesSql = $"""
         SELECT
@@ -206,21 +200,14 @@ internal static class DarlingObjectUsageReader
         """;
 
     /// <summary>
-    /// The rows of the other databases' newest dependency lists on the same server that name the asked database by a three-part name
-    /// (#8784 review): a reporting database's <c>A.dbo.vReport</c> reading <c>B.dbo.vCustomer</c> is read for B here, so <c>vCustomer</c> is
-    /// not called unused when only <c>vReport</c> is ever queried. $1 server id, $2 database name. The database part is matched ignoring case,
-    /// as SQL Server does on a case-insensitive server; a linked-server row is never the same server's database.
+    /// Rows of other databases' newest dependency lists that name the asked database by a three-part name, so an object used only through
+    /// them is not called unused (#8784). Matched ignoring case. A linked-server row is never this server's database.
+    /// $1 server id, $2 database name.
     ///
-    /// <para><b>Only each database's newest capture is read</b> (#8784 review). A <c>max(collection_time) ... GROUP BY database_name</c>
-    /// reads every row the server has kept over the 30 days, since PostgreSQL has no skip scan: about 13.5 million rows a call for 150
-    /// databases of 3,000 rows each. Instead the database names are found by a recursive skip scan over
-    /// <c>idx_object_dependencies_database</c> <c>(server_id, database_name, collection_time)</c>, one index seek per name, then each
-    /// database's newest <c>collection_time</c> is one more seek (a <c>LATERAL</c> top-1 on the same index), and only those captures' rows
-    /// are read.</para>
+    /// <para>PostgreSQL has no skip scan, so a recursive one finds the database names and a <c>LATERAL</c> top-1 each newest capture,
+    /// instead of reading every retained row.</para>
     ///
-    /// <para><b>Only the rows that name another database</b> (#8784 review). The second <c>LATERAL</c> seeks
-    /// <c>idx_object_dependencies_cross_database</c>, partial on <c>COALESCE(referenced_database, '') &lt;&gt; ''</c>, and repeats that
-    /// predicate so the planner can prove the index applies: a newest capture's same-database rows, nearly all of it, are never read.</para>
+    /// <para>The second <c>LATERAL</c> repeats <c>COALESCE(referenced_database, '') &lt;&gt; ''</c> so the partial index applies.</para>
     /// </summary>
     internal const string InboundDependenciesSql = """
         WITH RECURSIVE
@@ -392,9 +379,9 @@ internal static class DarlingObjectUsageReader
     internal static void UseSharedLogger(ILogger logger) => Interlocked.CompareExchange(ref _sharedLogger, logger, null);
 
     /// <summary>
-    /// Reads the window (#9349). The persisted path replays the window over the chain's per-snapshot facts and sums the stored deltas, and the
-    /// answer is record-equal to the full fold's. Whenever it cannot prove that, it takes the full fold (<see cref="ReadTablesFullAsync"/>) and
-    /// logs the reason at Debug level.
+    /// Reads the window (#9349). The persisted path replays the window over the chain's per-snapshot facts and sums the stored
+    /// deltas, record-equal to the full fold. When it cannot prove that, it takes the full fold (<see cref="ReadTablesFullAsync"/>)
+    /// and logs the reason at Debug.
     /// </summary>
     public static async Task<ObjectUsageWindowResult> ReadTablesAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, DateTime windowStartUtc, CancellationToken cancellationToken,
@@ -477,7 +464,17 @@ internal static class DarlingObjectUsageReader
             }
         }
 
-        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current);
+        /* The chain's facts begin after the baseline (the store's oldest snapshots predate the chain): fold only the snapshots up to the first
+           facts row and replay the chain from there (#11909). Where the stretch cannot join the chain's step the replay falls back and the
+           full fold reads the whole window. */
+        ObjectUsageFoldPrefix? prefix = null;
+        if (facts.Count > 0 && facts[0].CollectionTime > from)
+        {
+            onStep?.Invoke("fold before the chain");
+            prefix = await ReadFoldPrefixAsync(postgres, serverId, databaseName, windowStartUtc, facts[0].CollectionTime, cancellationToken);
+        }
+
+        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current, prefix);
         if (replay.FallbackReason is not null)
         {
             return (null, replay.FallbackReason);
@@ -491,7 +488,7 @@ internal static class DarlingObjectUsageReader
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddText(command, databaseName);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
+            DarlingMcpReadParameters.AddTimestamp(command, replay.ChainFrom);
             DarlingMcpReadParameters.AddTimestamp(command, to);
             AddTimestampArray(command, boundaryTimes);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -513,7 +510,7 @@ internal static class DarlingObjectUsageReader
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddText(command, databaseName);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
+            DarlingMcpReadParameters.AddTimestamp(command, replay.ChainFrom);
             DarlingMcpReadParameters.AddTimestamp(command, to);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -547,6 +544,27 @@ internal static class DarlingObjectUsageReader
 
         var result = replay.Assemble(deltas, runs, raw, out var reason);
         return (result, reason);
+    }
+
+    /// <summary>The stretch of the window before the chain's first facts row, folded: the snapshots from the baseline through
+    /// <paramref name="through"/> (#11909).</summary>
+    private static async Task<ObjectUsageFoldPrefix> ReadFoldPrefixAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, DateTime windowStartUtc, DateTime through, CancellationToken cancellationToken)
+    {
+        var window = new ObjectUsageWindow();
+        await using var command = postgres.CreateCommand(ObjectUsageWindowRead.SqlThrough);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddText(command, databaseName);
+        DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, through);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            window.Add(ObjectUsageWindowRead.Map(reader));
+        }
+
+        return window.CompletePrefix();
     }
 
     /// <summary>Binds a naive-UTC <c>timestamp[]</c>.</summary>

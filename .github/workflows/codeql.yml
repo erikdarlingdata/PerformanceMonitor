@@ -1,0 +1,82 @@
+# CodeQL code scanning.
+#
+# What this is: GitHub's CodeQL static analysis, run with the default query
+# suite on the C# source, the JavaScript of the Darling web UI, the Python
+# scripts in .github/scripts and tools/, and the workflow files themselves (the
+# "actions" language). T-SQL is not a CodeQL language, so the SQL is not scanned.
+#
+# When it runs: once a week (Monday, early morning UTC) and on demand from the
+# Actions tab (workflow_dispatch). It does not run on ordinary pull requests.
+# The one pull_request trigger is limited to changes to this file, so a change
+# to the scan proves itself and no other PR pays for a scan.
+#
+# Where results show: the repository's Security tab, under Code scanning.
+#
+# Scheduled runs start only after this file is on the default branch (main).
+# Until the next dev -> main release merge, use "Run workflow" on a dev ref.
+#
+# C# uses build-mode none, so the scan needs no build. The solution holds WPF
+# apps, an Avalonia app and an old-style SSMS extension project that only builds
+# with Visual Studio's MSBuild, so an autobuild would fail or run very long. The
+# cost of build-mode none: generated code is not analyzed.
+
+name: CodeQL
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/codeql.yml'
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: csharp
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The projects target net10.0 and global.json names a 10.0 SDK.
+      # build-mode none still resolves package references, and a matching SDK
+      # makes that resolution accurate.
+      - name: Setup .NET
+        if: matrix.language == 'csharp'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

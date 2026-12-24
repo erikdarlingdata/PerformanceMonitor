@@ -19,12 +19,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Per-database expected-state editor for the baseline-deviation database-state alert (the Viewer twin
-/// of Lite's window). Lists every database in the selected server's latest snapshot with its current
-/// state and its expected state (auto-seeded baseline or user override), lets the operator change the
-/// expected state — including the <c>(ignore)</c> opt-out — and re-baseline a database to its current
-/// state. Writes flow through <see cref="ViewerDataService"/> so a read-only seat surfaces a message
-/// rather than a raw 42501.
+/// Per-database expected-state editor for the baseline-deviation database-state alert (the Viewer twin of Lite's window).
+/// Writes flow through <see cref="ViewerDataService"/> so a read-only seat surfaces a message rather than a raw 42501.
 /// </summary>
 public partial class DatabaseStateOverridesWindow : Window
 {
@@ -39,12 +35,14 @@ public partial class DatabaseStateOverridesWindow : Window
         public string? EngineKind { get; set; }
     }
 
-    private sealed class EditRow
+    internal sealed class EditRow
     {
         public string DatabaseName { get; set; } = "";
         public string CurrentState { get; set; } = "";
         public string ExpectedState { get; set; } = "";
         public string OriginalExpected { get; set; } = "";
+        /// <summary>The stored expectation as read, empty when there is none; <see cref="OriginalExpected"/> shows the current state then.</summary>
+        public string StoredExpected { get; set; } = "";
         public bool IsUserOverride { get; set; }
 
         public string SourceLabel =>
@@ -61,6 +59,9 @@ public partial class DatabaseStateOverridesWindow : Window
     public DatabaseStateOverridesWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         InitializeComponent();
+        AskUnsaved = () => MessageBox.Show(this,
+            "There are unsaved changes. Yes saves them, No discards them, and Cancel keeps editing.",
+            "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         _dataService = dataService;
 
         var picks = servers
@@ -91,11 +92,9 @@ public partial class DatabaseStateOverridesWindow : Window
 
     /// <summary>
     /// The note for a server whose engine does not run the database_states collector (an Azure SQL Database, or a PostgreSQL
-    /// target) or on which it has never run, or null where it runs, where the engine has not been read yet, or for a server
-    /// that is not in <paramref name="picks"/>. This editor lists every server in the fleet, so a PostgreSQL target shows the
-    /// sentence too (the collector reads sys.databases, which PostgreSQL does not have) in place of a count of zero databases.
-    /// Looked up by the server id a load captured, not by re-reading the combo. Static, with the <c>collection_log</c> read
-    /// passed in, and the latest-run read too, so a database_states run that recorded a named skip such as PERMISSIONS is explained here like on every other surface (#6861). A test drives the same path a load takes without a window or a store.
+    /// target) or on which it has never run, or null where it runs, where the engine is not read yet, or for a server not in
+    /// <paramref name="picks"/>. Looked up by the server id a load captured, not by re-reading the combo. The latest-run read is
+    /// passed in so a named skip such as PERMISSIONS is explained like on every other surface (#6861).
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> GapNoteForAsync(
         IEnumerable<ServerPick> picks, ViewerServerTab.CollectorLastRunReader readLastRun,
@@ -116,35 +115,144 @@ public partial class DatabaseStateOverridesWindow : Window
 
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
 
-    private async void ServerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => await LoadAsync();
+    /// <summary>Asks what to do with unsaved edits; a test answers in its place.</summary>
+    internal Func<MessageBoxResult> AskUnsaved { get; set; }
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync();
+    private ServerPick? _shownPick;
+    private bool _movingServer;
+    private bool _confirming;
+    private bool _allowClose;
+
+    private bool HasUnsavedChanges()
+    {
+        StatesGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+        StatesGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        return _rows.Any(IsChanged);
+    }
+
+    private static bool IsChanged(EditRow row) => !string.Equals(row.ExpectedState, row.OriginalExpected, StringComparison.Ordinal);
+
+    /// <summary>True when the rows on screen may be replaced: nothing is unsaved, or the user saved or discarded it.</summary>
+    private async System.Threading.Tasks.Task<bool> ConfirmLeaveAsync()
+    {
+        if (_busy || _confirming)
+        {
+            return false;
+        }
+
+        if (!HasUnsavedChanges())
+        {
+            return true;
+        }
+
+        _confirming = true;
+        try
+        {
+            var answer = AskUnsaved();
+            if (answer == MessageBoxResult.Yes)
+            {
+                return await SaveAsync();
+            }
+
+            if (answer != MessageBoxResult.No)
+            {
+                return false;
+            }
+
+            foreach (var row in _rows)
+            {
+                row.ExpectedState = row.OriginalExpected;
+            }
+
+            StatesGrid.Items.Refresh();
+            return true;
+        }
+        finally
+        {
+            _confirming = false;
+        }
+    }
+
+    private void SelectServer(ServerPick? pick)
+    {
+        _movingServer = true;
+        try
+        {
+            ServerCombo.SelectedItem = pick;
+        }
+        finally
+        {
+            _movingServer = false;
+        }
+    }
+
+    private async void ServerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_movingServer)
+        {
+            return;
+        }
+
+        var next = ServerCombo.SelectedItem as ServerPick;
+        if (HasUnsavedChanges())
+        {
+            /* The save writes to the selected server, so the rows' own server is selected while it runs. */
+            SelectServer(_shownPick);
+            if (!await ConfirmLeaveAsync())
+            {
+                return;
+            }
+
+            SelectServer(next);
+        }
+
+        _shownPick = next;
+        await LoadAsync();
+    }
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ConfirmLeaveAsync())
+        {
+            await LoadAsync();
+        }
+    }
+
+    /// <summary>
+    /// Holds the close while there are unsaved edits and asks from a later dispatcher frame, because WPF refuses
+    /// <c>Close()</c> inside <c>Closing</c> and the Close button asks to close twice.
+    /// </summary>
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_allowClose || (!_busy && !HasUnsavedChanges()))
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        if (!_confirming)
+        {
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                if (!_allowClose && await ConfirmLeaveAsync())
+                {
+                    _allowClose = true;
+                    Close();
+                }
+            });
+        }
+    }
 
     /// <summary>
     /// Loads the selected server's database states into the grid.
     ///
-    /// <para><b>The scope is captured before the read and verified after it</b> (#2924). One grid, one
-    /// dropdown and one <see cref="_rows"/> model carry every server's answer, and
-    /// <see cref="ServerCombo_SelectionChanged"/> starts a load without a single-flight guard — so two
-    /// combo changes inside one store read leave two loads in flight and the last to COMPLETE painting,
-    /// which need not be the last one requested.</para>
+    /// <para>The scope is captured before the read and checked after it (#2924), because two loads can be in flight.
+    /// <see cref="Save_Click"/> writes from <see cref="_rows"/>, so one server's rows must never be saved against
+    /// another's selection.</para>
     ///
-    /// <para>Verifying rather than replaying, because the combo change is itself the re-read: the handler
-    /// has already started a load for the new server, so a mismatching answer is stale by definition and
-    /// its replacement is in flight. Dropping leaves the newest load — the only one whose scope can still
-    /// match when it lands — to paint.</para>
-    ///
-    /// <para><see cref="_rows"/> is the reason this is not only cosmetic. It is the model
-    /// <see cref="Save_Click"/> writes from, while that method resolves <see cref="SelectedServerId"/>
-    /// fresh: rows belonging to one server, edited under another server's selection, would be saved
-    /// against the server the combo names.</para>
-    ///
-    /// <para><b>And the read is ordered by generation</b> (#2933), because the scope verify above cannot
-    /// separate two reads that carry the SAME scope: after server A to B and back to A, the third read's
-    /// scope equals the first's, so an answer still in flight for the first compares current and lands
-    /// last. The two tests are not redundant — a load can be the newest and still answer for a departed
-    /// scope, and a load can carry a matching scope and still be superseded. This one is the same
-    /// generation idiom Lite's picker charts use (<c>ServerTab.Pickers.cs</c>).</para>
+    /// <para>Also ordered by generation (#2933): after A, B, A, the first A answer carries the same scope as the third
+    /// and could land last. Same idiom as Lite's picker charts.</para>
     /// </summary>
     private async System.Threading.Tasks.Task LoadAsync()
     {
@@ -154,6 +262,10 @@ public partial class DatabaseStateOverridesWindow : Window
         }
 
         var gen = _loads.Claim(nameof(LoadAsync));
+
+        /* An edit made while the read runs would be replaced by its answer, and a failed read must leave no rows to save. */
+        _rows = new();
+        StatesGrid.ItemsSource = null;
 
         try
         {
@@ -190,6 +302,7 @@ public partial class DatabaseStateOverridesWindow : Window
                 CurrentState = r.CurrentState,
                 ExpectedState = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
                 OriginalExpected = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
+                StoredExpected = r.ExpectedState ?? "",
                 IsUserOverride = r.IsUserOverride
             }).ToList();
 
@@ -231,11 +344,12 @@ public partial class DatabaseStateOverridesWindow : Window
 
     private async void ResetSelected_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedServerId is not int serverId || StatesGrid.SelectedItem is not EditRow row)
+        if (SelectedServerId is not int serverId || StatesGrid.SelectedItem is not EditRow row || !await ConfirmLeaveAsync())
         {
             return;
         }
 
+        SetBusy(true);
         try
         {
             await _dataService.ResetDatabaseStateExpectedToCurrentAsync(serverId, row.DatabaseName);
@@ -245,33 +359,76 @@ public partial class DatabaseStateOverridesWindow : Window
         {
             StatusText.Text = $"Could not reset {row.DatabaseName}: {ex.Message}";
         }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>True while a save or a reset runs: no edit, second write or other server until it ends.</summary>
+    private bool _busy;
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        StatesGrid.IsEnabled = !busy;
+        ServerCombo.IsEnabled = !busy;
+        RefreshButton.IsEnabled = !busy;
     }
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        StatesGrid.CommitEdit(DataGridEditingUnit.Cell, true);
-        StatesGrid.CommitEdit(DataGridEditingUnit.Row, true);
-
-        if (SelectedServerId is not int serverId)
+        if (!_busy && !_confirming && await SaveAsync())
         {
             DialogResult = true;
-            return;
+        }
+    }
+
+    /// <summary>Writes the changed rows. A row whose stored expectation is not the one read is left alone and named (#12970).
+    /// True when every change was saved.</summary>
+    internal async System.Threading.Tasks.Task<bool> SaveAsync()
+    {
+        if (!HasUnsavedChanges() || SelectedServerId is not int serverId)
+        {
+            return true;
         }
 
+        SetBusy(true);
         try
         {
-            var changed = _rows.Where(r => !string.Equals(r.ExpectedState, r.OriginalExpected, StringComparison.Ordinal)).ToList();
-            foreach (var row in changed)
+            var refused = new List<string>();
+            foreach (var row in _rows.Where(IsChanged).ToList())
             {
-                await _dataService.SetDatabaseStateExpectedAsync(serverId, row.DatabaseName, row.ExpectedState);
+                if (await _dataService.TrySetDatabaseStateExpectedAsync(serverId, row.DatabaseName, row.ExpectedState, row.StoredExpected))
+                {
+                    row.OriginalExpected = row.StoredExpected = row.ExpectedState;
+                    row.IsUserOverride = true;
+                }
+                else
+                {
+                    refused.Add(row.DatabaseName);
+                }
             }
 
-            DialogResult = true;
+            StatesGrid.Items.Refresh();
+            if (refused.Count == 0)
+            {
+                return true;
+            }
+
+            StatusText.Text = $"Not saved, because the expected state changed since this window read it: {string.Join(", ", refused)}. "
+                + "Any other change was saved. Press Refresh to see the stored states.";
         }
         catch (Exception ex)
         {
             StatusText.Text = $"Could not save: {ex.Message}";
         }
+        finally
+        {
+            SetBusy(false);
+        }
+
+        return false;
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

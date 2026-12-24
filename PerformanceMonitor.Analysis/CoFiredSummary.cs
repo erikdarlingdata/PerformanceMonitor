@@ -5,12 +5,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds the "what else fired in this analysis window" cross-reference shared by both apps'
-/// recommendation surfaces and both MCP tools. This is the first, deliberately small slice of the
-/// correlate-and-focus work (review §1d): it does NOT group or persist anything — it just lets each
-/// finding point at the others from the same run, so the operator stops hunting across cards to see
-/// that they are related. The content is a flat factual list (no synthesis / reasoning — that is the
-/// MCP/LLM consumer's job), capped, highest-severity first.
+/// Builds the "what else fired in this analysis window" cross-reference shared by both apps' recommendation surfaces and
+/// both MCP tools: a flat factual list, capped, highest severity first. It groups and persists nothing.
 /// </summary>
 public static class CoFiredSummary
 {
@@ -18,9 +14,8 @@ public static class CoFiredSummary
     public const int DefaultCap = 3;
 
     /// <summary>
-    /// Default lead-in for the analysis-WINDOW surfaces (viewer / Dashboard reader / Lite reader), which
-    /// cross-reference every card in the run. The incident-scoped alert path passes
-    /// <see cref="IncidentLeadIn"/> instead so its wording matches its "Co-fired in this incident" heading.
+    /// Default lead-in for the analysis-window surfaces. The incident-scoped alert path passes <see cref="IncidentLeadIn"/> to
+    /// match its "Co-fired in this incident" heading.
     /// </summary>
     public const string WindowLeadIn = "Also surfaced in this analysis window:";
 
@@ -31,9 +26,8 @@ public static class CoFiredSummary
     public const string IncidentLeadIn = "Also fired in this incident:";
 
     /// <summary>
-    /// The distinct OTHER finding titles in the same analysis window, highest-severity first,
-    /// excluding the caller's own title. <paramref name="windowTitles"/> is every finding/card title in
-    /// the window paired with its raw severity; the caller passes its own title as <paramref name="ownTitle"/>.
+    /// The distinct other finding titles in the same analysis window, highest severity first, excluding
+    /// <paramref name="ownTitle"/>. <paramref name="windowTitles"/> pairs every card title in the window with its raw severity.
     /// </summary>
     public static IReadOnlyList<string> OtherTitles(
         string? ownTitle, IEnumerable<(string Title, double Severity)> windowTitles)
@@ -51,11 +45,8 @@ public static class CoFiredSummary
     }
 
     /// <summary>
-    /// A demarcated one-line cross-reference ("{leadIn} A; B; C (+N more).") for appending to a card's
-    /// advice text or an alert detail, or null when there is nothing else to name. <paramref name="leadIn"/>
-    /// defaults to the window-scoped wording (<see cref="WindowLeadIn"/>); the incident-scoped alert path
-    /// passes <see cref="IncidentLeadIn"/>. A trailing space and the joined list follow the lead-in, so
-    /// callers pass the label WITHOUT a trailing space.
+    /// A one-line cross-reference ("{leadIn} A; B; C (+N more).") for a card's advice text or an alert detail, or null when
+    /// there is nothing to name. Callers pass <paramref name="leadIn"/> without a trailing space, which this adds.
     /// </summary>
     public static string? Line(IReadOnlyList<string> others, int cap = DefaultCap, string leadIn = WindowLeadIn)
     {

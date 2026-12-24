@@ -20,9 +20,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>measure_store_table</c> (#8787 part D2): the MEASURED empty space of one store table, the figure
-/// <c>get_store_table_health</c> can only estimate. The read, the table-name checks and the verdict rule are
-/// <see cref="DarlingStoreTableMeasureReader"/>; this wraps it as text for MCP and the web.
+/// <c>measure_store_table</c> (#8787): the MEASURED empty space of one store table, which <c>get_store_table_health</c> can only
+/// estimate. The read, the table-name checks and the verdict rule are in <see cref="DarlingStoreTableMeasureReader"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreTableMeasureTools

@@ -14,9 +14,9 @@ namespace PerformanceMonitor.Notifications;
 /// <summary>
 /// The engine alerts an analysis finding attaches to instead of paging (#7084 part 4), the window that makes one
 /// "open", and the reason text the held row carries. One definition for both stores' readers and the service.
-/// <para>When one of these is open on the finding's server, a page-routed finding adds nothing a second page would
-/// tell the operator: the engine alert already reached them. The finding is recorded as a digest row that names the
-/// engine alert (its trailing <see cref="AlertContext.AttachedTo"/> member), and the engine alert's detail lists it.</para>
+/// <para>While one is open on the finding's server, a page-routed finding adds nothing a second page would tell the
+/// operator. The finding is recorded as a digest row that names the engine alert (its trailing
+/// <see cref="AlertContext.AttachedTo"/> member), and the engine alert's detail lists it.</para>
 /// </summary>
 public static class OpenEngineAlerts
 {
@@ -66,11 +66,10 @@ public static class OpenEngineAlerts
             $"attached to {attachedTo.Metric} fired {attachedTo.AlertTimeUtc:HH:mm}");
 
     /// <summary>
-    /// The statement behind an engine alert's "Attached findings" list: the digest rows of one server whose context carries an
-    /// <c>AttachedTo</c> member, from the engine alert's fire time ($2) to the end of the window it could have been attached
-    /// in ($3, from <see cref="AttachedUntil"/>). $1 is the server id. Narrow on purpose: the exact match on metric and time is
-    /// <see cref="Names"/>, in code, so the SQL needs no JSON operator and the same text serves PostgreSQL and DuckDB.
-    /// Seeks the alert log's (server_id, ..., alert_time) index and reads only the digest rows of one hour.
+    /// The statement behind an engine alert's "Attached findings" list: the digest rows of one server whose context carries
+    /// an <c>AttachedTo</c> member, from the engine alert's fire time ($2) to the end of the attach window ($3, from
+    /// <see cref="AttachedUntil"/>). $1 is the server id. The exact match on metric and time is <see cref="Names"/>, in code,
+    /// so the SQL needs no JSON operator and serves PostgreSQL and DuckDB alike.
     /// </summary>
     public static string AttachedFindingsSql(string table) => @"
 SELECT alert_time, metric_name, context_json

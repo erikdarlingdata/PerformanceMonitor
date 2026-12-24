@@ -21,11 +21,10 @@ using WpfPath = System.Windows.Shapes.Path;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared block-chain viewer: renders ONE chain — the lead blocker (apex) at the left with its full
-/// transitive victim hierarchy flowing right — for the session the user opened it from. The clicked
-/// session is highlighted within the tree. Mirrors PlanViewerControl's conventions — Canvas +
-/// ScaleTransform zoom/pan, click-to-select properties, theme lifecycle (subscribe in ctor, never
-/// unsubscribe on Unloaded, expose <see cref="Cleanup"/> for the host window to call on close).
+/// Shared block-chain viewer: ONE chain, the lead blocker (apex) at the left with its transitive victims
+/// flowing right, and the session the user opened it from highlighted. Mirrors PlanViewerControl's
+/// conventions: Canvas + ScaleTransform zoom/pan, click-to-select properties, theme subscribed in the
+/// ctor and never unsubscribed on Unloaded, <see cref="Cleanup"/> for the host window to call on close.
 /// </summary>
 public partial class BlockingChainControl : UserControl, IGraphViewer
 {
@@ -105,13 +104,12 @@ public partial class BlockingChainControl : UserControl, IGraphViewer
     }
 
     /// <summary>
-    /// Loads the single reconstructed chain that contains the clicked session and highlights that session.
-    /// Pure UI work — the caller does the (off-UI-thread) fetch, reconstruct, single-chain select, and
-    /// tree-build, then hands the finished one-root <see cref="BlockingChainModel"/> here.
+    /// Loads the single chain that contains the clicked session and highlights that session. Pure UI work:
+    /// the caller does the off-UI-thread fetch, reconstruct, chain select and tree build.
     /// </summary>
     /// <param name="model">The model holding exactly one root (the chain rooted at its apex).</param>
     /// <param name="entrySpid">SPID of the session the viewer was opened from (highlighted on load).</param>
-    /// <param name="entryEcid">Its execution-context id — the spid:ecid identity disambiguator.</param>
+    /// <param name="entryEcid">Its execution-context id, the spid:ecid disambiguator.</param>
     public void LoadModel(BlockingChainModel model, int entrySpid, int entryEcid, string? emptyStateDetail = null)
     {
         _model = model ?? throw new ArgumentNullException(nameof(model));

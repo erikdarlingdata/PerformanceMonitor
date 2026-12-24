@@ -16,9 +16,8 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-application session statistics from sys.dm_exec_sessions, grouped by program_name
-/// (connection counts, status breakdown, cumulative resource usage). Extracted verbatim from
-/// Lite's RemoteCollectorService.SessionStats.cs.
+/// Per-application session statistics from sys.dm_exec_sessions, grouped by program_name. Extracted verbatim from Lite's
+/// RemoteCollectorService.SessionStats.cs.
 /// </summary>
 public sealed class SessionStatsCollector : CollectorDefinitionBase<SessionStatsCollector.Row>
 {

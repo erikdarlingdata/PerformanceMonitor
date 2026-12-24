@@ -17,6 +17,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
+using CollectorHealthClassifier = PerformanceMonitor.Common.CollectorHealthClassifier;
 
 namespace Darling.Tests;
 
@@ -503,6 +504,61 @@ public sealed class RdsDeadlockIngestorTests
         {
             Assert.DoesNotContain("did not look", note, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// #12153: get_collection_health keeps a collector's row and note when the note says the cycle did not look, and it decides
+    /// that with <see cref="CollectorHealthClassifier.IsDidNotLookNote"/>. Every not-reached note of every AWS-API collector must
+    /// satisfy it, and every paired read-and-held-nothing note must not: a not-reached note that fell out of the rule would
+    /// compact away, and an empty note that satisfied it would keep a resting collector's row open.
+    /// </summary>
+    [Fact]
+    public void EveryNotReachedNoteIsADidNotLookNote_AndNoPairedEmptyNoteIs()
+    {
+        foreach (var note in new[]
+        {
+            DarlingCollectorRunner.RdsClusterNotReachedNote,
+            DarlingCollectorRunner.RdsMetricsNotReachedNote,
+            DarlingCollectorRunner.RdsEventsNotReachedNote,
+            DarlingCollectorRunner.RdsPlanLogNotReachedNote,
+            DarlingCollectorRunner.RdsDeadlockLogNotReachedNote,
+            DarlingCollectorRunner.RdsLogEventsNotReachedNote,
+            DarlingCollectorRunner.PiCpuNotReachedNote,
+        })
+        {
+            Assert.True(CollectorHealthClassifier.IsDidNotLookNote(note), $"'{note}' is a not-reached note and must be a did-not-look note.");
+        }
+
+        foreach (var note in new[]
+        {
+            DarlingCollectorRunner.RdsClusterEmptyNote,
+            DarlingCollectorRunner.RdsMetricsEmptyNote,
+            DarlingCollectorRunner.RdsEventsEmptyNote,
+            DarlingCollectorRunner.RdsPlanLogEmptyNote,
+            DarlingCollectorRunner.RdsDeadlockLogEmptyNote,
+            DarlingCollectorRunner.RdsLogEventsEmptyNote,
+            DarlingCollectorRunner.PiCpuEmptyNote,
+        })
+        {
+            Assert.False(CollectorHealthClassifier.IsDidNotLookNote(note), $"'{note}' says the source was read and must not be a did-not-look note.");
+        }
+
+        Assert.False(CollectorHealthClassifier.IsDidNotLookNote(null));
+    }
+
+    /// <summary>
+    /// #12153: a later step can merge a second note after the did-not-look words (the first pg_log_events run after a log-hash key
+    /// rotation does), so the rule matches the words anywhere in the note and not only at its end.
+    /// </summary>
+    [Fact]
+    public void ADidNotLookNoteWithAnotherNoteMergedAfterItIsStillADidNotLookNote()
+    {
+        var note = DarlingCollectorRunner.RdsLogEventsNotReachedNote;
+        var second = "a second step recorded its own sentence";
+
+        Assert.True(CollectorHealthClassifier.IsDidNotLookNote(note + "; " + second));
+        Assert.True(CollectorHealthClassifier.IsDidNotLookNote(second + "; " + note));
+        Assert.False(CollectorHealthClassifier.IsDidNotLookNote(second));
     }
 
     /// <summary>

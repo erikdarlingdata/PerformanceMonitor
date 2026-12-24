@@ -16,21 +16,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's registry of named, reusable <see cref="ViewerCredentialProfile"/> records — the Darling
-/// port of Lite's <c>ProfileManager</c>, backing the Add / Edit / Delete surfaces launched from
-/// <see cref="ManageServersWindow"/>. Persists a bare list as indented JSON in the viewer's per-user
-/// directory (%APPDATA%\PerformanceMonitorDarling\viewer-profiles.json), alongside
-/// <see cref="ViewerServerStore"/>'s registry, and stores each profile's secret in Windows Credential
-/// Manager keyed by <c>profile_{id}</c> (never in the JSON) through the SAME
-/// <see cref="IViewerServerSecretStore"/> the server store uses — the <c>profile_</c> prefix keeps
-/// profile secrets from colliding with per-server secrets (bare GUID keys).
+/// The registry of named <see cref="ViewerCredentialProfile"/>s, port of Lite's <c>ProfileManager</c>, stored in
+/// %APPDATA%\PerformanceMonitorDarling\viewer-profiles.json. Secrets go to Credential Manager under
+/// <c>profile_{id}</c> (the prefix avoids collisions with server keys).
 ///
-/// <para>Holds a ONE-WAY reference to <see cref="ViewerServerStore"/> for the referential-integrity
-/// (in-use) query only: a profile can't be deleted while a server still references it. Both the on-disk
-/// path and the secret store are injectable so tests round-trip against a temp file and an in-memory
-/// secret fake without touching the real registry or vault. As with the rest of the Lite→Darling port,
-/// this persists faithfully; the running SERVICE resolving a profile-backed connection is separate wiring
-/// flagged in the PR (the viewer itself never opens SqlClient — only credential MANAGEMENT lives here).</para>
+/// <para>References <see cref="ViewerServerStore"/> only so an in-use profile cannot be deleted. The path and
+/// secret store are injectable for tests. The viewer never opens SqlClient.</para>
 /// </summary>
 public sealed class ViewerProfileStore
 {
@@ -45,6 +36,7 @@ public sealed class ViewerProfileStore
     private readonly IViewerServerSecretStore _secrets;
     private readonly ViewerServerStore _serverStore;
     private readonly List<ViewerCredentialProfile> _profiles;
+    private bool _fileWritten;
 
     /// <summary>Builds the Credential Manager key for a profile's secret (<c>profile_{id}</c>).</summary>
     public static string ProfileCredentialId(string profileId) => $"{ProfileKeyPrefix}{profileId}";
@@ -88,9 +80,8 @@ public sealed class ViewerProfileStore
     }
 
     /// <summary>
-    /// Adds a new profile and stores its secret. For SqlServer/ServicePrincipal the secret goes to
-    /// Credential Manager under <c>profile_{id}</c>; ManagedIdentity stores none. Rejects a duplicate id
-    /// or (per-process) a duplicate display name.
+    /// Adds a profile and stores its secret in Credential Manager under <c>profile_{id}</c> (SqlServer and
+    /// ServicePrincipal only). Rejects a duplicate id or, per process, a duplicate display name.
     /// </summary>
     public void AddProfile(ViewerCredentialProfile profile, string? username = null, string? secret = null)
     {
@@ -108,23 +99,21 @@ public sealed class ViewerProfileStore
         _profiles.Add(profile);
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             /* Not on disk, so not in the list: a retry must not trip the duplicate check on a profile that
                was never written. */
             _profiles.Remove(profile);
+            PutFileBack();
             throw;
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
     }
 
     /// <summary>
-    /// Updates an existing profile (and re-stores its secret when a fresh one is supplied). Editing a
-    /// profile's secret intentionally affects ALL servers that reference it. A blank secret on edit leaves
-    /// the stored secret unchanged; switching to ManagedIdentity clears any stale stored secret.
+    /// Updates a profile, re-storing the secret when a fresh one is supplied. Editing the secret affects ALL servers
+    /// that reference it. A blank secret keeps the stored one. Switching to ManagedIdentity clears it.
     /// </summary>
     public void UpdateProfile(ViewerCredentialProfile profile, string? username = null, string? secret = null)
     {
@@ -142,11 +131,12 @@ public sealed class ViewerProfileStore
         _profiles[index] = profile;
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             _profiles[index] = existing;
+            PutFileBack();
             throw;
         }
 
@@ -154,11 +144,6 @@ public sealed class ViewerProfileStore
         {
             /* MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI). */
             _secrets.Delete(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret is not null)
-        {
-            /* Only re-store when a fresh secret was supplied (a blank PasswordBox on edit means "leave it"). */
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
         }
     }
 
@@ -196,6 +181,57 @@ public sealed class ViewerProfileStore
         }
     }
 
+    /// <summary>
+    /// Imports the profiles of another viewer's viewer-profiles.json by Lite's rule (<c>ProfileManager.ImportProfilesFromFile</c>):
+    /// a profile whose id or name is already here is skipped, and an empty entry or one whose sign-in type a profile cannot have is
+    /// refused. Secrets are not importable. When the save fails, the list is what it was before (#12973).
+    /// </summary>
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        var incoming = JsonSerializer.Deserialize<List<ViewerCredentialProfile?>>(File.ReadAllText(path), s_jsonOptions) ?? [];
+        var imported = 0;
+        var skipped = 0;
+        var refused = 0;
+        var before = _profiles.Count;
+        foreach (var profile in incoming)
+        {
+            if (profile is null || string.IsNullOrEmpty(profile.Id)
+                || profile.AuthType is not (AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.ManagedIdentity))
+            {
+                refused++;
+                ViewerLogger.Warn(LogSource, $"Import Settings did not import credential profile '{ServerFieldText.Escape(profile?.Name ?? "")}': "
+                    + "it is empty, or its sign-in type is not one a profile can have.");
+                continue;
+            }
+
+            if (_profiles.Any(p => p.Id == profile.Id || string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                skipped++;
+                continue;
+            }
+
+            _profiles.Add(profile);
+            imported++;
+        }
+
+        if (imported > 0)
+        {
+            try
+            {
+                Save();
+            }
+            catch
+            {
+                _profiles.RemoveRange(before, _profiles.Count - before);
+                throw;
+            }
+        }
+
+        return (imported, skipped, refused);
+    }
+
     /// <summary>The servers (in the registry) that reference the given profile id.</summary>
     public int CountServersUsingProfile(string profileId)
     {
@@ -225,26 +261,50 @@ public sealed class ViewerProfileStore
     public (string Username, string Password)? GetSecret(string profileId) =>
         _secrets.Find(ProfileCredentialId(profileId));
 
-    private void StoreSecretIfNeeded(ViewerCredentialProfile profile, string? username, string? secret)
+    /// <summary>
+    /// Writes the file, then the secret when a fresh one is given. The secret store reports no failure, so the secret is read
+    /// back. When it is not there, the earlier secret goes back and this throws (#12972).
+    /// </summary>
+    private void SaveWithSecret(ViewerCredentialProfile profile, string? username, string? secret)
     {
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        _fileWritten = false;
+        Save();
+        _fileWritten = true;
+
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity || string.IsNullOrEmpty(username) || secret is null)
         {
-            return; // no secret
+            return;
         }
 
-        if (!string.IsNullOrEmpty(username) && secret is not null)
+        var key = ProfileCredentialId(profile.Id);
+        var earlier = _secrets.Find(key);
+        _secrets.Save(key, username, secret);
+        if (_secrets.Find(key) == (username, secret))
         {
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
+            return;
+        }
+
+        if (earlier is { } kept)
+        {
+            _secrets.Save(key, kept.Username, kept.Password);
+        }
+
+        throw new InvalidOperationException("The secret could not be saved to Windows Credential Manager. Nothing was changed.");
+    }
+
+    /// <summary>Writes the list again after a save that failed once the file was written.</summary>
+    private void PutFileBack()
+    {
+        if (_fileWritten)
+        {
+            ViewerSettingsFile.Save(_filePath, _profiles, LogSource, s_jsonOptions);
         }
     }
 
     /// <summary>
-    /// Reads the profile list through the same guard the server registry and viewer-settings.json use. A
-    /// file that exists but cannot be read (a torn write, a hand-edit with a trailing comma, a backup or
-    /// antivirus lock) still starts the viewer with an empty list, but it is logged and left on disk, and
-    /// <see cref="Save"/> copies it aside before replacing it. Before #7209 the first Add after such a
-    /// failure overwrote the file with a one-profile list and every other profile was gone (#2434 fixed the
-    /// same thing for the server registry).
+    /// Reads the profile list through the guard the server registry uses. An unreadable file (torn write, trailing
+    /// comma, antivirus lock) starts the viewer with an empty list, is logged and left on disk, and <see cref="Save"/>
+    /// copies it aside before replacing it, so the next Add does not erase every profile (#7209, #2434).
     /// </summary>
     private List<ViewerCredentialProfile> LoadFromDisk() =>
         ViewerSettingsFile.Load<List<ViewerCredentialProfile>>(_filePath, LogSource, s_jsonOptions).Value!;

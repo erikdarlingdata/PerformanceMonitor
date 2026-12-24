@@ -97,6 +97,14 @@ export function mount(container, content) {
   return container;
 }
 
+/** Brings the message of a refused save into view, and scrolls nothing when it is already there (#13014). The keyboard focus stays where it is. */
+export function showRefusal(node) {
+  if (!node || typeof node.scrollIntoView !== "function") return;
+  /* The margin keeps it clear of the narrow layout's fixed top bar and of the status bar at the bottom. */
+  if (node.style) node.style.scrollMargin = "56px 0 48px";
+  node.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 /** Collapse whitespace/newlines to single spaces and truncate to `max` chars with an ellipsis. */
 export function truncate(s, max = 120) {
   const flat = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
@@ -276,6 +284,65 @@ export function plainEmptyStrip(res, line) {
     nodes.push(disclosure("More detail", localizeIsoText(res.message), { title: "What the read said, in full" }));
   }
   return el("div", { class: "strip empty plain-empty" }, nodes);
+}
+
+/**
+ * #12948: the text a panel shows in place of its own "nothing happened" sentence, or null when the reply supports that sentence.
+ * `res` is a readTool() result. In order: the message of a reply whose status is not a true negative, the `finding` of an empty reply
+ * with no message that does not say its range was held, and the server's window sentence when the range was not watched to its end. `desc.floorKey` names the arm to read.
+ */
+export function claimBlockedBy(res, desc) {
+  const body = res && res.data && typeof res.data === "object" ? res.data : {};
+  const said = (value) => (typeof value === "string" && value.trim() ? value : null);
+  const status = said(res && res.status) || said(body.status);
+  const message = said(res && res.message) || said(body.message);
+  /* "ok" is data, whatever else the reply carries (#12912). */
+  if (message && status && status !== "empty" && status !== "ok") return message;
+  const hints = (res && res.hints) || body.hints;
+  /* One read can answer for two collectors. `desc.windowKey` names this panel's own window (`{ state, note }`), which alone decides. */
+  const own = desc && desc.windowKey ? getPath(body, desc.windowKey) || getPath(hints, desc.windowKey) : null;
+  if (own && said(own.state)) return own.state === "all_clear" ? null : said(own.note) || UNWATCHED_TEXT;
+  const key = desc && desc.floorKey;
+  const sources = [key ? getPath(body, key) : body, key ? getPath(hints, key) : null, hints];
+  const cut = sources.find((s) => s && typeof s === "object" && ((said(s.window_state) && s.window_state !== "all_clear") || s.window_truncated === true));
+  const finding = status === "empty" && !message ? said(body.finding) : null;
+  if (cut) {
+    /* A finding that already carries the window sentence says more than the sentence alone. One without it can be the read's own all-clear. */
+    const sent = said(cut.truncation_note);
+    return finding && sent && finding.includes(sent) ? finding : windowNoteText(cut) || UNWATCHED_TEXT;
+  }
+  /* A range watched to its end keeps the panel's own sentence. A finding from a reply that does not say so is shown. */
+  const held = sources.some((s) => s && typeof s === "object" && (s.window_state === "all_clear" || s.window_truncated === false));
+  return held ? null : finding;
+}
+
+/* For a reply that says its range was not watched and sends no sentence with it (the store could not be asked). */
+const UNWATCHED_TEXT = "It is not known whether this whole range was watched.";
+const CLAIM_LINE_MAX = 110;
+
+/**
+ * #12948: the strip for claimBlockedBy()'s text. A long text shows its first sentence, or that sentence up to ", so", and the whole
+ * text is behind "More detail". The `watch-claim` class tells renderPanel the window note is already on screen.
+ */
+export function claimStrip(text) {
+  const { short, full } = claimLine(text);
+  const strip = plainEmptyStrip({ message: full }, short);
+  strip.className += " watch-claim";
+  return strip;
+}
+
+/** #12948: claimBlockedBy()'s text as one line of a panel (`short`) and in whole (`full`), its times in the page's clock. */
+export function claimLine(text) {
+  const full = startOfSentence(localizeIsoText(plainText(text)));
+  const first = (/^.+?[.!?](?=\s|$)/s.exec(full) || [full])[0];
+  const lead = first.includes(", so ") ? first.slice(0, first.indexOf(", so ")) + "." : first;
+  return { short: [full, first, lead].find((s) => s.length <= CLAIM_LINE_MAX) || full, full };
+}
+
+/** #12948: claimStrip() for a reply's data body that a panel found nothing in, or null when the panel's own sentence is true. */
+export function dataClaimStrip(data, desc) {
+  const text = claimBlockedBy({ kind: "data", data }, desc);
+  return text ? claimStrip(text) : null;
 }
 /** #6445: the note a page that lists only shows. The advice depends on the store: a managed store refuses postgres.webConnectionString,
     so it says only that this dashboard lists and the Viewer app makes the change; a store you brought yourself also says the web's login
@@ -704,18 +771,20 @@ function floorSpanLead(source, desc) {
  * `window_truncated: true` and a `truncation_note` naming where the data starts (in the browser's zone by the time a
  * read reaches here: readTool composes it with windowNoteText). Null for any other response,
  * which is every window the table covered, a quiet start included. `desc` is the panel's descriptor: a grid or a stat
- * tile draws the note, a chart does not (its time axis already spans the asked range and shows the empty span), and a grid that names
+ * tile draws the note, a chart only when its axis was trimmed inside the picked range (#13022: `drawn` is the node the chart drew, and its `trimmedWindow` is the chart's own answer)
+ * or when it sets `dataStartNote` (#12836), because an untrimmed axis shows the empty span, and a grid that names
  * `truncation_note` as its own note (the Queries tab's grids, #4231) draws it there, not twice. A stat is safe to draw: a tile over a
  * snapshot read that takes no `hours` never gets the fields from the server. A panel over the NEWEST snapshot of a read that also
  * serves a window (the `grants` half of the memory reads, Automatic Tuning) sets `windowNote: false`, because its rows are a moment,
- * not the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
+ * not the window: the note then draws only over an `empty` answer, which is a claim about the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
  * `floorKey`, and the fields are read from there instead of from the top level. A panel over one arm of a read whose arms can be cut at
  * different points (#9382: the Query Store clutter read's plan churn and wait arms) names it in `armSpan` ({ key, subject }): the strip says
  * "<subject> covers <that arm's span>, not the whole time range." from the arm's own `key` in the floor block, and a panel whose arm is not
  * cut (the key is null) draws no strip, whatever the other arm's note says. The note is text, never markup (R4).
  */
-export function windowFloorStrip(data, desc) {
-  if (!desc || desc.windowNote === false) return null;
+export function windowFloorStrip(data, desc, drawn = null) {
+  /* #12933: a tile that draws no note over its values still draws it over an all-clear, which is a claim about the window. */
+  if (!desc || (desc.windowNote === false && !(data && data.status === "empty"))) return null;
   const chart = desc.viz === "line";
   if (desc.viz !== "table" && desc.viz !== "stat" && !chart) return null;
   if (desc.noteKey === "truncation_note" || (desc.moreNoteKeys || []).includes("truncation_note")) return null;
@@ -725,25 +794,72 @@ export function windowFloorStrip(data, desc) {
     return armSpan ? noticeStrip(desc.armSpan.subject + " covers " + armSpan + ", not the whole time range.") : null;
   }
   if (source && source.window_truncated === true) {
+    /* #13022: the axis was trimmed, so the picture does not show that the range starts earlier. A duration trend's reply carries no note of its own. */
+    if (chart && desc.dataStartNote !== true && typeof source.oldest_shown_utc !== "string") {
+      const picked = drawn && (drawn.chartHost || drawn).trimmedWindow;
+      const said = picked ? chartStartText(source, picked) : null;
+      return said ? noticeStrip(said) : null;
+    }
     const note = source.truncation_note;
     if (typeof note !== "string" || !note.trim()) return null;
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
     const span = effectiveSpanText(source.effective_hours_back);
-    if (!chart) {
+    if (!chart || desc.dataStartNote === true) {
       if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, span + ", not the whole time range").replace(/\beffective_hours_back\b/g, span));
       /* #9116: a read that sends no `effective_hours_back` (the heat map's reply carries `effective_start` and `window_end`) names where its data starts in
          the same form, from those two instants, when the panel's descriptor says what to call itself (`floorSpan`). */
       const lead = floorSpanLead(source, desc);
       return noticeStrip(lead ? lead + " " + note : note);
     }
-    /* A chart draws only the row-capped note (#5644 W12): its time axis already shows the empty span of a data start that
-       falls after the window's start, but a chart built from the newest N rows plots nothing before its oldest row while
+    /* The row-capped note (#5644 W12): a chart built from the newest N rows plots nothing before its oldest row while
        the axis and the title claim the whole window. That note names the oldest row shown (oldest_shown_utc). */
-    if (typeof source.oldest_shown_utc !== "string") return null;
     return noticeStrip(note.replace("this grid shows", "this chart shows").replace("The grid covers", "The chart covers"));
   }
   const capped = cappedReadNote(data, desc);
   return capped ? noticeStrip(capped.text) : null;
+}
+
+/*
+ * #13022: the data-start sentence over a trimmed chart, from the start the reply names and the chart's picked window, or null. A read of two
+ * tables names the later of their starts, so a point plotted before it wins. With no usable start the reply's own note stands, when it has one.
+ */
+function chartStartText(source, picked) {
+  const named = parseUtc(source.data_start_utc) || parseUtc(source.effective_start);
+  const start = named ? Math.min(named.getTime(), picked.firstPoint) : NaN;
+  if (start > picked.windowStart) return dataStartText(...[start, picked.windowStart, picked.windowEnd].map((ms) => localTime(new Date(ms).toISOString())));
+  const note = source.truncation_note;
+  return typeof note === "string" && note.trim() ? note : null;
+}
+
+/** The sentence for data that starts inside the window, from three instants already in the page's clock. */
+function dataStartText(first, start, end) {
+  return "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". It runs to " + end + ".";
+}
+
+/**
+ * #13022: the window note of the charts over one read, over the first chart that has one. Returns `(drawn, build)`, which gives the strip to mount
+ * above `drawn` or null. `build` runs again when a chart redraws, so a zoom hides the note and a reset brings it back.
+ */
+export function chartStartNotes() {
+  const charts = [];
+  const settle = () => {
+    let said = false;
+    for (const c of charts) {
+      const next = said ? null : c.build();
+      said = said || !!next;
+      if (c.strip) c.strip.style.display = next ? "" : "none";
+      else if (next && c.drawn.parentNode) {
+        c.strip = next;
+        c.drawn.parentNode.insertBefore(next, c.drawn);
+      }
+    }
+  };
+  return (drawn, build) => {
+    const strip = charts.some((c) => c.build()) ? null : build();
+    charts.push({ drawn, build, strip });
+    if (drawn) (drawn.chartHost || drawn).onRedraw = settle;
+    return strip;
+  };
 }
 
 /*
@@ -887,10 +1003,7 @@ export function windowNoteText(data) {
     );
   }
   if (start && end && first) {
-    return (
-      "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". " +
-      "It runs to " + end + "."
-    );
+    return dataStartText(first, start, end);
   }
 
   const effective = data.effective_start;
@@ -957,6 +1070,31 @@ export function rowsUnder(data, key) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data[key])) return data[key];
   return [];
+}
+
+/**
+ * #12933: true when an answer with nothing in it is for a window the store does not hold, so it is no all-clear. The server says so two
+ * ways under `hints`: a cut window (`window_truncated`) with no `effective_start`, or the web's own "no data for this window" answer,
+ * which names `effective_start` (where the data starts, after the window) and no `window_truncated`.
+ */
+const NOTHING_WATCHED = ["not_watched", "every_run_failed", "not_held", "unknown"];
+function windowNotHeld(body) {
+  const hints = body && (body.status === "empty" || body.status === "unavailable") ? body.hints : null;
+  if (!hints) return false;
+  /* #12948: a range nobody watched answers "unavailable" and names why in `window_state`. */
+  if (body.status === "unavailable") return NOTHING_WATCHED.includes(hints.window_state);
+  if (hints.window_truncated === true) return !hints.effective_start;
+  return hints.window_truncated === undefined && typeof hints.effective_start === "string";
+}
+
+/* #12933: `notHeld` stops a panel drawing its all-clear; the sentence on screen is the server's cut-window note when it wrote one (an
+   offline server keeps its collected-through sentence). */
+function notHeld(res, body) {
+  const note = !body.collected_through_note && body.hints.truncation_note;
+  /* An "unavailable" reply can name a more exact reason than the note, so its own sentence stays in front. */
+  const own = body.status === "unavailable" && typeof body.message === "string" ? body.message : "";
+  if (own && note) return { ...res, notHeld: true, message: own.includes(note) ? res.message : `${res.message} ${plainText(note)}` };
+  return { ...res, notHeld: true, message: note ? plainText(note) : res.message };
 }
 
 /**
@@ -1661,14 +1799,19 @@ export async function apiGet(path, signal) {
   const scope = pageReads;
   scope.n++;
   try {
+    /* #11444: the guard covers the fetch and the one read of the body, so an abort that lands after the headers arrive
+       (resp.text() rejects with AbortError) returns "aborted" rather than rejecting out of apiGet. Classifying the body
+       already read stays outside it: a throw from a session-expired listener is not a network failure and is not reported as one. */
     let resp;
+    let raw;
     try {
       resp = await fetch(path, { headers: storeHeaders({ Accept: "application/json" }), signal });
+      raw = await resp.text();
     } catch (e) {
       if (e && e.name === "AbortError") return { kind: "aborted" };
       return { kind: "error", message: networkErrorText(e) };
     }
-    return await classifyResponse(resp);
+    return await classifyResponse({ ok: resp.ok, status: resp.status, url: resp.url, text: async () => raw, retryAfter: retryAfterOf(resp) });
   } finally {
     scope.n--;
   }
@@ -1677,53 +1820,46 @@ export async function apiGet(path, signal) {
 /* The /api/read/ requests in flight right now, by path - see apiGetJoined. */
 const joinedReads = new Map();
 
-/* #8452: the reads a tab issues that take seconds each on an ordinary store: the Queries tab's Query Store clutter, regressions,
-   heatmap and plan corrections, 5 to 9 s apiece under ordinary load. A browser opens about six connections to one origin over
-   HTTP/1.1, and the tab issues about eighteen reads at once, so with all four heavy reads sent together they held four
-   connections for their whole run and every later request on the page queued behind them: the tab's small reads, and the
-   page's own ping, store size and alert badge, which have nothing to do with the tab. At most HEAVY_READ_CAP of these are in
-   flight at once per page; the rest wait their turn here, in the order asked, and every other read is sent at once. A heavy
-   read whose caller aborts while it waits is dropped without a request. The four take two rounds, so the slowest of them lands
-   later than it would alone, while nothing else on the page waits on them. The server's own long-read limit is per store, across
-   every visitor; this one is the page's share of it.
-   The connection hold is an HTTP/1.1 matter: the plain-HTTP listeners (loopback, and the network listener without a certificate)
-   and a front door reached over plain HTTP. Over TLS the browser negotiates HTTP/2, one connection carries every request as its
-   own stream, and the gate changes nothing there but how many of the four heavy reads run side by side.
+/* #11848: the three duration trends a Queries tab chart and the time-slicer strip over its Top card both read (#7941). A lazy card (lazy-panels.js)
+   loads after the chart answered, so the join above, which lasts only while a read is in flight, no longer meets them. These reads keep their
+   answer for the rest of the pass that asked: `passReads` holds it per pass signal (the batch's abort signal, a new one each build), by the same
+   key as joinedReads. A later caller of the same pass with the same path takes it without a request; a new pass has a new signal and reads
+   again, so nothing is shared across polls or range changes. Only a successful answer is kept, so a failed read is asked again. */
+const PASS_SHARED_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend"]);
+const passReads = new WeakMap();
 
-   #8554: a caller can send a read through the same gate with `options.heavy` (readTool). The Overview does for the reads that took
-   4 to 10 s each on a server's first visit, all four ending within 300 ms of one another: the daily summary range, the baseline
-   read and the three 24 h trends. The service's read path gives them nothing to wait on together but the store itself (no per-server
-   lock, no shared connection, and its own long-read limit is per process, not per page), so four cold scans at once share the store's
-   disk and CPU and the slowest read holds the others back. Sent two at a time, in the order asked (the trends the strips draw from
-   first, the baseline and the daily summary last), the strips paint after the first rounds and the slow reads no longer sit on the
-   browser's connections beside the page's own. */
+/* #8452: the page's read gate. A browser opens about six connections to one origin over HTTP/1.1, so long reads sent all at once
+   would hold them and queue the page's own ping, store size and alert badge. The gate keeps at most GATED_READ_CAP long reads in
+   flight per page. The rest wait in the order asked, and one whose caller aborts while it waits is dropped without a request. Over
+   HTTP/2 one connection carries every request, so there the gate only limits how many run side by side. The server's own long-read
+   limit is per store, across every visitor; this one is the page's share of it.
+   These are the Queries tab's four Query Store reads, one per panel. They take the combined cap only (#11970), so a panel in view
+   does not wait for another panel's read while a slot is free. */
 const HEAVY_PAGE_READS = new Set(["get_query_store_clutter", "get_query_store_regressions", "get_query_heatmap", "get_plan_corrections"]);
+/* #8554: the tighter cap inside the gate, for reads a caller marks `options.heavy` (readTool), such as the Overview's 24 h trends,
+   baseline and daily summary. Cold, they scan enough that four at once share the store's disk and CPU and hold each other back, so
+   they go two at a time, in the order asked. */
 const HEAVY_READ_CAP = 2;
-/* #8632: the Queries tab's other long reads. On a server's first visit the three duration trends and the two top lists at
-   detail=full took 3 to 6 s each, were sent at once with the rest of the tab, and held five of the browser's six connections
-   until they landed, so the page's own ping, store host and alert badge queued 3.4 to 4.5 s behind them although the service
-   answered each in 30 to 280 ms. They go through the gate beside the heavy reads, under one cap on the connections the gate holds,
-   GATED_READ_CAP, which stays below the six a browser opens so that some connections are always free for the reads nothing gates.
-   The heavy reads keep their own cap inside it (HEAVY_READ_CAP), and a read that is next in line but not allowed yet does not hold
-   back one behind it that is. */
-/* #8681: the tab's other two data reads, the active-query snapshots (get_active_queries) and get_query_store_top, took 1.2 to 3.9 s on a
-   first visit and were not gated, so they held the two connections the gate leaves free, and ping, store host and the alert badge
-   still queued 1.1 to 3.3 s behind them. Every data read the tab makes now goes through the gate, so two of the browser's six
-   connections always stay free for the page's own reads. */
+/* #8632, #8681: the Queries tab's other data reads. Every data read the tab makes goes through the gate, under one cap on the connections
+   the gate holds, GATED_READ_CAP. It stays below the six a browser opens, for the page's own reads. A read marked
+   `options.heavy` also counts against HEAVY_READ_CAP, and one that is next in line but not allowed yet does not hold back one behind it
+   that is.
+   #11999: the cap is five, the Queries tab's five long Query Store reads (top, clutter, regressions, heatmap, plan corrections) asked together, which
+   leaves one of the six connections for the page's short reads (ping, store size, alert badge) while no sidebar fleet read is out. The sidebar's fleet
+   reads go outside this gate: while one is out, all six can be busy and the short reads wait for the first to end. */
 const LONG_TAB_READS = new Set(["get_query_duration_trend", "get_procedure_duration_trend", "get_query_store_duration_trend", "get_active_queries", "get_query_store_top"]);
 const LONG_TOP_READS = new Set(["get_top_queries_by_cpu", "get_top_procedures_by_cpu"]);
-const GATED_READ_CAP = 4;
+const GATED_READ_CAP = 5;
 let heavyInFlight = 0;
 let gatedInFlight = 0;
 const gateWaiting = [];
 
-/** True for a read the page sends through the heavy-read gate (#8452): the Queries tab's four Query Store reads. The gate keeps
- *  them from holding the browser's connections over HTTP/1.1; over HTTP/2 it only limits how many of them run side by side. */
+/** True for the Queries tab's four Query Store reads, which go through the read gate under its combined cap (#8452, #11970). */
 export function isHeavyPageRead(tool) {
   return HEAVY_PAGE_READS.has(tool);
 }
 
-/** True for one of the Queries tab's other data reads (#8632, #8681), which go through the gate beside the heavy ones: the three duration
+/** True for one of the Queries tab's other data reads (#8632, #8681), which go through the gate beside the Query Store ones: the three duration
  *  trends, the active-query snapshots, the Query Store top list, and the two top lists when asked at detail=full (the CPU tab's plain
  *  top list is small and goes at once). */
 export function isLongTabRead(tool, params) {
@@ -1740,7 +1876,7 @@ function grantGateSlot(heavy) {
 /* Resolves true when a slot is this request's, in the order asked, or false if `signal` aborted while it waited. */
 function takeGateSlot(signal, heavy) {
   /* A read that can take a slot now goes at once unless a waiter ahead of it could take one too: waiters held back only by the heavy cap
-     (#8681: four heavy reads asked first leave two waiting) do not hold back a read with a free slot and room under its own cap. */
+     (four `options.heavy` reads asked first leave two waiting) do not hold back a read with a free slot and room under its own cap. */
   if (canTakeGateSlot(heavy) && !gateWaiting.some((w) => canTakeGateSlot(w.heavy))) {
     grantGateSlot(heavy);
     return Promise.resolve(true);
@@ -1797,10 +1933,11 @@ async function gatedFetchBody(path, signal, gate) {
  * Nothing outlives the response: a caller that starts after it landed sends a fresh request, so no page renders an
  * older answer than it would have. Each caller classifies (so parses) the shared body for itself, so every panel owns
  * the rows it was handed. A caller's `signal` (#4191) cancels only that caller: it gets { kind: "aborted" } at once,
- * and the request itself is cancelled only when no caller is left waiting on it. A `gate` ("heavy", #8452 isHeavyPageRead, or "long", #8632 isLongTabRead) sends the
- * read through the read gate above, once per joined request rather than once per caller.
+ * and the request itself is cancelled only when no caller is left waiting on it. A `gate` ("heavy" for a read
+ * marked `options.heavy`, #8554, or "long" for isHeavyPageRead and isLongTabRead, #8452 and #8632) sends the read through the read gate above, once per joined request rather than once per caller. `passShare` (#11848, PASS_SHARED_READS) also keeps the
+ * successful answer for the caller's signal, so a caller of the same pass that asks after it landed takes it instead of sending the read again.
  */
-export async function apiGetJoined(path, signal, gate) {
+export async function apiGetJoined(path, signal, gate, passShare) {
   if (signal && signal.aborted) return { kind: "aborted" };
   const scope = pageReads;
   scope.n++;
@@ -1808,26 +1945,35 @@ export async function apiGetJoined(path, signal, gate) {
   let onAbort = null;
   /* The same path in two stores is two reads (#6840): the key carries the store the request will name. */
   const key = frontDoorOn && pickedStore ? pickedStore + "\n" + path : path;
+  const kept = passShare && signal ? passReads.get(signal) : null;
   try {
-    entry = joinedReads.get(key);
-    if (!entry) {
-      const controller = new AbortController();
-      const joined = { controller, waiters: 0, body: null };
-      joined.body = (gate ? gatedFetchBody(path, controller.signal, gate) : fetchBody(path, controller.signal)).finally(() => {
-        if (joinedReads.get(key) === joined) joinedReads.delete(key);
-      });
-      joinedReads.set(key, joined);
-      entry = joined;
-    }
+    let shared = kept ? kept.get(key) : null;
+    if (!shared) {
+      entry = joinedReads.get(key);
+      if (!entry) {
+        const controller = new AbortController();
+        const joined = { controller, waiters: 0, body: null };
+        joined.body = (gate ? gatedFetchBody(path, controller.signal, gate) : fetchBody(path, controller.signal)).finally(() => {
+          if (joinedReads.get(key) === joined) joinedReads.delete(key);
+        });
+        joinedReads.set(key, joined);
+        entry = joined;
+      }
 
-    entry.waiters++;
-    const cancelled = new Promise((resolve) => {
-      if (!signal) return;
-      onAbort = () => resolve(null);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const shared = await Promise.race([entry.body, cancelled]);
-    if (!shared || shared.aborted) return { kind: "aborted" };
+      entry.waiters++;
+      const cancelled = new Promise((resolve) => {
+        if (!signal) return;
+        onAbort = () => resolve(null);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      shared = await Promise.race([entry.body, cancelled]);
+      if (!shared || shared.aborted) return { kind: "aborted" };
+      if (passShare && signal && shared.ok && !signal.aborted) {
+        let mine = passReads.get(signal);
+        if (!mine) passReads.set(signal, (mine = new Map()));
+        mine.set(key, shared);
+      }
+    }
     if (shared.transportError) return { kind: "error", message: shared.transportError };
     /* #7945: the answer's url rides along so a failure with no message of its own can name the path (noMessageText). */
     return await classifyResponse({ ok: shared.ok, status: shared.status, url: shared.url, text: async () => shared.raw, retryAfter: shared.retryAfter });
@@ -1896,9 +2042,47 @@ export async function apiGetFleetShell(store) {
   return readFleet(store, true);
 }
 
+/* #11998: the shell's fleet reads (one per store, the sidebar's) are not the page's reads, so they are not in the page's read count: a page
+   settles when its own reads end, however long the sidebar's slowest store takes. The page's own fleet read (apiGetFleet, which may join
+   the shell's request) still counts. */
+
+/* #11998: a browser opens six connections to one origin over HTTP/1.1. The sidebar sends one fleet read per store at once, so three stores hold
+   three of the six, and with a page's own three reads (Store Health sends three at open) none is left for the alert badge, the store size and the
+   ping, which then wait for the first read to end. At most SHELL_FLEET_CAP of the sidebar's fleet reads are in flight; the rest wait in the order asked. */
+const SHELL_FLEET_CAP = 2;
+let shellFleetInFlight = 0;
+const shellFleetWaiting = [];
+
+/* A request that waits for a slot can be sent at once, past the cap, by sendNow (#11998): a page's own read of that store joins the request,
+   and it must not wait behind two other stores' reads before its own is sent. That request never took a slot, so it frees none. */
+function withShellFleetSlot(send) {
+  const entry = {};
+  const run = (async () => {
+    let tookSlot = true;
+    if (shellFleetInFlight >= SHELL_FLEET_CAP) tookSlot = await new Promise((resolve) => { entry.go = resolve; shellFleetWaiting.push(entry); });
+    else shellFleetInFlight++;
+    try {
+      return await send();
+    } finally {
+      if (tookSlot) {
+        const next = shellFleetWaiting.shift();
+        if (next) next.go(true);
+        else shellFleetInFlight--;
+      }
+    }
+  })();
+  run.sendNow = () => {
+    const at = shellFleetWaiting.indexOf(entry);
+    if (at < 0) return;
+    shellFleetWaiting.splice(at, 1);
+    entry.go(false);
+  };
+  return run;
+}
+
 async function readFleet(store, shell) {
   const scope = pageReads;
-  scope.n++;
+  if (!shell) scope.n++;
   try {
     /* #6840: `store` reads another store's roll-up (the front door's fleet page and sidebar read every store); with none it
        is the current store's, and without a front door the one key and the one request it always was. */
@@ -1910,13 +2094,24 @@ async function readFleet(store, shell) {
       if (!request && kept && Date.now() - kept.at <= SHELL_FLEET_SHARE_MS) request = kept.request;
     }
     if (!request) {
-      request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
-        if (fleetRequests.get(key) === request) fleetRequests.delete(key);
-      });
+      if (shell) {
+        const slot = withShellFleetSlot(() => fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined));
+        request = slot.finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+        request.sendNow = slot.sendNow;
+      } else {
+        request = fetchBody("/api/fleet", undefined, frontDoorOn ? key : undefined).finally(() => {
+          if (fleetRequests.get(key) === request) fleetRequests.delete(key);
+        });
+      }
       request.startedAt = Date.now();
       fleetRequests.set(key, request);
     }
     if (shell) shellFleets.set(key, { request, at: request.startedAt ?? Date.now() });
+    /* #11998: the page's read joins the sidebar's request for this store, which may still wait for a slot: send it now, so the page is not
+       behind two other stores' reads. One request per store stays the rule, nothing is fetched twice. */
+    if (!shell && request.sendNow) request.sendNow();
 
     const shared = await request;
     if (shell && !shared.ok && shellFleets.get(key)?.request === request) shellFleets.delete(key);
@@ -1925,7 +2120,7 @@ async function readFleet(store, shell) {
     if (res.kind === "data") stampFleetWindow(res.data);
     return res;
   } finally {
-    scope.n--;
+    if (!shell) scope.n--;
   }
 }
 
@@ -2212,15 +2407,22 @@ async function classifyResponse(resp) {
     return result;
   }
 
-  /* The envelope is exactly {status, message[, hints]}: a top-level string status AND string message.
-     Data payloads never carry a top-level message, so this never misfires on real data. */
-  if (isEnvelope) {
+  /* An answer without data is {status, message[, hints]}: a top-level string status AND string message.
+     #12912: status "ok" is data, whatever else it carries. */
+  if (isEnvelope && body.status !== "ok") {
     if (body.status === "error" || body.status === "invalid") {
       return { kind: "error", message: plainText(body.message), status: resp.status };
     }
     /* The message is the one the page shows: the service wrote it for an MCP client, so its internal names are put into
        words here (click-through 3 and 4). The envelope itself, in `data`, stays as the service sent it. */
-    return { kind: "empty", status: body.status, message: emptyMessageText(body), hints: body.hints || null, data: body };
+    const empty = { kind: "empty", status: body.status, message: emptyMessageText(body), hints: body.hints || null, data: body };
+    return windowNotHeld(body) ? notHeld(empty, body) : empty;
+  }
+
+  /* #12933: some reads answer "empty" with a finding and no message, which the pages read as data; over a window the store does not hold
+     that is an empty answer. */
+  if (resp.ok && windowNotHeld(body)) {
+    return notHeld({ kind: "empty", status: body.status, message: "", hints: body.hints, data: body }, body);
   }
 
   if (resp.ok && raw && body === null) {
@@ -2291,7 +2493,7 @@ export function readTool(tool, params, signal, options) {
      a table, a stat or any other caller passes none and its read keeps the old budget, and so does a read of a level (withPlotPoints). */
   const plotPx = options && options.plotPx > 0 ? options.plotPx : 0;
   const sized = withPlotPoints(tool, plan.params, plotPx);
-  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, isHeavyPageRead(tool) || !!(options && options.heavy) ? "heavy" : isLongTabRead(tool, params) ? "long" : null)
+  return apiGetJoined("/api/read/" + tool + buildQuery(withDatabaseFilter(tool, sized)), signal, options && options.heavy ? "heavy" : isHeavyPageRead(tool) || isLongTabRead(tool, params) ? "long" : null, PASS_SHARED_READS.has(tool))
     .then(localizeWindowNote)
     .then((res) => finishCustomRange(res, plan, bucketStarts))
     .then((res) => (selection && res && res.kind === "data" ? { ...res, data: trimToRange(res.data, selection.startMs, selection.endMs, 0, bucketStarts) } : res));
@@ -2374,6 +2576,13 @@ export function activeRangeStamp() {
   return range ? [range.server, range.hours, range.asOf || ""].join("|") : "";
 }
 
+/** The end of the page's custom range for `server`, or undefined with none. For a read that takes `as_of` and no `hours`: planCustomRange adds the
+ *  end only to a read that asks for the range's hours. */
+export function activeRangeEnd(server) {
+  const range = liveRange();
+  return range && range.server === server ? range.asOf || undefined : undefined;
+}
+
 /* Marks the retry readWithinKeptHistory sends for fewer hours, with the hours the read first asked for. */
 const NARROWED_FROM = Symbol("narrowedFrom");
 
@@ -2397,9 +2606,33 @@ function planCustomRange(tool, params, wholeWindow) {
 /* #7945: the reads whose rows are time buckets, each stamped at its bucket's START: the trend reads the charts draw and the heatmap's cells. The
    stamp's name does not say so (get_cpu_utilization stamps its buckets under sample_time, the trends under time or collection_time, system_health
    under event_time, the heatmap under time_bucket), so the read's name decides. A bucket that starts at a range's end lies wholly outside the range
-   and is cut; a row stamped at an instant (an event, a sample, a run) that lands on the end is inside it and kept. */
+   and is cut; a row stamped at an instant (an event, a sample, a run) that lands on the end is inside it and kept.
+   #13035: the Query Store trend and the one-query trend take no chart budget, so they are in neither set and are named here. */
+const OTHER_BUCKET_READS = new Set(["get_query_heatmap", "get_query_store_duration_trend", "get_query_trend"]);
 function stampsBucketStarts(tool) {
-  return TREND_POINT_READS.has(tool) || MEAN_ONLY_READS.has(tool) || tool === "get_query_heatmap";
+  return TREND_POINT_READS.has(tool) || MEAN_ONLY_READS.has(tool) || OTHER_BUCKET_READS.has(tool);
+}
+
+/* #13035: where a bucket ends, in ms, or NaN when the reply does not say: the row's `interval_end`, else the next line of the `bucket_minutes`
+   grid (all grids fit the epoch's), else one hour for a Query Store rollup point, which lies before `routing.raw_from`. A first bucket cut short
+   by the read's window is stamped with the window's start, so stamp plus width would be too late. */
+function bucketEndMs(row, at, reply) {
+  const end = parseUtc(row.interval_end);
+  if (end) return end.getTime();
+  const width = Number(reply.bucket_minutes) * 60000;
+  if (width > 0) return (Math.floor(at / width) + 1) * width;
+  const rawFrom = reply.routing ? parseUtc(reply.routing.raw_from) : null;
+  return rawFrom && at < rawFrom.getTime() ? at + 3600000 : NaN;
+}
+
+/* The row lists the trim emptied while a cut row may have reached into the range (its bucket's width is not known). */
+const cutWithoutWidth = new WeakSet();
+
+/** #13035: the sentence for a chart whose rows were all cut by the range although one of them may reach into it, or null for any other rows. */
+export function cutWithoutWidthText(rows) {
+  return Array.isArray(rows) && cutWithoutWidth.has(rows)
+    ? "No point of this chart starts inside the chosen range. An earlier point may cover part of it, but the read does not say how long that point covers."
+    : null;
 }
 
 function finishCustomRange(res, plan, bucketStarts) {
@@ -2409,8 +2642,9 @@ function finishCustomRange(res, plan, bucketStarts) {
   return { ...res, data: trimToRange(res.data, plan.range.startMs, plan.range.asOf ? plan.range.endMs : Infinity, 0, bucketStarts) };
 }
 
-/* `bucketStarts` (#7945, stampsBucketStarts): the rows are bucket starts, so the end is exclusive; otherwise a row at the end is inside the range. */
-function trimToRange(node, startMs, endMs, depth, bucketStarts) {
+/* `bucketStarts` (#7945, stampsBucketStarts): the rows are bucket starts, so the end is exclusive and a bucket that starts before the range is kept
+   when it ends inside or after it (#13035); otherwise a row at either end is inside the range. `reply` is the whole answer, which states the width. */
+function trimToRange(node, startMs, endMs, depth, bucketStarts, reply = node) {
   if (!node || typeof node !== "object" || Array.isArray(node) || depth > 2) return node;
   let out = node;
   for (const [key, value] of Object.entries(node)) {
@@ -2419,14 +2653,22 @@ function trimToRange(node, startMs, endMs, depth, bucketStarts) {
       const first = value.find((r) => r && typeof r === "object");
       const field = first ? INSTANT_FIELDS.find((f) => f in first) : null;
       if (field) {
+        let widthUnknown = false;
         next = value.filter((r) => {
-          const at = r && parseUtc(r[field]);
-          return !at || (at.getTime() >= startMs && (bucketStarts ? at.getTime() < endMs : at.getTime() <= endMs));
+          const stamp = r && parseUtc(r[field]);
+          if (!stamp) return true;
+          const at = stamp.getTime();
+          if (!bucketStarts) return at >= startMs && at <= endMs;
+          if (at >= startMs) return at < endMs;
+          const end = bucketEndMs(r, at, reply);
+          if (Number.isNaN(end)) widthUnknown = true;
+          return end > startMs;
         });
         if (next.length === value.length) next = value;
+        else if (!next.length && widthUnknown) cutWithoutWidth.add(next);
       }
     } else {
-      next = trimToRange(value, startMs, endMs, depth + 1, bucketStarts);
+      next = trimToRange(value, startMs, endMs, depth + 1, bucketStarts, reply);
     }
     if (next !== value) {
       if (out === node) out = { ...node };

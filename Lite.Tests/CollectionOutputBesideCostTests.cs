@@ -201,10 +201,12 @@ public sealed class CollectionOutputBesideCostTests
         /* #5644: the zero-is-normal bool joined the event bool, computed from a name list the same way. */
         /* #6177: the NO_PERMISSIONS-band bool joined them. The caller reduces the band word to a bool, so it is
            a run-class fact like the others: no string, no note text, nothing that changes from run to run. */
-        Assert.Equal(8, parameters.Length);
+        /* #12153: the newest-run-did-not-look bool joined them, reduced from the newest run's note by the caller, so
+           it is a bool too and the method still takes no note text. */
+        Assert.Equal(9, parameters.Length);
 
         Assert.Equal(
-            new[] { "rowsStored", "totalRuns", "deniedSinceLastSuccess", "noteCount", "faultedRuns", "isEventCollector", "isZeroNormal", "bandedNoPermissions" },
+            new[] { "rowsStored", "totalRuns", "deniedSinceLastSuccess", "noteCount", "faultedRuns", "isEventCollector", "isZeroNormal", "bandedNoPermissions", "newestRunDidNotLook" },
             parameters.Select(p => p.Name!).ToArray());
 
         Assert.DoesNotContain(parameters, p => p.ParameterType == typeof(string));

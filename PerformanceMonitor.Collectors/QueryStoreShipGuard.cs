@@ -13,30 +13,20 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The ship guard for look-back reads (#6254, #6279): per database, the key -> (<c>last_execution_time</c>,
-/// <c>count_executions</c>) of rows already shipped. A look-back read re-reads rows it already wrote, and after a
-/// primary read a replica read can write an OLDER state of the same row with a NEWER <c>collection_time</c>, which
-/// the readers prefer (they keep the newest row per key by (collection_time, execution_count)). The guard keeps
-/// those rows out: a row ships only if its key is new or its state is newer.
-///
-/// <para><b>The key</b> is the readers' newest-row key: Lite's <c>LocalDataService.QueryStore.cs</c> partitions
-/// on (database, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc,
-/// replica_role) and Darling's <c>QueryStoreIntervalLatest</c> on the same columns minus execution_type_desc.
-/// The guard uses the finer, Lite key, so a row the Darling reader would show is never dropped on a coarser
-/// match.</para>
-///
-/// <para><b>Lifecycle.</b> <see cref="Filter"/> stages the batch's entries; <see cref="Commit"/> promotes them
-/// only after the database's write succeeded (<see cref="Discard"/> on a failed write, so the rows ship next
-/// run), then evicts every entry with <c>last_execution_time &lt;= W - L</c>: every later cutoff is at least
-/// W - L under a strict <c>&gt;</c>, so an evicted key cannot come back. L is the LARGEST look-back used for the
-/// database in this process, because it can grow (a capturing secondary appears, F changes). A database's map
-/// is dropped when it leaves the enumeration (<see cref="RetainDatabases"/>) or its server is removed
-/// (<see cref="Clear"/>). Backfill rows feed it (<see cref="RecordShipped"/>).</para>
-///
-/// <para>Also holds the per-database "last read was cut" marker (<see cref="MarkCut"/>) the cutoff needs. Memory
-/// only: after a restart the guard is empty, one read writes its window again, and an open interval can show a
-/// lower count for one flush at most. One instance serves one server; the lock makes it safe for the one runner
-/// that works that server at a time, and for a stray overlapping call.</para>
+/// The ship guard for look-back reads (#6254, #6279): per database, key to (<c>last_execution_time</c>, <c>count_executions</c>)
+/// of rows already shipped. A look-back re-reads written rows, and after a primary read a replica read can write an older state
+/// of a row with a newer <c>collection_time</c>, which readers prefer (newest row per key by (collection_time, execution_count)).
+/// A row ships only if its key is new or its state is newer.
+/// <para><b>Key.</b> Lite's reader partition (<c>LocalDataService.QueryStore.cs</c>), finer than Darling's
+/// <c>QueryStoreIntervalLatest</c> by execution_type_desc, so a row Darling would show is never dropped on a coarser match.</para>
+/// <para><b>Lifecycle.</b> <see cref="Filter"/> stages, <see cref="Commit"/> promotes only after the write succeeded
+/// (<see cref="Discard"/> on failure, so the rows ship next run), then evicts entries with <c>last_execution_time &lt;= W - L</c>,
+/// which no later cutoff (at least W - L under a strict <c>&gt;</c>) can re-read. L is the largest look-back used for the
+/// database in this process, as it can grow. <see cref="RetainDatabases"/> or <see cref="Clear"/> drops a database's map.
+/// Backfill rows feed it (<see cref="RecordShipped"/>).</para>
+/// <para>Also holds the per-database "last read was cut" marker (<see cref="MarkCut"/>). Memory only: after a restart one read
+/// rewrites its window, and an open interval can show a lower count for one flush at most. One instance serves one server, and
+/// the lock covers a stray overlapping call.</para>
 /// </summary>
 public sealed class QueryStoreShipGuard
 {
@@ -77,9 +67,8 @@ public sealed class QueryStoreShipGuard
     }
 
     /// <summary>
-    /// Returns the rows that ship (key new, or state newer than the shipped one) and STAGES their entries. Staging
-    /// replaces anything an earlier call for the database left uncommitted. Nothing is shipped-state until
-    /// <see cref="Commit"/>.
+    /// Returns the rows that ship (key new, or state newer than the shipped one) and stages their entries, replacing
+    /// anything an earlier call for the database left uncommitted. Nothing is shipped state until <see cref="Commit"/>.
     /// </summary>
     public List<QueryStoreCollector.Row> Filter(string database, IReadOnlyList<QueryStoreCollector.Row> rows)
     {
@@ -117,9 +106,9 @@ public sealed class QueryStoreShipGuard
     }
 
     /// <summary>
-    /// Promotes the staged entries after the database's write succeeded, raises the database's watermark to
-    /// <paramref name="watermark"/> (it only rises), and evicts entries at or below W - L with the database's own
-    /// largest L. <paramref name="lookBack"/> is this read's L.
+    /// Promotes the staged entries after the write succeeded, raises the database's watermark to
+    /// <paramref name="watermark"/> (it only rises), and evicts entries at or below W - L with the database's largest L.
+    /// <paramref name="lookBack"/> is this read's L.
     /// </summary>
     public void Commit(string database, DateTime? watermark, TimeSpan lookBack)
     {
@@ -167,9 +156,8 @@ public sealed class QueryStoreShipGuard
     }
 
     /// <summary>
-    /// Backfill rows feed the guard once their write succeeded: a later look-back read that meets the same key
-    /// with the same or an older state then drops it. Entries older than the database's eviction line go at the
-    /// next <see cref="Commit"/>.
+    /// Backfill rows feed the guard once their write succeeded, so a later look-back read that meets the same key with the
+    /// same or an older state drops it. Older entries go at the next <see cref="Commit"/>.
     /// </summary>
     public void RecordShipped(string database, IReadOnlyList<QueryStoreCollector.Row> rows)
     {

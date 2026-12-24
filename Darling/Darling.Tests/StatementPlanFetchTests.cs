@@ -182,6 +182,26 @@ public sealed class BadActorStatementPlanFetchLiveTests
     });
 
     [Fact]
+    public Task APlanAnalysisOfARepeatedWarning_IsOneEntryWithItsCount_AndEveryFigureAgrees() => RunAsync(async (postgres, context, windowEnd, seed) =>
+    {
+        /* #11912: the batch has four statements that each carry the same warnings. */
+        await seed("0x9195NEWHANDLE", null, null, windowEnd.AddMinutes(-30));
+        var finding = Finding();
+
+        await new PgDrillDownCollector(postgres, planFetcher: new RecordingFetcher { BatchPlan = BatchPlanOfFourStatements() }).EnrichFindingsAsync([finding], context);
+
+        Assert.True(finding.DrillDown!.TryGetValue("plan_analysis", out var raw), "plan_analysis was not collected");
+        var block = JsonSerializer.SerializeToElement(raw);
+        var warnings = block.GetProperty("warnings").EnumerateArray().ToList();
+        Assert.NotEmpty(warnings);
+        Assert.Equal(warnings.Count, warnings.Select(w => w.GetProperty("type").GetString() + "|" + w.GetProperty("message").GetString()).Distinct().Count());
+        Assert.All(warnings, w => Assert.Equal(4, w.GetProperty("count").GetInt32()));
+        Assert.Equal(warnings.Count, block.GetProperty("warning_count").GetInt32());
+        Assert.Equal(0, block.GetProperty("warnings_left_off").GetInt32());
+        Assert.Equal(warnings.Sum(w => w.GetProperty("count").GetInt32()), block.GetProperty("total_warning_occurrences").GetInt32());
+    });
+
+    [Fact]
     public Task TheStatementFilter_JudgesTheStatementPlan_BeforeItIsAnalyzed() => RunAsync(async (postgres, context, windowEnd, seed) =>
     {
         await seed("0x9195NEWHANDLE", 4096, 8192, windowEnd.AddMinutes(-30));
@@ -200,11 +220,12 @@ public sealed class BadActorStatementPlanFetchLiveTests
         }
     });
 
+    /* #11912: warning_count counts groups now, so the copies the statement carries are total_warning_occurrences. */
     private static int WarningCount(AnalysisFinding finding)
     {
         Assert.NotNull(finding.DrillDown);
         Assert.True(finding.DrillDown.TryGetValue("plan_analysis", out var raw), "plan_analysis was not collected");
-        return JsonSerializer.SerializeToElement(raw).GetProperty("warning_count").GetInt32();
+        return JsonSerializer.SerializeToElement(raw).GetProperty("total_warning_occurrences").GetInt32();
     }
 
     private const string Ns = "xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"";

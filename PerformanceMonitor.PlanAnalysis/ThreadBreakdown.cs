@@ -35,25 +35,17 @@ public class ThreadBreakdownResult
 }
 
 /// <summary>
-/// Builds the pure shape of a plan node's per-thread breakdown: which metrics have per-thread data
-/// worth showing, in what order, and whether the header should carry a skew suffix.
-///
-/// <para>Every actual metric used to emit one indented "Thread N" row per thread inline, right
-/// under its own summary row. A DOP 4 hash match produces about thirty of those rows and DOP 8
-/// produces hundreds, so the handful of summary numbers people actually open this panel for were
-/// buried in a scroll marathon. This helper collapses that per-metric detail into one breakdown per
-/// section (Actual Statistics / Actual Timing / Actual I/O), grouped under a small header per
-/// metric, so the UI layer only has to render what this returns.</para>
-///
-/// <para>Ported from PerformanceStudio's Avalonia viewer (dev @ ff7f1d9,
-/// <c>PlanViewerControl.Properties.cs</c>'s <c>AddPerThreadBreakdown</c>/<c>ThreadRowSkew</c>).</para>
+/// The pure shape of a plan node's per-thread breakdown: which metrics have per-thread data worth
+/// showing, in what order, and whether the header carries a skew suffix. One breakdown per section
+/// (Actual Statistics / Timing / I/O), because a DOP 8 hash match produced hundreds of inline "Thread N"
+/// rows that buried the summary numbers. Ported from PerformanceStudio (dev @ ff7f1d9,
+/// <c>PlanViewerControl.Properties.cs</c> <c>AddPerThreadBreakdown</c>/<c>ThreadRowSkew</c>).
 /// </summary>
 public static class ThreadBreakdown
 {
     /// <summary>
-    /// Builds the breakdown for one section, or null if none of the given metrics have any
-    /// per-thread data worth showing (a section only grows a breakdown when there is something in
-    /// it) or the node has one thread or fewer.
+    /// Builds the breakdown for one section, or null when no given metric has per-thread data worth
+    /// showing or the node has one thread or fewer.
     /// </summary>
     public static ThreadBreakdownResult? Build(
         PlanNode node,
@@ -96,20 +88,19 @@ public static class ThreadBreakdown
     }
 
     /// <summary>
-    /// Per-thread row skew, for the breakdown header.
-    ///
-    /// <para>The share test mirrors <see cref="PlanAnalyzer"/>'s Rule 8 (Parallel Skew) so this
-    /// header never disagrees with the warning the same plan raises: same coordinator-thread
-    /// filter, same 1,000-rows-per-worker floor, same 0.80/0.50 share threshold. The idle-thread
-    /// test is additional — a thread that returned no rows at all while its siblings did real work
-    /// is the shape people read as skew on sight, and Rule 8 stays quiet about it whenever the
-    /// busiest thread is still under its share threshold.</para>
+    /// Per-thread row skew for the breakdown header. The share test mirrors <see cref="PlanAnalyzer"/>'s Rule 8
+    /// (Parallel Skew), with the same parallel-operator check, coordinator-thread filter, 1,000-rows-per-worker floor and 0.80/0.50
+    /// share threshold, so the header never disagrees with the warning. The idle-thread test is extra: a thread
+    /// with no rows while its siblings worked reads as skew, and Rule 8 stays quiet when the busiest thread
+    /// is under its share threshold.
     /// </summary>
     public static (bool IsSkewed, long MaxRows, long MinRows) ThreadRowSkew(PlanNode node)
     {
+        // A serial operator in a parallel plan records threads too and has no split to be uneven (#12703, as Rule 8).
+        if (!node.Parallel) return (false, 0, 0);
+
         // Thread 0 is the coordinator and normally moves no rows in a parallel operator.
         var workers = node.PerThreadStats.Where(t => t.ThreadId > 0).ToList();
-        if (workers.Count < 2) workers = node.PerThreadStats;
         if (workers.Count < 2) return (false, 0, 0);
 
         var maxRows = workers.Max(t => t.ActualRows);

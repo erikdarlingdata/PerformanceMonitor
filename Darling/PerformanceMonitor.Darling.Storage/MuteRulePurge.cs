@@ -14,10 +14,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one definition of "an expired mute rule" and of the delete that removes it (#6399). The Viewer's Mute Rules "Purge Expired"
-/// button and the Darling MCP <c>purge_expired_mute_rules</c> tool both pick the rules to purge with <see cref="SelectExpired"/> and
-/// delete each with <see cref="DeleteByIdSql"/> (which <c>PgMuteRuleStore</c> also runs for a single delete), so the two surfaces
-/// cannot disagree on what is expired or how it goes.
+/// The one definition of "an expired mute rule" and of the delete that removes it (#6399), so the Viewer's Purge Expired button and the Darling MCP
+/// <c>purge_expired_mute_rules</c> tool agree: both pick with <see cref="SelectExpired"/> and delete with <see cref="DeleteByIdSql"/> (also used by <c>PgMuteRuleStore</c>).
 /// </summary>
 public static class MuteRulePurge
 {

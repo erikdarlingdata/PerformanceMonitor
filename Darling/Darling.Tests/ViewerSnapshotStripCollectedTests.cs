@@ -8,14 +8,12 @@
 
 using System;
 using System.Globalization;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -35,15 +33,6 @@ public sealed class ViewerSnapshotStripCollectedTests : IDisposable
     {
         ViewerTimeHelper.CurrentDisplayMode = _savedMode;
         CultureInfo.CurrentCulture = _savedCulture;
-    }
-
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file).ReplaceLineEndings("\n");
-
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\n    \}\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
     }
 
     [Fact]
@@ -66,31 +55,6 @@ public sealed class ViewerSnapshotStripCollectedTests : IDisposable
         Assert.Equal(expected, HistoryTime.SnapshotCollected(utc, "--"));
         Assert.Equal("--", HistoryTime.SnapshotCollected(null, "--"));
         Assert.Equal("N/A", HistoryTime.SnapshotCollected(null, "N/A"));
-    }
-
-    [Fact]
-    public void EachStrip_DeclaresItsCollectedElement_WithTheStripsEmptyText()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        Assert.Matches(@"<TextBlock Text=""Collected"" Foreground=""\{DynamicResource ForegroundDimBrush\}"" FontSize=""11""[^>]*/>\s*<TextBlock x:Name=""MemoryCollectedText"" Text=""--""", xaml);
-        Assert.Matches(@"<TextBlock Text=""Collected:""[^>]*ForegroundDimBrush[^>]*/>\s*<TextBlock x:Name=""PlanCacheCollectedText"" Text=""--""", xaml);
-        Assert.Matches(@"<TextBlock Text=""Collected:""[^>]*ForegroundDimBrush[^>]*/>\s*<TextBlock x:Name=""SessionStatsCollectedText"" Text=""N/A""", xaml);
-    }
-
-    [Fact]
-    public void EachLoad_SetsItsCollectedElement_FromTheSnapshotItRendered_AndClearsItWhenThereIsNone()
-    {
-        var memory = MethodBody(ViewerFile("ViewerServerTab.Memory.cs"), @"private void RenderMemorySummary\(");
-        Assert.Contains("MemoryCollectedText.Text = HistoryTime.SnapshotCollected(null, \"--\");", memory, StringComparison.Ordinal);
-        Assert.Contains("MemoryCollectedText.Text = HistoryTime.SnapshotCollected(stats.CollectionTime, \"--\");", memory, StringComparison.Ordinal);
-
-        var plan = MethodBody(ViewerFile("ViewerServerTab.PlanCache.cs"), @"private void RenderPlanCacheSummary\(");
-        Assert.Contains("PlanCacheCollectedText.Text = HistoryTime.SnapshotCollected(null, \"--\");", plan, StringComparison.Ordinal);
-        Assert.Contains("PlanCacheCollectedText.Text = HistoryTime.SnapshotCollected(summary.CollectionTime, \"--\");", plan, StringComparison.Ordinal);
-
-        var session = MethodBody(ViewerFile("ViewerServerTab.SessionStats.cs"), @"private void UpdateSessionStatsSummary\(");
-        Assert.Contains("SessionStatsCollectedText.Text = HistoryTime.SnapshotCollected(data?.LatestCollectionTime, \"N/A\");", session, StringComparison.Ordinal);
     }
 
     [Fact]

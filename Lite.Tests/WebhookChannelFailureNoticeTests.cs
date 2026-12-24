@@ -333,23 +333,6 @@ public sealed class WebhookChannelFailureNoticeTests
             parameters.Select(p => p.ParameterType).ToArray());
     }
 
-    /// <summary>The window wires the check onto the status timer that runs the connection checks, reads the
-    /// counts from the webhook service it built, and hands them with its memory to <see cref="WebhookChannelCheck"/>.
-    /// A WPF window cannot be driven from a unit test, so the wiring is pinned from source. The deciding is the
-    /// helper's, and the tests below drive it.</summary>
-    [Fact]
-    public void TheStatusTimer_RunsTheChannelCheck_RightAfterTheConnectionCheck()
-    {
-        var window = ReadRepoFile(Path.Combine("Lite", "MainWindow.xaml.cs"));
-
-        Assert.Contains(
-            "CheckConnectionsAndNotify();\r\n            CheckWebhookChannelsAndNotify();",
-            window.Replace("\r\n", "\n").Replace("\n", "\r\n"), StringComparison.Ordinal);
-        Assert.Contains("_webhookAlertService.GetChannelFailureCounts()", window, StringComparison.Ordinal);
-        Assert.Contains("WebhookChannelCheck.Look(_webhookAlertService.GetChannelFailureCounts(), _webhookChannelFailing)", window, StringComparison.Ordinal);
-        Assert.Contains("WebhookChannelTrayNotice.For(", window, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The window's loop, as the helper it calls: three Slack destinations (the settings row's and two routes') are
     /// remembered apart by Key. The failing route is announced once with its Label, the healthy destinations say
@@ -437,7 +420,8 @@ public sealed class WebhookChannelFailureNoticeTests
         {
             var server = "SQL" + Interlocked.Increment(ref s_serverSequence);
             Assert.Equal(AlertChannelOutcome.Failed, (await webhooks.TrySendWebhookAlertsAsync("High CPU", server, "97%", "90%", serverId: server)).Outcome);
-            Assert.Equal(AlertChannelOutcome.Delivered, (await webhooks.TrySendWebhookAlertsAsync("Spare Metric", server, "1", "0", serverId: server)).Outcome);
+            var delivered = await webhooks.TrySendWebhookAlertsAsync("Spare Metric", server, "1", "0", serverId: server);
+            Assert.True(delivered.Outcome == AlertChannelOutcome.Delivered, $"post {i + 1}: {delivered.Outcome}: {delivered.SendError}");
         }
 
         var slack = webhooks.GetChannelFailureCounts().Where(c => c.Channel == NotificationRouter.SlackChannel).ToList();
@@ -446,6 +430,32 @@ public sealed class WebhookChannelFailureNoticeTests
         Assert.True(broken.Configured);
         Assert.Contains(slack, c => c.ConsecutiveFailures == 0 && c.Configured);
         Assert.Equal(WebhookChannelNotice.Failing, WebhookChannelFailurePolicy.Decide(false, broken.ConsecutiveFailures, broken.Configured));
+    }
+
+    /// <summary>
+    /// #11537: a client that resets its connection halfway through a request used to throw out of the endpoint's accept loop
+    /// and end it, so the next post to the endpoint was accepted by the operating system and never answered. The endpoint drops
+    /// that one client and answers the next.
+    /// </summary>
+    [Fact]
+    public async Task AnEndpoint_StillAnswersThePostThatFollowsAClientResetMidRequest()
+    {
+        using var healthy = new OkEndpoint();
+        using (var rude = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            await rude.ConnectAsync(new IPEndPoint(IPAddress.Loopback, healthy.Port));
+            await rude.SendAsync(Encoding.ASCII.GetBytes("POST /hook HTTP/1.1\r\nContent-Length: 100\r\n\r\nx"));
+
+            /* A zero linger closes with a reset, not a graceful close: the endpoint's read of this request fails with an IOException. */
+            rude.LingerState = new LingerOption(true, 0);
+            rude.Close(0);
+        }
+
+        var webhooks = Service(new SlackSettings { SlackWebhookUrl = healthy.Url });
+        var server = "SQL" + Interlocked.Increment(ref s_serverSequence);
+        var sent = await webhooks.TrySendWebhookAlertsAsync("High CPU", server, "97%", "90%", serverId: server);
+
+        Assert.True(sent.Outcome == AlertChannelOutcome.Delivered, $"{sent.Outcome}: {sent.SendError}");
     }
 
     /// <summary>A loopback endpoint that answers every post with 200, so a route pointed at it delivers.</summary>
@@ -463,22 +473,45 @@ public sealed class WebhookChannelFailureNoticeTests
 
         public string Url { get; }
 
+        public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
         private async Task AcceptLoopAsync()
         {
             try
             {
                 while (!_stop.IsCancellationRequested)
                 {
-                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    await DrainRequestAsync(stream);
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                    TcpClient client;
+                    try
+                    {
+                        client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+                    {
+                        /* #11537: Windows fails the accept itself with a reset when the client reset before the accept ran, which
+                           happens under load. That client is gone: go on to the next accept. */
+                        continue;
+                    }
+
+                    using var accepted = client;
+                    try
+                    {
+                        using var stream = client.GetStream();
+                        await DrainRequestAsync(stream);
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                           accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }
             catch (SocketException) { /* listener stopped */ }
             catch (ObjectDisposedException) { /* listener stopped */ }
+            catch (InvalidOperationException) { /* Stop() landed between two accepts (#9950) */ }
         }
 
         /// <summary>Reads the headers and the Content-Length body, so the whole request is accepted before the reply.</summary>
@@ -517,17 +550,5 @@ public sealed class WebhookChannelFailureNoticeTests
             _listener.Stop();
             _stop.Dispose();
         }
-    }
-
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
     }
 }

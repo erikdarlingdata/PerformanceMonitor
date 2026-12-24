@@ -16,19 +16,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The replica-side reads of Query Store routing (#6254, #6279). Every statement here reads at most ONE
-/// <c>sys.query_store_*</c> view (the rule: never join two of them in one statement), each in its own statement,
-/// and none of them touches the stats, payload or text statements.
+/// The replica-side reads of Query Store routing (#6254, #6279). Every statement reads at most one
+/// <c>sys.query_store_*</c> view (never join two in one statement) and none touches the stats, payload or text
+/// statements.
 /// </summary>
 public sealed partial class QueryStoreCollector
 {
     /// <summary>
-    /// The flush interval, read for each probed database inside the primary's existing per-database loop, ONLY
-    /// when the server has a replica set (so no new per-run statement where the enumeration already visits every
-    /// database, and today's text when it is off). Own TRY/CATCH: the fact is advisory, and a failure here must
-    /// never drop the database from the enumeration, which its probe already settled. A capturing secondary
-    /// (#6279) is NOT read here: it is detected from the replica group of the rows the payload read already
-    /// returns (<see cref="QueryStoreCapturingSecondaryTracker"/>).
+    /// The flush interval, read for each probed database inside the primary's per-database loop, only when the server
+    /// has a replica set. Own TRY/CATCH: the fact is advisory, and a failure must not drop the database from the
+    /// enumeration its probe already settled. A capturing secondary (#6279) is not read here: it is detected from the
+    /// replica group of the rows the payload read returns (<see cref="QueryStoreCapturingSecondaryTracker"/>).
     /// </summary>
     private const string FactsDeclareText = @"
 DECLARE
@@ -217,12 +215,11 @@ ORDER BY
     d.name;";
 
     /// <summary>
-    /// The replica-mode enumeration (#6254). Run it on the REPLICA connection. Returns two result sets: the
-    /// candidate databases with <c>actual_state</c>, <c>readonly_reason</c> and <c>flush_interval_seconds</c> (read
-    /// with <see cref="ReadReplicaEnumerationAsync"/>), then the probe failures.
-    /// Null on Azure SQL Database, which never reads a replica.
+    /// The replica-mode enumeration (#6254). Run it on the REPLICA connection. Returns two result sets: the candidate
+    /// databases with <c>actual_state</c>, <c>readonly_reason</c> and <c>flush_interval_seconds</c> (read with
+    /// <see cref="ReadReplicaEnumerationAsync"/>), then the probe failures. Null on Azure SQL Database, which never reads
+    /// a replica.
     /// </summary>
-    /// <param name="context">The run's context (scope and exclusion filters).</param>
     public CollectorQuery? BuildReplicaEnumerationQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -241,8 +238,8 @@ ORDER BY
 
     /// <summary>
     /// The redo read (#6254): <c>group_database_id</c>, <c>last_commit_time</c> and <c>is_primary_replica</c> of this
-    /// server's own row (<c>is_local = 1</c>) for each availability-group database. Run it on BOTH connections;
-    /// read with <see cref="ReadRedoStatesAsync"/>.
+    /// server's own row (<c>is_local = 1</c>) for each availability-group database. Run it on BOTH connections, read
+    /// with <see cref="ReadRedoStatesAsync"/>.
     /// </summary>
     public static CollectorQuery BuildRedoStateQuery() => new(RedoStateQueryText);
 

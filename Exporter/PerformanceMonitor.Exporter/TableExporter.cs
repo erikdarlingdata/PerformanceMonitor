@@ -11,17 +11,15 @@ namespace PerformanceMonitor.Exporter;
 public sealed record ColumnShape(string Name, string DuckDbType);
 
 /// <summary>
-/// Exports one table for one window: runs the store query, streams rows into an on-disk
-/// DuckDB temp file via the appender, then COPYs that table out to a Parquet file ordered
-/// by (server_name, time column) and then every other column. The on-disk temp file (never in-memory) is deliberate:
-/// raw tables can be tens of millions of rows for a wide window.
+/// Exports one table for one window: runs the store query, streams rows into an on-disk DuckDB temp file via the appender,
+/// then COPYs it to Parquet ordered by (server_name, time column) and then every other column.
+/// The temp file is on disk, never in-memory, because raw tables can be tens of millions of rows.
 /// </summary>
 public sealed class TableExporter
 {
     /// <summary>
-    /// Runs the store query for <paramref name="table"/>, writes it to Parquet, and returns
-    /// the manifest entry for it. Throws on any failure; the caller must not write a manifest
-    /// for a run where any table failed.
+    /// Runs the store query for <paramref name="table"/>, writes it to Parquet, and returns the manifest entry.
+    /// Throws on any failure, and the caller must not write a manifest for a run where any table failed.
     /// </summary>
     public static async Task<ManifestTableEntry> ExportAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,

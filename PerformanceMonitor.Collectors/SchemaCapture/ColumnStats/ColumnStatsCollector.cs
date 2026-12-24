@@ -15,16 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Column selectivity (#8798): the catalog definition of <c>column_stats</c>, the Darling-only collector that keeps the density
-/// vectors of each table's statistics in the store. Its own table, <c>column_stats_runs</c>, is the run log: one row per database per
-/// run, saying what was checked, read, skipped and why, so "nothing changed" and "nothing was read" are not the same stored answer.
-/// The statistics themselves go to <c>collect.column_stats</c>, which the store owns.
-///
-/// <para>The run goes through <c>DarlingColumnStatsCapture</c>, not through the host's one-query path. <see cref="BuildQuery"/> is the
-/// schema-tracking database probe, so the definition is complete for anything that reads it, and <see cref="ReadAsync"/> is not used.</para>
-///
-/// <para>A plain table on every store (<see cref="StaysPlainTable"/>). SQL Server and Azure SQL Database targets only (the default
-/// <see cref="CollectorDefinitionBase{TRow}.TargetEngine"/>).</para>
+/// Column selectivity (#8798): the Darling-only collector that keeps the density vectors of each table's statistics in the store.
+/// <c>column_stats_runs</c> is the run log, one row per database per run, so "nothing changed" and "nothing was read" differ.
+/// The statistics go to <c>collect.column_stats</c>, which the store owns. The run goes through <c>DarlingColumnStatsCapture</c>:
+/// <see cref="BuildQuery"/> is the schema-tracking database probe and <see cref="ReadAsync"/> is not used. A plain table on
+/// every store (<see cref="StaysPlainTable"/>). SQL Server and Azure SQL Database targets only.
 /// </summary>
 public sealed class ColumnStatsCollector : CollectorDefinitionBase<ColumnStatsCollector.RunRow>
 {

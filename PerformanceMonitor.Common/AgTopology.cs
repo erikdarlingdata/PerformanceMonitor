@@ -15,22 +15,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Availability Group TOPOLOGY banding and card projection, shared by every surface that draws it (#991):
-/// the Darling web dashboard, the Darling WPF viewer's AG tab, and Lite's AG tab. Pure — no store, no WPF — so
-/// the rules live in exactly one place and each app supplies only its own read and its own brushes.
-///
-/// <para>This is the display twin of <see cref="AgAlertPolicy"/>: that decides what to ALERT on, this decides
-/// what to SHOW. They are deliberately separate because they need different rows — an alert keys on a
-/// (ag_name, replica) identity and drops rows that cannot be keyed, whereas a topology view must still render a
-/// quorum-lost AG whose names read NULL, which is precisely when an operator most wants to look at it.</para>
-///
-/// <para><b>One card per (reporting server, AG), never merged.</b> Every monitored replica reports the whole
-/// AG's replica set, so an AG with several monitored replicas yields several cards. Collapsing them would be
-/// wrong, not tidy: the DMV populates <c>operational_state</c> / <c>recovery_health</c> for the LOCAL replica
-/// only, <c>connected_state</c> is meaningful only from the primary, and a quorum-lost instance answers from
-/// cached metadata. Observed live: the primary reports two replicas and names the primary while the secondary
-/// reports ONE replica and no primary at all. Merging lets the blind view overwrite the complete one. Lite is
-/// single-server so it renders exactly one card per AG, which is the same rule with one reporter.</para>
+/// AG topology banding and card projection shared by the Darling web dashboard, the Viewer and Lite (#991). Pure.
+/// <para>The display twin of <see cref="AgAlertPolicy"/>, which drops rows it cannot key. A topology view must still
+/// render a quorum-lost AG with NULL names.</para>
+/// <para>One card per (reporting server, AG), never merged: a secondary sees only itself, so merging would overwrite
+/// the primary's complete view.</para>
 /// </summary>
 public static class AgTopology
 {
@@ -90,13 +79,10 @@ public static class AgTopology
         };
 
     /// <summary>
-    /// Bands a database's synchronization state AGAINST ITS AVAILABILITY MODE — the distinction a flat
-    /// state-to-color map necessarily gets wrong. SYNCHRONIZING is the steady, correct state for an
-    /// ASYNCHRONOUS_COMMIT replica (async never reaches SYNCHRONIZED), so amber there would paint every healthy
-    /// async secondary as a problem; on a SYNCHRONOUS_COMMIT replica the same text means it is NOT currently
-    /// protecting a commit. Suspended data movement outranks the state text entirely, because
-    /// <c>secondary_lag_seconds</c> reads 0 — not NULL — while suspended, so a suspended replica otherwise
-    /// presents as perfectly caught up.
+    /// Bands a database's synchronization state against its availability mode. SYNCHRONIZING is the steady state for an
+    /// ASYNCHRONOUS_COMMIT replica, so amber there would paint every healthy async secondary as a problem, while on a
+    /// SYNCHRONOUS_COMMIT replica it means the replica is not protecting a commit. Suspended data movement outranks the
+    /// state text, because <c>secondary_lag_seconds</c> reads 0, not NULL, while suspended.
     /// </summary>
     public static HealthSeverity DatabaseSyncSeverity(string? stateDesc, string? availabilityModeDesc, bool? isSuspended)
     {
@@ -159,13 +145,10 @@ public static class AgTopology
     /* ─────────────────────────── projection ─────────────────────────── */
 
     /// <summary>
-    /// Shapes raw rows into cards. Pure, so the grouping and every band unit-test without a store — which is how
-    /// both apps' test matrices pin the identical behavior.
+    /// Shapes raw rows into cards. Pure, so both apps' test matrices pin the same behavior.
     ///
-    /// <para>The REPLICA grain defines the card set: a database row whose (server, AG) has no replica row is
-    /// dropped, reachable only when the two collectors' newest snapshots straddle an AG being created or
-    /// dropped. A database grid under a header with no replicas to explain it would be less legible than waiting
-    /// one sweep for the grains to agree.</para>
+    /// <para>The replica grain defines the card set: a database row whose (server, AG) has no replica row is dropped. That
+    /// happens only when the two collectors' newest snapshots straddle an AG being created or dropped.</para>
     /// </summary>
     public static List<AgTopologyCard> BuildCards(
         IReadOnlyList<AgTopologyReplicaRow> replicas,
@@ -284,26 +267,11 @@ public static class AgTopology
         return cards;
     }
 
-    /// <summary>The header counts. Groups and views differ exactly when an AG has more than one monitored
-    /// reporter, and that difference is what a reader seeing one AG name twice needs said out loud.
-    ///
-    /// <para><b>#4475:</b> a group's identity is the AG NAME plus a CONNECTED COMPONENT over its cards'
-    /// replica-name sets, not the exact set. Per Microsoft's docs, <c>sys.dm_hadr_availability_replica_states</c>
-    /// on a server hosting a SECONDARY replica returns only LOCAL information — so a real AG monitored from its
-    /// secondary reports a card carrying only that secondary's own name, while the SAME AG monitored from its
-    /// primary reports the full replica set. Exact-set identity would then count that one AG as two groups,
-    /// which is a regression from the name-only count this Views split exists to improve on (#4238). Two cards
-    /// are the same group when they share a name (case-insensitive) AND their replica-name sets overlap; that
-    /// makes {P,S1,S2} + {S1} + {S2} one group by transitivity even though no two sets are equal.
-    ///
-    /// <para><b>Known limit:</b> two monitored SECONDARIES of one AG, with its primary unmonitored, share no
-    /// replica name with each other (each reports only itself) and so count as two groups. Nothing in the
-    /// collected rows links them — that would need the AG's <c>group_id</c>, which the replica-states DMV does
-    /// not expose to a non-primary reporter.</para>
-    ///
-    /// <para>Every Amazon RDS for SQL Server Multi-AZ instance carries its own internal AG named
-    /// <c>RDSAG0</c>, so a fleet of them would otherwise collapse into "1 group" by name alone — the case this
-    /// split exists to fix, still held by disjoint replica sets never unioning across different instances.</para>
+    /// <summary>The header counts. Groups and views differ when an AG has more than one monitored reporter.
+    /// <para>A group is the AG name plus a connected component over replica-name sets (#4475): a secondary reports only
+    /// itself, so exact-set identity would count one AG as two (#4238).</para>
+    /// <para>Two monitored secondaries with an unmonitored primary share no name and count as two without
+    /// <c>group_id</c>. Every RDS Multi-AZ instance has its own AG named <c>RDSAG0</c>, so name alone would merge them.</para>
     /// </summary>
     public static (int DistinctGroups, int ReportingServers, int Views) Counts(IReadOnlyList<AgTopologyCard> cards)
     {
@@ -316,9 +284,8 @@ public static class AgTopology
     }
 
     /// <summary>
-    /// Counts distinct AG groups by connected components (#4475), with a members overload that carries no
-    /// <c>group_id</c> — every member falls back to the name-plus-overlap rule below, unchanged from before
-    /// V151. Kept so the pre-existing id-less callers and pins compile and behave exactly as before.
+    /// Counts distinct AG groups by connected components (#4475) for members that carry no <c>group_id</c>. Every member
+    /// falls back to the name-plus-overlap rule below.
     /// </summary>
     public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames)> members)
     {
@@ -328,29 +295,16 @@ public static class AgTopology
     }
 
     /// <summary>
-    /// Counts distinct AG groups by connected components, extended for <c>sys.availability_groups.group_id</c>
-    /// (#4475/V151). <b>The count rule:</b>
+    /// Counts distinct AG groups by connected components (#4475, V151).
     /// <list type="bullet">
-    /// <item>A member that carries a <see cref="Guid"/>-shaped <c>GroupId</c> (case-insensitive text compare)
-    /// unions with every OTHER member whose <c>GroupId</c> matches it EXACTLY — the engine stamps the same GUID
-    /// on every replica of one AG, so this closes the one gap the name-plus-overlap rule alone could not: two
-    /// monitored SECONDARIES of one AG, with its primary unmonitored, share no replica name with each other
-    /// (each reports only itself under <c>sys.dm_hadr_availability_replica_states</c>'s local-only rule), so
-    /// they union on group_id alone even though their replica-name sets are disjoint.</item>
-    /// <item>Two members that BOTH carry a group_id, but DIFFERENT ones, never union — even when they share a
-    /// name and their replica sets overlap. A group_id is definitive: two different ids can never mean the same
-    /// AG, so nothing below overrides that verdict.</item>
-    /// <item>A member with NO group_id (a row collected before V151, or an id-less caller) falls back to the
-    /// pre-existing name-plus-replica-overlap rule (below) among the OTHER id-less members — case-insensitive
-    /// name match, replica-name sets overlap (or both empty, matched by name alone), never bridging an empty
-    /// set to a same-named non-empty one.</item>
-    /// <item>A WITH-id member and a WITHOUT-id member of the SAME name whose replica sets overlap still union —
-    /// the same AG, observed once before the V151 upgrade landed on that reporter and once after. The id-less
-    /// member does not get a group_id from this union; it simply joins the same connected component.</item>
+    /// <item>Members with the same Guid-shaped <c>GroupId</c> (case-insensitive) union. The engine stamps one GUID on
+    /// every replica.</item>
+    /// <item>Different group_ids never union, whatever the names and replica sets.</item>
+    /// <item>Id-less members (rows from V150 or older) use name plus replica-set overlap or both empty, never bridging an
+    /// empty set to a non-empty one.</item>
+    /// <item>A with-id and an id-less member of one name with overlapping sets still union.</item>
     /// </list>
-    /// Shared by <see cref="Counts"/> and the MCP/web AG reader's equivalent distinct-AG count
-    /// (<c>DarlingAgReader.Build</c>), so the two surfaces cannot drift back apart. No store read: both callers
-    /// already carry the replica names (and now the group id) on the rows they group.
+    /// Shared by <see cref="Counts"/> and <c>DarlingAgReader.Build</c>.
     /// </summary>
     public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members)
     {
@@ -492,11 +446,9 @@ public static class AgTopology
     private static HealthSeverity Worse(HealthSeverity a, HealthSeverity b) => a > b ? a : b;
 
     /// <summary>
-    /// The name a card shows for the primary it learned from the stored column (#6159): the display name of the monitored server
-    /// that IS the primary, otherwise the replica name. A monitored server is recognised by its own row: the row it reports for
-    /// itself (<c>is_local</c>) carries its own <c>replica_server_name</c>, which is exact where matching the registered address
-    /// against the replica name is not (instance names, aliases, listeners). <paramref name="replicaRows"/> is every replica row
-    /// read, from every reporting server.
+    /// The name a card shows for the primary from the stored column (#6159): the monitored server's display name, else
+    /// the replica name. A monitored server is recognised by its own <c>is_local</c> row, since matching the registered
+    /// address against the replica name fails on instance names, aliases and listeners.
     /// </summary>
     public static string PrimaryNameFor(
         string primaryReplica,
@@ -575,12 +527,9 @@ public static class AgTopology
 
     /// <summary>
     /// Syncs <paramref name="live"/> to hold exactly the identities in <paramref name="fresh"/>, in
-    /// <paramref name="fresh"/>'s order, reusing existing instances (updated via <paramref name="updateInPlace"/>)
-    /// for every identity that survives the refresh. This is what lets a bound WPF container list add or remove
-    /// containers only for what actually changed topology, instead of tearing down and rebuilding every container
-    /// on every refresh — the Darling viewer's AG tab uses it for its top-level card list, and
-    /// <see cref="AgTopologyCard.UpdateFrom"/> uses the same method for a card's nested Replicas/Databases, so
-    /// there is one reconciliation rule instead of a family of near-identical ones.
+    /// <paramref name="fresh"/>'s order, reusing existing instances (updated via <paramref name="updateInPlace"/>) for every
+    /// identity that survives. A bound WPF container list then adds or removes containers only for what changed. The AG tab
+    /// uses it for its card list and <see cref="AgTopologyCard.UpdateFrom"/> for a card's nested Replicas/Databases.
     /// </summary>
     public static void Reconcile<TItem, TKey>(
         ObservableCollection<TItem> live,
@@ -637,11 +586,9 @@ public static class AgTopology
     }
 
     /// <summary>
-    /// A cheap fingerprint of every field a card renders, including both grains' collection times — a refresh
-    /// whose rows hash identically to the last render is, by construction, a refresh that would change nothing
-    /// on screen, so the tab can skip reconciling and re-binding 40+ cards entirely rather than walking them to
-    /// discover that (#4238). Order-sensitive by design: <see cref="BuildCards"/>' sort is itself part of what
-    /// "the same render" means.
+    /// A cheap fingerprint of every field a card renders, including both grains' collection times. A refresh whose rows
+    /// hash like the last render changes nothing on screen, so the tab skips reconciling 40+ cards (#4238). Order-sensitive
+    /// because <see cref="BuildCards"/>' sort is part of the render.
     /// </summary>
     public static int ComputeDigest(IReadOnlyList<AgTopologyCard> cards)
     {
@@ -757,9 +704,9 @@ public sealed class AgTopologyDatabaseRow
 }
 
 /// <summary>
-/// Base for the three bound view models a refresh updates in place (#4238) instead of replacing, so a WPF
-/// container already realized for an item keeps showing that SAME item — only its property values move. Plain
-/// BCL (<see cref="INotifyPropertyChanged"/>, no WPF dependency), matching this file's "pure" contract.
+/// Base for the three bound view models a refresh updates in place (#4238), so a WPF container realized for an item keeps
+/// showing that same item and only its property values move. Plain BCL (<see cref="INotifyPropertyChanged"/>), no WPF
+/// dependency.
 /// </summary>
 public abstract class AgTopologyObservable : INotifyPropertyChanged
 {
@@ -798,14 +745,8 @@ public sealed class AgTopologyReplica : AgTopologyObservable
     public string RoleDisplay => string.IsNullOrWhiteSpace(RoleDesc) ? "UNKNOWN ROLE" : RoleDesc!;
 
     /// <summary>
-    /// Marks the replica that IS the reporting server. This is the label that makes the per-perspective model
-    /// legible: without it a reader cannot tell "this row is the server telling us about ITSELF" from "this is
-    /// what that server BELIEVES about a node it only sees across the wire" — and those carry very different
-    /// weight, because the DMV populates operational state and recovery health for the local replica only.
-    ///
-    /// <para>Shown only when explicitly true. A NULL means UNKNOWN, not remote: rows collected before the column
-    /// existed genuinely do not know, and labelling them "remote" would assert something the data cannot
-    /// support.</para>
+    /// Marks the replica that is the reporting server. Shown only when explicitly true: NULL means unknown, not remote,
+    /// because rows collected without the column do not know.
     /// </summary>
     public string LocalDisplay => IsLocal == true ? "local" : "";
     public string NameDisplay => string.IsNullOrWhiteSpace(ReplicaServerName) ? "—" : ReplicaServerName!;
@@ -1009,11 +950,9 @@ public sealed class AgTopologyCard : AgTopologyObservable
         Databases.CollectionChanged += (_, _) => RaisePropertyChanged(nameof(HasDatabases));
     }
 
-    /// <summary>Updates every field from a freshly built card of the SAME (<see cref="AgTopology.CardKey"/>)
-    /// identity, then raises one blanket change notification (#4238) — the caller only calls this when the
-    /// identity survived a refresh, so the card's bound container stays the same instance and only its content
-    /// redraws. The nested Replicas/Databases lists are reconciled the same way a tab reconciles its own card
-    /// list, through the shared <see cref="AgTopology.Reconcile{TItem,TKey}"/>.</summary>
+    /// <summary>Updates every field from a freshly built card of the same (<see cref="AgTopology.CardKey"/>) identity, then
+    /// raises one blanket change notification (#4238). The caller calls it only when the identity survived a refresh. The
+    /// nested Replicas/Databases lists reconcile through <see cref="AgTopology.Reconcile{TItem,TKey}"/>.</summary>
     public void UpdateFrom(AgTopologyCard latest)
     {
         ArgumentNullException.ThrowIfNull(latest);

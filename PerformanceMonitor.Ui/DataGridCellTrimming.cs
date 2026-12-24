@@ -13,10 +13,10 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Ends a narrow text cell's text with an ellipsis instead of cutting it at the cell's edge. A text column with no element style of its
-/// own draws its text with <see cref="DataGridTextColumn.DefaultElementStyle"/>, a style the themes cannot reach: it is set on the text
-/// block explicitly, so no implicit theme style applies to it. Set by the DataGrid style in each theme, this gives every such column a
-/// style based on that default, with the trimming the themes' <c>DataGridCellText</c> carries. A column with its own element style keeps it.
+/// Ends a narrow text cell's text with an ellipsis instead of cutting it at the cell's edge. A text column with no element style
+/// draws with <see cref="DataGridTextColumn.DefaultElementStyle"/>, which the themes cannot reach because it is set on the text
+/// block explicitly. Set by the DataGrid style in each theme, this gives such a column a style based on that default with the
+/// trimming of the themes' <c>DataGridCellText</c>. A column with its own element style keeps it.
 /// </summary>
 public static class DataGridCellTrimming
 {

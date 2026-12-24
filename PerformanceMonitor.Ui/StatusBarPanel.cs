@@ -14,28 +14,20 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #10317: one row of a status bar. The first child is the message, the rest are the bar's fixed parts, left to right after it.
+/// #10317: one row of a status bar. The first child is the message, the rest are fixed parts, left to right after it.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every width comes from the children's own measured text, so the layout holds on any font metrics. When the message and the
-/// parts fit, the parts take their natural widths at the right end and the message fills the rest. When they do not, the parts
-/// give way first: a message whose text fits in half the bar shows whole, and the parts share what it leaves. A longer message
-/// and the parts split the bar evenly.
+/// When the measured text all fits, the parts take natural width at the right end. Otherwise they give way first, until the message shows whole or has <see cref="MessageShare"/> of the bar.
+/// The widest parts give first, held to one shared width.
 /// </para>
 /// <para>
-/// Each part is given exactly its desired width, which keeps it whole under layout rounding when its text is laid out in Display
-/// text formatting (each glyph advance is a whole device pixel, so the desired width is already on the pixel grid), while with Ideal
-/// formatting and layout rounding a desired width can round down below what the text needs and the text trims.
+/// A part gets exactly its desired width: Display text formatting keeps glyph advances on whole pixels under layout rounding, while Ideal
+/// can round below what the text needs and trim it.
 /// </para>
 /// <para>
-/// The parts give from the widest down: each part is held to one shared width, the widest the room allows, so a short part such
-/// as the server count stays whole longest and every part keeps its leading words. Each part keeps its margin, and a part should
-/// carry <see cref="TextTrimming.CharacterEllipsis"/> so that what it gives shows as an ellipsis.
-/// </para>
-/// <para>
-/// The panel marks each child it gives less than its natural width with <see cref="IsTrimmedProperty"/>, so a part's style can
-/// show the whole text as a tooltip only while the part is trimmed.
+/// Parts should use <see cref="TextTrimming.CharacterEllipsis"/>. A child given less than its natural width gets
+/// <see cref="IsTrimmedProperty"/>, so a style can show a tooltip only then.
 /// </para>
 /// </remarks>
 public sealed class StatusBarPanel : Panel

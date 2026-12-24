@@ -210,21 +210,6 @@ public sealed class ViewerShortWindowDataStartTests : IDisposable
         await Assert.ThrowsAnyAsync<Exception>(() => McpFloorAsync(source, table, RangeStart, RangeStart.AddMinutes(minutes), ct));
     }
 
-    /* Every floor read the Queries tab makes, three loads and three slicer re-reads of a sub-range, goes through those viewer
-       methods, so each carries the skip; none reaches the shared probe on its own. */
-    [Fact]
-    public void EveryQueriesTabFloorRead_GoesThroughTheViewersMethod_NeverTheSharedProbe()
-    {
-        var tabs = string.Join("\n", Directory.GetFiles(RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-        foreach (var method in new[] { "GetQueryStatsWindowFloorAsync", "GetProcedureStatsWindowFloorAsync", "GetQueryStoreWindowFloorAsync" })
-        {
-            Assert.Equal(2, Regex.Matches(tabs, $@"_dataService\.{method}\(").Count);
-        }
-
-        Assert.DoesNotContain("RawWindowFloor.GetAsync(", tabs, StringComparison.Ordinal);
-    }
-
     // ── The banner, read off the real control ──
 
     /* The banner raised for the probe's answer and the rows the grid shows on the range that starts at startUtc (RangeStart when

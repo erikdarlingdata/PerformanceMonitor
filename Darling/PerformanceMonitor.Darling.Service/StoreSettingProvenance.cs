@@ -20,15 +20,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// <c>ALTER SYSTEM</c> hides, or one PostgreSQL could not apply. <see cref="Value"/> is the text the file carries.</summary>
 internal readonly record struct UnappliedFileSetting(string? File, int? Line, string? Value, string? Error);
 
-/// <summary>Where one store setting's running value comes from (#9418): the <c>pg_settings</c> source, file and
-/// line of the winning value, whether it waits for a restart, and every <c>pg_file_settings</c> line for the same
-/// name that is not applied. <see cref="SourceFile"/> and <see cref="SourceLine"/> are null when the role cannot
-/// read them (see <see cref="SettingProvenanceRead.SourceColumnsReadable"/>), and when the value does not come
-/// from a file at all. <see cref="AppliedFileValue"/> is the text the winning file line carries (for example
-/// <c>77MB</c>), where <c>pg_settings.setting</c> only has the normalized figure (<c>78848</c> kB).
-/// <see cref="Shown"/> is the running value the way <c>SHOW</c> prints it (<c>77MB</c>, <c>2GB</c>, <c>5s</c>): in
-/// <c>pg_settings</c> the figure and its unit are separate columns and the unit can be a multiple (<c>8kB</c> for
-/// <c>shared_buffers</c>), so joining them reads wrong. <see cref="Context"/> is <c>pg_settings.context</c>.</summary>
+/// <summary>Where one store setting's running value comes from (#9418): the <c>pg_settings</c> source, file and line of the winning value,
+/// whether it waits for a restart, and every unapplied <c>pg_file_settings</c> line for the name. <see cref="SourceFile"/> and
+/// <see cref="SourceLine"/> are null when the role cannot read them (see <see cref="SettingProvenanceRead.SourceColumnsReadable"/>) or the
+/// value is not from a file. <see cref="AppliedFileValue"/> is the winning line's text (<c>77MB</c>), where <c>pg_settings.setting</c> has the
+/// normalized figure. <see cref="Shown"/> is the value as <c>SHOW</c> prints it, because <c>pg_settings</c> keeps figure and unit in separate
+/// columns and the unit can be a multiple (<c>8kB</c> for <c>shared_buffers</c>). <see cref="Context"/> is <c>pg_settings.context</c>.</summary>
 internal sealed record SettingProvenance(
     string Name,
     string Setting,
@@ -55,10 +52,9 @@ internal sealed record SettingProvenanceRead(
     string RoleName);
 
 /// <summary>
-/// Reads and words the provenance of store settings (#9418): where the running value comes from, which file lines
-/// are hidden behind it, and whether a restart is waiting. <c>pg_settings.sourcefile</c> and <c>sourceline</c> need superuser or
-/// <c>pg_read_all_settings</c>, and <c>pg_file_settings</c> needs superuser or a grant, so a role without them
-/// gets a read that says so with the grant that fixes it, never a silent blank.
+/// Reads and words the provenance of store settings (#9418). <c>pg_settings.sourcefile</c> and <c>sourceline</c> need superuser or
+/// <c>pg_read_all_settings</c>, and <c>pg_file_settings</c> needs superuser or a grant, so a role without them gets a read that says so
+/// with the grant that fixes it, never a silent blank.
 /// </summary>
 internal static class StoreSettingProvenance
 {
@@ -203,10 +199,9 @@ ORDER BY name, seqno";
     }
 
     /// <summary>
-    /// One plain sentence for a setting whose running value is not the managed one: the value and where it comes
-    /// from, each line that is not applied (file, line, value), and a restart note. <paramref name="formatFile"/>
-    /// turns a file path into what the reader may see: the full path in the local log, a data-directory-relative
-    /// name for a remote MCP caller. Returns null when there is nothing to name.
+    /// One plain sentence for a setting whose running value is not the managed one: the value and its source, each unapplied line (file, line,
+    /// value), and a restart note. <paramref name="formatFile"/> turns a file path into what the reader may see (the full path in the local
+    /// log, a data-directory-relative name for a remote MCP caller). Null when there is nothing to name.
     /// </summary>
     internal static string? Describe(SettingProvenance? provenance, Func<string, string> formatFile)
     {

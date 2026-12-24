@@ -39,6 +39,8 @@ public sealed class CustomAlertBacktestTests
 
     private static readonly DateTime End = new(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
 
+    private static readonly TimeSpan OneHour = TimeSpan.FromHours(1);
+
     private static CustomAlertRuleDefinition Definition()
     {
         var (definition, error) = CustomAlertRuleDefinition.TryParse(DefinitionJson);
@@ -54,15 +56,36 @@ public sealed class CustomAlertBacktestTests
     [Fact]
     public void TheStep_IsSpanOver288_WhenTheCadenceIsFiner()
     {
-        Assert.Equal(TimeSpan.FromMinutes(5), CustomAlertBacktest.StepFor(TimeSpan.FromHours(24), TimeSpan.FromMinutes(1)));
-        Assert.Equal(TimeSpan.FromMinutes(35), CustomAlertBacktest.StepFor(TimeSpan.FromDays(7), TimeSpan.FromMinutes(1)));
+        Assert.Equal(TimeSpan.FromMinutes(5), CustomAlertBacktest.StepFor(TimeSpan.FromHours(24), TimeSpan.FromMinutes(1), OneHour, null));
+        Assert.Equal(TimeSpan.FromMinutes(35), CustomAlertBacktest.StepFor(TimeSpan.FromDays(7), TimeSpan.FromMinutes(1), OneHour, null));
     }
 
     [Fact]
     public void TheStep_IsTheCadence_WhenTheCadenceIsCoarser()
     {
-        Assert.Equal(TimeSpan.FromMinutes(15), CustomAlertBacktest.StepFor(TimeSpan.FromHours(24), TimeSpan.FromMinutes(15)));
-        Assert.Equal(TimeSpan.FromDays(1), CustomAlertBacktest.StepFor(TimeSpan.FromDays(7), TimeSpan.FromDays(1)));
+        Assert.Equal(TimeSpan.FromMinutes(15), CustomAlertBacktest.StepFor(TimeSpan.FromHours(24), TimeSpan.FromMinutes(15), OneHour, null));
+        Assert.Equal(TimeSpan.FromDays(1), CustomAlertBacktest.StepFor(TimeSpan.FromDays(7), TimeSpan.FromDays(1), TimeSpan.FromDays(1), null));
+    }
+
+    [Theory]
+    [InlineData(168, 1, 15, null, 900)] // #12706: the window cuts the 35-minute step
+    [InlineData(24, 15, 1, null, 60)] // a window under the cadence cuts to the window, as the live engine reads it
+    [InlineData(24, 1, 60, 3600, 3600)] // never finer than the rule's interval
+    [InlineData(1, 1, 60, 90, 120)] // 90 seconds is evaluated every second 60-second sweep
+    [InlineData(1, 1, 60, 30, 60)] // and an interval under a sweep once per sweep
+    [InlineData(24, 1, 5, 3600, 3600)] // an interval longer than the window leaves time unread, as live does
+    public void TheStep_IsCutToTheWindow_AndNeverFinerThanTheLiveEvaluationPeriod(int spanHours, int cadenceMinutes, int windowMinutes, int? intervalSeconds, int stepSeconds)
+    {
+        Assert.Equal(
+            TimeSpan.FromSeconds(stepSeconds),
+            CustomAlertBacktest.StepFor(TimeSpan.FromHours(spanHours), TimeSpan.FromMinutes(cadenceMinutes), TimeSpan.FromMinutes(windowMinutes), intervalSeconds));
+    }
+
+    [Fact]
+    public void TheStepTimes_ReachTheStartOfTheSpan_WhenTheStepDoesNotDivideIt()
+    {
+        var times = CustomAlertBacktest.StepTimes(End, TimeSpan.FromMinutes(60), TimeSpan.FromMinutes(25));
+        Assert.Equal(new[] { End.AddMinutes(-50), End.AddMinutes(-25), End }, times);
     }
 
     [Fact]

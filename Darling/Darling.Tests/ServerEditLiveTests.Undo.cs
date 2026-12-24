@@ -186,7 +186,8 @@ public sealed partial class ServerEditLiveTests
         try
         {
             await SeedServerAsync(rig.Owner, 5304, "zeta-04", "zeta-04.example.test", "sql", "monitor", "rem-blob-b4", ct);
-            await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET trust_server_certificate = TRUE, encrypt_mode = 'Strict', read_only_intent = TRUE WHERE server_id = 5304", ct);
+            await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET trust_server_certificate = TRUE, encrypt_mode = 'Strict', read_only_intent = TRUE, "
+                + "is_enabled = FALSE, excluded_databases = ARRAY['tempdb','Staging'], monthly_cost_usd = 125.50 WHERE server_id = 5304", ct);
             var tags = new ServerTagStore(rig.Owner, 30);
             var tag = Assert.IsType<ServerTagWriteResult.Ok>(await tags.CreateAsync("East", null, null, ct)).Tag!;
             await tags.AssignAsync(tag.Id, [5304], ct);
@@ -208,8 +209,16 @@ public sealed partial class ServerEditLiveTests
             Assert.Equal(1, (int)replay["added"]!);
 
             /* The definition is back (same id: it is derived from the connection); the tag assignment the removal deleted is not. */
-            Assert.Equal("zeta-04|zeta-04.example.test|sql|monitor|Strict|t|t",
-                await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', name, host, auth, username, encrypt_mode, trust_server_certificate, read_only_intent) FROM config_monitored_servers", ct));
+            /* #12595: a disabled server comes back disabled, with its excluded databases and monthly cost. */
+            Assert.Equal("zeta-04|zeta-04.example.test|sql|monitor|Strict|t|t|f|{tempdb,Staging}|125.50",
+                await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', name, host, auth, username, encrypt_mode, trust_server_certificate, read_only_intent, "
+                    + "is_enabled, excluded_databases, monthly_cost_usd) FROM config_monitored_servers", ct));
+
+            /* A listed server is skipped, so an entry that leaves the three keys out, or sends others, changes none of them. */
+            var again = Parse(await Edit.AddServersAsync(rig.Owner,
+                serversJson.Replace("\"is_enabled\":false", "\"is_enabled\":true", StringComparison.Ordinal), Reachable, ct, TestKeyRings.Healthy));
+            Assert.Equal(1, (int)again["skipped"]!);
+            Assert.False(await ScalarAsync<bool>(rig.Owner, "SELECT is_enabled FROM config_monitored_servers", ct));
             Assert.Equal(0L, await ScalarAsync<long>(rig.Owner, "SELECT count(*) FROM server_tag_map", ct));
             ok = true;
         }

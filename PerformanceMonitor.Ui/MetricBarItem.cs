@@ -13,11 +13,9 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// One row of a <see cref="MetricBarCards"/> list: a label (e.g. a database name), a value
-    /// rendered as a horizontal bar proportional to <see cref="Maximum"/>, the formatted value
-    /// text, and the bar color (the entity's identity color via ChartPalette.CyclingColor).
-    /// Items are rebuilt on each refresh, so the fill widths are simple computed getters with no
-    /// change notification.
+    /// One row of a <see cref="MetricBarCards"/> list: a label, a value drawn as a bar proportional to
+    /// <see cref="Maximum"/>, the formatted value text and the bar color. The fill widths are computed getters with
+    /// no change notification because items are rebuilt on each refresh.
     /// </summary>
     public sealed class MetricBarItem
     {

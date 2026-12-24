@@ -17,11 +17,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The bucketed memory-grant overlay statement text (#4349), pulled out of
-    /// <see cref="GetMemoryGrantTrendAsync"/> so its shape is checkable without a live DuckDB, the same
-    /// idiom <see cref="MemoryTrendSql"/> uses. A gauge (not an accumulating counter), so a bucket's value
-    /// is the plain AVERAGE of its collections' summed-per-collection totals — no #3540 rated split
-    /// applies. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp), $4 the bucket width minutes.
+    /// The bucketed memory-grant overlay statement text (#4349), separate from <see cref="GetMemoryGrantTrendAsync"/> so its shape is
+    /// checkable without DuckDB. A gauge, so a bucket is the plain average of its collections' summed totals. $1 server_id,
+    /// $2/$3 the UTC window (also the GREATEST clamp), $4 the bucket width minutes.
     /// </summary>
     internal static string MemoryGrantTrendSql => $@"
 WITH per_collection AS
@@ -45,10 +43,9 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// Gets memory grant trend — total granted MB per bucket for the Memory Overview overlay. Bucketed to
-    /// <see cref="TrendBudget.Chart"/>'s point budget (#4349); a bucket holding exactly one physical
-    /// collection is stamped at that collection's own raw time rather than the bucket grid when EVERY
-    /// bucket this call returned is such a singleton (ruling item 3).
+    /// Gets memory grant trend, total granted MB per bucket for the Memory Overview overlay. Bucketed to
+    /// <see cref="TrendBudget.Chart"/>'s point budget (#4349). Points are stamped at the raw collection time when every bucket
+    /// is a singleton.
     /// </summary>
     public async Task<List<MemoryTrendPoint>> GetMemoryGrantTrendAsync(int serverId, int hoursBack = 4, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -99,14 +96,11 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The bucketed Memory Grants chart statement text (#4349), pulled out of
-    /// <see cref="GetMemoryGrantChartDataAsync"/> so its shape is checkable without a live DuckDB. The
-    /// inner <c>per_collection</c> CTE is the UNCHANGED pre-bucket aggregation (multiple resource-semaphore
-    /// rows per pool summed to one row per collection + pool); the outer bucket then AVERAGES every gauge
-    /// (sizing MB, grantee/waiter counts — point-in-time readings) and SUMS the two true deltas
-    /// (<c>timeout_error_count_delta</c>/<c>forced_grant_count_delta</c>) over a <c>rated</c> CTE that
-    /// nulls them out (not filters the row) when <c>sample_interval_seconds</c> is 0 (#3540), matching
-    /// Darling's <c>MemoryGrantChartDataSql</c>. $1 server_id, $2/$3 the UTC window, $4 bucket width minutes.
+    /// The bucketed Memory Grants chart statement text (#4349), separate from <see cref="GetMemoryGrantChartDataAsync"/> so its
+    /// shape is checkable without DuckDB. <c>per_collection</c> sums the semaphore rows per collection and pool. The outer bucket
+    /// averages the gauges and sums the two deltas (<c>timeout_error_count_delta</c>, <c>forced_grant_count_delta</c>) over a
+    /// <c>rated</c> CTE that nulls them when <c>sample_interval_seconds</c> is 0 (#3540), as Darling's <c>MemoryGrantChartDataSql</c>
+    /// does. $1 server_id, $2/$3 the UTC window, $4 bucket width minutes.
     /// </summary>
     internal static string MemoryGrantChartDataSql => $@"
 WITH per_collection AS
@@ -167,11 +161,9 @@ GROUP BY pool_id, 2
 ORDER BY pool_id, 2";
 
     /// <summary>
-    /// Gets memory grant chart data aggregated by bucket and pool_id for the Memory Grants sub-tab charts.
-    /// Bucketed to <see cref="TrendBudget.Chart"/>'s point budget PER POOL (#4349); a bucket holding
-    /// exactly one physical collection is stamped at that collection's own raw time rather than the
-    /// bucket grid when EVERY bucket this call returned (across every pool) is such a singleton (ruling
-    /// item 3).
+    /// Gets memory grant chart data aggregated by bucket and pool_id for the Memory Grants sub-tab charts. Bucketed to
+    /// <see cref="TrendBudget.Chart"/>'s point budget per pool (#4349). Points are stamped at the raw collection time when every
+    /// bucket across every pool is a singleton.
     /// </summary>
     public async Task<List<MemoryGrantChartPoint>> GetMemoryGrantChartDataAsync(int serverId, int hoursBack = 4, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -236,12 +228,10 @@ ORDER BY pool_id, 2";
     }
 
     /// <summary>
-    /// #7879: the newest collection's per-pool grant detail, the read behind get_memory_grants' grants[]. One row per
-    /// pool at the most recent collection in the window, the sizing and activity figures SUMmed across that pool's
-    /// resource semaphores (the same per-pool total the chart read builds per collection) and never averaged over a
-    /// bucket: <see cref="GetMemoryGrantChartDataAsync"/> buckets a long window (a bucket is wider than the collection
-    /// interval past about 25 hours), and its last bucket is a mean stamped at the bucket's start, not a moment. The same
-    /// shape as Darling's <c>MemoryGrantsLatestSql</c>. $1 server_id, $2 window start, $3 window end.
+    /// #7879: the newest collection's per-pool grant detail, behind get_memory_grants' grants[]. One row per pool, figures SUMmed
+    /// across the pool's resource semaphores and never averaged over a bucket, because the chart read's last bucket on a long window
+    /// is a mean stamped at the bucket's start, not a moment. Same shape as Darling's <c>MemoryGrantsLatestSql</c>.
+    /// $1 server_id, $2 window start, $3 window end.
     /// </summary>
     internal const string MemoryGrantsLatestSql = @"
 WITH latest AS
@@ -302,12 +292,9 @@ ORDER BY pool_id";
     }
 
     /// <summary>
-    /// The resource-semaphore latest-snapshot read (the get_resource_semaphore MCP lens): every resource
-    /// semaphore captured at the most recent collection in the window, with the full ceiling column set
-    /// (target / max-target / total workspace memory, cumulative timeout/forced grant counts, and the
-    /// per-interval deltas) — the same shape the Dashboard's get_resource_semaphore serves. Distinct from
-    /// <see cref="GetMemoryGrantChartDataAsync"/>, which aggregates a per-pool grant subset for the charts;
-    /// this returns one row per (pool_id, resource_semaphore_id) with the ceiling metrics intact.
+    /// The get_resource_semaphore latest-snapshot read: every resource semaphore at the most recent collection in the window with
+    /// the full ceiling column set, one row per (pool_id, resource_semaphore_id). Unlike <see cref="GetMemoryGrantChartDataAsync"/>,
+    /// which aggregates a per-pool subset for the charts.
     /// </summary>
     public async Task<List<ResourceSemaphoreRow>> GetResourceSemaphoreSnapshotAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -383,15 +370,11 @@ ORDER BY pool_id, resource_semaphore_id";
     /* ─────────────────────────── the window, per semaphore / per pool (#3541 A10) ─────────────────────────── */
 
     /// <summary>
-    /// The SQL behind <see cref="GetResourceSemaphoreWindowAsync"/>: every memory_grant_stats snapshot in the
-    /// window aggregated per (resource_semaphore_id, pool_id) — the storm detector get_resource_semaphore
-    /// serves BESIDE its latest snapshot. Until #3541 A10 the tool accepted <c>hours_back</c> and read only the
-    /// newest snapshot in it, so a grant storm three hours ago was invisible behind a calm latest row while
-    /// the parameter read as a window. The peak's instant comes from a <c>DISTINCT ON</c> over the same
-    /// windowed rows (highest waiter_count first, newest first on a tie, so a storm that plateaued reports its
-    /// latest snapshot); the two <c>*_in_window</c> figures SUM the stored per-interval deltas — the reason the
-    /// collector stores them, and no interval arithmetic (a restart's fabricated 0 adds 0). Public so
-    /// Lite.Tests can pin the dialect without a store. $1 server_id, $2 window start, $3 window end.
+    /// The SQL behind <see cref="GetResourceSemaphoreWindowAsync"/>: every memory_grant_stats snapshot in the window aggregated per
+    /// (resource_semaphore_id, pool_id), the storm detector served beside the latest snapshot (#3541 A10). The peak's instant comes
+    /// from a <c>DISTINCT ON</c> over the windowed rows (highest waiter_count, newest on a tie). The two <c>*_in_window</c> figures
+    /// SUM the stored per-interval deltas, so a restart's fabricated 0 adds 0. Public so Lite.Tests can pin the dialect.
+    /// $1 server_id, $2 window start, $3 window end.
     /// </summary>
     public const string ResourceSemaphoreWindowSql = @"
 WITH windowed AS
@@ -467,12 +450,10 @@ JOIN peak_grant AS pg
 ORDER BY a.pool_id, a.resource_semaphore_id";
 
     /// <summary>
-    /// The SQL behind <see cref="GetMemoryGrantsWindowAsync"/>: the pool lens of <see cref="ResourceSemaphoreWindowSql"/>.
-    /// A pool's semaphores are SUMMED at each snapshot first (the same per-snapshot SUM
-    /// <see cref="GetMemoryGrantChartDataAsync"/> serves), THEN the window's peak / floor / total is taken over
-    /// those per-snapshot pool figures, so peak waiters is the most sessions waiting on the pool at one instant,
-    /// not the largest single semaphore's count. <c>resource_semaphore_id</c> is a typed NULL so both reads
-    /// project the same twelve columns. $1 server_id, $2 window start, $3 window end.
+    /// The SQL behind <see cref="GetMemoryGrantsWindowAsync"/>: the pool lens of <see cref="ResourceSemaphoreWindowSql"/>. A pool's
+    /// semaphores are summed at each snapshot first, then the window's peak, floor and total are taken over those figures, so peak
+    /// waiters is the most sessions waiting on the pool at one instant. <c>resource_semaphore_id</c> is a typed NULL so both reads
+    /// project the same columns. $1 server_id, $2 window start, $3 window end.
     /// </summary>
     public const string MemoryGrantsWindowSql = @"
 WITH per_snapshot AS
@@ -594,11 +575,9 @@ ORDER BY a.pool_id";
 }
 
 /// <summary>
-/// One (resource_semaphore_id, pool_id) — or, for the pool lens, one pool with <see cref="ResourceSemaphoreId"/>
-/// null — aggregated over EVERY memory_grant_stats snapshot in the window (#3541 A10). <see cref="PeakWaiterCount"/>
-/// / <see cref="PeakWaitersAt"/> is the storm detector: the most sessions ever seen waiting for a grant in the
-/// window and the snapshot it happened at. The two <c>*InWindow</c> figures are SUMs of the stored per-interval
-/// deltas — how many grants timed out / were forced across the whole window, not just the last interval.
+/// One (resource_semaphore_id, pool_id), or for the pool lens one pool with <see cref="ResourceSemaphoreId"/> null, aggregated over
+/// every memory_grant_stats snapshot in the window (#3541 A10). <see cref="PeakWaiterCount"/> and <see cref="PeakWaitersAt"/> are
+/// the storm detector. The two <c>*InWindow</c> figures SUM the stored per-interval deltas over the whole window.
 /// Twin of Darling's <c>DarlingMemoryGrantReader.MemoryGrantWindowRow</c>.
 /// </summary>
 public class MemoryGrantWindowRow
@@ -631,12 +610,10 @@ public class MemoryGrantChartPoint
     public long ForcedGrantCountDelta { get; set; }
 }
 
-/// <summary>One resource-semaphore latest-snapshot row (the get_resource_semaphore MCP lens): one
-/// (pool_id, resource_semaphore_id) semaphore's full ceiling metrics at the most recent collection in the
-/// window — target / max-target / total workspace memory, granted vs available/used, grantee/waiter counts,
-/// the cumulative + per-interval-delta timeout/forced-grant pressure counters, and (since v61, #3540) the
-/// measured seconds those deltas accrued over: <c>0</c> is the calculator's "no delta knowable" marker (a
-/// restart, not a quiet semaphore), <c>null</c> a pre-v61 row that never recorded one.</summary>
+/// <summary>One resource-semaphore latest-snapshot row (the get_resource_semaphore MCP lens): one (pool_id, resource_semaphore_id)
+/// semaphore's ceiling metrics and pressure counters at the most recent collection in the window. The interval seconds
+/// the deltas accrued over (v61, #3540) are <c>0</c> for the calculator's "no delta knowable" marker (a restart), <c>null</c> for
+/// a pre-v61 row.</summary>
 public class ResourceSemaphoreRow
 {
     public DateTime CollectionTime { get; set; }

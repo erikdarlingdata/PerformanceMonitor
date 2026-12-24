@@ -54,7 +54,7 @@ public sealed class LongRunningJobMaxMinutesRungTests
         try
         {
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal("integer|0|NO", await ColumnFactsAsync(connection, ct));
 
             /* A store at V351 has no such column, and the probe says so. */
@@ -64,7 +64,7 @@ public sealed class LongRunningJobMaxMinutesRungTests
             Assert.Equal(351, await ProbedVersionAsync(connection, ct));
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal("integer|0|NO", await ColumnFactsAsync(connection, ct));
 
             bodySucceeded = true;

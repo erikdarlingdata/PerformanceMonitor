@@ -14,12 +14,9 @@ using Velopack.Locators;
 namespace PerformanceMonitor.Darling.Viewer
 {
     /// <summary>
-    /// Explicit entry point (wired via &lt;StartupObject&gt; in the csproj) so
-    /// <see cref="VelopackApp"/>.Build().Run() runs before any WPF window is created — exactly as
-    /// Lite's and Dashboard's Program.Main do. This is what makes the viewer a first-class Velopack
-    /// app for the remote-seat Setup.exe (#1555): it handles the install / update / uninstall hooks
-    /// Velopack invokes the exe with. On the co-located viewer that ships inside the service zip
-    /// (not a Velopack install) it is a no-op, so the same binary serves both deployment modes.
+    /// Explicit entry point (via &lt;StartupObject&gt; in the csproj) so <see cref="VelopackApp"/>.Build().Run() runs before any
+    /// WPF window exists. It handles the install/update/uninstall hooks for the remote-seat Setup.exe (#1555) and is a no-op on the
+    /// co-located viewer in the service zip.
     /// </summary>
     public static class Program
     {

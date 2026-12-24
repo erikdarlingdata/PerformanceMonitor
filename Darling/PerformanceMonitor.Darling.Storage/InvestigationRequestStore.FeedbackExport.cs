@@ -32,11 +32,10 @@ public sealed partial class InvestigationRequestStore
     internal const int FeedbackExportPageSize = 50;
 
     /// <summary>
-    /// The requests that have a report and at least one feedback row (#6236), newest first, one page. $1 now (the state is computed
-    /// as the other reads compute it), $2 opened at or after (null: no lower bound), $3 opened before (null: no upper bound), $4
-    /// server (null: all), $5 a verdict a person recorded (null: any), $6 page size, $7 and $8 the last request of the previous page
-    /// (opened_at and id; null for the first page). A practice request is not real traffic (#5918) and is left out. A request
-    /// matches the verdict when ANY of its feedback rows holds it; the case then carries all its feedback.
+    /// The requests that have a report and at least one feedback row (#6236), newest first, one page. $1 now, $2 opened at or
+    /// after (null: no bound), $3 opened before (null: no bound), $4 server (null: all), $5 a verdict a person recorded (null:
+    /// any), $6 page size, $7 and $8 the last request of the previous page (opened_at and id). A practice request is left out
+    /// (#5918). A request matches the verdict when ANY of its feedback rows holds it, and the case carries all its feedback.
     /// </summary>
     internal static string FeedbackCasesRequestsSql => ReportsRequestsSelect + @"
 WHERE r.practice_of IS NULL
@@ -51,11 +50,10 @@ ORDER BY r.opened_at DESC, r.request_id
 LIMIT $6";
 
     /// <summary>
-    /// Hands <paramref name="onCase"/> every request that has feedback inside the filter, with its brief, report and all of its
-    /// feedback, newest first, one case at a time (#6236): the test set an operator replays their own agent on. The store is read a
-    /// page of <see cref="FeedbackExportPageSize"/> at a time, so memory holds a page however large the window is. Returns whether
-    /// the filter held more than <paramref name="limit"/> cases. Reads only; the text is as stored, and the caller masks it as the
-    /// report reads do.
+    /// Hands <paramref name="onCase"/> every request that has feedback inside the filter, with its brief, report and all its
+    /// feedback, newest first, one case at a time (#6236): the test set an operator replays their own agent on. It reads a page
+    /// of <see cref="FeedbackExportPageSize"/> at a time, so memory holds one page. Returns whether the filter held more than
+    /// <paramref name="limit"/> cases. The text is as stored, and the caller masks it as the report reads do.
     /// </summary>
     public async Task<bool> ReadFeedbackCasesAsync(
         DateTime? openedFromUtc, DateTime? openedBeforeUtc, int? serverId, string? feedbackVerdict, int limit,

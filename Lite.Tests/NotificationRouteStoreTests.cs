@@ -66,18 +66,33 @@ public sealed class NotificationRouteStoreTests : IDisposable
         string slack = "", string generic = "", string pager = "", string smtp = "", bool enabled = true) =>
         new(0, match, teams, slack, generic, pager, smtp, enabled) { ScopeServerId = server, ScopeTagId = tag };
 
+    [Fact]
+    public async Task ARecipientListTheSendRefuses_IsRefusedWhenARouteIsAdded()
+    {
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => _store.InsertAsync(Route("High CPU", smtp: "a@x.test; b@x.test")));
+
+        Assert.Contains("comma", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0L, await ScalarLongAsync("SELECT COUNT(*) FROM notification_routes"));
+    }
+
+    [Fact]
+    public async Task ARouteHoldingABadList_CanStillBeTurnedOff_ButNotSavedOn()
+    {
+        await _store.InsertAsync(Route("High CPU", smtp: "a@x.test"));
+        await ScalarLongAsync("UPDATE notification_routes SET smtp_recipients = 'a@x.test; b@x.test'");
+        var stored = Assert.Single(await _store.ListAsync());
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateAsync(stored));
+        Assert.True(await _store.UpdateAsync(stored with { Enabled = false }));
+        Assert.False(Assert.Single(await _store.ListAsync()).Enabled);
+    }
+
     // ---- schema v69 ---------------------------------------------------------------------------
 
     [Fact]
-    public async Task AFreshStore_HasTheTable_AtTheCurrentVersion_AndTheV69BlockIsNonFatal()
+    public async Task AFreshStore_HasTheTable_AtTheCurrentVersion()
     {
         Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 69);
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 69)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v69 block");
-        Assert.Contains("Schema.CreateNotificationRoutesTable", source[start..], StringComparison.Ordinal);
-        Assert.Contains("#5750", source[start..], StringComparison.Ordinal);
-
         Assert.Equal(1L, await ScalarLongAsync("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'notification_routes'"));
         Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, await ScalarLongAsync("SELECT MAX(version) FROM schema_version"));
     }

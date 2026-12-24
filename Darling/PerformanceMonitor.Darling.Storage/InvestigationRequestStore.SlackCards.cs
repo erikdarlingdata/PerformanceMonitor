@@ -24,10 +24,8 @@ public static class SlackCardStates
 }
 
 /// <summary>
-/// #7658: one card the bot posted with buttons (V253 <c>config.investigation_slack_posts</c>): the request and post key it was posted under,
-/// the channel and <c>ts</c> Slack gave it, the kind of record its buttons act on (<c>proposal</c>, <c>change</c>, <c>report</c>, <c>note</c>),
-/// that record's id as text, the server the request is about, and the card's state. A press names a card by its channel and ts, and the
-/// service acts only on a card it posted.
+/// #7658: one card the bot posted with buttons (V253 <c>config.investigation_slack_posts</c>). A press names a card by
+/// channel and ts, and the service acts only on a card it posted.
 /// </summary>
 public sealed record SlackCard(Guid RequestId, string PostKey, string ChannelId, string MessageTs, string Kind, string RecordId, int ServerId,
     string State = SlackCardStates.Live, string? DecidedBy = null, DateTime? DecidedAtUtc = null);
@@ -200,9 +198,8 @@ RETURNING proposal_id, request_id, server_id, tool, state");
     }
 
     /// <summary>
-    /// A person's refusal of a proposal (#7658): the checks of a press (pending, not expired, the shared conditions and the approver's grant), then
-    /// pending to refused with the person as <c>decided_by</c>, journaled as <see cref="ProposalEvents.Refused"/> with the person as the actor. The
-    /// refusal, when the checks fail; null when the proposal was refused.
+    /// A person's refusal of a proposal (#7658): the checks of a press, then pending to refused with the person as
+    /// <c>decided_by</c>, journaled as <see cref="ProposalEvents.Refused"/>. Returns the refusal when the checks fail.
     /// </summary>
     public async Task<AgentActionRefusal?> RefuseProposalAsync(Guid proposalId, ProposalApprover approver, ApprovedActionHooks hooks, string? reason,
         CancellationToken cancellationToken = default)

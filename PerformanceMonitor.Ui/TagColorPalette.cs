@@ -12,9 +12,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The fixed server-tag colour palette (#2008 stage 2a) as the WPF surfaces know it. The palette and the
-/// tag → colour rule live in <see cref="TagColours"/> (Common), shared with the service and the MCP tools;
-/// this class forwards each member so the viewer's call sites and the existing pins are unchanged.
+/// The fixed server-tag colour palette (#2008) for the WPF surfaces. The palette and the tag to colour rule live in
+/// <see cref="TagColours"/> (Common), shared with the service and the MCP tools. This class forwards each member.
 /// </summary>
 public static class TagColorPalette
 {

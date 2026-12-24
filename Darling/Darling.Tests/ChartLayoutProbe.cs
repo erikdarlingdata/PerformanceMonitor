@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -97,21 +98,70 @@ internal static class ChartLayoutProbe
         }
     }
 
+    /// <summary>The CPU time the dispatcher's thread may use while one wait runs before the wait calls it a feedback loop (#12032).</summary>
+    internal static readonly TimeSpan IdleCpuLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>The wall clock one wait may take whatever the CPU says. It ends before <c>StaHost</c>'s 180 s hang guard does (#12032).</summary>
+    internal static readonly TimeSpan IdleWallLimit = TimeSpan.FromSeconds(120);
+
+    /// <summary>How long one slice of the wait runs before the CPU time is read again.</summary>
+    internal static readonly TimeSpan IdleSlice = TimeSpan.FromSeconds(1);
+
     /// <summary>
-    /// #8220: waits until the dispatcher has nothing queued above idle, and FAILS when it never does. A chart that re-decides its legend from a
-    /// size its own decision changes (a row minimum that follows the chrome, which follows the decision) queues a layout and a render after every
-    /// pass, so an unbounded idle wait never returned and the test sat until its 180 s guard. That is a frozen window in the app.
+    /// #8220: waits until the dispatcher has nothing queued above idle, and FAILS when it never does: a chart that re-decides its legend from a
+    /// size its own decision changes queues a layout and a render after every pass, which is a frozen window in the app. #12032: a loop is told
+    /// from a stalled runner by the CPU the dispatcher's thread uses (a loop burns it the whole wait, a stall does not), with the wall clock as the outer limit.
     /// </summary>
-    public static void WaitForIdle()
+    public static void WaitForIdle() => WaitForIdle(IdleCpuLimit, IdleWallLimit, IdleSlice);
+
+    internal static void WaitForIdle(TimeSpan cpuLimit, TimeSpan wallLimit, TimeSpan slice)
     {
         var dispatcher = Dispatcher.CurrentDispatcher;
-        var idle = dispatcher.BeginInvoke(() => { }, DispatcherPriority.ContextIdle);
-        if (idle.Wait(TimeSpan.FromSeconds(10)) != DispatcherOperationStatus.Completed)
+        var completed = 0;
+        DispatcherHookEventHandler counter = (_, _) => completed++;
+        dispatcher.Hooks.OperationCompleted += counter;
+        try
         {
-            idle.Abort();
-            throw new InvalidOperationException("the layout never settled: the window kept laying out and rendering for 10 s (a size, legend placement and row minimum feedback loop)");
+            var idle = dispatcher.BeginInvoke(() => { }, DispatcherPriority.ContextIdle);
+            var startedAt = TimeProvider.System.GetTimestamp();
+            var cpuAtStart = ThreadCpu();
+            while (true)
+            {
+                /* Wait pumps the dispatcher on this thread and returns Pending when the slice ends, so it can be called again on the same operation. */
+                var left = wallLimit - TimeProvider.System.GetElapsedTime(startedAt);
+                if (left > TimeSpan.Zero
+                    && idle.Wait(left < slice ? left : slice) == DispatcherOperationStatus.Completed)
+                {
+                    return;
+                }
+
+                var cpu = ThreadCpu() - cpuAtStart;
+                var wall = TimeProvider.System.GetElapsedTime(startedAt);
+                if (cpu >= cpuLimit || wall >= wallLimit)
+                {
+                    idle.Abort();
+                    throw new InvalidOperationException(
+                        $"the layout never settled: the window kept laying out and rendering until the dispatcher's thread had used {cpu.TotalSeconds:0.0} s of CPU over {wall.TotalSeconds:0.0} s of wall clock, and {completed} dispatcher operations completed meanwhile"
+                        + $" (limits {cpuLimit.TotalSeconds:0.0} s of CPU, {wallLimit.TotalSeconds:0.0} s of wall clock). A size, legend placement and row minimum feedback loop burns CPU the whole wait, a stalled runner does not (#12032).");
+                }
+            }
+        }
+        finally
+        {
+            dispatcher.Hooks.OperationCompleted -= counter;
         }
     }
+
+    /// <summary>The kernel and user CPU time this thread has used. The same read as <c>TestCpuAccountant.ThreadCpuTicks</c> in Lite.Tests, which cannot be linked here.</summary>
+    private static TimeSpan ThreadCpu() =>
+        GetThreadTimes(GetCurrentThread(), out _, out _, out var kernel, out var user) ? TimeSpan.FromTicks(kernel + user) : TimeSpan.Zero;
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetThreadTimes(IntPtr thread, out long creation, out long exit, out long kernel, out long user);
 
     public static void Render(WpfPlot chart)
     {

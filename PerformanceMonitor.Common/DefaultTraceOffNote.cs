@@ -13,14 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #9107: the count the default_trace_events collector leaves on its run when the monitored server's default trace is
-/// turned off (<c>default trace enabled</c> is 0 in <c>sys.configurations</c>), and the sentence a reader turns it back into.
-/// The label lives here, in the assembly every reader already references, so the writer and each reader move together (the
-/// same reason as <see cref="RingBufferTruncationNote"/>).
-///
-/// <para>The collector writes a COUNT, never a verdict: the read derives "needs setup" fresh from the newest run, so once
-/// somebody turns the trace on, the next run carries no count and the answer changes by itself. The run stays a SUCCESS: a
-/// trace somebody chose to switch off is not a monitoring fault and not a refused grant.</para>
+/// #9107: the count label default_trace_events leaves on its run when <c>default trace enabled</c> is 0, and its sentence. Lives here
+/// so writer and readers move together. The read derives "needs setup" from the newest run, which stays a success.
 /// </summary>
 public static class DefaultTraceOffNote
 {

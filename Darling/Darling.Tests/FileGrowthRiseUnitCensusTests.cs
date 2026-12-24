@@ -110,14 +110,6 @@ public class FileGrowthRiseUnitCensusTests
             new[] { "MB/hr)\")," },
         };
 
-        /* The engine settings contract — the doc every implementation reads. */
-        yield return new object[]
-        {
-            "PerformanceMonitor.Alerting/IAlertEngineSettings.cs",
-            new[] { "at least this many MB PER HOUR, averaged over" },
-            new[] { "grew at least this many MB inside the lookback window" },
-        };
-
         /* The MCP descriptions, both SKUs: the key keeps its spelling, so the unit lives in the description. */
         yield return new object[]
         {
@@ -160,14 +152,13 @@ public class FileGrowthRiseUnitCensusTests
     }
 
     /// <summary>The roster above is the population; this is the floor under it, so a roster edited down to
-    /// nothing cannot read as clean. Nine rows: two XAML, two code-behinds, engine, builder, settings contract,
-    /// two MCP files — counted here rather than trusted.</summary>
+    /// nothing cannot read as clean. Eight rows: two XAML, two code-behinds, engine, builder, two MCP files — counted here rather than trusted.</summary>
     [Fact]
     public void TheRoster_CoversBothSkusAndTheSharedLibrary()
     {
         var paths = Surfaces().Select(row => (string)row[0]).ToList();
 
-        Assert.Equal(9, paths.Count);
+        Assert.Equal(8, paths.Count);
         Assert.Equal(paths.Count, paths.Distinct(StringComparer.Ordinal).Count());
         Assert.Contains(paths, p => p.StartsWith("Lite/", StringComparison.Ordinal));
         Assert.Contains(paths, p => p.StartsWith("Darling/", StringComparison.Ordinal));

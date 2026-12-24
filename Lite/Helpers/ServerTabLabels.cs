@@ -14,9 +14,8 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Which open server tabs show a label that no longer matches their server (#7212). The Edit Server dialog changes the
-/// live <see cref="ServerConnection"/> in place, so a tab's own record is already the edited one and cannot say what it
-/// shows: the comparison is against the label text the tab header holds.
+/// Which open server tabs show a label that differs from their server's (#7212). The Edit Server dialog changes the live
+/// <see cref="ServerConnection"/> in place, so the tab's own record is already the edited one: the comparison is against the label text the tab header holds.
 /// </summary>
 internal static class ServerTabLabels
 {
@@ -28,10 +27,8 @@ internal static class ServerTabLabels
     }
 
     /// <summary>
-    /// The loaded servers whose open tab shows a different header label than <see cref="HeaderLabel"/> gives now.
-    /// <paramref name="shownLabels"/> maps each open tab's server id to the header text it shows. A tab whose server is not
-    /// in <paramref name="loaded"/> is left alone (a removed server's tab stays open), and a tab already showing the right
-    /// label needs no change. Matched by server id, so a rename never makes a second tab.
+    /// The loaded servers whose open tab header differs from <see cref="HeaderLabel"/>. <paramref name="shownLabels"/> maps each open tab's server id to its header text.
+    /// A tab whose server is not in <paramref name="loaded"/> is left alone (a removed server's tab stays open). Matched by server id, so a rename never makes a second tab.
     /// </summary>
     internal static IReadOnlyList<ServerConnection> NeedingNewLabel(
         IReadOnlyDictionary<string, string> shownLabels,

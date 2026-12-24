@@ -130,8 +130,6 @@ public sealed class LiteMcpGuideSkillTests
 
     private static string TextOf(ReadResourceResult result) => ((TextResourceContents)result.Contents[0]).Text!;
 
-    private static string TextOf(IEnumerable<ResourceContents> contents) => ((TextResourceContents)contents.First()).Text!;
-
     private static Task<(int StatusCode, string Body)> ResourceReadAsync(TestServer server, string uri, string? bearer) =>
         PostAsync(server, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"" + uri + "\"}}", bearer);
 

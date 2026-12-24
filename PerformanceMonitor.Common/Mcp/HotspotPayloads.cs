@@ -18,10 +18,9 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Shared envelope, validation, scoring, #9247 log-reuse gating, and 32 KB response-budget enforcement for the
-/// <c>find_hotspots</c> and <c>analyze_window</c> MCP tool pair (#10353, Part 1(e) of #10346).
-/// Starting with <c>area = "tempdb"</c>; future areas plug into the same envelope.
-/// Returns raw ranked evidence only — never suggests killing or terminating sessions (#8881).
+/// Shared envelope, validation, scoring, #9247 log-reuse gating and 32 KB response-budget enforcement for the
+/// <c>find_hotspots</c> and <c>analyze_window</c> MCP tool pair (#10353, #10346). Starts with <c>area = "tempdb"</c>.
+/// Returns raw ranked evidence only, never suggests killing or terminating sessions (#8881).
 /// </summary>
 public static class HotspotPayloads
 {
@@ -79,12 +78,11 @@ public static class HotspotPayloads
     }
 
     /// <summary>
-    /// Halves a timeline by pairs (0 and 1, 2 and 3, and so on). From each pair it keeps the worse point, so a peak never drops out because it
-    /// sat on the dropped position. The worse point is the lower <c>unallocated_mb</c>, the timeline's headline pressure measure. Under a LOG
-    /// focus (<paramref name="logFocus"/>) the measure is the log instead, the higher <c>peak_log_used_percent</c> (or <c>peak_log_used_mb</c>
-    /// when a point has no percent), because data-file free space is not what that focus is about (#10373). A tie, or a point with no
-    /// value for the measure, keeps the earlier one. The newest point is always kept, and an odd count leaves the unpaired newest as it is.
-    /// Kept points are real samples with their real times, never merged. One point left is the newest. Always shrinks a non-empty array.
+    /// Halves a timeline by pairs (0 and 1, 2 and 3, and so on), keeping the worse point of each so a peak never drops out.
+    /// The worse point is the lower <c>unallocated_mb</c>. Under a LOG focus (<paramref name="logFocus"/>) it is the higher
+    /// <c>peak_log_used_percent</c> (or <c>peak_log_used_mb</c> when a point has no percent), because data-file free space is
+    /// not what that focus is about (#10373). A tie, or a point with no value for the measure, keeps the earlier one. The newest
+    /// point is always kept. Kept points are real samples with their real times, never merged. Always shrinks a non-empty array.
     /// </summary>
     private static void ThinTimelineKeepingTheWorsePoint(JsonArray timeline, bool logFocus = false)
     {
@@ -166,9 +164,9 @@ public static class HotspotPayloads
     }
 
     /// <summary>
-    /// Maps a sample timestamp into a valid bucket index in <c>[0, bucketCount - 1]</c> over
-    /// <c>(windowStartUtc, windowEndUtc]</c>, preventing a boundary sample at <paramref name="windowEndUtc"/>
-    /// from creating a zero-length trailing bucket when the span divides evenly by <paramref name="bucketMinutes"/>.
+    /// Maps a sample timestamp into a bucket index in <c>[0, bucketCount - 1]</c> over <c>(windowStartUtc, windowEndUtc]</c>, so a
+    /// sample at <paramref name="windowEndUtc"/> cannot create a zero-length trailing bucket when the span divides evenly by
+    /// <paramref name="bucketMinutes"/>.
     /// </summary>
     private static long BucketIndex(DateTime sampleUtc, DateTime windowStartUtc, DateTime windowEndUtc, int bucketMinutes)
     {
@@ -247,8 +245,8 @@ public static class HotspotPayloads
 
     /// <summary>
     /// What the alert's growth rule (<see cref="TempDbGrowthFit"/>, #8882) says about one file snapshot (#10373).
-    /// <see cref="DataWillFail"/> is a data-file shortfall (the next growth does not fit the volume) or no data file able to grow at all,
-    /// <see cref="LogWillFail"/> a log shortfall or a log file that cannot grow. A file with no growth figure is unknown, not failing.
+    /// <see cref="DataWillFail"/> is a data-file shortfall or no data file able to grow, <see cref="LogWillFail"/> a log
+    /// shortfall or a log file that cannot grow. A file with no growth figure is unknown, not failing.
     /// <see cref="FilesWillFail"/> names the files behind either flag.
     /// </summary>
     public sealed record TempDbGrowthJudgement(bool DataWillFail, bool LogWillFail, IReadOnlySet<string> FilesWillFail)
@@ -543,9 +541,9 @@ public static class HotspotPayloads
         DateTime? PeakBucketEndUtc = null);
 
     /// <summary>
-    /// Computes the bounded UTC window for <c>auto_analyze_single</c> inside <c>find_hotspots</c>.
-    /// Episodes longer than <see cref="MaxAutoAnalyzeMinutes"/> are centered on the episode's peak bucket
-    /// and clamped to the padded episode bounds so chronic plateaus never trigger unbounded multi-hour drills.
+    /// Computes the bounded UTC window for <c>auto_analyze_single</c> inside <c>find_hotspots</c>. Episodes longer than
+    /// <see cref="MaxAutoAnalyzeMinutes"/> are centered on the peak bucket and clamped to the padded episode bounds, so chronic
+    /// plateaus never trigger unbounded multi-hour drills.
     /// </summary>
     public static (DateTime StartUtc, DateTime EndUtc, bool Capped, double EpisodeMinutes) ComputeAutoAnalyzeWindow(
         TempDbHotspotBucket bucket)
@@ -590,8 +588,8 @@ public static class HotspotPayloads
 
     /// <summary>
     /// Scores and merges qualifying tempdb hotspot buckets from raw <c>v_tempdb_stats</c> samples and nearest
-    /// <c>v_database_size_stats</c> file states. Applies the #9247 log-reuse gate, additive severity tiers,
-    /// contiguous-bucket merging, and duration bonus.
+    /// <c>v_database_size_stats</c> file states: the #9247 log-reuse gate, additive severity tiers, contiguous-bucket merging
+    /// and a duration bonus.
     /// </summary>
     public static List<TempDbHotspotBucket> ScoreTempDbHotspots(
         IReadOnlyList<TempDbHotspotSample> samples,

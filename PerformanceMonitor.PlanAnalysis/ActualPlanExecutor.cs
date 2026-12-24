@@ -16,27 +16,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Executes a query against SQL Server with SET STATISTICS XML ON to capture the actual execution plan with
-/// runtime statistics. All data result sets are consumed and discarded — only the plan XML is returned.
-///
-/// <para>Shared by every edition (Lite, the deprecated Dashboard, and the Darling service) — it lives next to
-/// <see cref="ReproScriptBuilder"/>, which it uses to build the repro, and is parameterized by
-/// <c>productName</c> for the repro header. RE-EXECUTING the query is how an ACTUAL plan (with runtime stats)
-/// is obtained; this ALWAYS runs the query and applies its side effects, so callers must gate it behind
-/// informed consent (see <see cref="QueryModificationDetector"/> for the data-modification flag).</para>
+/// Runs a query with SET STATISTICS XML ON and returns only the actual plan XML, discarding the data result sets.
+/// <para>Shared by every edition. It ALWAYS re-runs the query and applies its side effects, so callers must gate it
+/// behind informed consent (see <see cref="QueryModificationDetector"/>).</para>
 /// </summary>
 public static class ActualPlanExecutor
 {
     /// <summary>The repro-header product name used when a caller does not pass one (the Dashboard's original value).</summary>
     public const string DefaultProductName = "SQL Server Performance Monitor";
 
-    /// <summary>
-    /// Executes the given query text and captures the actual execution plan XML.
-    /// </summary>
+    /// <summary>Executes the query text and captures the actual execution plan XML.</summary>
     /// <param name="connectionString">Connection string to the target server.</param>
     /// <param name="databaseName">Database context for execution.</param>
     /// <param name="queryText">The query text to execute.</param>
-    /// <param name="planXml">Optional estimated plan XML (used to extract SET options and parameters).</param>
+    /// <param name="planXml">Optional estimated plan XML, for SET options and parameters.</param>
     /// <param name="isolationLevel">Optional transaction isolation level.</param>
     /// <param name="isAzureSqlDb">If true, skips USE [database] in the repro script.</param>
     /// <param name="timeoutSeconds">Command timeout in seconds (0 = no timeout).</param>
@@ -131,15 +124,21 @@ public static class ActualPlanExecutor
     }
 
     /// <summary>
-    /// Walks every result set the SET-STATISTICS-XML batch produces, discarding the data rows and capturing the
-    /// single-column row whose value begins with <c>&lt;ShowPlanXML</c> (the plan result set SQL Server appends
-    /// after each statement). Pure over an <see cref="IActualPlanResultReader"/> so Darling.Tests can pin the
-    /// capture-vs-discard logic with a scripted reader and no live SQL Server. The LAST plan result set wins
-    /// (a multi-statement batch's final actual plan), matching the original Lite/Dashboard loop verbatim.
+    /// The name the server gives the column of a plan result set. A query can return showplan XML of its own, such as
+    /// one that reads <c>sys.dm_exec_query_plan</c>, so the text alone does not say a result is a plan of this run.
+    /// </summary>
+    internal const string PlanColumnName = "Microsoft SQL Server 2005 XML Showplan";
+
+    /// <summary>
+    /// Walks every result set of the SET-STATISTICS-XML batch, discarding data rows and capturing the single-column row
+    /// that begins with <c>&lt;ShowPlanXML</c> and is named <see cref="PlanColumnName"/>. The last plan result set wins.
+    /// Throws when no plan was captured and a one-row result was skipped only for its name. Pure over an
+    /// <see cref="IActualPlanResultReader"/> so tests use a scripted reader.
     /// </summary>
     internal static async Task<string?> CapturePlanXmlAsync(IActualPlanResultReader reader, CancellationToken cancellationToken)
     {
         string? capturedPlanXml = null;
+        string? otherName = null;
 
         /* Iterate all result sets. SET STATISTICS XML ON causes SQL Server to append a plan XML result set
            after each statement's data result set. The plan result set has a single row with a single XML
@@ -149,7 +148,9 @@ public static class ActualPlanExecutor
             if (reader.FieldCount == 1 && await reader.ReadAsync(cancellationToken))
             {
                 var value = reader.GetStringValue(0);
-                if (value != null && value.TrimStart().StartsWith("<ShowPlanXML", StringComparison.Ordinal))
+                var isShowPlan = value != null && value.TrimStart().StartsWith("<ShowPlanXML", StringComparison.Ordinal);
+                var name = reader.GetName(0);
+                if (isShowPlan && name == PlanColumnName)
                 {
                     /* This is a plan XML result set — capture it */
                     capturedPlanXml = value;
@@ -157,7 +158,9 @@ public static class ActualPlanExecutor
                 else
                 {
                     /* Data result set — consume and discard remaining rows */
-                    while (await reader.ReadAsync(cancellationToken)) { }
+                    var rows = 1;
+                    while (await reader.ReadAsync(cancellationToken)) rows++;
+                    if (isShowPlan && rows == 1) otherName ??= name;
                 }
             }
             else
@@ -167,6 +170,15 @@ public static class ActualPlanExecutor
             }
         }
         while (await reader.NextResultAsync(cancellationToken));
+
+        if (capturedPlanXml == null && otherName != null)
+        {
+            /* A server that names the column of its plans differently would otherwise give "no plan" with no reason. */
+            var named = otherName.Length == 0 ? "has no name" : $"is named \"{otherName}\"";
+            throw new InvalidOperationException(
+                $"No plan captured. A result holding showplan XML was not taken for one: its column {named}, "
+                + $"and a plan's column is named \"{PlanColumnName}\".");
+        }
 
         return capturedPlanXml;
     }
@@ -182,6 +194,9 @@ public static class ActualPlanExecutor
         Task<bool> ReadAsync(CancellationToken cancellationToken);
 
         Task<bool> NextResultAsync(CancellationToken cancellationToken);
+
+        /// <summary>The ordinal's column name.</summary>
+        string GetName(int ordinal);
 
         /// <summary>The ordinal's value as a string (matches the original <c>GetValue(0)?.ToString()</c>).</summary>
         string? GetStringValue(int ordinal);
@@ -199,6 +214,8 @@ public static class ActualPlanExecutor
         public Task<bool> ReadAsync(CancellationToken cancellationToken) => _reader.ReadAsync(cancellationToken);
 
         public Task<bool> NextResultAsync(CancellationToken cancellationToken) => _reader.NextResultAsync(cancellationToken);
+
+        public string GetName(int ordinal) => _reader.GetName(ordinal);
 
         public string? GetStringValue(int ordinal) => _reader.GetValue(ordinal)?.ToString();
     }

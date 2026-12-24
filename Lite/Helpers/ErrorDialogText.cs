@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// The text of the dialogs Lite shows for an error nobody handled (#7077). They carry the message and the log file
-/// that holds the details. The stack trace and the exception type name go to the log only, because the person
-/// reading the dialog cannot act on them and the log already has them.
+/// The text of the dialogs Lite shows for an error nobody handled (#7077): the message and the log file that holds the details.
+/// The stack trace and exception type name go to the log only.
 /// </summary>
 internal static class ErrorDialogText
 {

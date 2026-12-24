@@ -23,24 +23,17 @@ public readonly record struct AlertDismissKey(DateTime AlertTime, int ServerId, 
 public readonly record struct AlertDismissOutcome(int Requested, int Known, int Dismissed);
 
 /// <summary>
-/// The one copy of the alert-dismiss write: the Viewer's Dismiss Selected / Dismiss All and the web
-/// dashboard's dismiss route both run these statements.
-///
-/// <para>Each UPDATE sets exactly one column, <c>config_alert_log.dismissed</c>, and no other. That is the
-/// whole write surface the <c>viewer</c> role's column-level grant covers
-/// (<c>GRANT UPDATE (dismissed) ON config.config_alert_log TO viewer</c>), so a change that makes one of these
-/// statements set a second column fails 42501 for the web host until the grant in
-/// <c>DarlingManagedRoles</c> and <c>tools/provision-roles.sql</c> grows with it.</para>
-///
-/// <para>The commands carry the caller's deadline and are returned unexecuted so each surface keeps its own
-/// error translation (the Viewer turns a 42501 into its read-only message).</para>
+/// The one copy of the alert-dismiss write: the Viewer's Dismiss Selected / Dismiss All and the web dashboard's dismiss route.
+/// <para>Each UPDATE sets only <c>config_alert_log.dismissed</c>, the whole write surface of the <c>viewer</c> role's column grant
+/// (<c>GRANT UPDATE (dismissed) ON config.config_alert_log TO viewer</c>). A statement that sets a second column fails 42501 until the
+/// grant in <c>DarlingManagedRoles</c> and <c>tools/provision-roles.sql</c> grows with it.</para>
+/// <para>The commands are returned unexecuted so each surface keeps its own error translation.</para>
 /// </summary>
 public static class AlertDismissStore
 {
     /// <summary>
-    /// Dismiss the given rows by (alert_time, server_id, metric_name). One set-based UPDATE keyed off
-    /// unnested arrays (so the whole batch dismisses in a single round-trip). Already-dismissed rows are
-    /// left alone by the <c>dismissed = FALSE</c> guard.
+    /// Dismiss the given rows by (alert_time, server_id, metric_name) in one set-based UPDATE keyed off unnested arrays.
+    /// The <c>dismissed = FALSE</c> guard leaves already-dismissed rows alone.
     /// </summary>
     public const string DismissAlertsSql = @"
 UPDATE config_alert_log
@@ -118,9 +111,8 @@ WHERE  EXISTS (SELECT 1 FROM config_alert_log a
     }
 
     /// <summary>
-    /// Dismisses the keyed rows and reports how many keys were unknown. The known-key count and the UPDATE are
-    /// two statements without a transaction on purpose: the count only labels the response, and a row that
-    /// appears or vanishes between them changes a count, never a write.
+    /// Dismisses the keyed rows and reports how many keys were unknown. The count and the UPDATE are two statements without a
+    /// transaction on purpose: the count only labels the response, and a racing row changes a count, never a write.
     /// </summary>
     public static async Task<AlertDismissOutcome> DismissKeysAsync(
         NpgsqlDataSource dataSource, IReadOnlyList<AlertDismissKey> keys, int timeoutSeconds,

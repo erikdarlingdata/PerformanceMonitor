@@ -21,28 +21,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service side of the store&lt;-&gt;service COMMAND plane (Stage 2): the Viewer (Stage 3) enqueues rows
-/// into <c>config.config_command</c>; this executor CLAIMS one at a time, EXECUTES it, and REPORTS the
-/// terminal outcome back on the same row so the Viewer can poll for the result (esp. <c>test_connect</c>'s
-/// probe facts). Mirrors <see cref="StoreConfigProvider"/>'s style: pure, testable dispatch
-/// (<see cref="ResolvePlan"/>) separated from the store I/O, failure-isolated (a bad command is reported
-/// <c>failed</c>, never thrown out of the poller).
-///
-/// <para>The claim is safe against multiple service instances: <see cref="ClaimCommandSql"/> selects the
-/// oldest <c>pending</c> row <c>FOR UPDATE SKIP LOCKED</c>, so two services polling the same store each
-/// grab a DIFFERENT row (or none) instead of racing the same one. The desired-state commands
-/// (pause/resume/enable/disable/reload) only WRITE the <c>config.*</c> tables — the bump trigger fires the
-/// <c>config_version</c> reload beacon and the worker's existing reconcile applies them; the executor never
-/// mutates the live collection loop's state directly. The imperative commands that DO need the running loop
-/// (<c>snapshot_now</c>/<c>analyze_now</c>) are delegated to the worker through
-/// <see cref="IDarlingCommandHost"/>.</para>
+/// Claims one <c>config.config_command</c> row at a time (<c>FOR UPDATE SKIP LOCKED</c>, so services sharing a store
+/// never grab the same row), executes it and reports the outcome on the row. A bad command is reported <c>failed</c>,
+/// never thrown. Desired-state commands only write <c>config.*</c>. <c>snapshot_now</c>/<c>analyze_now</c> go to
+/// <see cref="IDarlingCommandHost"/>.
 /// </summary>
 public sealed class DarlingCommandExecutor
 {
     /// <summary>
-    /// The atomic claim (the correctness-critical piece): mark the OLDEST <c>pending</c> row
-    /// <c>in_progress</c> and RETURN it, guarded by <c>FOR UPDATE SKIP LOCKED</c> in the sub-select so
-    /// concurrent service instances never claim the same row. Public const so a test can pin the shape.
+    /// The atomic claim: marks the oldest <c>pending</c> row <c>in_progress</c> and returns it, with
+    /// <c>FOR UPDATE SKIP LOCKED</c> in the sub-select so concurrent services never claim the same row.
     /// </summary>
     public const string ClaimCommandSql = @"
 WITH expired AS (
@@ -72,12 +60,9 @@ WHERE command_id = (
 RETURNING command_id, command_type, target_server_id, args_json, requested_by";
 
     /// <summary>
-    /// How long a <c>pending</c> command stays runnable (#6247). A command nobody claimed within this many
-    /// minutes of its <c>created_at</c> is failed, never run: the service may have been stopped when it was
-    /// queued, and a pause, purge or undo that fires days later acts on a request the person gave up on. Age
-    /// is measured on the STORE's clock (<c>now() AT TIME ZONE 'UTC'</c> against <c>created_at</c>, which the
-    /// store also stamped), never the service host's clock. Applies to every <c>config_command</c> row, so a
-    /// command queued by the Viewer, the web or MCP gets the same lifetime. A hardcoded default, not a setting.
+    /// How long a <c>pending</c> command stays runnable (#6247). An older unclaimed command is failed, never run:
+    /// a pause, purge or undo that fires days later acts on a request the person gave up on. Age is measured on
+    /// the store's clock, and applies to every <c>config_command</c> row.
     /// </summary>
     public const int CommandLifetimeMinutes = 15;
 
@@ -92,16 +77,9 @@ RETURNING command_id, command_type, target_server_id, args_json, requested_by";
         FormattableString.Invariant($"expired: the service did not pick this up within {CommandLifetimeMinutes} minutes of the request");
 
     /// <summary>
-    /// Writes the terminal outcome back on the claimed row (succeeded/failed + result_status/json). Internal
-    /// so the round-trip test can pin + exercise it; $1 command_id, $2 status, $3 result_status, $4 result_json.
-    ///
-    /// <para><b>Secret retention (#1262 Low follow-up):</b> nulls <c>args_json</c> as the row reaches a
-    /// terminal state — a <c>test_connect</c> command's <c>args_json</c> carries an inline credential blob,
-    /// and there is no reason to retain it once the probe has run. The claim already captured args_json into
-    /// the in-memory <see cref="ClaimedCommand"/> before execution, and the Viewer's terminal-result poll
-    /// reads <c>result_status</c>/<c>result_json</c> (never args), so scrubbing it here is transparent. The
-    /// stale-command reaper scrubs it the same way (<see cref="ReclaimStaleCommandsSql"/>) for a row that
-    /// never reported. result_json holds only probe facts / an error string, never a secret, so it stays.</para>
+    /// Writes the terminal outcome on the claimed row. $1 command_id, $2 status, $3 result_status, $4 result_json.
+    /// Nulls <c>args_json</c> (#1262): <c>test_connect</c> args carry an inline credential blob.
+    /// <see cref="ReclaimStaleCommandsSql"/> scrubs it the same way. result_json never holds a secret.
     /// </summary>
     internal const string ReportCommandSql = @"
 UPDATE config.config_command
@@ -113,21 +91,10 @@ SET status = $2,
 WHERE command_id = $1";
 
     /// <summary>
-    /// The stale-command reaper (#1262 Stage 2 robustness follow-up): reclaims a command abandoned
-    /// <c>in_progress</c> because the claiming service crashed or restarted between the claim and the report.
-    /// Without this the row stays <c>in_progress</c> forever and a Viewer polling it for a terminal result
-    /// waits indefinitely. A row whose <c>claimed_at</c> is older than the stale timeout ($1, a PG interval)
-    /// is marked terminal <c>failed</c> with a clear <c>result_status</c> so the poll completes, and its
-    /// <c>args_json</c> is nulled at the same time (the same terminal secret scrub the report path does).
-    /// Public const so a test can pin the shape.
-    ///
-    /// <para><b>Why fail-terminal, not re-queue to <c>pending</c>:</b> re-running a reclaimed command is the
-    /// UNSAFE choice — the imperative commands are not all idempotent (a half-run <c>snapshot_now</c> already
-    /// wrote its collector rows, so a re-run double-writes them and races the shared delta baselines), and a
-    /// command that CRASHED the service would crash it again on every reclaim (a poison-message loop that
-    /// never drains). Marking it <c>failed</c> always unblocks the Viewer (the actual bug) and leaves the
-    /// idempotent commands (pause/resume/test_connect/toggles) for an operator to re-issue by hand. The
-    /// <see cref="StaleCommandTimeout"/> is wide enough that a merely-slow live command is never reaped.</para>
+    /// The stale-command reaper (#1262): fails a command left <c>in_progress</c> past the timeout ($1, a PG interval)
+    /// and nulls its <c>args_json</c>. It never re-queues: <c>snapshot_now</c> is not idempotent, and a command that
+    /// crashed the service would crash it again. <see cref="StaleCommandTimeout"/> is wide enough for a slow live
+    /// command.
     /// </summary>
     public const string ReclaimStaleCommandsSql = @"
 UPDATE config.config_command
@@ -140,14 +107,9 @@ WHERE status = 'in_progress'
   AND claimed_at < (now() AT TIME ZONE 'UTC') - $1";
 
     /// <summary>
-    /// The stale-command reaper timeout: an <c>in_progress</c> command whose <c>claimed_at</c> is older than
-    /// this is reclaimed as <c>failed</c>. Five minutes is a wide margin over the slowest command — a
-    /// <c>test_connect</c> is bounded by the SQL connect timeout (~15-30s) and <c>analyze_now</c> self-caps
-    /// at 120s — so the reaper can never catch a command that is merely slow, only one genuinely abandoned.
-    /// (<c>purge_now</c> used to be the exception, holding its claim for the whole purge, minutes on a large
-    /// backlog. Since #4825 it starts the purge in the background and answers at once, so it holds no claim for
-    /// longer than any other command.)
-    /// A hardcoded default (not a config knob) per the "defaults over speculative config" rule.
+    /// The stale-command reaper timeout. It is a wide margin over the slowest command (<c>test_connect</c> is bounded
+    /// by the connect timeout, <c>analyze_now</c> self-caps at 120s), so only an abandoned command is reclaimed.
+    /// <c>purge_now</c> answers at once since #4825. Hardcoded, not a config knob.
     /// </summary>
     public static readonly TimeSpan StaleCommandTimeout = TimeSpan.FromMinutes(5);
 
@@ -180,9 +142,8 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// Claims and executes at most one pending command, reporting its outcome. Returns true if a command was
-    /// claimed (so the caller can drain a backlog by looping until it returns false). Store-unreachable and
-    /// any per-command failure are swallowed (logged) — the poller must never die for one bad tick.
+    /// Claims and executes at most one pending command and reports its outcome. Returns true if a command was
+    /// claimed, so the caller can drain a backlog. Failures are logged, never thrown: the poller must not die.
     /// </summary>
     public async Task<bool> PollOnceAsync(CancellationToken cancellationToken)
     {
@@ -207,11 +168,8 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// Runs one stale-command reaper sweep (<see cref="ReclaimStaleCommandsSql"/>) and returns the number of
-    /// commands reclaimed. Failure-isolated like the rest of the poller — a store blip logs and returns 0
-    /// rather than killing the command loop. Cheap enough to run every tick: the WHERE is served by the
-    /// status index and matches nothing in the normal case (commands are claimed and reported within
-    /// seconds), and an UPDATE that changes no rows writes no WAL.
+    /// Runs one stale-command reaper sweep (<see cref="ReclaimStaleCommandsSql"/>) and returns the number reclaimed.
+    /// A store failure logs and returns 0. Cheap enough to run every tick: the status index serves the WHERE.
     /// </summary>
     public async Task<int> ReclaimStaleCommandsAsync(CancellationToken cancellationToken)
     {
@@ -240,9 +198,8 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// Atomically claims the oldest pending command that is still inside its <see cref="CommandLifetime"/> (or null
-    /// when the queue is empty). The same statement fails every older pending row (#6247), so an expired command
-    /// is never claimed and the next fresh one is.
+    /// Atomically claims the oldest pending command still inside its <see cref="CommandLifetime"/>, or null when
+    /// the queue is empty. The same statement fails every older pending row (#6247).
     /// </summary>
     public async Task<ClaimedCommand?> ClaimNextAsync(CancellationToken cancellationToken)
     {
@@ -389,6 +346,18 @@ WHERE status = 'in_progress'
                     command.TargetServerId!.Value, hypotheticalRequest, cancellationToken);
             }
 
+            case CommandKind.TestHypotheticalIndexes:
+            {
+                if (!HypotheticalIndexBatchRequest.TryParse(command.ArgsJson, out var batchRequest))
+                {
+                    return new CommandOutcome(false, "invalid args_json",
+                        ErrorJson("test_hypothetical_indexes args_json was missing or malformed"));
+                }
+
+                return await _host.TestHypotheticalIndexesAsync(
+                    command.TargetServerId!.Value, batchRequest, cancellationToken);
+            }
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -468,10 +437,8 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// PURE dispatch: maps a claimed command to a plan without touching the store, so every branch — incl.
-    /// the argument-validation failures and the unknown-type fallback — is unit-testable. Store-write
-    /// commands carry their parameterized SQL (the toggled boolean is a compile-time literal, never user
-    /// input; every value is a bound parameter); the imperative/probe commands carry only a kind.
+    /// Pure dispatch: maps a claimed command to a plan without touching the store. Store-write commands carry
+    /// parameterized SQL (the toggled boolean is a compile-time literal). Imperative and probe commands carry only a kind.
     /// </summary>
     internal static CommandPlan ResolvePlan(ClaimedCommand command)
     {
@@ -563,11 +530,8 @@ WHERE status = 'in_progress'
                     : Fail("fetch_plan requires args_json with a plan_handle or sql_handle");
 
             case "execute_actual_plan":
-                /* Worker-delegated (needs the target's LIVE runtime connection to RE-EXECUTE the query) and the
-                   store (to resolve the query text/plan from the identifier). Requires a target server AND
-                   args_json carrying the stored-row key. This is the one command that WRITES to a target (it
-                   re-applies a modifying query's changes), so it rides the same read-write-seat-only enqueue as
-                   every other command — a read-only viewer cannot reach it. */
+                // Worker-delegated: needs the target's live connection and the store. This one command writes to a target
+                // (it re-applies a modifying query's changes), so it rides the read-write-seat-only enqueue.
                 if (command.TargetServerId is null)
                 {
                     return Fail("execute_actual_plan requires target_server_id");
@@ -578,13 +542,9 @@ WHERE status = 'in_progress'
                     : Fail("execute_actual_plan requires args_json with a query_hash");
 
             case "test_hypothetical_index":
-                /* Worker-delegated (needs the target's LIVE connection to plan against its statistics) and the
-                   store (to resolve the statement text from the queryid). #2612: the ONE PostgreSQL command
-                   that makes the product act rather than read, so it rides the same read-write-seat-only
-                   enqueue as execute_actual_plan — but it is a lesser class than that one, and the message
-                   says so rather than leaving the reader to infer it: EXPLAIN without ANALYZE does not run
-                   the statement, a hypothetical index is never written anywhere, and both are undone before
-                   the call returns. */
+                // Worker-delegated (live connection to plan against the target's statistics, store for the statement text).
+                // #2612: the one PostgreSQL command that acts rather than reads, and a lesser class than execute_actual_plan:
+                // EXPLAIN without ANALYZE does not run the statement and a hypothetical index is undone before the call returns.
                 if (command.TargetServerId is null)
                 {
                     return Fail("test_hypothetical_index requires target_server_id");
@@ -594,6 +554,18 @@ WHERE status = 'in_progress'
                     ? new CommandPlan(CommandKind.TestHypotheticalIndex, null, null, "hypothetical index tested", null)
                     : Fail("test_hypothetical_index requires args_json with queryid, schemaName, tableName and a "
                            + "non-empty columns array of plain identifiers");
+
+            case "test_hypothetical_indexes":
+                /* #12277 part B: the batch form of test_hypothetical_index, on the same terms (worker-delegated, read-write seat only). Up to
+                   ten candidates in one request. A request over the bound parses and is refused by the worker with the bound in its answer. */
+                if (command.TargetServerId is null)
+                {
+                    return Fail("test_hypothetical_indexes requires target_server_id");
+                }
+
+                return HypotheticalIndexBatchRequest.TryParse(command.ArgsJson, out _)
+                    ? new CommandPlan(CommandKind.TestHypotheticalIndexes, null, null, "hypothetical indexes tested", null)
+                    : Fail("test_hypothetical_indexes requires args_json with databaseName and a candidates array of createStatement and queryIds");
 
             case "undo_plan_change":
                 /* #5632 step 9: a person's undo of a plan force or unforce, run in the service because only the service can read the remediation
@@ -670,17 +642,9 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// enable/disable_collector -> upsert <c>config_collector_schedules.enabled</c> for the collector named in
-    /// args_json, scoped to <c>target_server_id</c> (else args_json.server_id, else fleet-wide when both are
-    /// absent). Touches ONLY the enabled column (ON CONFLICT DO UPDATE), so an existing frequency/retention
-    /// override is preserved. The two ON CONFLICT arbiters match V17's partial unique indexes (a PK cannot
-    /// span the nullable server_id).
-    ///
-    /// <para>#3752: this is also the plan the <c>--enable-collector</c> / <c>--disable-collector</c> CLI verbs
-    /// execute. They build the same <see cref="ClaimedCommand"/> a queued command row would have carried, ask
-    /// <see cref="ResolvePlan"/> for the plan, and run it through <see cref="ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>
-    /// — so the verbs own no SQL of their own and the validation ("unknown collector") is this method's, not a
-    /// second copy that could learn a different answer.</para>
+    /// enable/disable_collector: upserts only the <c>enabled</c> column, so a frequency/retention override is kept.
+    /// Scope is <c>target_server_id</c>, else args_json.server_id, else fleet-wide. The ON CONFLICT arbiters match V17's
+    /// partial unique indexes. The CLI verbs run this plan too, so validation lives only here (#3752).
     /// </summary>
     private static CommandPlan ResolveCollectorToggle(ClaimedCommand command, bool enabled)
     {
@@ -729,27 +693,14 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// set_collector_run_at -> set or clear the time of day a once-a-day collector runs (a row of
-    /// <c>config.config_collector_run_times</c>, #4938) for the collector named in args_json.collector_name, scoped the way
-    /// <see cref="ResolveCollectorToggle"/> scopes it: <c>target_server_id</c>, else args_json.server_id, else the fleet-wide row.
-    /// args_json.run_at is a 24-hour <c>HH:MM</c> (the monitored server's own clock), <c>none</c> or <c>default</c>, in any letter case.
-    ///
-    /// <para>The run time has a table of its own, because the viewer's schedule Save deletes a scope's rows in
-    /// <c>config_collector_schedules</c> and inserts them again with a fixed column list, which would clear a run time kept on
-    /// those rows. So the plan never touches the schedule rows: a frequency, retention, databases or enabled value already on
-    /// one is neither read nor written, and a time set on a collector that has no schedule row creates none, so it cannot switch
-    /// a collector on or off (a collector that ships OFF stays off).</para>
-    ///
-    /// <para>A time, or <c>none</c> on a server, is one plain INSERT ... ON CONFLICT DO UPDATE of the scope's row; the table's
-    /// own statement-level trigger bumps <c>config_version</c>, so a running service reloads. <c>none</c> on a server writes -1,
-    /// which the service reads as "no fixed time on this server" and which stops the fleet's time for that server only.
-    /// On the fleet it deletes the fleet row, because the fleet has no time to stop (the table's CHECK refuses -1 there).
-    /// <c>default</c> deletes the scope's row so the next level applies again. A delete of a row that is not there changes
-    /// nothing.</para>
-    ///
-    /// <para>The interval rule (a time works only on a collector that runs once a day or less often) is not applied here, because
-    /// this plan is pure and cannot see the rows that decide a collector's interval. The CLI verb judges it against the store
-    /// before it executes this plan, and the service ignores a time on a collector that runs more often than daily.</para>
+    /// set_collector_run_at (#4938): sets or clears the time of day a once-a-day collector runs, scoped like
+    /// <see cref="ResolveCollectorToggle"/>. args_json.run_at is <c>HH:MM</c> (monitored server's clock), <c>none</c> or
+    /// <c>default</c> (deletes the scope's row). <c>none</c> writes -1 on a server and deletes the fleet row on the
+    /// fleet, where the CHECK refuses -1.
+    /// <para>Run times have their own table because the viewer's schedule Save deletes and re-inserts schedule rows with
+    /// a fixed column list. A time never creates a schedule row, so it cannot switch a collector on or off.</para>
+    /// <para>The plan is pure, so the CLI verb checks the once-a-day rule, and the service ignores a time on a collector
+    /// that runs more often than daily.</para>
     /// </summary>
     private static CommandPlan ResolveCollectorRunAt(ClaimedCommand command)
     {
@@ -816,18 +767,10 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// set_collector_frequency / set_collector_retention (#6227) -> set or clear ONE column of the collector's
-    /// <c>config_collector_schedules</c> row, scoped the way <see cref="ResolveCollectorToggle"/> scopes it: <c>target_server_id</c>,
-    /// else args_json.server_id, else the fleet-wide row. args_json carries <c>collector_name</c> and the value: a whole number
-    /// (<c>frequency_minutes</c> or <c>retention_days</c>) or the word <c>default</c> (also <c>none</c>) to clear it, so the
-    /// collector falls back to the next level (the fleet row for a server, else the code default).
-    ///
-    /// <para>The name goes through the catalog like the other collector commands, and the value through
-    /// <see cref="CollectorScheduleBounds"/>, the bounds the Viewer's schedule editor enforces: nothing about either is
-    /// re-decided here. The statements are <see cref="CollectorScheduleSql"/>'s, and write ONE column: the enabled flag, the other
-    /// column and the database scope on an existing row are kept. A row this creates stores a NULL enabled state (V206, "inherit"), so setting a frequency never switches a
-    /// collector on or off and a later fleet-wide enable or disable still reaches it. Clearing a column on a row that is not there
-    /// writes nothing.</para>
+    /// set_collector_frequency / set_collector_retention (#6227): sets or clears ONE column of the collector's
+    /// <c>config_collector_schedules</c> row, within <see cref="CollectorScheduleBounds"/>. <c>default</c> or
+    /// <c>none</c> falls back to the next level. A new row stores a NULL enabled state (V206, "inherit"), so it never
+    /// switches a collector on or off.
     /// </summary>
     private static CommandPlan ResolveCollectorColumn(ClaimedCommand command, CollectorScheduleColumn column)
     {
@@ -895,12 +838,9 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// set_collector_databases (#6396) -> set or clear the per-collector database scope (the V125 <c>databases</c> allow-list, the
-    /// schedule editor's Databases column) on ONE collector's row, scoped like <see cref="ResolveCollectorColumn"/>. args_json carries
-    /// <c>collector_name</c> and <c>databases</c>: a JSON array of names, or a comma-separated string, either read by
-    /// <see cref="CollectorDatabaseScope.Parse"/> (the Viewer's own parse), or the word <c>default</c> to clear the column to NULL. At the
-    /// fleet scope an empty list is NULL as well (the Viewer writes a blank fleet box as NULL: there is no lower level to opt out of);
-    /// on a server an empty list is the explicit "no scope" that stops the fall-through to the fleet row. Every other column of the row is kept.
+    /// set_collector_databases (#6396): sets or clears the V125 <c>databases</c> allow-list, scoped like
+    /// <see cref="ResolveCollectorColumn"/>. <c>default</c> clears to NULL. An empty list is NULL at the fleet scope, but
+    /// on a server it is the explicit "no scope" that stops the fall-through to the fleet row.
     /// </summary>
     private static CommandPlan ResolveCollectorDatabases(ClaimedCommand command)
     {
@@ -991,6 +931,7 @@ WHERE status = 'in_progress'
                 postgresMajorVersion = probe.PostgresMajorVersion,
                 postgresVersionNum = probe.PostgresVersionNum,
                 isAurora = probe.IsAurora,
+                isAzurePostgres = probe.IsAzurePostgres,
                 isInRecovery = probe.IsInRecovery,
                 facts = DarlingServerConnector.DescribeProbeFacts(probe),
                 /* #6476: what the command line needs to register a server from a service-side test (the same two facts add_servers compares). */
@@ -1016,13 +957,9 @@ WHERE status = 'in_progress'
         ExecuteStoreWriteAsync(_postgres, plan, cancellationToken);
 
     /// <summary>
-    /// Runs one <see cref="CommandKind.StoreWrite"/> plan against the store: the plan's parameterized SQL with its
-    /// bound parameters, on the command plane's deadline. Static and internal (#3752) so the CLI's collector
-    /// toggle verbs execute the SAME plan object <see cref="ResolvePlan"/> hands the running service, against a
-    /// data source the verb opened itself — no executor instance, no <see cref="IDarlingCommandHost"/>, and no
-    /// second SQL statement anywhere that writes <c>config_collector_schedules</c>. The instance overload above
-    /// is unchanged in behavior; it only forwards its own data source here. Returns the number of rows the statement
-    /// wrote, so a caller that wrote by id can tell a row that is gone from a row it changed (#9693).
+    /// Runs one <see cref="CommandKind.StoreWrite"/> plan against the store on the command plane's deadline. Static
+    /// and internal (#3752) so the CLI's collector verbs execute the same plan <see cref="ResolvePlan"/> hands the
+    /// service. Returns the rows written, so a caller can tell a row that is gone from one it changed (#9693).
     /// </summary>
     internal static async Task<int> ExecuteStoreWriteAsync(NpgsqlDataSource postgres, CommandPlan plan, CancellationToken cancellationToken)
     {
@@ -1074,14 +1011,10 @@ WHERE status = 'in_progress'
         "Enter the password again to test this server at a different address or with different connection settings: its stored password is only used for the server as it was saved.";
 
     /// <summary>
-    /// PURE over the one store read it is given: null when a <c>test_connect</c> may go on to resolve its credential,
-    /// otherwise the sentence to answer with, before anything is resolved. A password typed as itself is not asked
-    /// about. A reference (<see cref="DarlingSecretSource.IsReference"/>, the resolver's own question) is let through only
-    /// when a stored server holds that exact text AND matches the test on every connection setting the edit core
-    /// compares (<see cref="ServerConnectionIdentity.Differ"/>:
-    /// host and instance, port, engine, database, read-only intent, auth, username, encrypt mode, certificate trust,
-    /// multi-subnet failover), so the stored password is never used anywhere else or with other trust settings. The plain
-    /// <c>password</c> slot never carries a reference from a command; no stored server has one.
+    /// Null when a <c>test_connect</c> may resolve its credential, else the refusal text. A secret reference passes only
+    /// when a stored server holds that exact text and matches the test on every setting
+    /// <see cref="ServerConnectionIdentity.Differ"/> compares, so a stored password is never used elsewhere or with other
+    /// trust settings. The plain <c>password</c> slot never carries a reference from a command.
     /// </summary>
     internal static async Task<string?> TestConnectReferenceRefusalAsync(
         MonitoredServer server,
@@ -1117,9 +1050,9 @@ WHERE status = 'in_progress'
     }
 
     /// <summary>
-    /// #8798: the databases the connection test checks for the column_stats SELECT grant, resolved the way the runner resolves the collector (the
-    /// stored schedule rows and <see cref="StoreConfigProvider.ResolveDatabaseScope"/>): the explicit list when column_stats is enabled for the
-    /// server, otherwise null. An empty scope means "every database" for collection, but the test never checks every database, so it is null too.
+    /// #8798: the databases the connection test checks for the column_stats SELECT grant, resolved like the runner
+    /// resolves the collector (<see cref="StoreConfigProvider.ResolveDatabaseScope"/>): the explicit list when
+    /// column_stats is enabled for the server, else null. An empty scope (every database) is null too.
     /// </summary>
     internal static IReadOnlyList<string>? ResolveColumnStatsGrantDatabases(int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -1315,6 +1248,9 @@ public enum CommandKind
     /// (#2612). Nothing is executed, nothing is written, and the experiment is undone before the call returns.</summary>
     TestHypotheticalIndex,
 
+    /// <summary><c>test_hypothetical_indexes</c> (#12277 part B): the batch form of <see cref="TestHypotheticalIndex"/>, up to ten candidates on one sign-in.</summary>
+    TestHypotheticalIndexes,
+
     /// <summary>Bad arguments or an unknown command_type — report failed without touching the store.</summary>
     Fail,
 }
@@ -1412,10 +1348,8 @@ public sealed record CommandPlan(CommandKind Kind, string? Sql, object?[]? Param
 }
 
 /// <summary>
-/// The worker's callback surface for the two imperative commands that need the LIVE collection loop:
-/// <c>snapshot_now</c> (run a server's collectors now) and <c>analyze_now</c> (force an analysis pass now).
-/// Kept an interface so the executor's dispatch is testable with a fake host, and so the executor never
-/// reaches into the worker's mutable loop state directly.
+/// The worker's callback surface for the imperative commands that need the live collection loop
+/// (<c>snapshot_now</c>, <c>analyze_now</c>). An interface so dispatch is testable with a fake host.
 /// </summary>
 public interface IDarlingCommandHost
 {
@@ -1428,52 +1362,39 @@ public interface IDarlingCommandHost
     Task<CommandOutcome> AnalyzeNowAsync(int serverId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// <c>purge_now</c>: start the retention purge over the shared store now (the daily
-    /// <see cref="DarlingRetention.PurgeAsync"/> on demand) and answer at once (#4825). The purge runs in the
-    /// background, paced like the daily one, and reports to the collection log; the reply says <c>started</c>, or
-    /// <c>alreadyRunning</c> when the daily purge or an earlier <c>purge_now</c> still holds the slot. Fleet-wide
-    /// over shared tables, so no target server; <paramref name="customRetentionDays"/> (from args_json) purges
-    /// every collector to that horizon when set, else the configured fleet horizons apply.
+    /// <c>purge_now</c>: starts the retention purge over the shared store and answers at once (#4825). It runs in the
+    /// background, paced like the daily purge. The reply says <c>started</c>, or <c>alreadyRunning</c> when another purge
+    /// holds the slot. Fleet-wide, so no target server. <paramref name="customRetentionDays"/> purges every collector to that horizon.
     /// </summary>
     Task<CommandOutcome> PurgeNowAsync(int? customRetentionDays, CancellationToken cancellationToken);
 
     /// <summary>
-    /// <c>fetch_plan</c>: read an execution plan from the target server's LIVE plan cache (by plan_handle or by
-    /// sql_handle + offsets — see <see cref="PlanFetchRequest"/>) on the server's runtime connection, and return
-    /// the plan XML (or a "not in cache" / "not connected" outcome). Read-only, like the other worker-delegated
-    /// commands but reaching the target SQL Server rather than the store.
+    /// <c>fetch_plan</c>: reads an execution plan from the target's live plan cache (by plan_handle or sql_handle +
+    /// offsets, see <see cref="PlanFetchRequest"/>) and returns the plan XML, or a "not in cache" / "not connected" outcome.
     /// </summary>
     Task<CommandOutcome> FetchPlanAsync(int serverId, PlanFetchRequest request, CancellationToken cancellationToken);
 
     /// <summary>
-    /// <c>execute_actual_plan</c>: RE-EXECUTE a stored query against the target server (SET STATISTICS XML) to
-    /// capture its ACTUAL plan with runtime stats, and return the plan XML. The request is an IDENTIFIER ONLY
-    /// (<see cref="ActualPlanRequest"/>, the stored-row key) — the host resolves the query text + database +
-    /// estimated plan XML from the SERVICE'S OWN store (never from the payload, so no SQL text can ride the
-    /// command plane) and re-executes as the server's stored monitoring credential. Unlike every other
-    /// worker-delegated command this WRITES to the target (it re-applies any INSERT/UPDATE/DELETE/MERGE), so
-    /// the viewer gates it behind informed consent; the permission-denied / timeout cases return a legible
-    /// outcome rather than a raw SQL error.
+    /// <c>execute_actual_plan</c>: re-executes a stored query against the target (SET STATISTICS XML) to capture its
+    /// actual plan. The request is an identifier only (<see cref="ActualPlanRequest"/>): the host resolves the query text
+    /// from the service's own store, so no SQL text rides the command plane. Unlike the other worker-delegated commands
+    /// this writes to the target (it re-applies any INSERT/UPDATE/DELETE/MERGE), so the viewer gates it behind consent.
     /// </summary>
     Task<CommandOutcome> ExecuteActualPlanAsync(int serverId, ActualPlanRequest request, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Plans one stored PostgreSQL statement with and without a candidate index (#2612).
-    ///
-    /// <para>Consent-class like <see cref="ExecuteActualPlanAsync"/> in that it makes the product ACT on a
-    /// monitored server, and unlike it in what that costs: no statement is executed, nothing is written,
-    /// the candidate exists only inside one session, and the session is cleaned before this returns.</para>
+    /// Plans one stored PostgreSQL statement with and without a candidate index (#2612). Consent-class like
+    /// <see cref="ExecuteActualPlanAsync"/>, but nothing is executed or written and the session is cleaned before returning.
     /// </summary>
     Task<CommandOutcome> TestHypotheticalIndexAsync(int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken);
 
+    /// <summary>The batch form of <see cref="TestHypotheticalIndexAsync"/> (#12277 part B). A host that does not implement it refuses, so a host written before it needs no change.</summary>
+    Task<CommandOutcome> TestHypotheticalIndexesAsync(int serverId, HypotheticalIndexBatchRequest request, CancellationToken cancellationToken)
+        => Task.FromResult(new CommandOutcome(false, "not supported", "{\"success\":false,\"error\":\"test_hypothetical_indexes is not supported by this host\"}"));
+
     /// <summary>
-    /// <c>fetch_active_queries</c>: read the LIVE running-request DMV snapshot from the target server on demand
-    /// (the shared Active Queries collector's query, run on the server's runtime connection) and return the rows
-    /// in <c>result_json</c> — the on-demand, live counterpart of the collector's stored hourly snapshot, for the
-    /// viewer's Current Active Queries tab. Read-only (<c>sys.dm_exec_requests</c>/<c>sessions</c> + the sql_text /
-    /// query_plan DMFs), so — unlike <see cref="ExecuteActualPlanAsync"/> — it is NOT consent-class; it still
-    /// reaches the target SQL Server like the other worker-delegated commands, and the not-connected / timeout /
-    /// permission cases return a legible outcome rather than a raw SQL error.
+    /// <c>fetch_active_queries</c>: reads the live running-request DMV snapshot from the target on demand, for the
+    /// viewer's Current Active Queries tab. Read-only, so unlike <see cref="ExecuteActualPlanAsync"/> it is not consent-class.
     /// </summary>
     Task<CommandOutcome> FetchActiveQueriesLiveAsync(int serverId, CancellationToken cancellationToken);
 }

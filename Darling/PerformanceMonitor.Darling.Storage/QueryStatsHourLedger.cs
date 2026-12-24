@@ -9,45 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly row-count ledger of <c>collect.query_stats</c> (#4605): one row per (hour, server) holding how many
-/// non-restart rows the collector has written into that hour. A long-window read that takes its middle hours from the
-/// hourly interval rollup may do so only when the rollup holds every raw row those hours have, and the count guard
-/// (<see cref="IntervalRollupCountGuard"/>) proves that by comparing, per (server, hour), the raw row count with the
-/// rollup's <c>sum(sample_count)</c>. Counting raw is a scan of millions of rows and runs past any panel deadline. The
-/// ledger moves that count to write time: the collector adds each batch's count in the same transaction as its COPY,
-/// so under one read snapshot the ledger counts every row raw holds from this build's writer (the writer census pin checks
-/// this build's code only, and <see cref="IntervalRollupCountGuard"/> names the one case a pass can miss), and the guard's
-/// ledger half reads one small row per (server, hour) instead of every raw row. The guard's rollup half still sums the rollup's rows for the window, so the
-/// guard costs about one pass over those rows and no raw rows; the large-store timing is measured after deployment, by the
-/// acceptance read of #4605. This class and the V164 rung are the storage half; the guard's read of the ledger is
-/// <see cref="IntervalRollupCountGuard"/>, and the writer in the collector's COPY, the census pin on writers and the
-/// retention prune are the other lanes of #4605.
-///
-/// <para><b>What is counted.</b> Exactly the population the rollup counts: rows whose <c>sample_interval_seconds</c> is
-/// not 0. A restart row (0, a delta that was not knowable) is not counted, and a row with a NULL interval (written
-/// before the column existed) is, the same as the rollup's own <c>WHERE sample_interval_seconds IS DISTINCT FROM 0</c>.
-/// An hour with no counted rows has no ledger row, as it has no rollup row.</para>
-///
-/// <para><b>Hours and names.</b> <c>bucket</c> is the whole hour, naive UTC like every instant in the store.
-/// <c>date_trunc('hour', ...)</c> is used rather than <c>time_bucket('1 hour', ...)</c> because it gives the same
-/// hour for a naive timestamp and exists on a store without TimescaleDB. <c>server_name</c> is the spelling the COPY
-/// writes into <c>collect.query_stats.server_name</c> (the server's storage name), so a ledger row and the rollup's row
-/// for the same server and hour join on equal keys.</para>
-///
-/// <para><b>Where counting starts.</b> The ledger holds nothing for rows written before the store reached V164. The
-/// one-row state table's <c>counted_since</c> is the first whole hour from which every row is counted: the rung sets
-/// it to the next whole hour after it ran, and an hour that was only partly written before the upgrade stays below it.
-/// A reader must treat any window that starts before <c>counted_since</c> as uncounted and stay on raw. Moving it
-/// earlier is the job of a backfill that recounts closed hours with <see cref="RecountSql"/>; no such job exists yet.</para>
-///
-/// <para><b>Plain tables, no grants.</b> Both tables are plain, not hypertables, and not collectors: a server adds 24
-/// rows a day and the retention pass will prune the table to the hourly rollup's horizon. They sit in the <c>collect</c> schema, so the
-/// blanket SELECT and the owner's default privileges that provisioning re-asserts at every start (admin, viewer and
-/// mcp) cover them with no statement of their own. The collector writes as the owner.</para>
-///
-/// <para><b>The key is hour first.</b> The guard reads a range of hours across every server and the retention pass
-/// deletes below one hour, so the primary key leads with <c>bucket</c>: both are index range scans, and no second index
-/// costs a write. The writer's conflict target names all three key columns, which matches the key in any order.</para>
+/// Hourly row-count ledger of <c>collect.query_stats</c> (#4605, V164): <see cref="IntervalRollupCountGuard"/> compares it with the
+/// hourly rollup before a long read uses the rollup. It counts rows with <c>sample_interval_seconds IS DISTINCT FROM 0</c>, as the
+/// rollup does, in the COPY's own transaction. <c>bucket</c> is naive UTC (<c>date_trunc</c> works without TimescaleDB).
+/// <para>A window starting before the state table's <c>counted_since</c> must stay on raw. No backfill with
+/// <see cref="RecountSql"/> exists yet.</para>
+/// <para>Plain tables in <c>collect</c>, so the blanket SELECT and default privileges cover them.</para>
 /// </summary>
 public static class QueryStatsHourLedger
 {
@@ -58,18 +25,16 @@ public static class QueryStatsHourLedger
     public const string StateTable = "collect.query_stats_hour_ledger_state";
 
     /// <summary>
-    /// The store schema version of the rung that creates both tables (V164). A store below it has neither table, so a
-    /// reader checks the store's schema version against this before it names them: the hourly-edges runner does, and a
-    /// store below the rung reads raw with no fault to log (#4605). <c>QueryStatsHourLedgerTests</c> pins it to the
-    /// version the rung is registered under.
+    /// The store schema version of the rung that creates both tables (V164). A store below it has neither table, so a reader checks
+    /// the store's schema version against this before it names them (#4605). <c>QueryStatsHourLedgerTests</c> pins it to the version
+    /// the rung is registered under.
     /// </summary>
     public const int RungVersion = 164;
 
     /// <summary>
-    /// Both tables and the state row, as the V164 rung runs them. Idempotent: the tables are guarded and the state row
-    /// is inserted once (<c>ON CONFLICT DO NOTHING</c>), so a re-run of the rung keeps the original
-    /// <c>counted_since</c>. The rung embeds this text, so editing it edits a shipped rung: add a new rung instead, and
-    /// <c>QueryStatsHourLedgerTests</c> pins the shape so such an edit fails there first.
+    /// Both tables and the state row, as the V164 rung runs them. Idempotent: the tables are guarded and the state row is inserted once
+    /// (<c>ON CONFLICT DO NOTHING</c>), so a re-run keeps the original <c>counted_since</c>. The rung embeds this text, so editing it
+    /// edits a shipped rung: add a new rung instead. <c>QueryStatsHourLedgerTests</c> pins the shape.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.query_stats_hour_ledger
@@ -94,40 +59,24 @@ VALUES (1, date_trunc('hour', now() AT TIME ZONE 'UTC') + interval '1 hour')
 ON CONFLICT (id) DO NOTHING;";
 
     /// <summary>
-    /// Adds one batch's count to its hour: <c>$1</c> is the server id, <c>$2</c> the server's storage name (the
-    /// spelling the COPY writes), <c>$3</c> the batch's <c>collection_time</c> (naive UTC <c>timestamp</c>, truncated
-    /// to its hour here) and <c>$4</c> the number of rows the batch wrote whose <c>sample_interval_seconds</c> is not 0
-    /// (a NULL interval counts). A new hour inserts the count and an existing one adds to it. A count of 0 or less
-    /// writes nothing, because the rollup has no row for an hour with no counted rows and a ledger row of 0 would not
-    /// equal that. Run it on the COPY's own transaction and after the COPY, so the ledger and the raw rows commit
-    /// together or not at all.
+    /// Adds one batch's count to its hour: <c>$1</c> server id, <c>$2</c> storage name (as the COPY writes it), <c>$3</c> the batch's
+    /// <c>collection_time</c> (naive UTC), <c>$4</c> its rows with a non-zero or NULL interval. A count of 0 or less writes nothing.
+    /// Run it on the COPY's transaction after the COPY, so ledger and raw rows commit together or not at all.
     /// </summary>
     public static readonly string UpsertSql = HourLedgerStatements.Upsert(LedgerTable);
 
     /// <summary>
-    /// Recomputes the ledger from raw for a range of hours: <c>$1</c> is the start and <c>$2</c> the end (exclusive),
-    /// both naive UTC <c>timestamp</c>. The range is widened to whole hours (the start rounds down, the end up), because
-    /// a partial hour would write a count that is too low. Within the range the ledger is made equal to raw: a
-    /// (server, hour) with raw rows is set to its count (not added), and a ledger row with no raw rows is deleted. It
-    /// counts the rollup's population (<c>sample_interval_seconds IS DISTINCT FROM 0</c>, so restart rows are
-    /// skipped and NULL intervals counted) and writes <c>server_name</c> as raw holds it, which is the spelling the
-    /// COPY wrote. Returns one row: the number of ledger rows written and the number deleted.
-    /// <para>It does not touch the state row. Run it over closed hours: a batch that commits while it runs can be
-    /// overwritten, which leaves the ledger below the rollup and so fails the guard safe, never wrongly passes it.
-    /// Tests use it to seed the ledger from raw rows they insert, and a backfill uses it before it moves
-    /// <c>counted_since</c> back.</para>
+    /// Sets the ledger to raw for the whole hours covering <c>$1</c> to <c>$2</c> (exclusive, naive UTC): counts replace, and ledger rows
+    /// with no raw rows are deleted. Returns rows written and deleted, and leaves the state row alone. Run it over closed hours: a
+    /// batch that commits meanwhile can be overwritten, which leaves the ledger low and fails the guard safe.
+    /// <para>A backfill runs this before it moves <c>counted_since</c> back.</para>
     /// </summary>
     public static readonly string RecountSql = HourLedgerStatements.Recount(LedgerTable, "collect.query_stats");
 
     /// <summary>
-    /// The retention prune (#4605): deletes every ledger bucket below <c>$1</c> (naive UTC <c>timestamp</c>, truncated to
-    /// its hour here so a cutoff mid-hour never splits a bucket). The caller passes the successor hourly rollup's
-    /// horizon, <c>now - <see cref="TimescaleSupport.HourlyRetentionSpan"/></c>, and NOT raw's: raw keeps four days and
-    /// the rollup keeps ninety, and the guard compares the ledger with the rollup, so a ledger pruned at raw's horizon
-    /// would be missing the hours the rollup still holds and the guard would fail every window past four days. A plain
-    /// single DELETE is enough: the table holds about one row per server per hour (servers x 24 x retention days), and
-    /// the primary key leads with <c>bucket</c>, so the predicate is an index range scan. Idempotent, and a table with
-    /// nothing below the cutoff deletes nothing.
+    /// Retention prune (#4605): deletes ledger buckets below <c>$1</c> (naive UTC, truncated to its hour). The caller passes the
+    /// hourly rollup's horizon (<see cref="TimescaleSupport.HourlyRetentionSpan"/>), NOT raw's: a ledger pruned at raw's shorter
+    /// horizon would fail every window the rollup still covers.
     /// </summary>
     public static readonly string PruneSql = HourLedgerStatements.Prune(LedgerTable);
 }

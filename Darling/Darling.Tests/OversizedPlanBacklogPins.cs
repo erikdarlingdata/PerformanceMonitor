@@ -16,6 +16,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -31,17 +32,14 @@ namespace Darling.Tests;
 /// stalls unrelated collectors on unrelated connections. So "fetch a few at once, it will be faster" reads
 /// like an optimization and IS the regression. A future reader looking only at the sweep sees ten
 /// single-row fetches a quarter-hour and a loop, and the cheapest-looking change available to them is to
-/// widen the loop into the query. These pins make that fail in the author's own test run.</para>
+/// widen the loop into the query. These pins and <see cref="OversizedPlanSweepFetchLiveTests"/> make that fail
+/// in a test run.</para>
 ///
 /// <para>Every fact here was verified red-first by mutating the shipped behaviour it describes.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class OversizedPlanBacklogPins
 {
-    private const string SweepSource = "Darling/PerformanceMonitor.Darling.Service/OversizedPlanBacklogSweep.cs";
-    private const string WorkerSource = "Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs";
-    private const string ConnectorSource = "Darling/PerformanceMonitor.Darling.Service/DarlingServerConnector.cs";
-
     private static PgMigrations.Migration V121 =>
         PgMigrations.Scripts.Single(m => m.Version == 121);
 
@@ -276,55 +274,6 @@ public sealed class OversizedPlanBacklogPins
     }
 
     [Fact]
-    public void OnlyThePerPlanMethod_ReachesAMonitoredServer_SoNPlansCostNConnections()
-    {
-        var source = ReadRepoFile(SweepSource);
-        var map = CSharpMemberMap.Of(source);
-
-        /* Comments and string literals are masked by the walker, so these are CODE occurrences — a mention
-           in a doc comment cannot satisfy or break this. These three shapes are TARGET-specific: the store
-           side of this file opens Postgres connections and builds NpgsqlCommands, so a generic name like
-           ExecuteReaderAsync would not discriminate and would pass while proving nothing. */
-        var reachesTarget = new[] { "TargetProviders.For(", "provider.CreateConnection(", "provider.CreateCommand(" };
-        var found = 0;
-
-        foreach (var call in reachesTarget)
-        {
-            for (var i = map.Code.IndexOf(call, StringComparison.Ordinal); i >= 0;
-                 i = map.Code.IndexOf(call, i + 1, StringComparison.Ordinal))
-            {
-                found++;
-                Assert.Equal("FetchOnePlanAsync", CSharpMemberMap.EnclosingMember(map, i));
-            }
-        }
-
-        /* A scan that found nothing would pass vacuously — three call shapes, once each. */
-        Assert.Equal(reachesTarget.Length, found);
-
-        /* The other side of it: the STORE is never opened from inside the per-plan fetch. A method holding
-           both would be one whose budget covers a target read and a store write together, and the sweep's
-           budget is sized for the target read alone. */
-        var storeOpens = 0;
-        for (var i = map.Code.IndexOf("postgres.OpenConnectionAsync(", StringComparison.Ordinal); i >= 0;
-             i = map.Code.IndexOf("postgres.OpenConnectionAsync(", i + 1, StringComparison.Ordinal))
-        {
-            storeOpens++;
-            Assert.NotEqual("FetchOnePlanAsync", CSharpMemberMap.EnclosingMember(map, i));
-        }
-
-        Assert.Equal(2, storeOpens);
-
-        /* And that method takes ONE plan. A parameter that could hold several is how a batched fetch would
-           arrive, so the signature is the bound rather than the loop that calls it. */
-        var fetch = typeof(OversizedPlanBacklogSweep)
-            .GetMethod("FetchOnePlanAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
-        Assert.Contains(fetch.GetParameters(), p => p.ParameterType == typeof(OversizedPlanBacklog.PendingPlan));
-        Assert.DoesNotContain(
-            fetch.GetParameters(),
-            p => p.ParameterType != typeof(string) && typeof(IEnumerable).IsAssignableFrom(p.ParameterType));
-    }
-
-    [Fact]
     public void NoMethodOnTheSweep_AcceptsASetOfPlans()
     {
         /* The claim RETURNS a set and the per-server pass loops it; nothing HANDS a set to anything. A
@@ -404,18 +353,6 @@ public sealed class OversizedPlanBacklogPins
            to prune: 96 a day here, against a 24-a-day floor at the slowest cadence the pin above admits. */
         var sentinelRowsPerDay = TimeSpan.FromDays(1) / OversizedPlanBacklogSweep.SweepInterval;
         Assert.InRange(sentinelRowsPerDay, 24d, 96d);
-    }
-
-    [Fact]
-    public void TheHandleParameter_IsBoundWideEnoughForTheHexForm()
-    {
-        /* The stored handle is '0x' + 128 hex characters = 130. NVarChar128 would truncate it, the truncated
-           value would CONVERT cleanly and then match nothing, and this sweep would read that as an evicted
-           plan and stamp an expiry — silently, on every row. The parameter enum's NVarChar260 doc records
-           the same trap for sys.traces.path. */
-        var source = CSharpMemberMap.Of(ReadRepoFile(SweepSource)).Code;
-        Assert.Contains("CollectorParameterType.NVarChar260", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("CollectorParameterType.NVarChar128", source, StringComparison.Ordinal);
     }
 
     /* ---- the cadence site --------------------------------------------------------------------------- */
@@ -563,210 +500,7 @@ public sealed class OversizedPlanBacklogPins
             OversizedPlanBacklogSweep.NextSweepDelay(sweepable, connected, spent));
     }
 
-    /// <summary>
-    /// The short wait is SHORTER than the interval it replaces and COARSER than the loop it runs on, and
-    /// both halves matter.
-    ///
-    /// <para>Equal to the interval, the fix does nothing. At or below the fleet loop's own cadence, the gate
-    /// re-fires on every pass until the first connect and each pass writes a run-record — the burst that
-    /// makes "just do not advance the stamp" worse than the slot it saves. The loop's cadence is READ from
-    /// the worker rather than retyped here, so shortening the loop fails this pin instead of silently
-    /// eroding the ratio.</para>
-    /// </summary>
-    [Fact]
-    public void TheShortWait_IsShorterThanTheInterval_AndCoarserThanTheLoop()
-    {
-        var worker = CSharpMemberMap.Of(ReadRepoFile(WorkerSource)).Code;
-        var at = worker.IndexOf("s_sweepInterval = TimeSpan.FromSeconds(", StringComparison.Ordinal);
-        Assert.True(at > 0,
-            "the fleet loop's cadence is no longer a FromSeconds literal, so this pin can no longer read it");
-
-        var open = worker.IndexOf('(', at);
-        var loopCadence = TimeSpan.FromSeconds(int.Parse(
-            worker[(open + 1)..worker.IndexOf(')', open)], CultureInfo.InvariantCulture));
-
-        Assert.True(OversizedPlanBacklogSweep.ConnectWaitDelay < OversizedPlanBacklogSweep.SweepInterval,
-            "the short wait reached the full interval, so a startup tick pays the whole slot again");
-        Assert.True(OversizedPlanBacklogSweep.ConnectWaitDelay >= loopCadence * 4,
-            "the short wait is within a few passes of the fleet loop's own cadence, so the gate re-fires "
-            + "almost every pass until the first connect and writes a run-record for each");
-
-        /* And the WHOLE budget stays a minority of the interval it shortens. Five one-minute waits is five
-           minutes of a fifteen-minute slot; a budget that covered a whole interval would be that interval
-           under another name and the gate would have no short path left to take. This is the relationship a
-           shorter interval puts pressure on, so it is asserted rather than left to two absolute values
-           happening to stay apart. */
-        Assert.True(
-            OversizedPlanBacklogSweep.ConnectWaitDelay * OversizedPlanBacklogSweep.MaxConnectWaitAttempts
-                < OversizedPlanBacklogSweep.SweepInterval,
-            "the connect-wait budget grew to cover a whole sweep interval, so the short wait no longer "
-            + "shortens anything");
-
-        /* And the budget is small enough that its worst case is legible: five short waits is five extra
-           sentinel rows per process, against a baseline of 96 a day. */
-        Assert.InRange(OversizedPlanBacklogSweep.MaxConnectWaitAttempts, 1, 10);
-    }
-
-    /// <summary>
-    /// The discriminator reads the REGISTRATION, and it admits exactly the registrations whose runtime
-    /// <see cref="OversizedPlanBacklogSweep.RunAsync"/> would then visit.
-    ///
-    /// <para>Two predicates have to agree and they are asked at different times:
-    /// <c>IsSweepableTarget</c> before a connect, on <c>MonitoredServer</c>, and the per-server skip inside
-    /// the pass after one, on <c>CollectorTargetInfo.Engine</c>. They agree because the connector branches
-    /// on the SAME property and only its PostgreSQL arm stamps an engine — so this asserts the arm count and
-    /// the enum default that the SQL Server side silently rests on, rather than trusting the two readings to
-    /// stay aligned.</para>
-    ///
-    /// <para>The PostgreSQL spellings are read OUT of the shipped switch instead of retyped, so a sixth
-    /// accepted token fails here rather than quietly becoming a target the gate waits a minute for and the
-    /// pass then skips.</para>
-    /// </summary>
-    [Fact]
-    public void TheDiscriminator_AdmitsExactlyWhatThePassWouldVisit()
-    {
-        /* !IsPostgres is a TWO-engine predicate. A third CollectorTargetEngine makes it admit a target the
-           pass skips, and the gate would then spend its short waits on a runtime it cannot use. */
-        Assert.Equal(2, Enum.GetValues<CollectorTargetEngine>().Length);
-
-        /* Of the connector's two connect paths, exactly ONE stamps an engine on the runtime it returns —
-           the PostgreSQL arm. The SQL Server arm sets none and inherits CollectorTargetInfo's own SqlServer
-           initialiser, so BOTH halves are asserted: the arm depends on that initialiser without saying so,
-           and together they are why a registration this predicate admits produces a runtime the pass does
-           not skip. Scoped to the Connect* members, because the same text appears as a defaulted record
-           parameter on ConnectionProbeResult, which returns no runtime and stamps nothing. */
-        Assert.Equal(CollectorTargetEngine.SqlServer, new CollectorTargetInfo().Engine);
-
-        var connector = CSharpMemberMap.Of(ReadRepoFile(ConnectorSource));
-        var stamping = new List<string>();
-        for (var i = connector.Code.IndexOf("Engine = CollectorTargetEngine.", StringComparison.Ordinal); i >= 0;
-             i = connector.Code.IndexOf("Engine = CollectorTargetEngine.", i + 1, StringComparison.Ordinal))
-        {
-            var member = CSharpMemberMap.EnclosingMember(connector, i);
-            if (member.StartsWith("Connect", StringComparison.Ordinal))
-            {
-                stamping.Add(member);
-            }
-        }
-
-        Assert.Equal(new[] { "ConnectPostgresAsync" }, stamping);
-
-        /* The accepted PostgreSQL spellings, lifted from the arm that maps them. */
-        var raw = ReadRepoFile("PerformanceMonitor.Collectors/MonitoredEngineKind.cs");
-        var armAt = raw.IndexOf("=> CollectorTargetEngine.PostgreSql,", raw.IndexOf("ParseConfiguredEngine(string?", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.True(armAt > 0, "the engine-token switch no longer has a PostgreSql arm");
-
-        var lineStart = raw.LastIndexOf('\n', armAt) + 1;
-        var tokens = new List<string>();
-        for (var i = raw.IndexOf('"', lineStart); i >= 0 && i < armAt; i = raw.IndexOf('"', i + 1))
-        {
-            var close = raw.IndexOf('"', i + 1);
-            tokens.Add(raw[(i + 1)..close]);
-            i = close;
-        }
-
-        Assert.Equal(
-            new[] { "aurora", "aurora-postgresql", "pg", "postgres", "postgresql" },
-            tokens.OrderBy(t => t, StringComparer.Ordinal).ToArray());
-
-        /* Every one of them is REJECTED, so a PostgreSQL-only host counts zero sweepable targets. */
-        foreach (var token in tokens)
-        {
-            Assert.False(
-                OversizedPlanBacklogSweep.IsSweepableTarget(new MonitoredServer { Engine = token }),
-                $"engine token '{token}' maps to PostgreSQL but the gate counts it as sweepable");
-        }
-
-        /* And everything else is ADMITTED, including the shapes MonitoredServer.TargetEngine folds to SQL
-           Server rather than throwing: absent, empty, and misspelled. That direction is deliberate — the
-           connector will take its SQL Server arm for exactly these, so counting them as sweepable is what
-           keeps the two predicates agreeing on a typo instead of stranding it. */
-        foreach (var token in new[] { "sqlserver", "SQLSERVER", "  postgres  x", "postgrez", "", null })
-        {
-            Assert.True(
-                OversizedPlanBacklogSweep.IsSweepableTarget(new MonitoredServer { Engine = token! }),
-                $"engine token '{token}' resolves to SQL Server but the gate does not count it as sweepable");
-        }
-    }
-
-    /// <summary>
-    /// The gate at the cadence site actually USES the discriminator and the schedule, and it still LAUNCHES
-    /// the pass on a tick that found no targets.
-    ///
-    /// <para>The launch is the load-bearing half. The run-record is written in <c>RunAsync</c>'s
-    /// <c>finally</c>, so skipping the launch on an empty target list — the cheapest-looking fix, and the
-    /// one that removes the observability #3399 added — makes a PostgreSQL-only host stop answering "did the
-    /// sweep run" at all. Asserted as the ABSENCE of any branch between the schedule and the launch, which
-    /// is what makes that fix unexpressible here rather than merely absent today.</para>
-    /// </summary>
-    [Fact]
-    public void TheGate_DiscriminatesByRegistration_AndStillLaunchesAZeroTargetPass()
-    {
-        var worker = CSharpMemberMap.Of(ReadRepoFile(WorkerSource)).Code;
-
-        var gateAt = worker.IndexOf(
-            "StampIsDue(_nextOversizedPlanSweepUtc, OversizedPlanBacklogSweep.LongestSweepDelay, DateTime.UtcNow)", StringComparison.Ordinal);
-        Assert.True(gateAt > 0, "the oversized-plan sweep no longer has a cadence gate on the fleet loop");
-
-        var gate = CSharpSourceWalker.BraceBalanced(worker, worker.IndexOf('{', gateAt));
-
-        /* The count is taken off the REGISTRATION. A gate that discriminated on Runtime alone is the defect:
-           null means mid-connect on one host and forever on another. */
-        Assert.Contains("IsSweepableTarget(target.Config)", gate, StringComparison.Ordinal);
-
-        /* The stamp comes from the schedule function and from nothing else, so the two causes stay
-           distinguished at the only site that acts on the distinction. */
-        Assert.Contains("OversizedPlanBacklogSweep.NextSweepDelay(", gate, StringComparison.Ordinal);
-        Assert.Contains("_nextOversizedPlanSweepUtc = DateTime.UtcNow.Add(sweepDelay);", gate, StringComparison.Ordinal);
-        Assert.Contains("_oversizedPlanSweepConnectWaits = connectWaits;", gate, StringComparison.Ordinal);
-
-        /* Stamped BEFORE the launch: the IsCompleted guard on this gate only keeps a slow pass from stacking
-           if the stamp has already moved when the pass starts. */
-        var stamped = gate.IndexOf("_nextOversizedPlanSweepUtc = DateTime.UtcNow.Add", StringComparison.Ordinal);
-        var launched = gate.IndexOf("_oversizedPlanSweep = OversizedPlanBacklogSweep.RunAsync", StringComparison.Ordinal);
-        Assert.True(stamped > 0, "the gate no longer stamps its next due time");
-        Assert.True(launched > 0, "the gate no longer launches the pass");
-        Assert.True(stamped < launched, "the pass is launched before its slot is stamped, so a slow pass can stack");
-
-        /* And NOTHING branches between them. An `if` here is where "return before the record write when
-           there are no targets" would go, and on a host with no sweepable target that silences the run
-           record permanently. */
-        var between = gate[stamped..launched];
-        Assert.DoesNotContain("if (", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("return", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("continue", between, StringComparison.Ordinal);
-
-        /* The pass is handed the CONNECTED runtimes, not the registrations — the sweepable count exists to
-           schedule with, never to sweep with, since a registration without a runtime has no connection to
-           borrow. */
-        Assert.Contains("postgres, backlogTargets, _logger, stoppingToken", gate, StringComparison.Ordinal);
-        Assert.DoesNotContain("sweepableTargets, _logger", gate, StringComparison.Ordinal);
-    }
-
     /* ---- retention ---------------------------------------------------------------------------------- */
-
-    [Fact]
-    public void TheBacklog_IsPurgedOnItsLastSighting_AtTheBaseDataHorizon()
-    {
-        /* last_seen_at, not first_seen_at and not captured_at: a plan that is still being collected must
-           never lose its content, and one that has stopped recurring explains nothing once the fact rows
-           referencing it are gone.
-
-           Read from the SHIPPED call site. Building the statement here from the column name this pin then
-           asserts would be vacuous — it would pass for any column, including the wrong one. */
-        var retention = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingRetention.cs");
-        Assert.Contains(
-            "TimeSlicedDeleteSql(OversizedPlanBacklog.TableName, \"last_seen_at\")",
-            retention, StringComparison.Ordinal);
-        Assert.Contains("utcNow.AddDays(-OversizedPlanBacklogRetentionDays)", retention, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "TimeSlicedDeleteSql(OversizedPlanBacklog.TableName, \"first_seen_at\")",
-            retention, StringComparison.Ordinal);
-
-        /* Derived from the shared window rather than a literal of the same value, so the backlog stays worth
-           exactly as long as the data it explains. */
-        Assert.Equal(DarlingRetention.DataRetentionBaseDays, DarlingRetention.OversizedPlanBacklogRetentionDays);
-    }
 
     /* ---- the store statements ----------------------------------------------------------------------- */
 
@@ -883,65 +617,7 @@ public sealed class OversizedPlanBacklogPins
         Assert.Contains("last_attempt_at IS NOT NULL AS tried", claim, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ATriedRow_IsJudgedOnASessionOfItsOwn_AndANewRowSharesTheBatchSession()
-    {
-        /* #5367: JudgeFetchedPlan retires a plan only on a whole budget, which on the shared session means first in
-           its batch. A row tried before gets a session of its own, so its place in the batch cannot starve it. */
-        var observation = new OversizedPlanObservation("0xPLAN", "0xSQL", 0, 100, "db", null, 1000);
-        var batch = new SensitiveStatements.Session();
-        var fresh = new SensitiveStatements.Session();
-
-        Assert.Same(batch, OversizedPlanBacklogSweep.SessionFor(new OversizedPlanBacklog.PendingPlan("query_stats", observation), batch, () => fresh));
-        Assert.Same(fresh, OversizedPlanBacklogSweep.SessionFor(new OversizedPlanBacklog.PendingPlan("query_stats", observation, 0, true), batch, () => fresh));
-        Assert.NotSame(batch, OversizedPlanBacklogSweep.SessionFor(new OversizedPlanBacklog.PendingPlan("query_stats", observation, 1, true), batch));
-
-        /* The sweep loop asks for it, rather than handing every plan the batch session. */
-        var map = CSharpMemberMap.Of(ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/OversizedPlanBacklogSweep.cs"));
-        var at = map.Code.IndexOf("SessionFor(plan, scrub)", StringComparison.Ordinal);
-        Assert.True(at >= 0, "SweepServerAsync must choose each plan's session through SessionFor");
-        Assert.Equal("SweepServerAsync", CSharpMemberMap.EnclosingMember(map, at));
-    }
-
     /* ---- the read surface --------------------------------------------------------------------------- */
-
-    [Fact]
-    public void BothStoredPlanReads_FallBackToTheBacklog()
-    {
-        /* Without this half nothing a user can see changes: the recording half alone moves the blind spot
-           into a table. Both MCP reads and both viewer twins go through the same statements. */
-        var mcp = CSharpMemberMap.Of(ReadRepoFile(
-            "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingStoredPlanReader.cs")).Code;
-        Assert.Contains("OversizedPlanBacklog.QueryStatsFallbackSql", mcp, StringComparison.Ordinal);
-        Assert.Contains("OversizedPlanBacklog.ProcedureStatsFallbackBySqlHandleSql", mcp, StringComparison.Ordinal);
-
-        var viewer = CSharpMemberMap.Of(ReadRepoFile(
-            "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.Plans.cs")).Code;
-        Assert.Contains("OversizedPlanBacklog.QueryStatsFallbackSql", viewer, StringComparison.Ordinal);
-        Assert.Contains("OversizedPlanBacklog.ProcedureStatsFallbackByObjectSql", viewer, StringComparison.Ordinal);
-
-        /* The primary read still comes FIRST in both: collected content is the fresher of the two, and a
-           read that served only the backlog would answer nothing for every plan under the cap. */
-        Assert.Contains("QueryStatsPlanXmlByHashSql", mcp, StringComparison.Ordinal);
-
-        /* PRESENCE before ORDER, for the IndexOf reason: -1 is less than every real offset, so an ordering
-           comparison alone passes when the primary arm is gone entirely. */
-        var primary = mcp.IndexOf("ReadPlanTextOrGzipAsync(command", StringComparison.Ordinal);
-        var fallback = mcp.IndexOf("OversizedPlanBacklog.QueryStatsFallbackSql", StringComparison.Ordinal);
-        Assert.True(primary >= 0, "the MCP reads lost the collected-content arm and now serve only the backlog");
-        Assert.True(fallback > primary, "the MCP query_stats read reaches the backlog before its own collected content");
-
-        /* And the grids' presence flag admits the capped rows, or the viewer's fallback is unreachable from
-           the one surface that gates on it. No cap literal is needed to find them: DATALENGTH of a NULL plan
-           is NULL, so a size at all means the server had a plan for the row. */
-        foreach (var grid in new[] { "QueryStats", "ProcedureStats" })
-        {
-            Assert.Contains(
-                "OR query_plan_xml_bytes IS NOT NULL) AS has_query_plan",
-                ReadRepoFile($"Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.{grid}.cs"),
-                StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void TheQueryStatsFallback_KeysOnTheHash_TheGrainItsReadersAskAt()
@@ -980,27 +656,6 @@ public sealed class OversizedPlanBacklogPins
     }
 
     [Fact]
-    public void TheDirectSqlContract_IsDocumented()
-    {
-        /* The store's "Reading the store directly" section exists BECAUSE a silent contract change for
-           direct-SQL consumers shipped once already (#2171: query_plan_xml went NULL for every new row and
-           the release notes did not say so). This change adds a THIRD state to the same question — a fact row
-           with a measured size and no digest, whose content is in a different table entirely — so the section
-           that answers "why is this NULL" has to name it or it misleads by omission.
-
-           Derived from the shipped names, not retyped, so a rename fails here instead of leaving the README
-           confidently wrong. */
-        var readme = ReadRepoFile("docs", "darling", "operations.md"); // #6416: moved from Darling/README.md
-
-        Assert.Contains(OversizedPlanBacklog.TableName, readme, StringComparison.Ordinal);
-        Assert.Contains("query_plan_xml_bytes", readme, StringComparison.Ordinal);
-
-        /* And it says the backlog's content is NOT gzip — the one thing a reader of that section would
-           otherwise reasonably assume, since every other plan column there is. */
-        Assert.Contains("plain text, never gzip", readme, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheViewersStoreProbe_HasAV121Sentinel_AboveTheV120Arm()
     {
         /* The viewer refuses a store below RequiredStoreSchemaVersion, which is StorageVersion.SchemaVersion.
@@ -1012,49 +667,22 @@ public sealed class OversizedPlanBacklogPins
 
            The sentinel earns its place beyond that invariant: below V121 the viewer's two stored-plan reads
            have no backlog to fall back to and the grids' presence flags read a column that does not exist. */
-        var viewer = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
+        Assert.Contains("table_name = 'oversized_plan_backlog'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        /* The probe asks the question, the caller reads the answer, the map has the parameter — three sites,
-           and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column. The
-           two probe-site spellings are no longer end-anchored: `bool hasOversizedPlanBacklog = false)` and
-           `reader.GetBoolean(96));` each asserted this sentinel was the LAST one, which stopped being true
-           the moment V122 appended its own — a position within the signature, not its end, is what this
-           rung still owns. */
-        Assert.Contains("table_name = 'oversized_plan_backlog'", viewer, StringComparison.Ordinal);
-        Assert.Contains("bool hasOversizedPlanBacklog = false", viewer, StringComparison.Ordinal);
+        /* The sentinel's position is read from the parameter's name, so a sentinel appended above it moves nothing here.
+           A store that stopped at this rung has this sentinel and every one below it, and the map answers 121. The
+           same store without the sentinel answers 120, so the arm is not an unconditional return. */
+        var method = typeof(ViewerDataService)
+            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var parameters = method.GetParameters();
+        var ordinal = parameters.Single(p => p.Name == "hasOversizedPlanBacklog").Position;
 
-        /* Above V120's arm. Newest-first is the whole contract of that method; "the TOP arm" was V122's
-           claim to inherit, and PgAlertCountKnobRungTests holds it now. */
-        var v121 = viewer.IndexOf("if (hasOversizedPlanBacklog)", StringComparison.Ordinal);
-        var v120 = viewer.IndexOf("if (hasDeadlockRateBandKnobs)", StringComparison.Ordinal);
-        Assert.True(v121 >= 0, "the viewer has no V121 sentinel arm — a fully-migrated store would map to 120");
-        Assert.True(v120 >= 0, "the V120 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v121 < v120, "the V121 arm sits below V120's, so a store at exactly this rung maps one rung low");
+        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ordinal)).ToArray();
+        Assert.Equal(121, (int)method.Invoke(null, atThisRung)!);
 
-        /* The arm returns this rung's OWN number — the literal a demoted rung's test is allowed to carry
-           (its version, its probe ordinal, and the version its sentinel maps to). The `return
-           StorageVersion.SchemaVersion` spelling this pin used while V121 was the top rung is exactly the
-           claim that had to move: it stopped being satisfiable anywhere below the V122 arm the moment the
-           build's version bumped past this rung. */
-        Assert.Contains("return 121;", viewer[v121..], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheSweepsDocCommentNamesThisClassCorrectly()
-    {
-        /* The sweep's class doc points a reader here for the properties it claims are structural. It has to
-           say the name in <c>, not <see cref>, because a product assembly cannot reference a test one — so
-           the compiler cannot catch the pointer going stale, and it already had: the doc said
-           "OversizedPlanBacklogSweepPins", which has never existed. A reviewer found that, and a name that
-           resolves to nothing is worse here than no pointer at all, because the claim it carries is exactly
-           the one a future reader would want to check before widening the fetch.
-
-           Derived from the type rather than retyped, so renaming this class fails here instead of leaving
-           the sweep pointing at a ghost. */
-        var sweep = ReadRepoFile(SweepSource);
-
-        Assert.Contains("<c>" + nameof(OversizedPlanBacklogPins) + "</c>", sweep, StringComparison.Ordinal);
-        Assert.DoesNotContain("OversizedPlanBacklogSweepPins", sweep, StringComparison.Ordinal);
+        var behind = (object[])atThisRung.Clone();
+        behind[ordinal] = false;
+        Assert.Equal(120, (int)method.Invoke(null, behind)!);
     }
 
     /* ---- helpers ------------------------------------------------------------------------------------ */

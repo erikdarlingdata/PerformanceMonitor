@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11061: the slicer's per-hour rollup. <c>collect.query_store_slicer_hour_rollup</c> holds one row per (server, UTC hour) of a built day:
-/// the hour's distinct query count across every database (the count the unfiltered 60 minute slicer shows, a NULL query_id not counted) and
-/// the five weighted sums. <see cref="QueryStoreClosedDayRollup.BuildDayAsync"/> fills it from the day's <c>query_store_slicer_hourly</c> rows in
-/// the same transaction, so the unfiltered 60 minute slicer reads one row per hour instead of one per (hour, database, query).
-/// <c>slicer_hour_built_at</c> on the built table says the day's per-hour rows come from the build stamped <c>built_at</c>: a day built
-/// before this rung, or rebuilt by a build that does not know the table, has a different value, so the reader takes that run from
-/// <c>query_store_slicer_hourly</c> and a later tick fills the day's hours again. Created empty, and idempotent.
+/// #11061: the slicer's per-hour rollup: per (server, UTC hour) of a built day, the distinct query count (NULL query_id not
+/// counted) and five weighted sums. <see cref="QueryStoreClosedDayRollup.BuildDayAsync"/> fills it in the same transaction. A
+/// different <c>slicer_hour_built_at</c> stamp sends the reader to <c>query_store_slicer_hourly</c> until a later tick refills.
+/// Created empty and idempotent.
 /// </summary>
 public static class QueryStoreSlicerHourRollup
 {

@@ -24,10 +24,10 @@ public sealed partial class SqlServerRemediationExecutor
     internal static readonly string[] RecompilableTypes = ["P", "PC", "FN", "IF", "TF", "FS", "FT", "TR"];
 
     /// <summary>
-    /// The one batch of a module recompile (#6569), run in the request's database: it resolves the name to an object id, reads what that object is and
-    /// whether the login holds <c>ALTER</c> on it, and, only when <c>@run</c> is 1 and the object is an accepted module the login may alter, runs
-    /// <c>sys.sp_recompile</c> on that same object's schema and name. It answers which object it resolved and whether the recompile ran, so the check
-    /// and the recompile cannot see two different objects. The name goes in as <c>@p0</c>, a typed parameter, and never joins the batch text.
+    /// The module recompile batch (#6569), run in the request's database: it resolves the name to an object id, reads what the object is and
+    /// whether the login holds <c>ALTER</c>, and, only when <c>@run</c> is 1 and the object is an accepted module the login may alter, runs
+    /// <c>sys.sp_recompile</c> on that same object id, so the check and the recompile cannot see two objects. The name goes in as the typed
+    /// parameter <c>@p0</c>, never in the batch text.
     /// </summary>
     internal static readonly string RecompileBatchSql = @"
 DECLARE @id integer = OBJECT_ID(@p0);
@@ -49,10 +49,10 @@ SELECT found = CASE WHEN @id IS NULL THEN 0 ELSE 1 END, type = @type, type_desc 
        schema_name = @schema, object_name = @name, ran = CONVERT(bigint, @ran);";
 
     /// <summary>
-    /// Recompiles ONE procedure, function or trigger with <c>sys.sp_recompile</c> (#6569), so the next run compiles a new plan. The permit names the
-    /// database and the object (<see cref="ModuleRecompileStatement.TryNormalize"/>'s form). One batch, in that database, gathers whether the name
-    /// resolves (<c>module_not_found</c>), whether it is a procedure, function or trigger (<c>not_a_module</c>: a table or a view is refused) and whether the
-    /// login holds <c>ALTER</c> on it (<c>recompile_permission_denied</c>). Those are the only refusals. SQL Server and Azure SQL Database both have the procedure.
+    /// Recompiles one procedure, function or trigger with <c>sys.sp_recompile</c> (#6569). The permit names the database and object
+    /// (<see cref="ModuleRecompileStatement.TryNormalize"/>'s form). One batch gathers whether the name resolves (<c>module_not_found</c>),
+    /// whether it is a procedure, function or trigger (<c>not_a_module</c>) and whether the login holds <c>ALTER</c>
+    /// (<c>recompile_permission_denied</c>). Those are the only refusals. SQL Server and Azure SQL Database both have the procedure.
     /// </summary>
     public async Task<RemediationResult> RecompileModuleAsync(ServerActionPermit permit, string moduleName, bool dryRun, CancellationToken ct)
     {
@@ -147,9 +147,9 @@ public static class ModuleRecompileStatement
     public const int MaxNormalLength = 2 * (2 * MaxPart + 2) + 1;
 
     /// <summary>
-    /// The name as <c>[schema].[name]</c> (each part bracket-quoted, a <c>]</c> doubled), or false when it is not exactly two non-empty parts of at most
-    /// 128 characters. Each part is plain text up to a dot, or bracketed (<c>[a.b]</c>, <c>]]</c> for a <c>]</c>). Control characters are refused. The
-    /// result still goes to the server as a parameter, never as batch text.
+    /// The name as <c>[schema].[name]</c> (each part bracket-quoted, <c>]</c> doubled), or false when it is not exactly two non-empty
+    /// parts of at most 128 characters. A part is plain text up to a dot, or bracketed (<c>[a.b]</c>, <c>]]</c> for <c>]</c>). Control
+    /// characters are refused. The result still goes to the server as a parameter.
     /// </summary>
     public static bool TryNormalize(string? name, out string normal)
     {

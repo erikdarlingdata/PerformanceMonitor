@@ -9,10 +9,8 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The "N ago" wording of an elapsed minutes count, written once for both apps' Overview cards (#8465): "just now" under a
-/// minute, then "5m ago", "3h ago", "2d ago" and "1w ago", each unit whole and rounded down. An offline card's CPU row says
-/// when the server was last collected in these words, and the Darling card's blocking and deadlock details say when the last
-/// event was.
+/// The "N ago" wording of an elapsed minutes count for both apps' Overview cards (#8465): "just now" under a minute,
+/// then "5m ago", "3h ago", "2d ago" and "1w ago", each unit whole and rounded down.
 /// </summary>
 public static class MinutesAgoText
 {

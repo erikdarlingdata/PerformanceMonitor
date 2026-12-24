@@ -11,11 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The record of which old-format saved passwords were in the store when the store reached V167 (#5456), its creating
-/// script and the statement that fills it. The one-time pin step (<c>DarlingPasswordKeyStore.SnapshotLegacyPinsAsync</c>)
-/// works from this record: it pins a saved value only when the value and the connection it is saved for both still equal
-/// what was recorded here. Nothing in this class writes: the table is changed by the store owner only, and the
-/// owner-only trigger on it (<see cref="CreateSql"/>) refuses every other writer.
+/// The old-format saved passwords in the store when it reached V167 (#5456), for the one-time pin step
+/// (<c>DarlingPasswordKeyStore.SnapshotLegacyPinsAsync</c>). It pins a value only when the value and its connection still equal this record.
+/// Nothing here writes: the owner-only trigger (<see cref="CreateSql"/>) refuses every other writer.
 /// </summary>
 public static class LegacyPinCandidateTables
 {
@@ -30,13 +28,9 @@ public static class LegacyPinCandidateTables
         "encrypt_mode, trust_server_certificate, multi_subnet_failover";
 
     /// <summary>
-    /// The table, its two owner-only triggers and row-level security. The triggers are made before
-    /// <see cref="CaptureSql"/> runs, so the table is never writable by anyone else, not even for the moment between
-    /// its creation and the provisioning scripts' revoke. The table holds, per saved password, the SHA-256 of the stored
-    /// text (never the text) and the connection columns the pin binds the value to, copied as the source row holds them:
-    /// for a server's own or remediation password the server's connection settings, for the mail server the host, port,
-    /// SSL flag and user name (in <c>host</c>, <c>port</c>, <c>smtp_use_ssl</c> and <c>username</c>). Idempotent. The
-    /// rung embeds this text, so once V167 has shipped, editing it edits a shipped rung: add a new rung instead.
+    /// The table, its two owner-only triggers and row-level security. The triggers exist before <see cref="CaptureSql"/> runs, so no one else can write it.
+    /// It holds the SHA-256 of each stored text (never the text) and the connection columns the pin binds it to. Idempotent.
+    /// The V167 rung embeds this text: add a new rung, never edit this one.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS config.legacy_secret_pin_candidate
@@ -76,11 +70,8 @@ ALTER TABLE config.legacy_secret_pin_candidate ENABLE ALWAYS TRIGGER trg_legacy_
 ALTER TABLE config.legacy_secret_pin_candidate ENABLE ALWAYS TRIGGER trg_legacy_secret_pin_candidate_owner_only_truncate;";
 
     /// <summary>
-    /// Records every old-format saved password in the store now: one row per non-blank server, remediation and
-    /// mail-server value that is not a reference (<c>env:</c> / <c>file:</c>) and not sealed, with the hash of the
-    /// stored text (the same hash the pin step and the resolver take of it) and the connection columns. Runs only while
-    /// the pin step is pending (marker <c>pending</c>), so a store whose step is done or set aside (<c>skipped</c>) records
-    /// nothing. The mail server's row is <c>server_id</c> 0. Idempotent: a row already recorded is left as it is.
+    /// Records every old-format saved password now: server, remediation and mail-server values that are neither a reference (<c>env:</c> / <c>file:</c>) nor sealed.
+    /// Runs only while the pin marker is <c>pending</c>. The mail server's row is <c>server_id</c> 0. Idempotent.
     /// </summary>
     public const string CaptureSql = @"
 INSERT INTO config.legacy_secret_pin_candidate

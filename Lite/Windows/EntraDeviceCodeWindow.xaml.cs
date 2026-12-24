@@ -15,26 +15,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Shows the code and URL for one device-code sign-in while the connection attempt is still open,
-/// and gives the user a way out of it.
-///
-/// <para><b>Why a window and not the status line in the dialog.</b> The code has to be legible,
-/// selectable and reachable from every site that can open a device-code connection — Test Connection
-/// in the Add/Edit dialog and the Manage Servers connectivity check — and only one of those has a
-/// status line at all. A window owned by whatever is in front covers both with one implementation,
-/// and matches how the provider registration already works: installed once, process-wide.</para>
-///
-/// <para><b>What was rejected.</b> A <c>MessageBox</c>: it is modal on the calling thread, and that
-/// thread is the driver's token acquisition, so the sign-in would not start polling until the box
-/// was dismissed — and dismissing it is also the only way to stop reading the code. A code shown in
-/// the Add Server dialog's <c>StatusText</c>: not selectable, one line, and absent on the Manage
-/// Servers path. Embedding a browser: the mode exists precisely so that no in-process sign-in
-/// surface is needed.</para>
-///
-/// <para>Lifetime is the attempt's, not the window's:
-/// <see cref="EntraDeviceCodeAttempt.Finished"/> closes it when the connection ends for any reason,
-/// and closing it cancels the attempt. Both directions are wired, so neither can outlive the
-/// other.</para>
+/// Shows the code and URL for one device-code sign-in while the connection attempt is open, and lets the user cancel it.
+/// A window rather than a status line because Test Connection and the Manage Servers check both open device-code connections
+/// and only one has a status line. A <c>MessageBox</c> would block the driver's token thread, so the sign-in would not poll until it was dismissed.
+/// <para>Attempt and window close each other: <see cref="EntraDeviceCodeAttempt.Finished"/> closes the window,
+/// and closing the window cancels the attempt.</para>
 /// </summary>
 public partial class EntraDeviceCodeWindow : Window
 {
@@ -75,23 +60,11 @@ public partial class EntraDeviceCodeWindow : Window
     }
 
     /// <summary>
-    /// Closes the window from the attempt's side. Marshaled, because the attempt ends on whichever
-    /// thread completed the connection; flagged, so <see cref="Window_Closing"/> can tell this close
-    /// apart from the user giving up and does not cancel an attempt that already succeeded.
-    ///
-    /// <para><b>Guarded, so the second close is never issued rather than merely tolerated.</b> There
-    /// is one ordering that reaches here after the window is already gone: the attempt ends on a
-    /// background thread and queues the <c>BeginInvoke</c> below, and the user then closes the window
-    /// on the dispatcher before that delegate is pumped — <see cref="Window_Closing"/>'s unsubscribe
-    /// cannot recall an invocation already queued.
-    ///
-    /// <para>Measured, that second <c>Close()</c> is harmless today:
-    /// <c>Window.InternalClose</c> answers <c>if (_disposed) return;</c> straight after its
-    /// <c>VerifyNotClosing</c>, which throws only while a close is IN FLIGHT or on an invalid
-    /// composition target — and a closed window has neither, its source window being null
-    /// (<c>PresentationFramework</c> 10.0.10). The flag is here anyway, because that is a fact about
-    /// undocumented internals in a framework this app does not version, and no test can reach the
-    /// race to notice if it changes. Not making the call costs one field and depends on nothing.</para>
+    /// Closes the window from the attempt's side, marshaled to the dispatcher. The flag lets <see cref="Window_Closing"/> tell this close
+    /// from the user giving up, so an attempt that already succeeded is not cancelled.
+    /// <para>Guarded because the user can close the window before the queued <c>BeginInvoke</c> runs, and <see cref="Window_Closing"/>'s
+    /// unsubscribe cannot recall it. A second <c>Close()</c> is harmless today (<c>Window.InternalClose</c> returns when disposed,
+    /// PresentationFramework 10.0.10), but that is undocumented internals.</para>
     /// </summary>
     private void OnAttemptFinished()
     {

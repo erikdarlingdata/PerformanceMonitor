@@ -235,11 +235,10 @@ WHERE request_id = $1 AND section = $2 AND state = 'pending'";
     }
 
     /// <summary>
-    /// Settles <paramref name="sections"/> for a request in one transaction (D9): a section still <c>pending</c> (or new) takes
-    /// the written state and content; a section already <c>ready</c> or <c>not_collected</c> is left alone. The request's
-    /// <c>evidence_state</c> then follows its sections, and the moment it is <c>ready</c> (or only slow sections
-    /// <paramref name="slowSections"/> are pending after the base grace, with one ready) the journal gets ONE
-    /// <c>evidence_ready</c> row, however often this runs.
+    /// Settles <paramref name="sections"/> for a request in one transaction (D9): a <c>pending</c> or new section takes the
+    /// written state and content, a <c>ready</c> or <c>not_collected</c> one is left alone. The request's <c>evidence_state</c>
+    /// follows its sections, and the journal gets ONE <c>evidence_ready</c> row when it is <c>ready</c> (or only
+    /// <paramref name="slowSections"/> are pending after the base grace, with one ready), however often this runs.
     /// </summary>
     public async Task<LiteEvidenceRecorded> RecordEvidenceAsync(
         Guid requestId, int serverId, IReadOnlyList<LiteEvidenceWrite> sections,

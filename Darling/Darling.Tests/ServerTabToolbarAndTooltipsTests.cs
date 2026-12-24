@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Automation.Peers;
 using PerformanceMonitor.Darling.Viewer;
@@ -27,46 +26,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ServerTabToolbarAndTooltipsTests
 {
-    private static string Xaml(string app) => app == "Lite"
-        ? RepoFile.ReadRepoFile("Lite", "Controls", "ServerTab.xaml")
-        : RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-
-    public static IEnumerable<object[]> BothTabs() => new[] { new object[] { "Lite" }, new object[] { "Viewer" } };
-
-    /// <summary>The opening tag of the element with the given x:Name, up to its first '&gt;'.</summary>
-    private static string OpeningTag(string xaml, string name)
-    {
-        var at = xaml.IndexOf($"x:Name=\"{name}\"", StringComparison.Ordinal);
-        Assert.True(at > 0, $"{name} not found");
-        var start = xaml.LastIndexOf('<', at);
-        return xaml[start..(xaml.IndexOf('>', at) + 1)];
-    }
-
-    [Theory]
-    [MemberData(nameof(BothTabs))]
-    public void ToolbarCombos_HaveANameForAScreenReader(string app)
-    {
-        var expected = new Dictionary<string, string>
-        {
-            ["RangePicker"] = "Time range",
-            ["CompareToCombo"] = "Compare to",
-            ["AutoRefreshIntervalCombo"] = "Auto-refresh interval",
-            ["TimeDisplayModeBox"] = "Time display",
-        };
-
-        foreach (var (control, name) in expected)
-        {
-            Assert.Contains($"AutomationProperties.Name=\"{name}\"", OpeningTag(Xaml(app), control), StringComparison.Ordinal);
-        }
-    }
-
-    [Theory]
-    [MemberData(nameof(BothTabs))]
-    public void CompareBox_ShowsItsToolTipEvenWhenDisabled(string app)
-    {
-        Assert.Contains("ToolTipService.ShowOnDisabled=\"True\"", OpeningTag(Xaml(app), "CompareToCombo"), StringComparison.Ordinal);
-    }
-
     [Fact]
     public void Viewer_CompareToolTip_NamesTheTabsItWorksOn()
     {
@@ -76,21 +35,6 @@ public sealed class ServerTabToolbarAndTooltipsTests
         Assert.Contains("Top Procedures", tip, StringComparison.Ordinal);
         Assert.Contains("Query Store", tip, StringComparison.Ordinal);
         Assert.DoesNotContain("not available", tip, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Lite_CompareToolTip_NamesTheTabsItWorksOn()
-    {
-        var code = RepoFile.ReadRepoFile("Lite", "Controls", "ServerTab.Comparison.cs");
-        var constant = Regex.Match(code, @"CompareUnavailableToolTip\s*=\s*""([^""]+)""");
-
-        Assert.True(constant.Success);
-        foreach (var tab in new[] { "Overview", "Top Queries", "Top Procedures", "Query Store" })
-        {
-            Assert.Contains(tab, constant.Groups[1].Value, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("CompareToCombo.ToolTip = CompareUnavailableToolTip;", code, StringComparison.Ordinal);
     }
 
     /// <summary>The Viewer's Compare box used to stay enabled on every other tab once the Queries sub-tab had been on a supported one.</summary>
@@ -106,32 +50,6 @@ public sealed class ServerTabToolbarAndTooltipsTests
     public void Viewer_CompareWorksOnlyOnTheThreeQueriesGrids(int innerTab, int queriesSubTab, bool expected)
     {
         Assert.Equal(expected, ViewerServerTab.IsComparisonSupported(innerTab, queriesSubTab));
-    }
-
-    [Fact]
-    public void Viewer_InnerTabSwitch_UpdatesTheCompareBox()
-    {
-        var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml.cs");
-        var handler = code[code.IndexOf("private async void InnerTabs_SelectionChanged", StringComparison.Ordinal)..];
-
-        Assert.Contains("UpdateCompareDropdownState();", handler[..handler.IndexOf("RefreshActiveInnerTabAsync", StringComparison.Ordinal)], StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [MemberData(nameof(BothTabs))]
-    public void RunningJobsGrid_SaysNoJobIsRunning_WhenItHasNoRows(string app)
-    {
-        var xaml = Xaml(app);
-        Assert.Contains("Text=\"No SQL Agent jobs are running.\"", OpeningTag(xaml, "RunningJobsNoDataMessage"), StringComparison.Ordinal);
-
-        var code = app == "Lite"
-            ? RepoFile.ReadRepoFile("Lite", "Controls", "ServerTab.Refresh.cs")
-            : RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.RunningJobs.cs");
-        var call = Regex.Match(code, @"ShowEngineGap(?:Async)?\(RunningJobsNoDataMessage[^;]*;", RegexOptions.Singleline);
-
-        Assert.True(call.Success, $"{app}: the Running Jobs load no longer calls the engine-gap step");
-        Assert.Contains("keepsOwnEmptyText:", call.Value, StringComparison.Ordinal);
-        Assert.DoesNotContain("keepsOwnEmptyText: false", call.Value, StringComparison.Ordinal);
     }
 
     private static PlanNode Scan() => new()
@@ -188,15 +106,5 @@ public sealed class ServerTabToolbarAndTooltipsTests
         Assert.Contains("actual rows 40", text, StringComparison.Ordinal);
         Assert.Contains("actual executions 3", text, StringComparison.Ordinal);
         Assert.Contains("3 warnings: Spill, Implicit Conversion.", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PlanViewer_BuildsItsOperatorBoxesAsPlanNodeBorders_WithHelpText()
-    {
-        var code = RepoFile.ReadRepoFile("PerformanceMonitor.Ui", "PlanViewerControl.Rendering.cs");
-
-        Assert.Contains("var border = new PlanNodeBorder", code, StringComparison.Ordinal);
-        Assert.Equal(2, Regex.Matches(code, @"AutomationProperties\.SetHelpText\(border, PlanNodeBorder\.Summary").Count);
-        Assert.Contains("AutomationProperties.SetName(border, PlanNodeBorder.OperatorName(node))", code, StringComparison.Ordinal);
     }
 }

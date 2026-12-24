@@ -13,11 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8109: the hour bins and bar geometry of the Memory Pressure Events chart, shared by Lite's Memory tab and the Viewer's twin.
-    /// Samples are binned on the display zone's hour, where the axis draws its ticks, and each hour draws two stacks inside its own
-    /// hour: SQL Server (process pressure) left of the hour's midpoint and Operating System (system pressure) right of it, each
-    /// stacked medium under severe. A bar's position is its centre, so each stack is placed off the hour's midpoint and never off
-    /// its starting tick: the first hour is not cut by the axis start, and the newest, partial hour is drawn between its tick and now.
+    /// #8109: the hour bins and bar geometry of the Memory Pressure Events chart, shared by Lite and the Viewer.
+    /// Samples are binned on the display zone's hour, where the axis draws its ticks. Each hour draws SQL Server (process
+    /// pressure) left of the hour's midpoint and Operating System (system pressure) right of it, medium under severe. A bar's
+    /// position is its centre, so stacks are placed off the midpoint: the first hour is not cut by the axis start and the
+    /// newest, partial hour is drawn between its tick and now.
     /// </summary>
     public static class MemoryPressureBars
     {
@@ -48,10 +48,9 @@ namespace PerformanceMonitor.Ui
                 .ToList();
 
         /// <summary>
-        /// The UTC instant at which the display zone's hour holding <paramref name="sampleTimeUtc"/> begins: where that hour's tick
-        /// falls on an axis drawn in the zone. The same as the UTC hour in a whole-hour zone, thirty minutes off it in a half-hour
-        /// zone. The zone's offset at the sample's own instant is used, so a sample near a daylight-saving change bins with the
-        /// offset in force when it was taken.
+        /// The UTC instant at which the display zone's hour holding <paramref name="sampleTimeUtc"/> begins, where that hour's
+        /// tick falls on an axis drawn in the zone. Uses the offset at the sample's own instant, so a sample near a
+        /// daylight-saving change bins with the offset in force when it was taken.
         /// </summary>
         public static DateTime HourStartUtc(DateTime sampleTimeUtc, TimeZoneInfo zone)
         {
@@ -65,8 +64,8 @@ namespace PerformanceMonitor.Ui
 
     /// <summary>
     /// One hour of the Memory Pressure Events chart: its counts by side and severity, and where its two stacks are drawn.
-    /// <see cref="HourStartUtc"/> is the hour's left edge, the UTC instant of the display zone's hour boundary; a stack's position is
-    /// its centre in OADate days, <see cref="MemoryPressureBars.BarSize"/> wide.
+    /// <see cref="HourStartUtc"/> is the UTC instant of the display zone's hour boundary. A stack's position is its centre
+    /// in OADate days, <see cref="MemoryPressureBars.BarSize"/> wide.
     /// </summary>
     public readonly record struct MemoryPressureHour(DateTime HourStartUtc, int SqlMedium, int SqlSevere, int OsMedium, int OsSevere)
     {

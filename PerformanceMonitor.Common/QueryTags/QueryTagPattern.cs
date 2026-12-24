@@ -12,10 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
-/// The one pattern matcher both stores use (#5979). A pattern ignores case and treats <c>*</c> as the only
-/// wildcard: it matches any run of characters, including none. Every other character, <c>.</c>, <c>(</c> and
-/// <c>[</c> included, matches itself. The pattern is never handed to a regular expression engine; it is split
-/// on <c>*</c> and the pieces are searched for with ordinal, case-insensitive string comparison.
+/// The one pattern matcher both stores use (#5979). A pattern ignores case and <c>*</c> is the only wildcard: any run of
+/// characters, including none. Every other character matches itself. The pattern is split on <c>*</c> and searched with
+/// ordinal, case-insensitive comparison, never handed to a regular expression engine.
 /// </summary>
 public static class QueryTagPattern
 {
@@ -34,10 +33,9 @@ public static class QueryTagPattern
     public static bool MatchesAnywhere(string? pattern, string? value) => Matches(pattern, value, true);
 
     /// <summary>
-    /// Like <see cref="MatchesAnywhere"/>, and on a match also says where: <paramref name="start"/> is the position
-    /// of the first non-empty pattern piece and <paramref name="length"/> runs to the end of the last piece's
-    /// match, so the span is the text the pattern actually covered. A pattern with no piece at all (only stars)
-    /// covers the whole value.
+    /// Like <see cref="MatchesAnywhere"/>, and on a match also says where: <paramref name="start"/> is the position of the
+    /// first non-empty piece and <paramref name="length"/> runs to the end of the last piece's match. A pattern of only
+    /// stars covers the whole value.
     /// </summary>
     public static bool TryMatchAnywhere(string? pattern, string? value, out int start, out int length)
     {

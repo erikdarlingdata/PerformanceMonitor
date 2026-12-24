@@ -964,7 +964,7 @@ public sealed class ViewerW2aLivePostgresTests
             /* A fresh collection_log row → freshness = Online. */
             await InsertCollectionLogAsync(connection, SummaryServerId, "cpu_utilization", now, "SUCCESS");
 
-            var summary = await viewer.GetServerSummaryAsync(SummaryServerId, "Summary E2E");
+            var summary = await viewer.GetServerSummaryAsync(SummaryServerId, "Summary E2E", null);
             summary.ServerName = ServerName;
             summary.ApplyFreshness(DateTime.UtcNow);
 
@@ -1011,7 +1011,7 @@ public sealed class ViewerW2aLivePostgresTests
             await InsertDmvBlockingAsync(connection, FallbackServerId, collectionTime: withinHour, eventTime: withinHour);
             await InsertDmvBlockingAsync(connection, FallbackServerId, collectionTime: withinHour, eventTime: withinHour);
 
-            var summary = await viewer.GetServerSummaryAsync(FallbackServerId, "Fallback E2E");
+            var summary = await viewer.GetServerSummaryAsync(FallbackServerId, "Fallback E2E", null);
 
             Assert.Equal(2, summary.BlockingCount);
             Assert.Equal(0, summary.DeadlockCount);
@@ -1066,7 +1066,7 @@ public sealed class ViewerW2aLivePostgresTests
             await InsertCollectionLogAsync(connection, EnrichServerId, "cpu_utilization", now, "SUCCESS");
             await InsertCollectionLogAsync(connection, EnrichServerId, "memory_stats", now, "ERROR");
 
-            var summary = await viewer.GetServerSummaryAsync(EnrichServerId, "Enrich E2E");
+            var summary = await viewer.GetServerSummaryAsync(EnrichServerId, "Enrich E2E", null);
 
             /* Threads — the latest scheduler snapshot (available = ceiling − in-use). */
             Assert.Equal(512, summary.TotalThreads);

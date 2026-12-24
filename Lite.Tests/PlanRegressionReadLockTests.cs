@@ -109,10 +109,29 @@ public sealed class PlanRegressionReadLockTests : IDisposable
 
         var line = Assert.Single(PassLines());
         Assert.Matches(
-            @"took \d+ ms for PlanRegressionLockServer \(server 9353\): archive read plan \d+ ms, " +
+            @"took \d+ ms for PlanRegressionLockServer \(server 9353\): archive read plan \d+ ms( \(archive files kept: [^)]*\))?, " +
             @"failures read \d+ ms for \d+ rows \(read lock wait \d+ ms\), " +
             @"cost read \d+ ms for \d+ candidates( \(found no candidate[^)]*\))? \(read lock wait \d+ ms\), " +
             @"longest single read lock hold \d+ ms, plan check \d+ ms with \d+ plan fetches",
+            line);
+    }
+
+    /// <summary>#11246: the slow line names the pass thread's time (the window resolve, the failures read or the wait for the one beside the cost read, the cost read in all) and what none of them names.</summary>
+    [Theory]
+    [InlineData(1, "failures read")]
+    [InlineData(4, "wait for the failures read beside the cost read")]
+    public async Task ASlowPass_NamesTheWholeOfTheTimeOfItsThread(int familyParallelism, string failuresPart)
+    {
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        var context = Context();
+        context.FamilyParallelism = familyParallelism;
+        await new DuckDbFactCollector(_duckDb).CollectPlanRegressionFactsAsync(context, new List<Fact>());
+
+        var line = Assert.Single(PassLines());
+        Assert.Matches(
+            @"plan fetches, pass thread: window resolve \d+ ms, " + failuresPart + @" \d+ ms, cost read in all \d+ ms \(before its holds \d+ ms[^)]*\), unaccounted \d+ ms",
             line);
     }
 

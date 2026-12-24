@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -87,6 +88,21 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         foreach (var v in values)
             command.Parameters.AddWithValue(v ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Moves the rows of a collector table (optionally only those matching <paramref name="where"/>, a SQL fragment of test constants) back in time by
+    /// <paramref name="minutes"/>. The table is a TimescaleDB hypertable with daily chunks and an UPDATE never re-routes a row, so
+    /// <c>UPDATE ... SET collection_time = collection_time - interval</c> is refused (23514) for every row it carries across UTC midnight
+    /// (#12356). The rows go out through a temp table and back in by INSERT, which routes each one to its own chunk at any hour.
+    /// </summary>
+    public static async Task AgeRowsAsync(NpgsqlConnection connection, CancellationToken ct, string table, int minutes, string where = "true")
+    {
+        await ExecAsync(connection, ct, $"CREATE TEMP TABLE aged_rows AS SELECT * FROM {table} WHERE {where}");
+        await ExecAsync(connection, ct, $"DELETE FROM {table} WHERE {where}");
+        await ExecAsync(connection, ct, $"UPDATE aged_rows SET collection_time = collection_time - make_interval(mins => {minutes.ToString(CultureInfo.InvariantCulture)})");
+        await ExecAsync(connection, ct, $"INSERT INTO {table} SELECT * FROM aged_rows");
+        await ExecAsync(connection, ct, "DROP TABLE aged_rows");
     }
 
     public static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);

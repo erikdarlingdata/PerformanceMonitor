@@ -15,7 +15,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The schedule and retention of the V331 hourly sample-count children of the io hourlies (#10226, <see cref="IoHourlySampleCounts"/>), the io siblings of the
-/// V323 children: each child starts on a minute after its parent's grid slot and the light refresh ceiling, before the heaviest refresh, on a minute no grid
+/// V323 children: each child starts on a minute after its parent's grid slot and the light refresh ceiling, before the compression band, on a minute no grid
 /// refresh, compression policy or other sample-count child (interval or io) takes, and keeps its parent's retention. The rung's text, its probe mark and its
 /// registration beside the interval children are pinned here too.
 /// </summary>
@@ -42,17 +42,19 @@ public sealed class IoHourlySampleCountsTests
         var parentMinute = TimescaleSupport.RefreshPhaseMinutesFor(parent);
         var parentRunEnd = parentMinute + (int)Math.Ceiling(TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds / 60.0);
         Assert.True(minute >= parentRunEnd, $"{child} starts at :{minute}, before its parent's run at :{parentMinute} can end by its recorded ceiling");
-        Assert.True(minute < TimescaleSupport.HeaviestRefreshStartMinute, $"{child} starts at :{minute}, at or after the heaviest refresh");
+        Assert.True(minute < TimescaleSupport.CompressionPhaseMinutes.Min(), $"{child} starts at :{minute}, inside the compression band");
 
         var gridMinutes = TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)).ToArray();
         Assert.DoesNotContain(minute, gridMinutes);
         Assert.DoesNotContain(minute, TimescaleSupport.CompressionPhaseMinutes);
         Assert.DoesNotContain(minute, IntervalChildMinutes);
 
-        /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. */
+        /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. The minute right after the light band
+           is free on purpose (#12769): the procedure child stays on the :11 that existing stores already have, because nothing moves a stored child's policy. */
         for (var earlier = parentRunEnd; earlier < minute; earlier++)
         {
             var taken = gridMinutes.Contains(earlier)
+                || earlier == TimescaleSupport.LightHourlyRefreshCount
                 || TimescaleSupport.CompressionPhaseMinutes.Contains(earlier)
                 || IntervalChildMinutes.Contains(earlier);
             Assert.True(taken, $":{earlier} is free and earlier than {child}'s :{minute}");
@@ -60,14 +62,20 @@ public sealed class IoHourlySampleCountsTests
     }
 
     [Fact]
-    public void TheTwoIoChildrenShareTheFirstFreeMinuteBeforeTheHeaviestRefresh_BecauseTheyReadDifferentRelations()
+    public void TheProcedureChildSitsInTheGapBeforeTheHeaviestRefresh_AndTheQueryChildInsideItsWindowAfterItsParent()
     {
-        /* The grid keeps apart the policies that contend for one relation. The two io children read and write different relations, so they share one
-           minute: the first one free after both parents' runs can end (the theory above), which the re-derived grid leaves between the light band and the
-           heaviest refresh, so it costs the hour no minute of its own and no compression guard. */
-        Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, IoHourlySampleCounts.ProcedureStatsRefreshMinute);
-        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute < TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute >= TimescaleSupport.LightHourlyRefreshCount, "the light band's minutes are the grid's");
+        /* The procedure child follows its parent's light-band minute into the first minute free after the band, as it always has. The query child follows its parent,
+           which the end offset of #11477 moved out of the light band to the first minute after the heaviest refresh's recorded run, so it sits inside the heaviest
+           refresh's window (which the compression grid excludes whole) and before the compression band. */
+        Assert.True(IoHourlySampleCounts.ProcedureStatsRefreshMinute < TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.True(IoHourlySampleCounts.ProcedureStatsRefreshMinute >= TimescaleSupport.LightHourlyRefreshCount, "the light band's minutes are the grid's");
+
+        var heaviestWindowEnd = TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes;
+        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute > TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute >= TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute < heaviestWindowEnd, "the query child is inside the heaviest refresh's window");
+
+        Assert.NotEqual(IoHourlySampleCounts.ProcedureStatsRefreshMinute, IoHourlySampleCounts.QueryStatsRefreshMinute);
         Assert.NotEqual(IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.ProcedureStatsView);
         Assert.NotEqual(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView);
         Assert.Equal(2, IoHourlySampleCounts.Pairs.Select(p => p.Parent).Distinct().Count());

@@ -26,13 +26,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The quiet window write tools (#6231, part D): no alerts for one server, or for the fleet, between a start and an end, so planned
-/// work does not page anyone. A quiet window is NOT a second system: it is a mute rule whose only scope is a server (or nothing, for the
-/// fleet) and whose end is set, written through <see cref="DarlingMcpAlertTools.CreateMuteRuleOver"/> and the same
-/// <see cref="PgMuteRuleStore"/> the mute tools use, so the validation, the duplicate check and the reload beacon exist once. What the
-/// mute rule lacked was a START (V208 <c>starts_at_utc</c>), so a window can be set ahead of the work; until the start passes the rule
-/// is listed as <c>upcoming</c> and mutes nothing. The window ends on its own at its end. Served under <c>mcp.allowWrites</c> only, and on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent investigating an alert can never silence the fleet.
+/// The quiet window write tools (#6231): no alerts for one server or the fleet between a start and an end. A quiet window is a mute rule whose only
+/// scope is a server (or nothing) and whose end is set, written through <see cref="DarlingMcpAlertTools.CreateMuteRuleOver"/> and the same
+/// <see cref="PgMuteRuleStore"/>, so validation and the reload beacon exist once. V208 <c>starts_at_utc</c> lets one be set ahead of the work, and
+/// until it starts the rule is <c>upcoming</c> and mutes nothing. Served under <c>mcp.allowWrites</c> only and on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent can never silence the fleet.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQuietWindowTools
@@ -41,9 +39,8 @@ public sealed class DarlingMcpQuietWindowTools
     internal const string ReasonPrefix = "Quiet window";
 
     /// <summary>
-    /// True when <paramref name="rule"/> has the shape of a quiet window: an end, a server scope or none, and NOTHING narrower (no
-    /// metric, pattern, source or client application). <c>clear_quiet_window</c> refuses any other rule, so it can never delete an
-    /// ordinary mute by id.
+    /// True when <paramref name="rule"/> has the shape of a quiet window: an end, a server scope or none, and nothing narrower.
+    /// <c>clear_quiet_window</c> refuses any other rule, so it can never delete an ordinary mute by id.
     /// </summary>
     internal static bool IsQuietWindow(MuteRule rule) =>
         rule.ExpiresAtUtc.HasValue

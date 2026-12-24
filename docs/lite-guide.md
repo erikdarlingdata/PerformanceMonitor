@@ -117,6 +117,8 @@ A normal headless start can therefore write no `Headless: skipped` line. After a
 
 Only one Lite runs in a Windows session. If you start Lite a second time in that session, the second start exits. A headless Lite does not show a window when the second start asks it to.
 
+A second start with `--headless` exits with code 4 when it leaves the other Lite running. Task Scheduler then shows a **Last Result** of `4`. A second start with a window exits with code 0.
+
 If a headless Lite cannot open its database when it starts, for example because another process holds the file, it does not exit at once. It writes one line to the log for each failed attempt, with the error and the delay before the next attempt. The first delay is 10 seconds. Each delay is twice the one before, up to 5 minutes. Lite keeps trying for 30 minutes. During the wait, `--stop` still ends Lite, and a second start is refused as usual. While Lite is trying to open its database, `--stop` returns 1, so run it again. If the 30 minutes pass, Lite writes a line that says it is giving up after a number of attempts, and it exits with code 3.
 
 Task Scheduler's **If the task fails, restart every** setting did not restart a run that exited with code 3. In a test, the task went to Ready with Last Result 3 and no second run started. So a Lite that gives up stays down until someone starts it again. To see that this happened, look for a **Last Result** of `3` on the task, and for the giving up line in the Lite log.
@@ -285,7 +287,7 @@ The two copies stay until the next upgrade, whose steps 3 and 4 delete them befo
 Remove-Item -Path '<folder>.previous', '<data>.previous' -Recurse -Force
 ```
 
-Suppose you start the new version with `--headless` while the old version still runs in the same session. The new version asks the old one to shut down, and then it takes over. A headless start never shows the "close it and continue?" dialog. If the old version runs as an administrator and the new one does not, the new one cannot close it. It writes the reason to the log and exits. Stop the old one first.
+Suppose you start the new version with `--headless` while the old version still runs in the same session. The new version asks the old one to shut down, and then it takes over. A headless start never shows the "close it and continue?" dialog. If the old version runs as an administrator and the new one does not, the new one cannot close it. It writes the reason to the log and exits with code 4. Stop the old one first.
 
 #### Where the logs are
 
@@ -558,7 +560,7 @@ Lite refuses to connect to an entry in `servers.json` until the Windows account 
 
 - **Evicted** is the number of events that arrived and were pushed out of a full buffer before a collection read them. **Dropped** is a per-session number: events the session discarded from its own full buffers before they reached any target. For you they are the same loss. A larger event limit helps only with evicted events, so for dropped events the note advises collecting more often.
 - "At least N" means the previous read was truncated, so some events it held were never counted.
-- After a session restart the note says the loss cannot be counted, and it gives no number: a window whose only lossy runs were restarts has `evicted_events` and `dropped_events` null, not 0, and `unknown_spans` counts the restarts. The window of a note names the runs that found the loss; each loss happened in the time before its run. A restart is routine, so this alone does not raise the WARNING.
+- When a run finds what looks like a different capture session than the last good read (restarted, created again, on another replica, or the server's clock changed), the note says the loss cannot be counted, and it gives no number: a window with only such runs has `evicted_events` and `dropped_events` null, not 0, and `unknown_spans` counts them. The window of a note names the runs that found it; it happened in the time before each run. This is routine, so it alone does not raise the WARNING.
 - The note advises raising `xe_ring_buffer_max_events` only when the event limit was the cap and the read was not truncated. When the buffer was full at its 4 MB memory cap, or the read was already truncated, a higher limit would not help: collect more often instead.
 - When the setting is above the session's actual limit, the note says so: the session was created before the setting changed, or by another install. It also gives the steps above: this install's own long-query session is recreated with the setting once after its next read (see above), and a shared deadlock or blocked-process session takes the setting once it is dropped and Lite creates it again.
 - A value that makes collection health report a truncated ring buffer is too high. SQL Server cuts a ring buffer's XML at about 4 MB when it is read, so events held past that cut are not read.
@@ -632,6 +634,8 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | dmv_blocking_snapshot | 1 min | `sys.dm_os_waiting_tasks` + `sys.dm_exec_*` (always-on blocking fallback when the blocked-process-report XE is unavailable) |
 | ag_replica_states | 1 min | `sys.dm_hadr_availability_replica_states` + `sys.availability_replicas` (Availability Group replica health; zero rows without AGs, not Azure SQL DB) |
 | ag_database_replica_states | 1 min | `sys.dm_hadr_database_replica_states` (per-database send/redo queues, rates, secondary lag; zero rows without AGs, not Azure SQL DB) |
+| dag_link_states | 1 min | `sys.dm_hadr_availability_replica_states` (distributed availability group link state and last connection error. Zero rows without a distributed AG, not Azure SQL DB) |
+| dag_link_db_states | 1 min | `sys.dm_hadr_database_replica_states` (per-database link health, send/redo queues and rates, secondary lag. Zero rows without a distributed AG, not Azure SQL DB) |
 | session_stats | 5 min | `sys.dm_exec_sessions` active session tracking |
 | session_summary_stats | 5 min | `sys.dm_exec_sessions` top app/host/database summary |
 | memory_clerks | 5 min | `sys.dm_os_memory_clerks` |

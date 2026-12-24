@@ -14,21 +14,11 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: lays a block of charts out from the space it has, not from a size someone tuned on one screen.
+/// #7385: lays charts in as many columns and rows as the space allows.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The column count follows the width: as many as fit at <see cref="MinChartWidth"/>, at most <see cref="MaxColumns"/>.
-/// The height follows the visible height: the rows share <see cref="HeightFill"/> of what the window shows, never less
-/// than <see cref="MinChartHeight"/> and never taller than <see cref="MaxHeightToWidth"/> of the chart's width, so a 4K
-/// window gives bigger charts and not absurdly tall ones. Below the floor the block is taller than the window and the
-/// tab scrolls.
-/// </para>
-/// <para>
-/// Inside a <see cref="ScrollViewer"/> the panel is measured with infinite height (and with infinite width when the viewer
-/// scrolls sideways), so star rows cannot do this. The panel reads the enclosing viewer's viewport instead and measures
-/// again when it changes. Its charts are one <see cref="ChartGroupAligner"/> group: they share one plot rectangle.
-/// </para>
+/// A <see cref="ScrollViewer"/> measures with infinite size, so star rows fail: it reads the viewport and remeasures on
+/// change. Its charts are one <see cref="ChartGroupAligner"/> group.
 /// </remarks>
 public sealed class ChartGridPanel : Panel
 {

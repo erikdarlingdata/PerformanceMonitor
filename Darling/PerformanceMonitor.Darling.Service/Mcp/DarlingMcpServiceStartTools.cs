@@ -24,10 +24,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service's start history as an MCP read (#9415): the newest starts, each with the build it ran, the schema change it made, the migration
-/// rungs it tried and its error and warning counts. The rows are <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>, read through
-/// <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the objects that rung created, changed or dropped
-/// (#9438), from <c>collect.service_start_rung_objects</c> through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
+/// The service's start history as an MCP read (#9415), from <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>
+/// through <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the
+/// objects that rung touched (#9438) through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store
+/// trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServiceStartTools
@@ -62,7 +62,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "The monitoring SERVICE's own starts, newest first: for each, the build it ran, the schema version before and after, how long each " +
         "migration rung took, and the ERROR and WARN counts since the start. Use it to tell which build ran when and what a start did. " +
         "No server_name. <<GUIDE>> Reads collect.service_starts and collect.service_start_rungs, one row per start of a service host (a restart " +
-        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host), " +
+        "with no build change is a row too). Each start: build (the full version string), commit, current (true for the newest start of its host, false once its last flush is more than 5 minutes behind the newest flush of any start), " +
         "process_started_at, store_ready_at (null when the start never reached the store), previous_stop_at (the host's previous start's last " +
         "flush: the stop after a clean stop, within a minute of it after a crash), last_flush_at (the running start flushes about every minute), " +
         "schema_version_before and schema_version_after (equal when no rung ran), error_count and warn_count, first_errors and first_warns (the " +
@@ -73,13 +73,24 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "Pass rung (a schema version, 1 to the highest this build knows) to list what that rung changed instead: each start that applied it, newest first, with objects (schema, object, column for a column row, kind of table, column, index, constraint, view, function, hypertable or policy, and action of create, alter or drop; alter is a column type, nullability or default, an index or constraint definition, a view or function body or a policy setting that changed; a constraint row names the table and the constraint) and objects_total, objects_omitted and objects_truncated (a start lists at most 40). " +
         "A column or index of a table the same rung created or dropped is not listed, the table row says it. Only a start that applied the rung to a store that already had a version records objects. status precondition means the store predates " +
         "the start tables; empty means no start (or, with rung, no object row) is recorded for the filter.")]
-    public static async Task<string> GetServiceStarts(
+    public static Task<string> GetServiceStarts(
         NpgsqlDataSource postgres,
         [Description("How many starts, newest first. Default 10, max 100.")] int limit = DefaultLimit,
         [Description("Only this service host's starts. Omit for every host.")] string? service_host = null,
         [Description("List the objects this migration rung (a schema version) created, changed or dropped, for each start that applied it. Omit for the starts themselves.")] int? rung = null,
         [Description("Only the starts that began in the last this many hours (1 to 9600). Omit for every start.")] int? hours_back = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetServiceStarts(postgres, limit, service_host, rung, hours_back, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
+    internal static async Task<string> GetServiceStarts(
+        NpgsqlDataSource postgres,
+        int limit,
+        string? service_host,
+        int? rung,
+        int? hours_back,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var limitError = McpHelpers.ValidateTop(limit, MaxLimit);
         if (limitError != null)
@@ -119,7 +130,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
 
             if (rung is { } rungVersion)
             {
-                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, cancellationToken);
+                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, responseByteBudget, cancellationToken);
             }
 
             /* One more than asked, so the extra row proves the page was cut (the page contract). */
@@ -152,7 +163,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
                 starts = page.Take(kept).Select(r => Shape(r, upgradeRuns)),
             }, McpHelpers.JsonOptions);
 
-            return McpResponseBudget.FitPrefix(page.Count, Reply).Json;
+            return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(page.Count, Reply, budget).Json : Reply(page.Count);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -167,11 +178,11 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     internal const int MaxObjectsPerRung = 40;
 
     private static string FilterText(string? host, int? hoursBack) =>
-        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {hoursBack} hours)");
+        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {CountText.Plural(hoursBack.Value, "hour")})");
 
     /// <summary>The objects one rung created, changed or dropped, for each start that applied it (#9438).</summary>
     private static async Task<string> ReadRungObjectsAsync(
-        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, int? responseByteBudget, CancellationToken cancellationToken)
     {
         /* One more than asked, so the extra row proves the page was cut (the page contract). */
         var fetched = await ServiceStartRungObjects.ReadRungAsync(postgres, rung, limit + 1, host, sinceUtc, cancellationToken);
@@ -219,13 +230,12 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             }),
         }, McpHelpers.JsonOptions);
 
-        return McpResponseBudget.FitPrefix(page.Count, Reply).Json;
+        return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(page.Count, Reply, budget).Json : Reply(page.Count);
     }
 
     /// <summary>
-    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415): <c>List</c> holds one
-    /// entry per change, oldest first, and is null with <c>Note</c> set when the store has no start history or the read failed. A failed marker
-    /// read never fails the trend it rides on.
+    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415).
+    /// <c>List</c> is null with <c>Note</c> set when the store has no start history or the read failed. A failed read never fails the trend.
     /// </summary>
     internal static async Task<(IReadOnlyList<object>? List, string? Note)> ReadBuildChangesAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, ILogger? logger, CancellationToken cancellationToken)

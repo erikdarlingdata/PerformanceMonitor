@@ -71,7 +71,7 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
                 Assert.Equal(84, history.GetProperty("history_days_available").GetInt32());
                 /* The 7-day baseline is nothing, not the 30-day snapshot under another name, and the reply says so. */
                 Assert.Null(BaselineSnapshot(history, "baseline_7d_snapshot"));
-                Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+                Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
                 var note = history.GetProperty("note").GetString();
                 Assert.NotNull(note);
                 Assert.Contains("84 days of index snapshots", note, StringComparison.Ordinal);
@@ -104,8 +104,8 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
                 Assert.True(history.GetProperty("covers_30d").GetBoolean());
                 Assert.Equal(JsonValueKind.Null, history.GetProperty("note").ValueKind);
                 /* Two figures, two snapshots: a reader can see how far apart the two baselines sit. */
-                Assert.Equal(latest.AddDays(-7).ToString("o"), BaselineSnapshot(history, "baseline_7d_snapshot"));
-                Assert.Equal(latest.AddDays(-30).ToString("o"), BaselineSnapshot(history, "baseline_30d_snapshot"));
+                Assert.Equal(Utc(latest.AddDays(-7)), BaselineSnapshot(history, "baseline_7d_snapshot"));
+                Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
 
                 var a = Table(doc, "TableA");
                 Assert.Equal(21, a.GetProperty("growth_7d_mb").GetDouble());
@@ -142,6 +142,10 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
 
     private static JsonElement Table(JsonDocument doc, string name) =>
         doc.RootElement.GetProperty("tables").EnumerateArray().Single(t => t.GetProperty("table_name").GetString() == name);
+
+    /// <summary>#11216: a stored snapshot time is written as a UTC instant ending in Z.</summary>
+    private static string Utc(DateTime stored) =>
+        DateTime.SpecifyKind(stored, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The named baseline snapshot stamp from the history block, which must carry the key even when its value is null.</summary>
     private static string? BaselineSnapshot(JsonElement history, string key)

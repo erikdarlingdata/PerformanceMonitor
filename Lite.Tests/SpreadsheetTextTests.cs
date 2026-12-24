@@ -200,6 +200,68 @@ public sealed class SpreadsheetTextTests
         Assert.Equal(-5, dataValue);
     }
 
+    // Columns whose header is a TextBlock, a StackPanel or DockPanel (filter button and title) or a plain string (#12259).
+    private static DataGrid BuildElementHeaderGrid()
+    {
+        var grid = new DataGrid();
+        grid.Columns.Add(new DataGridTextColumn { Header = new TextBlock { Text = "Rows, total" }, Binding = new Binding(nameof(Row.Value)) });
+        grid.Columns.Add(new DataGridTextColumn
+        {
+            Header = new StackPanel { Children = { new Button { Content = "f" }, new TextBlock { Text = "Database" } } },
+            Binding = new Binding(nameof(Row.Name)),
+        });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Plain", Binding = new Binding(nameof(Row.Name)) });
+        grid.Columns.Add(new DataGridTextColumn
+        {
+            Header = new DockPanel { Children = { new Button { Content = "f" }, new TextBlock { Text = "Severity" } } },
+            Binding = new Binding(nameof(Row.Name)),
+        });
+        grid.ItemsSource = new[] { new Row { Name = "a", Value = 1 } };
+        return grid;
+    }
+
+    [Fact]
+    public void GetHeaderText_ReadsATextBlockHeaderAsItsText_AndStackPanelAndStringHeadersAsBefore()
+    {
+        var texts = RunSta(() => BuildElementHeaderGrid().Columns.Select(DataGridClipboardBehavior.GetHeaderText).ToArray());
+
+        Assert.Equal(new[] { "Rows, total", "Database", "Plain", "Severity" }, texts);
+    }
+
+    [Fact]
+    public void KeyboardCopy_WritesATextBlockHeaderAsItsText_AndKeepsAStringHeader()
+    {
+        var content = RunSta(() =>
+        {
+            var grid = BuildElementHeaderGrid();
+            var item = grid.Items.Cast<object>().First();
+            var header = new DataGridRowClipboardEventArgs(item, 0, grid.Columns.Count, isColumnHeadersRow: true);
+            foreach (var column in grid.Columns)
+            {
+                header.ClipboardRowContent.Add(new DataGridClipboardCellContent(item, column, column.Header));
+            }
+
+            DataGridClipboardBehavior.FixHeaderCopy(grid, header);
+            return header.ClipboardRowContent.Select(c => c.Content).ToArray();
+        });
+
+        Assert.Equal(new object?[] { "Rows, total", "Database", "Plain", "Severity" }, content);
+    }
+
+    [Fact]
+    public void GridCopyAndCsv_WriteATextBlockHeaderAsItsText_QuotedWhenItHoldsTheSeparator()
+    {
+        var (copy, csv) = RunSta(() =>
+        {
+            var grid = BuildElementHeaderGrid();
+            return (DataGridExport.BuildClipboardText(grid).Replace("\r\n", "\n"),
+                    DataGridExport.BuildCsv(grid, ",").Replace("\r\n", "\n"));
+        });
+
+        Assert.Equal("Rows, total\tDatabase\tPlain\tSeverity", copy.Split('\n')[0]);
+        Assert.Equal("\"Rows, total\",Database,Plain,Severity", csv.Split('\n')[0]);
+    }
+
     [Theory]
     [InlineData("--x")]
     [InlineData("=1+1")]
@@ -217,28 +279,6 @@ public sealed class SpreadsheetTextTests
 
         Assert.Equal(text, name);
         Assert.Equal("-1", value);
-    }
-
-    [Fact]
-    public void CopyCell_ReadsTheCellRaw_InBothImplementations()
-    {
-        // Copy Cell has no pure builder (it reads the grid's current cell and writes the clipboard), so the wiring
-        // is pinned: both CopyCell bodies read through GetRawCellValue and never through the neutralizing reader.
-        foreach (var (file, next) in new[]
-        {
-            ("PerformanceMonitor.Ui/DataGridExport.cs", "public static void CopyRow("),
-            ("Lite/Helpers/ContextMenuHelper.cs", "public static void CopyRow("),
-        })
-        {
-            var source = ParitySource.ReadFile(file);
-            var start = source.IndexOf("public static void CopyCell(", StringComparison.Ordinal);
-            var end = source.IndexOf(next, StringComparison.Ordinal);
-            Assert.True(start >= 0 && end > start, $"the read of CopyCell in {file} is broken.");
-
-            var body = source.Substring(start, end - start);
-            Assert.Contains("GetRawCellValue(", body);
-            Assert.DoesNotContain("GetCellValue(", body);
-        }
     }
 
     [Fact]

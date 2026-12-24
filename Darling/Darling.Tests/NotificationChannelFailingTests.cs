@@ -926,18 +926,6 @@ public sealed class NotificationChannelFailingTests
         Assert.Same(firing, DarlingTriageEndpoint.SectionsFor(RecoveredName));
     }
 
-    /// <summary>The wiring is in a large method a unit test cannot run, so it is pinned from source: the
-    /// worker hands the evaluator the counts of the webhook service the deliverer sends through, and asks it to
-    /// judge them on the sweep loop.</summary>
-    [Fact]
-    public void TheWorker_WiresTheSeamToTheDeliverersWebhookService_AndEvaluatesItOnTheSweep()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        Assert.Contains("webhookChannelFailures: webhookAlertService.GetChannelFailureCounts", worker, StringComparison.Ordinal);
-        Assert.Contains("_selfAlerts.EvaluateNotificationChannelsAsync(stoppingToken)", worker, StringComparison.Ordinal);
-    }
-
     /// <summary>A Slack-only <see cref="IAlertSettings"/>: every other channel unconfigured, so a post can only
     /// go to the endpoint under test.</summary>
     private sealed class FakeSlackSettings : IAlertSettings

@@ -24,8 +24,7 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The FinOps Recommendations list for one server as an MCP tool (#4843): the same findings, in the same order, as
-/// the desktop viewer's Recommendations tab. Every finding comes from
+/// The FinOps Recommendations list for one server as an MCP tool (#4843), from
 /// <see cref="DarlingFinOpsRecommendationsReader.GetRecommendationsAsync"/>; this class only shapes them.
 /// </summary>
 [McpServerToolType]
@@ -47,6 +46,11 @@ public sealed class DarlingMcpFinOpsRecommendationsTools
         {
             var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
             if (error != null) return error;
+
+            /* #12825: no check reads PostgreSQL data, so an empty list would read as "nothing to improve". */
+            var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(
+                postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
+            if (unmet is not null) return unmet;
 
             var monthly = await FinOpsUtilizationFigures.GetMonthlyCostUsdAsync(
                 postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);

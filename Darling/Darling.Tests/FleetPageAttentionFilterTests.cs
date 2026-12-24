@@ -8,231 +8,313 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// #2437 / #2424: the web dashboard's "+N more need attention" stops being a dead end.
-///
-/// <para><b>What was reported.</b> On a 57-server fleet the fleet page rendered "+52 more need attention" as an
-/// inert muted div — no handler, no navigation, nothing. @ehaar's question on the desktop twin was literally
-/// "where do I find these warnings?", and the honest answer on this surface was the same: nowhere. The 52 are
-/// not missing data; <c>BuildRollup</c> computes the whole problem set and then truncates it for display, so the
-/// ranking beyond <c>DefaultWorstCount</c> is discarded rather than unavailable.</para>
-///
-/// <para><b>What is pinned here.</b> The two properties #2429 settled on, ported. First, the browser filters on
-/// the SAME predicate the count was computed from — the card's server-computed <c>band</c>, not a client-side
-/// re-derivation — so the destination cannot disagree with the label that sent you there. That half is pinned
-/// against BOTH artifacts: the reduction's own arithmetic runs here, and the literal the browser compares
-/// against is built from the shipped serializer rather than typed out. Second, the active state is visible and
-/// clearable, so a filtered grid can never be mistaken for an unfiltered one.</para>
-///
-/// <para>The wiring half text-scans the shipped <c>fleet.js</c> (located by walking up from this file's
-/// compile-time path, the <see cref="ViewerGridPayloadColumnOrderPinTests"/> pattern) because this repository
-/// carries no JavaScript test runner and a handler in a browser module is out of reach of any assertion about a
-/// C# object. Behaviour was verified separately by running that same file under a DOM shim; see the PR.</para>
-/// </summary>
+/// <summary>#2437 / #2424: the fleet page's "+N more need attention" line leads to a needs-attention filter. These tests run the rollup arithmetic here
+/// and the shipped <c>fleet.js</c> under Node (<c>web-fleet-silence-harness.mjs</c>, <c>drive</c>) against the rollup as the service serializes it,
+/// except two scenarios that serve a constructed reply, and read back the grid and notice after each reader action. Skipped without Node.</summary>
 public sealed class FleetPageAttentionFilterTests
 {
-    /// <summary>The shipped module, newlines normalised so a multi-line anchor holds whether the checkout gave
-    /// this file CRLF (.gitattributes says it does) or LF.</summary>
-    private static string FleetJs => ReadRepoFileLf(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "fleet.js"));
+    private static readonly DateTime Now = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>
-    /// The count and the filter are one predicate. <c>BuildRollup</c> derives "+N more" from
-    /// <c>Band != Healthy</c>, the payload carries that band per card, and the browser compares against the
-    /// token the SHIPPED serializer emits for <see cref="FleetHealthBand.Healthy"/> — so the string in the JS is
-    /// pinned to the enum rather than transcribed from it. Renaming the band member breaks this test instead of
-    /// silently emptying the grid the link lands on.
+    /// The count and the filter are one predicate. <c>BuildRollup</c> derives "+N more" from <c>Band != Healthy</c>, the payload carries that band
+    /// per card as the shipped serializer writes it, and the page keeps exactly the cards that band names. A card banded Healthy over a Critical CPU
+    /// reading stays out: the page reads the band and never re-derives one from a metric.
     /// </summary>
     [Fact]
     public void TheBrowsersFilter_ReadsTheSameBandTheCountWasComputedFrom()
     {
         var cards = BuildFleet(healthy: 45, critical: 4, warning: 6, offline: 2);
-        var rollup = DarlingFleetReader.BuildRollup(cards, DateTime.UtcNow, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        var rollup = Rollup(cards);
 
         /* The server's own arithmetic: everything not Healthy is either ranked or counted in the overflow. */
         var problems = cards.Count(c => c.Band != FleetHealthBand.Healthy);
         Assert.Equal(12, problems);
         Assert.Equal(problems, rollup.WorstServers.Count + rollup.AdditionalProblemCount);
         Assert.Equal(problems, rollup.WarningCount + rollup.CriticalCount + rollup.OfflineCount);
+        Assert.Equal("\"Healthy\"", JsonSerializer.Serialize(FleetHealthBand.Healthy, DarlingFleetReader.JsonOptions));
 
-        /* And the browser's predicate compares against the band this payload actually carries. */
-        var healthyToken = JsonSerializer.Serialize(FleetHealthBand.Healthy, DarlingFleetReader.JsonOptions);
-        Assert.Equal("\"Healthy\"", healthyToken);
-        Assert.Contains("return c.band !== " + healthyToken + " || c.has_advisory_tile === true;", FleetJs, StringComparison.Ordinal);
+        cards.Add(new FleetServerCard
+        {
+            ServerId = 999,
+            DisplayName = "hot",
+            ServerName = "hot",
+            Band = FleetHealthBand.Healthy,
+            IsOnline = true,
+            CpuSeverity = HealthSeverity.Critical,
+        });
 
-        /* Read off the card, never recomputed from the metrics — the R1 rule the whole page is built on. */
-        Assert.DoesNotContain("cpu_severity ===", FleetJs, StringComparison.Ordinal);
+        if (!Drive(cards, "[{\"toggle\":true}]", out var states)) return;
+
+        Assert.Equal(Titles(cards), Titles(states[0]));
+        AssertFilterOn(states[1], NeedAttention(cards));
+        Assert.DoesNotContain("hot", Titles(states[1]));
     }
 
-    /// <summary>The ranking cap is what creates the overflow, so the number the link carries is the number the
-    /// reduction produced — not a second opinion assembled in the browser.</summary>
+    /// <summary>The link carries the count the service sent. The reply's count is raised past anything the cards imply, so a page that counted them again shows a different number.</summary>
     [Fact]
     public void TheOverflowCount_IsTheServersOwn()
     {
-        var rollup = DarlingFleetReader.BuildRollup(
-            BuildFleet(healthy: 5, critical: 40, warning: 12, offline: 0),
-            DateTime.UtcNow, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        var cards = BuildFleet(healthy: 5, critical: 40, warning: 12, offline: 0);
+        var rollup = Rollup(cards);
 
         Assert.Equal(5, rollup.WorstServers.Count);
         Assert.Equal(47, rollup.AdditionalProblemCount);
-        Assert.Contains("\"+ \" + d.additional_problem_count + \" more need attention\"", FleetJs, StringComparison.Ordinal);
+
+        var served = cards.Count + 1000;
+        if (!Drive(cards, "[]", out var states, additionalProblemCount: served)) return;
+
+        var overflow = Assert.Single(states[0].GetProperty("links").EnumerateArray(), l => l.GetProperty("text").GetString()!.StartsWith('+'));
+        var text = overflow.GetProperty("text").GetString();
+        Assert.Contains(served.ToString(CultureInfo.InvariantCulture), text);
+        Assert.DoesNotContain(rollup.AdditionalProblemCount.ToString(CultureInfo.InvariantCulture), text);
     }
 
     /// <summary>
-    /// The line navigates, and can be reached without a mouse. <c>onActivate</c> rather than <c>onClick</c> is
-    /// the load-bearing choice: it is util.el's path that also installs <c>role="button"</c>, a tabindex and
-    /// Enter/Space, which is what every other clickable div on this page already gets. A plain click handler
-    /// would look identical on screen and be invisible to a keyboard.
+    /// The overflow line navigates and can be reached without a mouse: it is a focusable button, Enter and Space turn the filter on, a click does
+    /// too, and an unrelated key does nothing. The header checkbox follows, so the filter is visible wherever it was turned on.
     /// </summary>
     [Fact]
     public void TheOverflowLine_IsActivatable_AndTurnsTheFilterOn()
     {
-        var js = FleetJs;
-        var at = js.IndexOf("if (d.additional_problem_count > 0) {", StringComparison.Ordinal);
-        Assert.True(at > 0, "the '+N more need attention' affordance is gone — find where it moved before editing this test");
+        var cards = BuildFleet(healthy: 5, critical: 40, warning: 12, offline: 0);
+        const string steps = "[{\"press\":\"overflow\",\"key\":\"x\"},{\"press\":\"overflow\",\"key\":\"Enter\"},{\"toggle\":false},"
+            + "{\"press\":\"overflow\",\"key\":\" \"},{\"toggle\":false},{\"press\":\"overflow\",\"key\":\"click\"}]";
+        if (!Drive(cards, steps, out var states)) return;
 
-        var end = js.IndexOf("\n    }", at, StringComparison.Ordinal);
-        Assert.True(end > at, "could not find the end of the overflow-line block");
-        var block = js[at..end];
+        var overflow = Assert.Single(states[0].GetProperty("links").EnumerateArray(), l => l.GetProperty("text").GetString()!.StartsWith('+'));
+        Assert.Equal("button", overflow.GetProperty("role").GetString());
+        Assert.Equal("0", overflow.GetProperty("tabindex").GetString());
 
-        Assert.Contains("onActivate: () => setAttentionOnly(true)", block, StringComparison.Ordinal);
-
-        /* The class it USED to carry. A muted div is the shape of a caption, and that is exactly how a reader
-           treated it: as a number reporting that 52 servers exist somewhere, not as the way to them. */
-        Assert.DoesNotContain("class: \"muted\"", block, StringComparison.Ordinal);
+        var problems = NeedAttention(cards);
+        AssertFilterOff(states[1], cards);
+        AssertFilterOn(states[2], problems);
+        AssertFilterOff(states[3], cards);
+        AssertFilterOn(states[4], problems);
+        AssertFilterOff(states[5], cards);
+        AssertFilterOn(states[6], problems);
     }
 
     /// <summary>
-    /// The filter is clearable and says what it did. A filtered grid that looks unfiltered is a worse defect
-    /// than the dead end it replaces, and the all-clear case — the filter on with nothing left to show — is the
-    /// one that would otherwise read as a broken page. The wording is the desktop viewer's
-    /// <c>FleetRollup.AttentionFilterCountText</c> verbatim, because the reason all three surfaces are being
-    /// fixed together is that a reader moving between them should meet one vocabulary.
+    /// The active filter says what it did, in the words the desktop viewer uses for the same arithmetic: the count while cards are shown, and the
+    /// all-clear arms when none are, including a fleet with no cards to filter.
     /// </summary>
     [Fact]
     public void TheFilter_SaysWhatItDid_InTheSameWordsTheViewerUses()
     {
-        Assert.Contains("\"showing \" + shown + \" of \" + total", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("\"all \" + total + \" servers are healthy\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("\"the 1 server monitored is healthy\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("\"no servers to filter\"", FleetJs, StringComparison.Ordinal);
+        const string on = "[{\"toggle\":true}]";
 
-        /* The one place this surface needs words the viewer does not have, and review found out why: the
-           viewer's Overview has no search box, so "the 1 server monitored is healthy" is simply true there.
-           Here the denominator is what the SEARCH left, so on a 57-server fleet narrowed to one match that
-           sentence claims the fleet holds one server while 56 others exist and were never looked at. An
-           all-clear has to name the population it is clearing. */
-        Assert.Contains("\"the 1 matching server is healthy\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("\"all \" + total + \" matching servers are healthy\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("attentionCountText(shown, total, term !== \"\")", FleetJs, StringComparison.Ordinal);
+        var mixed = BuildFleet(healthy: 5, critical: 40, warning: 12, offline: 0);
+        if (!Drive(mixed, on, out var some)) return;
+        Assert.Contains(FleetRollup.AttentionFilterCountText(52, 57), Notice(some[1]));
 
-        var viewer = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Fleet.cs"));
-        Assert.Contains("$\"showing {shown} of {total}\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("$\"all {total} servers are healthy\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("\"the 1 server monitored is healthy\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("\"no servers to filter\"", viewer, StringComparison.Ordinal);
+        if (!Drive(BuildFleet(healthy: 6, critical: 0, warning: 0, offline: 0), on, out var allWell)) return;
+        Assert.Contains(FleetRollup.AttentionFilterCountText(0, 6), Notice(allWell[1]));
+
+        if (!Drive(BuildFleet(healthy: 1, critical: 0, warning: 0, offline: 0), on, out var one)) return;
+        Assert.Contains(FleetRollup.AttentionFilterCountText(0, 1), Notice(one[1]));
+
+        if (!Drive(BuildFleet(healthy: 6, critical: 0, warning: 0, offline: 0), on, out var none, dropCards: true)) return;
+        Assert.Contains(FleetRollup.AttentionFilterCountText(0, 0), Notice(none[1]));
     }
 
     /// <summary>
-    /// The colour follows the SENTENCE, not the filter. This line says either "N servers need attention" or an
-    /// all-clear, and painting the all-clear amber would be a colour contradicting its own text — the family of
-    /// defect the whole change is about. Raised in review on #2429 for the viewer's count; it costs one ternary
-    /// here and the same mistake was available.
+    /// With a search term typed, the all-clear names the population it cleared. "All 6 servers are healthy" would claim the fleet holds six servers
+    /// when the search left six of a larger fleet, so the narrowed sentence says "matching" and carries the matched count.
+    /// </summary>
+    [Fact]
+    public void WhenASearchNarrowsTheFleet_TheAllClearNamesTheMatchingServers()
+    {
+        var cards = BuildFleet(healthy: 6, critical: 0, warning: 0, offline: 0);
+        if (!Drive(cards, "[{\"toggle\":true},{\"search\":\"h0\"},{\"search\":\"h00\"}]", out var states)) return;
+
+        var wide = Notice(states[1]);
+        Assert.DoesNotContain("matching server", wide);
+
+        var several = Notice(states[2]);
+        Assert.Contains("matching server", several);
+        Assert.Contains(" 6 matching server", several);
+
+        var single = Notice(states[3]);
+        Assert.Contains("matching server", single);
+        Assert.Contains(" 1 matching server", single);
+    }
+
+    /// <summary>
+    /// The colour follows the sentence, not the filter being on: servers listed is a warning, an all-clear is ok, and a search that matched nothing
+    /// is neutral and does not claim the fleet is healthy. The notice is a live status region, so a screen reader hears it re-word.
     /// </summary>
     [Fact]
     public void TheActiveState_IsPaintedByWhatItSays_NotByBeingOn()
     {
-        /* THREE sentences, not two. Review caught the third: a search term that matched nothing leaves the
-           filter with nothing to judge, and the green all-clear arm fired there — a colour asserting that the
-           fleet is fine when its problem servers were never looked at, which is the exact defect in miniature. */
-        Assert.Contains("const searchFoundNothing = term !== \"\" && total === 0;", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("searchFoundNothing ? \"none\" : shown > 0 ? \"warn\" : \"ok\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("nothing matches that term, so no server was judged.", FleetJs, StringComparison.Ordinal);
+        const string on = "[{\"toggle\":true}]";
 
-        /* The notice re-words itself with no page load, so it is announced rather than silently swapped —
-           util.js's noticeStrip idiom for the same kind of non-fatal live notice. Also raised in review. */
-        Assert.Contains("role: \"status\"", FleetJs, StringComparison.Ordinal);
+        if (!Drive(BuildFleet(healthy: 5, critical: 4, warning: 6, offline: 2), on, out var listed)) return;
+        Assert.Contains("warn", NoticeClasses(listed[1]));
+        Assert.Equal("status", listed[1].GetProperty("noticeRole").GetString());
 
-        var css = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "css", "app.css"));
-        Assert.Contains(".attention-note.warn", css, StringComparison.Ordinal);
-        Assert.Contains(".attention-note.ok", css, StringComparison.Ordinal);
-        Assert.Contains(".attention-note.none", css, StringComparison.Ordinal);
+        if (!Drive(BuildFleet(healthy: 6, critical: 0, warning: 0, offline: 0), on, out var allClear)) return;
+        Assert.Contains("ok", NoticeClasses(allClear[1]));
+        Assert.Equal("status", allClear[1].GetProperty("noticeRole").GetString());
 
-        /* And the affordances the JS names actually have rules — a class with no stylesheet behind it renders
-           as body text, which is precisely the inert muted div this replaces. */
-        Assert.Contains(".attention-link", css, StringComparison.Ordinal);
-        Assert.Contains(".attention-control", css, StringComparison.Ordinal);
-        Assert.Contains(".attention-link:focus-visible", css, StringComparison.Ordinal);
+        if (!Drive(BuildFleet(healthy: 5, critical: 4, warning: 6, offline: 2), "[{\"toggle\":true},{\"search\":\"zzz\"}]", out var nothing)) return;
+        Assert.Contains("none", NoticeClasses(nothing[2]));
+        Assert.Equal("status", nothing[2].GetProperty("noticeRole").GetString());
+        Assert.DoesNotContain("healthy", Notice(nothing[2]), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
-    /// One place turns the filter on and off, and the header checkbox is where its state lives — so the "+N
-    /// more" link cannot shrink the grid behind the toggle's back, and either affordance can undo the other.
-    /// The toggle is also re-seeded from module state on every render, which is what stops the 60-second
-    /// refresh quietly dropping an active filter.
+    /// The header checkbox and the "+N more" line are two ends of one switch, and either undoes the other. The filter survives the page's refresh
+    /// (a full re-render), and it is never stored, so a reload opens with the whole fleet.
     /// </summary>
     [Fact]
     public void TheFilterState_HasOneHome_AndSurvivesTheRefresh()
     {
-        Assert.Contains("function setAttentionOnly(on)", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("if (attentionToggle) attentionToggle.checked = on;", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("cb.checked = attentionOnly;", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("onActivate: () => setAttentionOnly(false)", FleetJs, StringComparison.Ordinal);
+        var cards = BuildFleet(healthy: 5, critical: 40, warning: 12, offline: 0);
+        const string steps = "[{\"press\":\"overflow\",\"key\":\"Enter\"},{\"refresh\":true},{\"press\":\"showAll\",\"key\":\"click\"},"
+            + "{\"toggle\":true},{\"toggle\":false}]";
+        if (!Drive(cards, steps, out var states)) return;
 
-        /* The declaration and exactly one assignment — the setter. A second writer is how a link and a toggle
-           end up disagreeing about whether the grid is filtered. */
-        Assert.Equal(2, CountOccurrences(FleetJs, "attentionOnly = "));
+        var problems = NeedAttention(cards);
+        AssertFilterOn(states[1], problems);
+        AssertFilterOn(states[2], problems);
+        AssertFilterOff(states[3], cards);
+        AssertFilterOn(states[4], problems);
+        AssertFilterOff(states[5], cards);
 
-        /* Deliberately NOT persisted, unlike the sort and the grouped view: a sort is a preference, this is a
-           triage action tied to a moment, and a page that opens with 52 of 57 servers already hidden is a
-           support ticket even with the toggle in plain sight (#2429's ruling, ported). */
-        Assert.DoesNotContain("darling.fleet.attention", FleetJs, StringComparison.Ordinal);
+        /* Every stored key with its value, so a page that writes the flag under any key, on first render or on a toggle, changes this list. */
+        var stored = Storage(states[0]);
+        for (var i = 1; i < states.GetArrayLength(); i++)
+        {
+            Assert.Equal(stored, Storage(states[i]));
+        }
     }
 
     /// <summary>
-    /// The grid is filtered in ONE place, composed with the search term rather than replacing it, and both
-    /// render paths (flat and tag-grouped) get the notice — a grouped fleet must not be the one view where an
-    /// active filter is invisible.
+    /// The filter composes with the search term, and the notice's denominator is what the search left, not the fleet: with "00" typed the grid holds
+    /// four servers and the notice counts three of those four.
     /// </summary>
     [Fact]
-    public void TheGrid_IsFilteredOnce_AndBothViewsShowTheActiveState()
+    public void TheFilter_ComposesWithTheSearch_AndCountsAgainstWhatTheSearchLeft()
     {
-        Assert.Contains("const searched = lastCards.filter((c) => cardMatches(c, fleetFilter, ancestors));", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("attentionOnly ? searched.filter(cardNeedsAttention) : searched", FleetJs, StringComparison.Ordinal);
+        var cards = BuildFleet(healthy: 5, critical: 4, warning: 6, offline: 2);
+        if (!Drive(cards, "[{\"toggle\":true},{\"search\":\"00\"}]", out var states)) return;
 
-        /* One call site: the grouped view and the flat view are projected from the SAME filtered list, so a
-           tag-grouped fleet cannot end up with its own opinion about what needs attention. */
-        Assert.Equal(1, CountOccurrences(FleetJs, "searched.filter(cardNeedsAttention)"));
+        Assert.Equal(new[] { "c00", "o00", "w00" }, Titles(states[2]));
+        Assert.Contains(FleetRollup.AttentionFilterCountText(3, 4), Notice(states[2]));
+    }
 
-        /* And the notice's denominator is what the SEARCH left, not the fleet. With a term typed, "showing 4 of
-           57" invites reading 4 as the fleet's problem count; the other 53 were never looked at. */
-        Assert.Contains("attentionNotice(matched.length, searched.length)", FleetJs, StringComparison.Ordinal);
+    /// <summary>A tag-grouped fleet is filtered by the same list as the flat one, and shows the same notice.</summary>
+    [Fact]
+    public void TheGroupedView_ShowsTheActiveState_AndTheSameFilteredCards()
+    {
+        var cards = BuildFleet(healthy: 5, critical: 4, warning: 6, offline: 2);
+        if (!Drive(cards, "[{\"group\":true},{\"toggle\":true}]", out var states, tagged: true)) return;
 
-        Assert.Contains("mount(gridNode, [silenceNoticeNode(), notice, renderGrouped(matched)]);", FleetJs, StringComparison.Ordinal);
+        Assert.True(states[1].GetProperty("groupHeaders").GetInt32() > 0);
+        Assert.Equal(Titles(cards), Titles(states[1]));
+        Assert.Null(Notice(states[1]));
 
-        /* One sentence per state. The notice already explains an empty grid whenever it is showing, and in
-           more precise words, so the grid-area fallback is suppressed under it rather than stacking a second
-           box that says the same thing differently — which is the PR's own design goal losing to itself, and
-           a deviation from the desktop viewer, which shows only its count (raised in review). What is left is
-           the case the notice does not cover: the filter off, the search term the only thing that emptied it. */
-        Assert.Contains(": notice ? null : el(\"div\", { class: \"muted\"", FleetJs, StringComparison.Ordinal);
-        Assert.Contains("return term ? \"No servers match", FleetJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("need attention.\";", FleetJs, StringComparison.Ordinal);
+        Assert.True(states[2].GetProperty("groupHeaders").GetInt32() > 0);
+        AssertFilterOn(states[2], NeedAttention(cards));
+    }
+
+    /// <summary>
+    /// One sentence per state. With the filter on, the notice explains an empty grid, so the grid's own "No servers match" line stays out. With the
+    /// filter off, a search that matched nothing gets that line.
+    /// </summary>
+    [Fact]
+    public void AnEmptyGrid_IsExplainedOnce_ByTheNoticeWhenItShows_AndByTheEmptyLineWhenItDoesNot()
+    {
+        var cards = BuildFleet(healthy: 5, critical: 4, warning: 6, offline: 2);
+        if (!Drive(cards, "[{\"search\":\"zzz\"},{\"toggle\":true}]", out var states)) return;
+
+        Assert.Null(Notice(states[1]));
+        Assert.NotNull(states[1].GetProperty("emptyLine").GetString());
+
+        Assert.NotNull(Notice(states[2]));
+        Assert.Equal(JsonValueKind.Null, states[2].GetProperty("emptyLine").ValueKind);
+    }
+
+    /// <summary>
+    /// #2779: an offline server's Collectors chip reads "Stale" in the neutral tone, not a green "OK". The fleet card and the server page's
+    /// header draw the chip with the one shared builder, and both are run here.
+    /// </summary>
+    [Fact]
+    public void OfflineServerCollectorsChip_ReadsStale_NotAGreenOk_OnTheFleetCard()
+    {
+        var cards = new List<FleetServerCard> { CollectingCard(1, "up", online: true), CollectingCard(2, "down", online: false) };
+        if (!Drive(cards, "[]", out var states, wholeRollup: false)) return;
+
+        var titles = states[0].GetProperty("titles").EnumerateArray().Select(t => t.GetString()).ToList();
+        var chips = states[0].GetProperty("collectors");
+        var up = chips[titles.IndexOf("up")];
+        var down = chips[titles.IndexOf("down")];
+
+        Assert.Equal("OK", up.GetProperty("value").GetString());
+        Assert.Contains("sev-Healthy", up.GetProperty("cls").GetString());
+        Assert.Equal("Stale", down.GetProperty("value").GetString());
+        Assert.Contains("sev-Unknown", down.GetProperty("cls").GetString());
+    }
+
+    [Fact]
+    public void OfflineServerCollectorsChip_ReadsStale_NotAGreenOk_OnTheServerHeader()
+    {
+        if (!RunHarness("web-server-fleet-gate-harness.mjs", "offlineHeader", new Dictionary<string, string>(), out var r)) return;
+
+        var chip = r.GetProperty("collectors");
+        Assert.Equal("Stale", chip.GetProperty("value").GetString());
+        Assert.Contains("sev-Unknown", chip.GetProperty("cls").GetString());
     }
 
     // ── helpers ────────────────────────────────────────────────────────────────────────────────────
+
+    private static FleetOverviewResult Rollup(List<FleetServerCard> cards) =>
+        DarlingFleetReader.BuildRollup(cards, Now, Now.AddHours(-1), Now);
+
+    private static string[] Titles(IEnumerable<FleetServerCard> cards) =>
+        cards.Select(c => c.DisplayName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+
+    private static string[] Titles(JsonElement state) =>
+        state.GetProperty("titles").EnumerateArray().Select(t => t.GetString() ?? "").OrderBy(n => n, StringComparer.Ordinal).ToArray();
+
+    private static List<FleetServerCard> NeedAttention(List<FleetServerCard> cards) =>
+        cards.Where(c => c.Band != FleetHealthBand.Healthy || c.HasAdvisoryTile).ToList();
+
+    private static string? Notice(JsonElement state) => state.GetProperty("notice").GetString();
+
+    private static string[] Storage(JsonElement state) => state.GetProperty("storage").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+
+    private static string[] NoticeClasses(JsonElement state) =>
+        (state.GetProperty("noticeClass").GetString() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    private static void AssertFilterOn(JsonElement state, List<FleetServerCard> expected)
+    {
+        Assert.True(state.GetProperty("toggle").GetBoolean());
+        Assert.NotNull(Notice(state));
+        Assert.Equal(Titles(expected), Titles(state));
+    }
+
+    private static void AssertFilterOff(JsonElement state, List<FleetServerCard> everything)
+    {
+        Assert.False(state.GetProperty("toggle").GetBoolean());
+        Assert.Null(Notice(state));
+        Assert.Equal(Titles(everything), Titles(state));
+    }
 
     /// <summary>A fleet of pre-banded cards — the shape <c>BuildCard</c> produces, which is the only input
     /// <c>BuildRollup</c> reads. The bands are set directly because the reduction bands nothing itself; it
@@ -265,46 +347,93 @@ public sealed class FleetPageAttentionFilterTests
         return fleet;
     }
 
-    /// <summary>
-    /// #2779: an offline server's Collectors chip reads "Stale", not a green "OK".
-    ///
-    /// <para><c>collector_severity</c> keys only on the FAILING count, and a stale collector is counted as
-    /// neither healthy nor failing (the fleet reader's per-status tally drops STALE), so a server that stopped
-    /// collecting kept a green "Collectors OK · N healthy · 0 failing" while its own header said "no recent
-    /// collection" and its Collection Health tab showed every row STALE. Rather than a new stale-count
-    /// threshold, <c>metricBands</c> reuses the reachability signal already on the card — <c>is_online</c>, the
-    /// same one that bands the card Offline — to read the chip "Stale" in the neutral Unknown tone when the
-    /// server is offline. <c>metricBands</c> is the ONE builder both the fleet cards and the per-server detail
-    /// header render (server.js imports it), so the fix lands on both surfaces at once and cannot diverge.
-    /// Pinned as source (no JS/DOM runner); verified live by calling metricBands with an offline card
-    /// (→ "Stale" / sev-Unknown) and an online one (→ "OK" / sev-Healthy).</para>
-    /// </summary>
-    [Fact]
-    public void OfflineServerCollectorsChip_ReadsStale_NotAGreenOk()
+    /// <summary>A card whose three collectors read healthy, online or not: the severity the service keys on failures alone.</summary>
+    private static FleetServerCard CollectingCard(int id, string name, bool online) => new()
     {
-        var fleet = FleetJs;
-        Assert.Contains("const collectorsStale = c.is_online === false;", fleet, StringComparison.Ordinal);
-        /* Offline → "Stale" in the neutral tone, not the green OK / N-healthy line. */
-        Assert.Contains("? \"Stale\"", fleet, StringComparison.Ordinal);
-        Assert.Contains("collectorsStale || unreachable ? \"Unknown\" : c.collector_severity", fleet, StringComparison.Ordinal);
+        ServerId = id,
+        DisplayName = name,
+        ServerName = name,
+        Band = online ? FleetHealthBand.Healthy : FleetHealthBand.Offline,
+        IsOnline = online,
+        CollectorCount = 3,
+        HealthyCollectorCount = 3,
+        CollectorSeverity = HealthSeverity.Healthy,
+    };
 
-        /* One shared builder: the detail header RENDERS the same metricBands (the load-bearing call, not just
-           the import), so the fix covers both surfaces and they cannot drift. */
-        var server = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server.js"));
-        Assert.Contains("import { metricBands }", server, StringComparison.Ordinal);
-        Assert.Contains("metricBands(card)", server, StringComparison.Ordinal);
+    /// <summary>Runs the fleet page's <c>drive</c> scenario over the cards (the rollup as the service serializes it, or the bare card list) and
+    /// returns the page's state before the first step and after each one.</summary>
+    private static bool Drive(List<FleetServerCard> cards, string steps, out JsonElement states, bool tagged = false, bool dropCards = false, bool wholeRollup = true,
+        int? additionalProblemCount = null)
+    {
+        states = default;
+        var file = Path.GetTempFileName();
+        try
+        {
+            var json = wholeRollup
+                ? JsonSerializer.Serialize(Rollup(cards), DarlingFleetReader.JsonOptions)
+                : JsonSerializer.Serialize(cards, DarlingFleetReader.JsonOptions);
+            if (additionalProblemCount is { } served)
+            {
+                var node = JsonNode.Parse(json)!.AsObject();
+                Assert.True(node.ContainsKey("additional_problem_count"));
+                node["additional_problem_count"] = served;
+                json = node.ToJsonString();
+            }
+
+            File.WriteAllText(file, json);
+
+            var env = new Dictionary<string, string>
+            {
+                [wholeRollup ? "FLEET_REPLY_FILE" : "FLEET_CARDS_FILE"] = file,
+                ["FLEET_STEPS"] = steps,
+            };
+            if (tagged) env["FLEET_TAGGED"] = "1";
+            if (dropCards) env["FLEET_DROP_CARDS"] = "1";
+
+            if (!RunHarness("web-fleet-silence-harness.mjs", "drive", env, out var result)) return false;
+            states = result.GetProperty("states");
+            return true;
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
-    private static int CountOccurrences(string haystack, string needle)
+    private static bool RunHarness(string harness, string scenario, Dictionary<string, string> env, out JsonElement result)
     {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        result = default;
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", harness));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+        psi.ArgumentList.Add(scenario);
+        foreach (var (key, value) in env) psi.Environment[key] = value;
+
+        Process proc;
+        try
         {
-            count++;
-            index += needle.Length;
+            proc = Process.Start(psi)!;
         }
-        return count;
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
+            return false;
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            if (!proc.WaitForExit(30000))
+            {
+                proc.Kill(entireProcessTree: true);
+                Assert.Fail("the harness " + harness + " did not finish in 30 s for scenario " + scenario);
+            }
+
+            Assert.True(proc.ExitCode == 0, "the harness " + harness + " failed for scenario " + scenario + ": " + error.Result);
+            using var doc = JsonDocument.Parse(output);
+            result = doc.RootElement.Clone();
+            return true;
+        }
     }
 }

@@ -18,14 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The System Events tab's two SYSTEM-component counter-chart sub-tabs — Corruption Events and Contention
-/// Events — the Lite port of the Darling viewer's SystemHealthCharts (itself the Dashboard's Corruption /
-/// Contention 2x2 chart grids). Both sub-tabs read the ONE SYSTEM-component feed
-/// (<see cref="LocalDataService.GetSystemHealthAsync"/>) and select their own columns, so a single load
-/// renders all eight charts. Unlike the grid categories these plot EVERY collected snapshot over time (no
-/// significance filter); counts floor at 0 and the time axis is bound to the toolbar's settable window. The
-/// chart BODIES are the shared <see cref="SystemHealthChartRenderer"/> (byte-identical to Darling's); this
-/// partial keeps the per-app data read, the hover wiring, and the display-time projection it hands the renderer.
+/// The System Events tab's Corruption Events and Contention Events chart sub-tabs. Both read the one SYSTEM-component feed
+/// (<see cref="LocalDataService.GetSystemHealthAsync"/>), so one load renders all eight charts. They plot every collected
+/// snapshot, with no significance filter, and counts floor at 0. The chart bodies are the shared
+/// <see cref="SystemHealthChartRenderer"/>. This partial keeps the data read, hover wiring and display-time projection.
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -75,6 +71,13 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshSystemHealthChartsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => SafeQueryAsync(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate)));
+        /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
+        string? unwatched = null;
+        if (data.Count == 0)
+        {
+            var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+            unwatched = await TrendUnwatchedAsync("system_health_events", startUtc, endUtc);
+        }
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -125,26 +128,26 @@ public partial class ServerTab : UserControl
         SetYUnit(CpuComparisonChart, "%");
         KeepPlottedInView(CpuComparisonChart, rangeStart, rangeEnd);
 
-        ShowSystemHealthChartsNote();
+        ShowSystemHealthChartsNote(unwatched);
     }
 
     /// <summary>
-    /// The two chart sub-tabs on an Azure SQL Database, where the system_health_events collector does not run: the charts
-    /// are hidden and its note shows in their place, since nothing can ever be plotted there. Anywhere else the charts
-    /// show and the note stays hidden.
+    /// On an Azure SQL Database, where the system_health_events collector does not run, and over an empty range that was not
+    /// watched to its end (<paramref name="unwatched"/>, #13043), the charts are hidden and the note shows in their place.
+    /// Elsewhere the charts show.
     /// </summary>
-    private void ShowSystemHealthChartsNote()
+    private void ShowSystemHealthChartsNote(string? unwatched)
     {
-        var gap = SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase);
-        foreach (var (note, charts) in new (TextBlock, Grid)[]
+        var note = SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) ?? unwatched;
+        foreach (var (message, charts) in new (TextBlock, Grid)[]
                  {
                      (CorruptionEventsNoDataMessage, CorruptionEventsCharts),
                      (ContentionEventsNoDataMessage, ContentionEventsCharts),
                  })
         {
-            note.Text = gap ?? "";
-            note.Visibility = gap is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            charts.Visibility = gap is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            message.Text = note ?? "";
+            message.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            charts.Visibility = note is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         }
     }
 

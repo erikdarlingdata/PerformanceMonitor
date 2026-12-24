@@ -14,15 +14,12 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8144: the card every chart sits in, the way the Darling Viewer and the web dashboard show one. The plot is the content. The card
-/// has a <see cref="Title"/>, an optional <see cref="Subtitle"/> (collapsed when empty) and a slot on the right of the header
-/// (<see cref="HeaderContent"/>). While <see cref="IsEmpty"/> the card keeps its title and shows <see cref="EmptyText"/> as one
-/// centered sentence in place of the plot, so no axes and no box are drawn. Its look is the default style in Themes/Generic.xaml.
+/// #8144: the card every chart sits in, as in the Darling Viewer and web dashboard. While <see cref="IsEmpty"/> it shows
+/// <see cref="EmptyText"/> in place of the plot. The look is the default style in Themes/Generic.xaml.
 /// </summary>
 /// <remarks>
-/// The card adds 13 px (12 padding, 1 border) on each side of the plot, so a chart group whose members are not all in a card gives
-/// the others a margin of that much to keep the group's plots the same width. The plot is the logical child, so a walk of the
-/// logical tree and the chart group aligner (which walks the visual tree up from the plot) both still find it.
+/// The card adds 13 px per side, so a chart group's members outside a card take that margin to keep plot widths equal. The plot
+/// is the logical child, so the logical tree and the chart group aligner (visual tree walk) both find it.
 /// </remarks>
 public sealed class ChartPanel : ContentControl
 {
@@ -94,6 +91,37 @@ public sealed class ChartPanel : ContentControl
 
     /// <summary>The one sentence an empty card shows.</summary>
     public string EmptyText { get => (string)GetValue(EmptyTextProperty); set => SetValue(EmptyTextProperty, value); }
+
+    /// <summary>
+    /// Puts <paramref name="unwatched"/>, the sentence for a range that was not watched, in place of the plot and drops the plot's flat zero
+    /// line and its all-clear text. Null gives the plot back (#12948).
+    /// </summary>
+    public static void ShowUnwatched(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        System.ArgumentNullException.ThrowIfNull(chart);
+        if (unwatched is not null)
+        {
+            chart.Plot.Clear();
+            chart.Refresh();
+            EmptyState.Show(chart, false);
+        }
+
+        if (chart.Parent is ChartPanel card)
+        {
+            card.EmptyText = unwatched ?? string.Empty;
+            card.IsEmpty = unwatched is not null;
+        }
+    }
+
+    /// <summary>What holds the plot in the card's own grid, so a text can share its cell. Null before the card has its style.</summary>
+    internal FrameworkElement? PlotCell
+    {
+        get
+        {
+            ApplyTemplate();
+            return GetTemplateChild("PART_Plot") as FrameworkElement;
+        }
+    }
 
     private Border? _card;
     private FrameworkElement? _header;

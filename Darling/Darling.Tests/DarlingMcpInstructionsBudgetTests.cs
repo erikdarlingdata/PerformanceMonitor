@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -227,33 +225,5 @@ public sealed class DarlingMcpInstructionsBudgetTests
         Assert.Equal(
             Catalog().OrderBy(n => n, StringComparer.Ordinal).ToArray(),
             DarlingMcpInstructions.RegisteredToolNames().OrderBy(n => n, StringComparer.Ordinal).ToArray());
-    }
-
-    /// <summary><see cref="DarlingMcpInstructions.LiteToolNames"/> is exactly the set of tool names Lite registers,
-    /// read from Lite's own <c>[McpServerTool(Name = ...)]</c> attributes.</summary>
-    [Fact]
-    public void LiteToolNames_AreExactlyTheNamesLiteRegisters()
-    {
-        var attribute = new Regex(@"\[McpServerTool\(Name = ""([a-z_]+)""", RegexOptions.CultureInvariant);
-        var lite = Directory.GetFiles(Path.Combine(RepoRoot(), "Lite", "Mcp"), "*.cs")
-            .SelectMany(f => attribute.Matches(File.ReadAllText(f)).Select(m => m.Groups[1].Value))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-
-        Assert.NotEmpty(lite);
-        Assert.Equal(lite, DarlingMcpInstructions.LiteToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
     }
 }

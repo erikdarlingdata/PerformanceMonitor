@@ -61,9 +61,8 @@ public sealed class ColumnValueEntry : INotifyPropertyChanged
 }
 
 /// <summary>
-/// What the column filter popup's value list shows and does (#5565), apart from the controls: the search box, the
-/// entries (the (Blanks) entry first, the cap), Select All under a search, the two notes, and the value part of the
-/// filter state the ticks make. The popup binds to it; the tests drive it directly.
+/// What the column filter popup's value list shows and does (#5565), apart from the controls: the search box, the entries
+/// ((Blanks) first, the cap), Select All under a search, the two notes, and the value part the ticks make. The tests drive it directly.
 /// </summary>
 public sealed class ColumnValueListModel
 {
@@ -141,9 +140,8 @@ public sealed class ColumnValueListModel
     }
 
     /// <summary>
-    /// A tick was changed since the popup opened (a box, Select All or TickOnly). Apply rebuilds the value part only
-    /// then; a text-only Apply keeps the stored value part as it was (#5565: the mode is chosen when the list changes,
-    /// not every time the popup closes, so a value filter that rows have since drifted away from is not re-derived).
+    /// A tick changed after the popup opened. Apply rebuilds the value part only then (#5565): the mode is chosen when the
+    /// list changes, so a text-only Apply keeps a value filter that rows have since drifted away from.
     /// </summary>
     public bool TicksDirty { get; private set; }
 

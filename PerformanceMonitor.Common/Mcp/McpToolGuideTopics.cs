@@ -12,23 +12,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The cross-tool reading guides <c>get_tool_guide</c> serves by name (#3898 D1). A topic is guidance that
-/// belongs to several tools at once, stated once here instead of once per description. The texts are
-/// <c>const</c> so a converted tool's tail can include one verbatim (attribute arguments must be constants),
-/// which saves the caller a second call without a second copy of the sentence. Both SKUs serve the same set
-/// (D6 lockstep).
-///
-/// <para><b>#3898 step 0: a partial class, one file per lane.</b> Each family converted under #3898 gets its own
-/// <c>McpToolGuideTopics.&lt;Family&gt;.cs</c>, declaring that family's own <c>private static readonly
-/// McpToolGuideTopic[]</c> field (<see cref="s_healthParser"/> is the pilot's). A lane fills in its own,
-/// already-declared, already-empty array; it never edits this file or any other family's, so two families'
-/// topic work never conflicts.</para>
-///
-/// <para><b>Why <see cref="All"/> is built in a static constructor.</b> Static field initializers in different
-/// partial-class files run in an unspecified order, so an initializer here that read another part's array could
-/// observe it before that part's own initializer ran. A static constructor in the SAME type runs only after
-/// every part's field initializers have run, regardless of their relative order, so it is the one place that
-/// may safely read across parts.</para>
+/// The cross-tool reading guides <c>get_tool_guide</c> serves by name (#3898), stated once. Texts are <c>const</c> so a tool's tail
+/// can include one verbatim in an attribute. Both SKUs serve the same set.
+/// <para>One partial file per tool family (<c>McpToolGuideTopics.&lt;Family&gt;.cs</c>, e.g. <see cref="s_healthParser"/>).
+/// <see cref="All"/> is built in a static constructor, which runs after every part's field initializers.</para>
 /// </summary>
 public static partial class McpToolGuideTopics
 {

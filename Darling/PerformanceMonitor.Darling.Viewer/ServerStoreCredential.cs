@@ -11,25 +11,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Maps a viewer auth choice onto the <c>config.config_monitored_servers.auth</c> value the Darling
-/// SERVICE can actually honor. As of #3484 the service's connect path
-/// (<c>PerformanceMonitor.Darling.Service.MonitoredServerConnection</c>) supports four modes —
-/// <see cref="Integrated"/> (Windows), <see cref="Sql"/> (SQL login + password), <see cref="ServicePrincipal"/>
-/// (Entra application/client id + client secret) and <see cref="ManagedIdentity"/> (system- or user-assigned)
-/// — so those are the ones the control-plane writes.
-///
-/// <para>The viewer UI (a faithful Lite port) also offers the INTERACTIVE Entra modes (MFA, device code,
-/// default credential). Those the Darling service still cannot honor — it is a headless 24/7 collector with
-/// nobody in front of it to answer a broker prompt or read a code that expires in minutes — so writing one
-/// into the store would produce a row the service rejects. Rather than persist an un-honorable definition, the
-/// write path BLOCKS those modes with <see cref="UnsupportedAuthMessage"/>.</para>
-///
-/// <para><b>The mapping is a whitelist, and that is the load-bearing part when a new auth mode ships.</b>
-/// <see cref="MapAuth"/> names the honorable modes and returns null for everything else, so an interactive
-/// mode added to <see cref="AuthenticationTypes"/> is rejected here on the day it is added rather than on the
-/// day someone remembers to reject it — a blacklist would have admitted it silently and written a row the
-/// service cannot connect with (#3214's broker-free and #3196's device-code modes both arrived that way and
-/// needed no edit here).</para>
+/// Maps a viewer auth choice to the <c>config.config_monitored_servers.auth</c> values the Darling SERVICE can honor
+/// (<c>MonitoredServerConnection</c>, #3484): <see cref="Integrated"/>, <see cref="Sql"/>,
+/// <see cref="ServicePrincipal"/> and <see cref="ManagedIdentity"/>.
+/// <para>The headless service cannot answer the interactive Entra modes, so writes block them with
+/// <see cref="UnsupportedAuthMessage"/>.</para>
+/// <para><see cref="MapAuth"/> is a whitelist, so a new <see cref="AuthenticationTypes"/> mode is rejected, not
+/// silently written (#3214, #3196).</para>
 /// </summary>
 public static class ServerStoreCredential
 {
@@ -49,12 +37,9 @@ public static class ServerStoreCredential
     public const string ManagedIdentity = "managedidentity";
 
     /// <summary>
-    /// The store <c>auth</c> value for a viewer <see cref="AuthenticationTypes"/> mode, or null when the
-    /// Darling service cannot honor it. As of #3484 the service connects with Windows, SQL, and the two
-    /// NON-interactive Entra modes (service principal, managed identity); the INTERACTIVE Entra modes (MFA,
-    /// device-code, default-credential) still map to null — a headless collector has nobody to answer a broker
-    /// prompt — so callers treat null as "block the save". The whitelist stays load-bearing: a new interactive
-    /// mode added to <see cref="AuthenticationTypes"/> is rejected here on the day it is added.
+    /// The store <c>auth</c> value for a viewer <see cref="AuthenticationTypes"/> mode, or null when the Darling service cannot
+    /// honor it. Interactive Entra modes (MFA, device-code, default-credential) map to null because a headless collector cannot
+    /// answer a broker prompt, so callers treat null as "block the save". The whitelist rejects a new interactive mode when it is added.
     /// </summary>
     public static string? MapAuth(string? authenticationType) => authenticationType switch
     {
@@ -75,9 +60,8 @@ public static class ServerStoreCredential
         MapAuth(authenticationType) is Sql or ServicePrincipal;
 
     /// <summary>
-    /// The user-facing message shown when an INTERACTIVE Entra mode is chosen (the headless service can't
-    /// honor it). Names the four supported modes rather than restating the growing list of interactive ones;
-    /// the whitelist in <see cref="MapAuth"/> is what stays correct as modes are added.
+    /// The message shown when an INTERACTIVE Entra mode is chosen. It names the four supported modes rather than the growing list of
+    /// interactive ones, and the whitelist in <see cref="MapAuth"/> stays correct as modes are added.
     /// </summary>
     public const string UnsupportedAuthMessage =
         "The Darling service is a headless collector, so the interactive Microsoft Entra modes (MFA, device " +

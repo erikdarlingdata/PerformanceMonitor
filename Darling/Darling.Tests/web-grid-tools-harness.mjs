@@ -179,6 +179,21 @@ const scenarios = {
     out.texts = texts;
     out.cells = ["=1", "+x", "-x", "@y", "\t=1", "-5", "-1,234.5", "-1e-3", "-5x", "x\n=1", " =1", "\r@SUM(1)", "  -5", "\u00a0=1", " x", "\n\t =1", "-.5", "-1e5", "-.e5", "-1e"].map(tools.tsvCell);
   },
+  async pgInsightsLine() {
+    /* #12055: the one line under Top Query Shapes when Performance Insights holds the window's waits, and the Top Waits hint worded by the answer's instrument. */
+    const { pgTopQueryColumnsFor } = await import(pathToFileURL(process.argv[2] + "/pages/server-tabs/pg-activity.js").href);
+    const { pgInsightsNotJoinedLine } = await import(pathToFileURL(process.argv[2] + "/pg-grid-text.js").href);
+    const answer = (instrument, insights) => ({ waits_source: { source: "sampler", instrument, performance_insights: insights }, queries: [{ queryid: "1", database_name: "d", waits: [], waits_status: "no_samples" }] });
+    const notJoined = answer("extension_sampled", { status: "not_joined", note: "n" });
+    out.notJoined = pgInsightsNotJoinedLine(notJoined);
+    out.permissions = pgInsightsNotJoinedLine(answer("service_sampled", { status: "permissions", note: "n" }));
+    out.none = pgInsightsNotJoinedLine(answer("service_sampled", null));
+    out.noSource = pgInsightsNotJoinedLine({ queries: [] });
+    const w = VIZ.table(notJoined, { rowsKey: "queries", columns: [], columnsFrom: pgTopQueryColumnsFor, title: "Top Query Shapes" });
+    out.extensionHint = ths(w).find((th) => th.textContent === "Top Waits").attrs.title;
+    const w2 = VIZ.table(answer("service_sampled", null), { rowsKey: "queries", columns: [], columnsFrom: pgTopQueryColumnsFor, title: "Top Query Shapes" });
+    out.serviceHint = ths(w2).find((th) => th.textContent === "Top Waits").attrs.title;
+  },
   async helpers() {
     out.field = [tools.csvField("a,b"), tools.csvField('q"q'), tools.csvField("=1+1"), tools.csvField("+x"), tools.csvField("@y"), tools.csvField(-5), tools.csvField("-5"), tools.csvField("+3.5e-2"), tools.csvField("-5x"), tools.csvField(null), tools.csvField("plain"), tools.csvField("a;b"), tools.csvField("a\tb"), tools.csvField("a b"), tools.csvField("  =1")];
     out.name = tools.csvFileName("Wait Stats / Top 10!", new Date("2026-01-05T14:30:07Z"));

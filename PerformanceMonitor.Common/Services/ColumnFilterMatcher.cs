@@ -9,14 +9,13 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Operator-based matching for popup column filters, shared by Lite and Dashboard.
-/// Pure reflection + value comparison over <see cref="ColumnFilterState"/> /
-/// <see cref="FilterOperator"/> — no WPF dependency — so both apps' DataGridFilterService
-/// forward here instead of each carrying their own (previously byte-identical) copy.
+/// Operator-based matching for popup column filters, shared by Lite and Dashboard. Pure reflection and value
+/// comparison over <see cref="ColumnFilterState"/> / <see cref="FilterOperator"/>, with no WPF dependency.
 /// </summary>
 public static class ColumnFilterMatcher
 {
@@ -73,10 +72,12 @@ public static class ColumnFilterMatcher
         if (terms.Length == 0)
             return true;
 
-        // Text operators match ANY term, NotEquals excludes ALL terms
+        // Text operators match ANY term. NotEquals and DoesNotContain (#11288) exclude ALL terms: a blank cell
+        // contains none of them, so it passes.
         return filter.Operator switch
         {
-            FilterOperator.Contains => terms.Any(t => stringValue.Contains(t, StringComparison.OrdinalIgnoreCase)),
+            FilterOperator.Contains => ContainsTerms(filterValue).Any(t => HoldsTerm(stringValue, t)),
+            FilterOperator.DoesNotContain => ContainsTerms(filterValue).All(t => !HoldsTerm(stringValue, t)),
             FilterOperator.Equals => terms.Any(t => CompareValues(rawValue, t, (a, b) => a == b)),
             FilterOperator.NotEquals => terms.All(t => CompareValues(rawValue, t, (a, b) => a != b)),
             FilterOperator.GreaterThan => CompareNumeric(rawValue, filterValue, (a, b) => a > b),
@@ -87,6 +88,34 @@ public static class ColumnFilterMatcher
             FilterOperator.EndsWith => terms.Any(t => stringValue.EndsWith(t, StringComparison.OrdinalIgnoreCase)),
             _ => true
         };
+    }
+
+    // A number written with thousands separators: optional sign, 1 to 3 digits, one or more ",ddd" groups, optional
+    // decimal part (1,000 or -12,345.6). Only a whole comma-delimited term counts.
+    private static readonly Regex ThousandsTerm = new(
+        @"\s*-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?=\s*(?:,|$))|[^,]+",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ThousandsShape = new(
+        @"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$",
+        RegexOptions.CultureInvariant);
+
+    // Terms of a Contains or Does not contain filter (#11288). A comma separates alternatives, except inside a
+    // number with thousands separators: the web grid shows 1,000 and a user who types it means that one value.
+    private static string[] ContainsTerms(string filterValue) =>
+        ThousandsTerm.Matches(filterValue)
+            .Select(m => m.Value.Trim())
+            .Where(t => t.Length > 0)
+            .ToArray();
+
+    // The cell value here is rawValue.ToString(), which carries no separators, so a thousands term is matched with
+    // them removed: 1,000 matches a raw 1000 (#11288). A raw string that holds the separators matches as typed.
+    private static bool HoldsTerm(string stringValue, string term)
+    {
+        if (stringValue.Contains(term, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return ThousandsShape.IsMatch(term)
+            && stringValue.Contains(term.Replace(",", string.Empty), StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsValueEmpty(object? value)
@@ -130,9 +159,8 @@ public static class ColumnFilterMatcher
     }
 
     /// <summary>
-    /// The number a cell holds. A numeric cell is read as its value, with no round trip through text: a text rendering
-    /// follows the thread culture, and a comma-decimal culture would turn 1.5 into "1,5" and then into 15. A cell of any
-    /// other type is read as its text, the same way the typed value is.
+    /// The number a cell holds. A numeric cell is read as its value, with no round trip through text, since a
+    /// comma-decimal culture would turn 1.5 into "1,5" and then 15. Any other type is read as its text.
     /// </summary>
     private static bool TryGetNumeric(object rawValue, out decimal result)
     {
@@ -166,15 +194,9 @@ public static class ColumnFilterMatcher
     }
 
     /// <summary>
-    /// The number a typed value, or a text cell, means. The grids format every number in en-US whatever the machine's culture,
-    /// and a user types or pastes what they see, so the separators the text carries decide before the culture does. When both
-    /// "," and "." appear, the one that appears last is the decimal separator and the other groups thousands: "1,234.5" and
-    /// "1.234,5" are both 1234.5. When only one kind appears, exactly once, and not before a run of exactly three digits, it is
-    /// the decimal separator in any culture: "1.5", "1,5", "0,25" and "12.3456". Otherwise (one kind repeated, or once before
-    /// exactly three digits) the text is read in the thread culture with that culture's own group separator dropped, and as
-    /// invariant when the culture cannot read it, so a de-DE text cell of "1.234" or "1.234.567" is its thousands and an en-US
-    /// "1,234" is too. That last shape is the one the text cannot settle on its own. The percent sign, dollar sign and white
-    /// space are dropped first.
+    /// Parses a typed or cell number. Grids format en-US and users paste it, so separators decide before culture: with both,
+    /// the last is decimal. A lone one not before exactly three digits is decimal. Otherwise the thread culture (group
+    /// separator dropped), then invariant. Percent, dollar and white space are dropped first.
     /// </summary>
     private static bool TryParseNumeric(string value, out decimal result)
     {
@@ -197,9 +219,9 @@ public static class ColumnFilterMatcher
         string.Concat(value.Where(c => c != '%' && c != '$' && !char.IsWhiteSpace(c)));
 
     /// <summary>
-    /// Whether the separators in <paramref name="value"/> settle its reading on their own, and if so the text with the group
-    /// separator removed and the decimal separator written as ".", ready for an invariant parse. False when the text has no
-    /// separator, one kind repeated, or one kind once before exactly three digits: those are the culture's to read.
+    /// Whether the separators in <paramref name="value"/> settle its reading, and if so the text with the group
+    /// separator removed and the decimal separator written as ".". False when the text has no separator, one kind
+    /// repeated, or one kind once before exactly three digits, which are the culture's to read.
     /// </summary>
     private static bool SeparatorsDecide(string value, out string normalized)
     {

@@ -31,18 +31,13 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5632 step A2: <c>get_plan_force_precheck</c>, a store-only read that answers "can this Query Store plan be forced, and what
-/// should a person see first". It writes nothing and never connects to the monitored server. Nothing calls it automatically yet.
-/// <para><b>The verdict blocks only a force that cannot work.</b> <c>blocked</c> when the plan is not among the query's Query Store
-/// rows (<c>plan_not_found</c>) or is already the query's forced plan (<c>plan_already_forced</c>), else <c>not_blocked</c>. Every
-/// other fact that fired is a <c>warning</c> the caller weighs: the product sets no limit on a force, each team's agent instructions
-/// decide (Erik, 10-18). The read never says a force is safe or will help. A check the store cannot answer is listed in
-/// <c>unknown</c>. Executions, the minutes since the query last ran and the rows per call are shown as facts, with no threshold.</para>
-/// <para><b>Reads.</b> The query's per-plan history from the grid's own tier (<see cref="DarlingMcpQueryStoreHistoryTools"/>'s helpers),
-/// the force gate (<see cref="ForcePlanBotPolicy.Blockers"/> over <see cref="DarlingForcePlanTargetStateReader"/>), the two stored
-/// plans, the statement text, the newest <c>query_store_health</c> row, the newest <c>index_object_stats</c> capture and the
-/// <c>job_history</c> names. Compiled parameter values are customer values: they ride under <c>compiled_value</c>, which
-/// <c>mcp.dataDetail</c> masks or withholds, and are never logged and never put in a warning.</para>
+/// <c>get_plan_force_precheck</c>, a store-only read of whether a Query Store plan can be forced and what to check first (#5632).
+/// It writes nothing and never connects to the monitored server.
+/// <para>The verdict is <c>blocked</c> only for <c>plan_not_found</c> or <c>plan_already_forced</c>, else <c>not_blocked</c>. Other
+/// facts are <c>warning</c>s, because the product sets no limit on a force, and the read never says a force is safe. A check the
+/// store cannot answer is listed in <c>unknown</c>.</para>
+/// <para>Compiled parameter values are customer values: they go only under <c>compiled_value</c>, which <c>mcp.dataDetail</c>
+/// masks or withholds, and are never logged or put in a warning.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanForcePrecheckTools
@@ -62,6 +57,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     internal const string BlockerPlanAlreadyForced = "plan_already_forced";
 
     /// <summary>The <c>unknown</c> check names this read owns besides the warning codes.</summary>
+    internal const string CheckForcingState = "forcing_state";
+    internal const string CheckForcedPlanCapture = "forced_plan_capture";
     internal const string CheckRowsPerCall = "rows_per_call";
     internal const string CheckCpuPerExecution = "cpu_per_execution";
     internal const string CheckDurationPerExecution = "duration_per_execution";
@@ -86,6 +83,12 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     /// <summary>The interval table: the history tool's own FROM and WHERE (one row per interval identity, #5300).</summary>
     internal static readonly string TablePlanRowsSql =
         "SELECT " + s_planColumns + "\n" + DarlingMcpQueryStoreHistoryTools.HistoryTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+
+    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point: the history tool's own as-of read, so an interval
+    /// collected again after <c>as_of</c> answers with its snapshot as of then, or is marked where raw no longer holds that.</summary>
+    internal static readonly string TablePlanRowsAsOfSql = DarlingMcpQueryStoreHistoryTools.HistoryTableAsOfSqlFor(
+        s_planColumns + ", runtime_stats_interval_id, from_after_end",
+        "avg_rowcount", "force_failure_count", "last_force_failure_reason", "plan_forcing_type", "query_plan_hash");
 
     /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end. The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
     internal const string QueryTextSql = """
@@ -126,11 +129,12 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     internal sealed record PlanRow(
         long PlanId, DateTime CollectionTime, long Executions, double? DurationUs, double? CpuUs, double? Rows,
-        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, string? QueryPlanHash = null);
+        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, string? QueryPlanHash = null,
+        long? IntervalId = null, bool FromAfterEnd = false);
 
     internal sealed record PlanFold(
         long PlanId, long Executions, double? CpuPerExecMs, double? DurationPerExecMs, double? AvgRows, DateTime? LastExecution,
-        bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, IReadOnlyList<PlanHashFold>? Hashes = null)
+        bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, IReadOnlyList<PlanHashFold>? Hashes = null, PlanRow? AsOfEnd = null, bool NewestIsAfterEnd = false)
     {
         /// <summary>The plan_id was collected under two or more different <c>query_plan_hash</c> values (a row with no hash is not one): Query Store reuses an id after its ids restart.</summary>
         internal bool CarriesTwoHashes => Hashes is { } hashes && hashes.Count(hash => hash.QueryPlanHash is not null) >= 2;
@@ -156,17 +160,18 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 reader.IsDBNull(5) ? null : reader.GetDouble(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
                 !reader.IsDBNull(7) && reader.GetBoolean(7), reader.IsDBNull(8) ? null : reader.GetInt64(8),
                 reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11)));
+                reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.FieldCount > 13 && !reader.IsDBNull(12) ? reader.GetInt64(12) : null,
+                reader.FieldCount > 13 && !reader.IsDBNull(13) && reader.GetBoolean(13)));
         }
 
         return rows;
     }
 
     /// <summary>
-    /// One line per plan, execution-weighted as <see cref="DarlingMcpQueryStoreHistoryTools.FoldPlans"/> folds a plan. Rows per call is
-    /// null when any snapshot of the plan has no <c>avg_rowcount</c>: a missing count never reads as a small one (#5631). The forcing
-    /// facts come from the plan's newest snapshot; the failure count is the largest seen. Each plan also carries one fold per collected
-    /// <c>query_plan_hash</c> (<see cref="FoldHashes"/>), so a plan_id that Query Store reused for another plan shows both.
+    /// One line per plan, execution-weighted as <see cref="DarlingMcpQueryStoreHistoryTools.FoldPlans"/> folds a plan. Rows per call is null when any snapshot
+    /// lacks <c>avg_rowcount</c>, so a missing count never reads as a small one (#5631). Forcing facts come from the newest snapshot, the failure count is the
+    /// largest seen. <c>AsOfEnd</c> is the newest snapshot collected at or before the window's end, null when none is kept (#13009). Each plan carries one fold per <c>query_plan_hash</c> (<see cref="FoldHashes"/>), so a reused plan_id shows both.
     /// </summary>
     internal static List<PlanFold> Fold(IEnumerable<PlanRow> rows) =>
         rows.GroupBy(r => r.PlanId).OrderBy(g => g.Key).Select(g =>
@@ -182,7 +187,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 members.Max(r => r.LastExecution), newest.IsForced, members.Max(r => r.FailureCount),
                 members.OrderByDescending(r => r.CollectionTime).Select(r => r.FailureReason).FirstOrDefault(s => !string.IsNullOrEmpty(s)),
                 newest.ForcingType,
-                FoldHashes(members));
+                FoldHashes(members),
+                members.Where(r => !r.FromAfterEnd).MaxBy(r => r.CollectionTime),
+                newest.FromAfterEnd);
         }).ToList();
 
     /// <summary>
@@ -292,8 +299,10 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
         try
         {
+            /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
             var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken);
+                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
+                QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
             List<PlanRow> rows;
             DateTime effectiveStart;
             if (table is { } served)
@@ -320,12 +329,21 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                read (the raw floor describes a tier that did not answer), else the raw tier's floor. An unmet engine answer below stays bare, so a
                collector that never ran here is not read as a window past the data. A failed probe costs the notice, never the answer. */
             McpWindowNotice notice;
+            string? forcedAfterEndNote = null;
             if (table is { } tableServed)
             {
                 var tableTruncated = RawWindowFloor.IsTruncated(effectiveStart, start);
                 notice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), tableTruncated,
                     tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
+                var afterEnd = rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
+                if (afterEnd > 0)
+                {
+                    /* Fold takes a plan's forced state from its newest row, which is the later snapshot here. */
+                    forcedAfterEndNote = " Whether a plan in " + (afterEnd == 1 ? "that interval" : "those intervals") + " is forced is also as of the later snapshot.";
+                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd) + forcedAfterEndNote;
+                    notice = notice with { TruncationNote = notice.TruncationNote is null ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
+                }
             }
             else
             {
@@ -348,8 +366,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             {
                 compare = plans.FirstOrDefault(p => p.PlanId == wanted);
                 if (compare is null)
-                    return DarlingMcpWindowNotice.FinishEmpty(
-                        McpHelpers.Status("empty", $"compare_plan_id {wanted} has no Query Store history for query_id {query_id} in the window searched.", notice.AsHints()), notice);
+                    return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(
+                        McpHelpers.Status("empty", $"compare_plan_id {wanted} has no Query Store history for query_id {query_id} in the window searched.", notice.AsHints()), notice));
             }
             else
             {
@@ -364,11 +382,24 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             var shown = new Dictionary<string, object?>();
 
             /* 1. The existing gate: its findings are warnings; the one that says this very plan is forced is the blocker below. */
-            var selfForcedByGate = await AddGateWarningsAsync(postgres, resolved.ServerId, database_name, query_id, candidate, windowEnd, logger, warnings, unknown, cancellationToken);
-            if (candidate.IsForced || selfForcedByGate)
+            var (gateState, compareState) = await AddGateWarningsAsync(postgres, resolved.ServerId, database_name, query_id, candidate, compare, windowEnd, string.IsNullOrWhiteSpace(as_of) ? null : windowEnd, logger, warnings, unknown, cancellationToken);
+            /* #13009: a row collected after as_of that differs from the newest one before it leaves open which of the two was true at as_of. */
+            var laterRowDiffers = candidate.NewestIsAfterEnd && candidate.AsOfEnd?.IsForced != candidate.IsForced;
+            var selfForcedByGate = gateState?.PlanIsForced;
+            /* #13012: the capture lists every forced plan, run or not, so the plan's own rows do not overrule it. */
+            var fromCapture = gateState?.ForcedPlansCapturedAtUtc is not null && selfForcedByGate is not null;
+            if (fromCapture && forcedAfterEndNote is not null)
+                notice = notice with { TruncationNote = notice.TruncationNote!.Replace(forcedAfterEndNote, "", StringComparison.Ordinal) };
+            if (selfForcedByGate == true || (!fromCapture && candidate.AsOfEnd?.IsForced == true && !laterRowDiffers))
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",
-                    new { plan_id, is_forced_plan = true, plan_forcing_type = candidate.ForcingType }));
+                    new { plan_id, is_forced_plan = true, plan_forcing_type = selfForcedByGate == true ? gateState!.PlanForcingType : candidate.AsOfEnd?.ForcingType }));
+            else if (selfForcedByGate is null && laterRowDiffers)
+                unknown.Add(new Unknown(BlockerPlanAlreadyForced,
+                    $"the newest row of plan {plan_id} was collected after as_of and says is_forced_plan = {(candidate.IsForced ? "true" : "false")}. No snapshot of that interval as of then is held, so whether the plan was already forced at as_of is not known"));
+
+            candidate = WithCapturedForce(candidate, gateState);
+            compare = compare is null ? null : WithCapturedForce(compare, compareState);
 
             /* 1b. plan_id_two_hashes: the store collected the plan_id under two different plans, so the per-plan figures below blend them and a force pins only the one the server has now. */
             foreach (var twoHashes in compare is null ? new[] { candidate } : new[] { candidate, compare })
@@ -448,7 +479,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
             /* Shown. */
             shown["query_last_execution_time"] = FormatTime(queryLastExecution);
-            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
+            /* #13005: null when the last run is after as_of, which a snapshot collected after as_of can report. */
+            shown["minutes_since_query_last_execution"] = queryLastExecution is { } lastRun && lastRun <= windowEnd ? Math.Round((windowEnd - lastRun).TotalMinutes, 1) : null;
             shown["rows_per_call"] = rowsPerCall;
             var shownPlans = new List<object> { ShownPlan("candidate", candidate, candidateXml) };
             if (compare is not null) shownPlans.Add(ShownPlan("compare", compare, compareXml));
@@ -517,7 +549,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             ["note"] = "blocked means the force cannot work; the other checks were not run. not_blocked would not mean the force is safe or will help.",
         }, McpHelpers.JsonOptions), notice);
 
-    private static string? FormatTime(DateTime? t) => t?.ToString("o", CultureInfo.InvariantCulture);
+    private static string? FormatTime(DateTime? t) => McpHelpers.FormatUtcInstant(t);
 
     /// <summary>The per-hash folds of a plan as the read shows them: each collected <c>query_plan_hash</c> with its own executions, cost, rows and last run.</summary>
     private static List<object> ShownHashes(PlanFold p) =>
@@ -562,6 +594,10 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         };
     }
 
+    /// <summary>#13012: the plan's shown forced state as the verdict has it, where a forced-plan capture answers. Else the plan's newest row keeps it.</summary>
+    private static PlanFold WithCapturedForce(PlanFold p, ForcePlanTargetState? state) =>
+        state is { ForcedPlansCapturedAtUtc: not null, PlanIsForced: { } forced } ? p with { IsForced = forced, ForcingType = state.PlanForcingType } : p;
+
     private static Task<string?> ReadPlanXmlAsync(NpgsqlDataSource postgres, int serverId, string database, long queryId, long planId, CancellationToken ct) =>
         DarlingStoredPlanReader.ReadQueryStorePlanByIdAsync(postgres, serverId, database, queryId, planId, cancellationToken: ct);
 
@@ -570,15 +606,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     /// <summary>
     /// $1 server_id. The registry facts the force gate's <c>enablementIsCollected</c> asks the plan_correction collector about.
-    /// <c>postgres_major_version</c> is selected but not read: every SELECT of <c>sql_major_version</c> carries the engine, the
-    /// PostgreSQL major and the edition beside it (<c>EngineAwareVersionLabelTests</c>), and the engine kind decides first here.
+    /// <c>postgres_major_version</c> is selected but not read: every SELECT of <c>sql_major_version</c> carries the engine and edition beside it
+    /// (<c>EngineAwareVersionLabelTests</c>).
     /// </summary>
     internal const string TargetFactsSql = "SELECT sql_engine_edition, sql_major_version, engine_kind, postgres_major_version FROM servers WHERE server_id = $1";
 
     /// <summary>
-    /// Does the plan_correction collector run for this server (#4770)? The bot asks <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
-    /// with its runtime's target; this read builds the same target from the registry row the connect stamped (edition, SQL major, engine kind).
-    /// Null when the row cannot be read, so the caller says so instead of guessing.
+    /// Does the plan_correction collector run for this server (#4770)? It builds the target the bot's <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
+    /// uses from the registry row the connect stamped. Null when the row cannot be read, so the caller says so instead of guessing.
     /// </summary>
     private static async Task<bool?> ReadEnablementIsCollectedAsync(NpgsqlDataSource postgres, int serverId, CancellationToken ct)
     {
@@ -614,17 +649,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     }
 
     /// <summary>
-    /// The gate. The target is the current PLAN_REGRESSION finding's own for this query when there is one (its replica role and
-    /// parameter-sensitivity flag come from the finding, <see cref="FactRemediation.ExtractPlanRegressionTargets"/> builds it), with
-    /// the plan swapped to plan_id. With no finding the target comes from the store rows: database, query and plan, the plan's last
-    /// run as the best-plan age, and every finding-only field at its default (no replica role, no parameter-sensitivity flag, factor 0),
-    /// and the two finding-only blockers go to <c>unknown</c> because nothing here can answer them.
-    /// <para>Every gate blocker rides as a warning under its own name. The one exception is <c>already_forced</c> on the candidate
-    /// itself: that is the pre-check's own <c>plan_already_forced</c> blocker, so it is left out of the warnings and the method
-    /// returns true. <c>already_forced</c> for another plan of the query stays a warning (an agent may replace a force).</para>
+    /// The gate. The target comes from the current PLAN_REGRESSION finding when there is one, with plan_id swapped in, else
+    /// from store rows with finding-only fields at their defaults and the two finding-only blockers in <c>unknown</c>.
+    /// <para>Each gate blocker is a warning under its own name, except <c>already_forced</c> on the candidate itself: that is
+    /// <c>plan_already_forced</c>, which the caller adds. On another plan it stays a warning (an agent may replace a force). Returns the state of the candidate and
+    /// of the plan it is compared with, null when it was not read.</para>
     /// </summary>
-    private static async Task<bool> AddGateWarningsAsync(
-        NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, DateTime windowEnd, ILogger? logger,
+    private static async Task<(ForcePlanTargetState? Candidate, ForcePlanTargetState? Compare)> AddGateWarningsAsync(
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, PlanFold? compare, DateTime windowEnd, DateTime? asOfUtc, ILogger? logger,
         List<Finding> warnings, List<Unknown> unknown, CancellationToken ct)
     {
         ForcePlanTarget? fromFinding = null;
@@ -670,11 +702,13 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         {
             ServerId = serverId,
             RootFactKey = "PLAN_REGRESSION",
-            Remediation = new RemediationAction("PLAN_REGRESSION", "force", new[] { target }),
+            Remediation = new RemediationAction("PLAN_REGRESSION", "force", compare is null ? new[] { target } : new[] { target, target with { PlanId = compare.PlanId } }),
         };
-        var (states, reason) = await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, serverId, new[] { carrier }, McpCommandDeadlines.ReadSeconds, windowEnd, logger, ct);
+        var (states, reason) = await DarlingForcePlanTargetStateReader.TryReadAsync(postgres, serverId, new[] { carrier }, McpCommandDeadlines.ReadSeconds, windowEnd, logger, asOfUtc, ct);
         ForcePlanTargetState? state = null;
+        ForcePlanTargetState? compareState = null;
         states?.TryGetValue(ForcePlanTargetKey.Of(target), out state);
+        if (compare is not null) states?.TryGetValue(ForcePlanTargetKey.Of(target with { PlanId = compare.PlanId }), out compareState);
         var selfForced = state?.PlanIsForced == true;
         foreach (var blocker in ForcePlanBotPolicy.Blockers(target, state, states is null ? reason : null, enablementIsCollected == true))
         {
@@ -683,7 +717,25 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             warnings.Add(new Finding(blocker.Name, blocker.Evidence, null));
         }
 
-        return selfForced;
+        /* #13009: plan_correction is kept longer than raw query_store_stats, and an idle plan has no recent row, so the state can lack the plan's half. An empty state is state_unavailable above.
+           #13012: a capture says which plans are forced, and not whether a force of an unforced plan failed. */
+        if (state is { IsEmpty: false, ForceFailureCount: null } && state.PlanIsForced != true)
+        {
+            var noOther = state.OtherForcedPlanObservedAtUtc is null && state.PlanIsForced is null;
+            unknown.Add(new Unknown(CheckForcingState,
+                $"query_store_stats holds no row of this plan{(noOther ? ", and none of another forced plan of the query," : "")} for the {ForcePlanTargetState.Lookback.TotalHours:0} hours before as_of (rows that old are no longer kept, or the plan was not captured then), so a warning that {(noOther ? "another plan was forced, or that " : "")}a force of this plan failed{(noOther ? "," : "")} can be missing"));
+        }
+
+        if (state is not null && CaptureGap(state) is { } gap)
+            unknown.Add(new Unknown(CheckForcedPlanCapture, gap + ". Whether this or another plan of the query is forced can be as old as each plan's last run (query_store_stats): a force added, moved or removed since then may not be seen"));
+
+        return (state, compareState);
+
+        static string? CaptureGap(ForcePlanTargetState s) =>
+            s.ForcedPlansCaptureFailure is { } failure ? $"the newest forced-plan capture was not read ({failure})"
+            : s.ForcedPlansCapturedAtUtc is not { } at ? $"query_store_forced_plans holds no capture of this database for the {ForcePlanTargetState.Lookback.TotalHours:0} hours before as_of"
+            : s.ForcedPlansCaptureIsCut && !(s.PlanIsForced == true && s.PlanObservedAtUtc >= at) ? $"the newest forced-plan capture ({FormatTime(at)}) stopped at {QueryStoreForcedPlansCollector.MaxRowsPerDatabase} forced plans, so it may not list every forced plan"
+            : null;
     }
 
     private static async Task AddReadOnlyAsync(

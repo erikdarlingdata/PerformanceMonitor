@@ -29,13 +29,9 @@ public sealed record TagSibling(int Id, string Name, int SortOrder);
 public sealed record TagSortAssignment(int TagId, int SortOrder);
 
 /// <summary>
-/// The sibling-reorder rule for tags (#6094), pure and shared by every writer (the Darling viewer, the MCP tool and
-/// the web page through their store, and Lite's Manage Tags window). Every reader shows siblings by sort order, then
-/// name (case-insensitive), so a move is computed on that same display order: the siblings are put in display order,
-/// the tag swaps places with its neighbour, and EVERY sibling is renumbered densely, 0 to n-1. Dense renumbering is
-/// what makes the move work from the all-zero start (every tag was created with sort order 0, so a bare swap of two
-/// zeros would change nothing) and from duplicated values. The caller must pass the siblings it read inside the
-/// write's own transaction, so a concurrent reorder is never renumbered from a stale snapshot.
+/// The sibling-reorder rule for tags (#6094), shared by every writer (Darling viewer, MCP tool, web page, Lite's Manage Tags).
+/// The tag swaps with its neighbour in display order and all siblings are renumbered 0 to n-1, so a move works from all-zero
+/// or duplicated values. The caller passes siblings read inside the write's transaction, so no stale snapshot is renumbered.
 /// </summary>
 public static class TagSiblingOrder
 {

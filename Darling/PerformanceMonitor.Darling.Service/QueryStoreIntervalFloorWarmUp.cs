@@ -40,62 +40,24 @@ internal sealed record IntervalFloorWarmUpResult(
     bool Cancelled);
 
 /// <summary>
-/// #5581: after a retention drain removed rows from an interval table, runs the read gate's own floor read once
-/// per server, so the first real Query Store read after the drain does not pay for the walk.
-///
-/// <para><b>Why.</b> The gate's floor read (<c>MIN(first_execution_time) WHERE server_id = $1</c>) walks the
-/// (server_id, first_execution_time) index from the oldest entry. The drain just deleted the oldest rows of every
-/// server, and until vacuum removes their index entries, or a read marks them dead, each one costs a heap fetch
-/// to find out the row is gone: on a large store 19.6 s and 854,535 heap fetches for one server, against 1.8 s
-/// before the drain. The first walk marks the dead entries (the index scan's kill-prior-tuple hint), so the
-/// next read took 15 ms. This pays that first walk in the background, at the end of the retention pass,
-/// instead of on someone's first read. Autovacuum stays in charge of reclaiming space.</para>
-///
-/// <para><b>Same statement, same plan.</b> It executes the shipped <c>PlainTableFloorSql</c> constants by
-/// reference, never a copy, so it walks the index the gate walks. <c>FloorSql</c> is the only place that
-/// chooses between them, and a source pin fails if this file runs anything else against an interval table.</para>
-///
-/// <para><b>The whole-table floor (#7746).</b> The wide gate also reads <c>MIN(first_execution_time)</c> over every server
-/// (<see cref="QueryStoreIntervalWide.PlainTableFloorAllServersSql"/>) for a newly enrolled server. That statement has no
-/// server predicate, so it walks the btree on <c>first_execution_time</c> alone (<c>idx_query_store_interval_wide_first_exec</c>),
-/// not the <c>(server_id, first_execution_time)</c> index the one-server reads walk, and the one-server walks mark nothing on it:
-/// measured on a 300,000-row table after a 100,013-row drain, the one-server reads for every server left the whole-table read
-/// at 100,142 buffers and 99,988 heap fetches, 155 buffers and 1 fetch on its second run. So the wide warm-up runs that statement
-/// once as well, after the per-server reads, on its own connection with the same lock timeout. It is one statement per pass, not
-/// one per server, and it is reported on its own line, outside the per-server tallies.</para>
-///
-/// <para><b>Cost when nothing is dead.</b> Each read is then one index probe (milliseconds), which is why there
-/// is no size threshold: the caller gates on "the purge deleted any row or failed" (<see cref="LeftDeadEntries"/>),
-/// and a no-op warm-up is cheap.</para>
-///
-/// <para><b>Partitioned tables (#5573).</b> Both interval tables are partitioned by day, so the floor read on the
-/// parent is a MIN over each partition's (server_id, first_execution_time) index. Only the legacy table and the
-/// DEFAULT partition are ever row-deleted; a whole expired day is dropped with its indexes. So the dead entries the
-/// read walks past are in those two, and a pass that only dropped partitions leaves none.</para>
-///
-/// <para><b>The limit.</b> PostgreSQL marks an index entry dead only when its row is dead to every open
-/// snapshot. A transaction that was open before the drain finished keeps the entries live, so the warm-up pays
-/// the walk and the next read pays it again. The warm-up cannot see or end such a transaction.</para>
-///
-/// <para><b>Where it runs.</b> At the end of <see cref="DarlingRetention.PurgeWithPacerAsync"/>, which both of its
-/// callers run in the background <c>_purgeTask</c> slot, never on the collection loop: the daily purge
-/// (<c>TryStartScheduledPurge</c> in <c>DarlingWorker</c>, fire-and-track) and <c>purge_now</c>
-/// (<c>RunPurgeNowBackgroundAsync</c>). A pass over many servers on a large store can take about ten minutes (43 servers,
-/// 645 s measured), so the slot stays occupied that long; one connection, one server at a time, no parallel reads.</para>
-///
-/// <para><b>Isolation.</b> One server at a time, each on its own connection with a short <c>lock_timeout</c>:
-/// the read takes only ACCESS SHARE, so a lock timeout means an ACCESS EXCLUSIVE request is queued (a schema
-/// upgrade step, a partition step), and the server is skipped and logged rather than queued behind it, which
-/// would stall every collector write behind that request. A timeout, a cancel or a failure is logged and never
-/// counts as a failed purge.</para>
+/// #5581: after a retention drain removed rows from an interval table, runs the read gate's floor read once per server
+/// in the background, so the first real Query Store read does not pay for it. The floor read walks dead index entries
+/// with a heap fetch each until a read marks them or vacuum removes them.
+/// <para>It runs the shipped <c>PlainTableFloorSql</c> constants so it walks the gate's own index (a source test pins
+/// this). The all-servers floor (<see cref="QueryStoreIntervalWide.PlainTableFloorAllServersSql"/>, #7746) uses another
+/// index and runs once per pass.</para>
+/// <para>Only the legacy and DEFAULT partitions are row-deleted (#5573). A transaction open before the drain ended
+/// keeps entries live, so that walk repeats.</para>
+/// <para>Runs at the end of <see cref="DarlingRetention.PurgeWithPacerAsync"/>, never on the collection loop. Each
+/// server has its own connection with a short <c>lock_timeout</c>: a queued ACCESS EXCLUSIVE request skips the server
+/// rather than stalling collector writes. No failure counts as a failed purge.</para>
 /// </summary>
 internal static class QueryStoreIntervalFloorWarmUp
 {
     /// <summary>
-    /// The client-side command timeout for one server's floor read, in seconds. The slowest first read measured
-    /// after a drain on a large store was 38.9 s (19.6 s on the first store looked at), so this is about 7x that. A
-    /// read that still passes it is logged and skipped, but it has already marked the dead entries it walked past,
-    /// so the next pass's warm-up (or the read itself) continues from there rather than from the start.
+    /// The client-side command timeout for one server's floor read, in seconds, well above a slow first read after a drain.
+    /// A read that passes it is logged and skipped, but it has marked the dead entries it walked past, so the next pass
+    /// continues from there.
     /// </summary>
     internal const int FloorReadTimeoutSeconds = 300;
 
@@ -138,8 +100,7 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// The retention pass's entry: warms each table whose interval purge may have left dead index entries.
     /// <paramref name="wide"/> and <paramref name="latest"/> are <see cref="DarlingRetention.PurgeIntervalTableAsync"/>'s
     /// results for the two day-partitioned tables (#5573). See <see cref="LeftDeadEntries"/> for which results warm.
-    /// When either table may have dead entries it first makes every commit durable once (<see cref="FlushWalAsync"/>, #10258),
-    /// so the warm-up's reads can mark the drained entries dead. Never throws.
+    /// Either table may first trigger a durable flush (<see cref="FlushWalAsync"/>, #10258). Never throws.
     /// </summary>
     internal static async Task RunAfterDrainAsync(
         NpgsqlDataSource postgres,
@@ -174,66 +135,17 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// #10258: closes the drain's commit-log group and then makes every commit written so far durable, once, before the warm-up's
-    /// first read. An index scan marks an entry dead only when the deleter's row has its XMAX_COMMITTED hint bit, and PostgreSQL
-    /// withholds that hint while the commit-log group of the deleter's transaction id (32 consecutive ids) holds an asynchronous
-    /// commit whose WAL is not flushed. The retention pass writes its SUCCESS run-record with synchronous_commit off
-    /// (<c>DarlingObservability.InsertCollectionLogSql</c>) right after the drain's last batch, so on a quiet store the two share a
-    /// group and the warm-up's first read, a millisecond later, marks nothing until the WAL writer flushes (200 ms by default). This
-    /// is a performance fix: it changes no row and no result.
-    ///
-    /// <para><b>The group close.</b> A flush alone is not enough while other sessions are committing: the collectors commit
-    /// asynchronously all day, and an asynchronous commit that takes an id in the drain's group AFTER the flush raises the group's LSN
-    /// again, so the hint is withheld again. So <see cref="CloseGroupSql"/> spends ids until the
-    /// counter is past the current group, and the flush follows: no new id can land in the drain's group after that. It is one
-    /// round trip for 1 to 32 ids (a DO block that takes an id and commits, in a loop). A transaction that only takes an id writes no
-    /// WAL before its commit record, so PostgreSQL commits it asynchronously whatever <c>synchronous_commit</c> says: there is no
-    /// fsync per id, and the flush that follows covers all of them. It needs <c>pg_current_xact_id</c> (PostgreSQL 13), a COMMIT
-    /// inside a DO (PostgreSQL 11) and USAGE on plpgsql.</para>
-    ///
-    /// <para><b>The window that remains.</b> A transaction that took an id in the drain's group before the close, and commits
-    /// asynchronously after the flush, still raises the group's LSN. Its id is already spent, so nothing here can stop it.</para>
-    ///
-    /// <para><b>The flush.</b> One round trip, no version check: a short transaction with <c>synchronous_commit = local</c> that writes one WAL record
-    /// (a transactional <c>pg_logical_emit_message</c>) and commits, which waits for the flush of everything before its commit
-    /// record. The record is what makes the commit synchronous: PostgreSQL treats a transaction that wrote no WAL before its commit
-    /// record as an asynchronous commit whatever <c>synchronous_commit</c> says, so one that only takes a transaction id
-    /// (<c>pg_current_xact_id()</c>) flushes nothing and even adds a commit LSN to the drain's group. The non-transactional form's
-    /// <c>flush</c> argument exists only on PostgreSQL 17 and later, so it is not used.</para>
-    ///
-    /// <para><b>Why <c>local</c>, and why a short timeout.</b> The hint bit needs only the local flush (its check is against the
-    /// local flushed LSN). <c>on</c> would also wait for the synchronous standbys when the store sets
-    /// <c>synchronous_standby_names</c>, and with that standby down the COMMIT would block until the command timeout, holding the
-    /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. Each command has its own
-    /// <see cref="FlushTimeoutSeconds"/>-second timeout instead of the default 30 s.</para>
-    ///
-    /// <para><b>Time bound.</b> Opening the connection waits for the pool for at most the connection string's <c>Timeout</c> (15 s
-    /// by default). The two commands, the group close and the flush, then wait at most <see cref="FlushTimeoutSeconds"/> seconds
-    /// each, and after a command timeout Npgsql waits up to the connection string's <c>Cancellation Timeout</c> (2 s by default) for
-    /// the server's answer to its cancel request before it breaks the connection. A flush failure or cancel then adds one
-    /// <c>ROLLBACK</c> with the same two bounds. The elapsed time the success line logs starts after the connection is open, so it
-    /// is the group close and the flush and nothing else.</para>
-    ///
-    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. A failed group close (for
-    /// example SQLSTATE 42501 when the role has no USAGE on plpgsql) is logged and the flush still runs. The first failure of
-    /// each kind in a process is a warning and later ones of that kind are debug lines, because a failure that never goes away
-    /// (the role may not run <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the
-    /// process, while a transient first failure (a pool blip, the timeout) must not use up the warning a later permanent one
-    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner
-    /// exception's type name when it has one (a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/>,
-    /// so the type name alone would let an early pool blip use up the warning a lasting timeout needs), and each kind is prefixed
-    /// with the step that failed, <c>open:</c> for the connection, <c>group:</c> for the group close and <c>flush:</c> for the flush
-    /// (an exhausted pool on open and a command timeout are both an <see cref="NpgsqlException"/> with a <see cref="TimeoutException"/>
-    /// inside, so they would otherwise share a kind), so one step's failure never uses up another's. A failed autocommit DO ends its implicit
-    /// transaction, so the group close needs no <c>ROLLBACK</c>. Npgsql sends the statements of <see cref="FlushWalSql"/> as one
-    /// batch with one Sync, not as a simple query: after a failed statement it skips the rest, including the <c>COMMIT</c>, and the
-    /// connection is left in an aborted transaction block. The flush's failure and cancellation arms therefore send an explicit
-    /// <c>ROLLBACK</c> before the connection goes back to the pool, as <c>PgTableTuning</c> does after a failed guarded statement.
-    /// It is belt and braces: the pool's reset on return also rolls an open block back, and the explicit one keeps the cleanup from
-    /// depending on that reset. A success logs its elapsed time at the level of the warm-up's "warmed" line, so a field re-time can
-    /// see that it ran and what it cost. A cancel during the group close skips the flush.</para>
-    ///
-    /// <para>Internal only so the standby live test can run the real method against its own cluster.</para>
+    /// #10258: once before the warm-up's first read, closes the drain's commit-log group and flushes WAL. PostgreSQL
+    /// withholds the XMAX_COMMITTED hint bit (needed to mark entries dead) while the deleter's group of 32 transaction ids
+    /// holds an unflushed asynchronous commit, such as the retention run-record. Changes no rows.
+    /// <para>Order matters: <see cref="CloseGroupSql"/> first spends ids past the group (a later async commit in it would
+    /// raise its LSN again), then a <c>synchronous_commit = local</c> transaction writes a transactional
+    /// <c>pg_logical_emit_message</c> record and commits. An id-only transaction flushes nothing. <c>local</c> because
+    /// <c>on</c> would block on a down synchronous standby. Needs PostgreSQL 13 and USAGE on plpgsql.</para>
+    /// <para>Each command has a <see cref="FlushTimeoutSeconds"/>-second timeout. Never throws. A failed group close still
+    /// flushes, a cancel during it skips the flush. The first failure of each kind (step and type) warns, later ones are
+    /// debug. The batch leaves an aborted block on failure, so failure and cancel arms send an explicit <c>ROLLBACK</c>.</para>
+    /// <para>Internal for the standby live test.</para>
     /// </summary>
     internal static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -312,17 +224,15 @@ internal static class QueryStoreIntervalFloorWarmUp
     internal const string FlushPhaseFlush = "flush";
 
     /// <summary>
-    /// The kinds of flush failure already logged as a warning in this process (#10258), by <see cref="FlushFailureKind"/> prefixed
-    /// with the step. Never
-    /// cleared in production: a failure that is permanent for the role or the server would warn on every retention pass, and a
-    /// different kind that comes later (a transient one first, then a revoked grant) still gets its own warning.
+    /// The kinds of flush failure already logged as a warning in this process (#10258), by <see cref="FlushFailureKind"/>
+    /// prefixed with the step. Never cleared in production: a permanent failure would otherwise warn on every pass, and a
+    /// different kind that comes later still gets its own warning.
     /// </summary>
     private static readonly ConcurrentDictionary<string, byte> _flushFailureKindsWarned = new();
 
     /// <summary>
-    /// The <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner exception's
-    /// type name when it has one: a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/>, and
-    /// differ only in the inner exception.
+    /// The <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner exception's:
+    /// a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/> and differ only in the inner one.
     /// </summary>
     internal static string FlushFailureKind(Exception ex) =>
         ex is PostgresException postgresException
@@ -332,9 +242,9 @@ internal static class QueryStoreIntervalFloorWarmUp
                 : ex.GetType().Name + ":" + ex.InnerException.GetType().Name;
 
     /// <summary>
-    /// The first failure of each kind in a process is a warning, later ones of that kind a debug line. The kind is prefixed with
-    /// the <paramref name="phase"/> (<c>open:</c>, <c>group:</c> or <c>flush:</c>). A failed group close has its own message: the
-    /// WAL flush still runs after it.
+    /// The first failure of each kind in a process is a warning, later ones a debug line. The kind is prefixed with
+    /// <paramref name="phase"/> (<c>open:</c>, <c>group:</c> or <c>flush:</c>). A failed group close has its own message,
+    /// since the WAL flush still runs after it.
     /// </summary>
     internal static void LogFlushFailure(ILogger? logger, Exception ex, string failure, string phase = FlushPhaseFlush)
     {
@@ -379,8 +289,7 @@ internal static class QueryStoreIntervalFloorWarmUp
 
     /// <summary>
     /// Best-effort <c>ROLLBACK</c> that leaves a connection usable after <see cref="FlushWalAsync"/>'s statement failed or was
-    /// cancelled inside its transaction block. Never throws: a connection a timeout already broke refuses it, and that costs nothing
-    /// because the pool discards a broken connection.
+    /// cancelled inside its transaction block. Never throws: a connection a timeout broke refuses it, and the pool discards it.
     /// </summary>
     private static async Task RollbackBestEffortAsync(NpgsqlConnection connection, ILogger? logger)
     {
@@ -396,11 +305,9 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// Whether one table's interval purge may have left dead index entries (#5573, #5581): it deleted rows, or a part
-    /// of it failed (a part that failed may have committed batches before it did). The dead entries live in the legacy
-    /// table and the DEFAULT partition, the only places rows are deleted one by one. A pass that only dropped whole
-    /// day partitions deleted no row and failed nothing: a dropped partition takes its indexes with it, so there is
-    /// nothing to walk past and nothing to warm.
+    /// Whether one table's interval purge may have left dead index entries (#5573, #5581): it deleted rows, or a part of it
+    /// failed (and may have committed batches first). Dead entries live only in the legacy table and the DEFAULT partition,
+    /// where rows are deleted one by one. A dropped day partition takes its indexes with it, so there is nothing to warm.
     /// </summary>
     internal static bool LeftDeadEntries(DarlingRetention.IntervalPartitionPurge purge) =>
         purge.RowsDeleted > 0 || purge.Failed > 0;
@@ -505,11 +412,10 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// #7746: the wide gate's whole-table floor read (<see cref="QueryStoreIntervalWide.PlainTableFloorAllServersSql"/>), once, after the
-    /// per-server reads, so the first newly enrolled server's decision after a drain does not walk the dead entries of
-    /// <c>idx_query_store_interval_wide_first_exec</c>. Its own connection and the same <c>lock_timeout</c> as the per-server reads, so a
-    /// queued ACCESS EXCLUSIVE request skips it rather than stalling behind it. Logged on its own line and kept out of the per-server
-    /// tallies. Never throws: a lock timeout, a failure or a cancel is logged.
+    /// #7746: the wide gate's whole-table floor read (<see cref="QueryStoreIntervalWide.PlainTableFloorAllServersSql"/>), once,
+    /// after the per-server reads, so a newly enrolled server's decision after a drain does not walk the dead entries of
+    /// <c>idx_query_store_interval_wide_first_exec</c>. Own connection and the same <c>lock_timeout</c>, logged on its own line
+    /// and kept out of the per-server tallies. Never throws.
     /// </summary>
     private static async Task WarmWholeTableFloorAsync(
         NpgsqlDataSource postgres, string tableName, ILogger? logger, int lockTimeoutMilliseconds, int commandTimeoutSeconds,

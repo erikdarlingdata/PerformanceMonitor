@@ -28,16 +28,12 @@ public enum ReadSurface
     Mcp,
 }
 
-/// <summary>How a read finished (#4442 scope 2), read by <see cref="ReadOutcomeClassifier"/>. <c>Ok</c> is
-/// success; <c>Timeout</c> is a caught 57014 whose message names the store's own statement_timeout;
-/// <c>Cancelled</c> is the caller's own token going away, or a 57014 this process cannot attribute to the
-/// store's timeout (a user cancel); <c>FallbackRaw</c> (#5097) is a read whose interval-table path was chosen
-/// and then faulted, or whose hourly-edges route was skipped because the hour ledger did not yet cover the window
-/// (<see cref="ReadFallback.LedgerUncovered"/>, #4605), so it was answered from raw; <c>GateFailed</c> (#5097) is a read whose source decision
-/// (or the connection and transaction it needs) faulted, so it read raw without a decision — both are noted by
-/// the reader through <see cref="ReadScope"/> and only replace an otherwise-<c>Ok</c> outcome; <c>Limit</c> (#4605) is a caught 53400 <c>configuration_limit_exceeded</c>
-/// — the viewer/mcp role's <c>temp_file_limit</c> refusing a read's on-disk spill, a distinct "the store
-/// refused this on purpose" outcome from a wall-clock <c>Timeout</c>; <c>Error</c> is everything else.</summary>
+/// <summary>How a read finished (#4442), per <see cref="ReadOutcomeClassifier"/>. <c>Timeout</c> is a 57014 naming the
+/// store's own statement_timeout. <c>Cancelled</c> is the caller's token, or a 57014 not attributable to that timeout (a user cancel).
+/// <c>FallbackRaw</c> (#5097) was answered from raw because the interval-table path faulted or the hour ledger did not cover
+/// the window (<see cref="ReadFallback.LedgerUncovered"/>, #4605). <c>GateFailed</c> (#5097) read raw because the source
+/// decision faulted. Those two are noted through <see cref="ReadScope"/> and only replace <c>Ok</c>. <c>Limit</c> (#4605) is
+/// a 53400, the viewer/mcp role's <c>temp_file_limit</c> deliberately refusing a spill. <c>Error</c> is the rest.</summary>
 public enum ReadOutcome
 {
     Ok,
@@ -61,27 +57,12 @@ public enum ReadOutcome
 }
 
 /// <summary>
-/// The tool's own read-latency histogram (#4442 scope 2) — the <see cref="CollectorCostAccumulator"/> shape
-/// applied to <c>/api/read/*</c> and composed-panel reads instead of collector runs, so "which read is really
-/// bad, and how often does it time out" answers from a stored series rather than the 5-second slow-query log
-/// tail (which can only ever show the newest offender, never a percentile).
-///
-/// <para>Keyed by <c>(Surface, Route, Outcome)</c> rather than by request: an hourly flush writes one row per
-/// distinct combination actually hit, not one row per read, which is what keeps the write cheap (at most
-/// surfaces × routes × outcomes rows, almost always far fewer in practice) while still separating "the plan
-/// tool times out a lot" from "the wait-stats tool never does."</para>
-///
-/// <para><b>Buckets are FIXED and shared, on purpose.</b> <see cref="BucketUpperBoundsMs"/> is one
-/// <c>static readonly</c> array for the whole process's lifetime — every route's histogram uses the SAME
-/// bounds, so a percentile computed from one release's stored rows means the same thing as one from another
-/// release's, and two routes' histograms can be summed bucket-for-bucket (the read tool this accumulator feeds
-/// does exactly that, across a time window). Changing the bounds would silently break that comparability for
-/// every row already stored, so the array is a contract, not a tuning knob to revisit per deployment.</para>
-///
-/// <para>Thread-safe the same way <see cref="CollectorCostAccumulator"/> is: a <see cref="ConcurrentDictionary{TKey,TValue}"/>
-/// keyed bucket, with a per-bucket lock around the handful of fields a single <see cref="Record"/> call touches
-/// — contended only by concurrent reads of the exact same (surface, route, outcome), which for a busy route is
-/// real but bounded contention, not a global lock across every route.</para>
+/// The tool's read-latency histogram (#4442), the <see cref="CollectorCostAccumulator"/> shape for <c>/api/read/*</c> and
+/// composed-panel reads, so slow or timing-out reads show in a stored series, not only the slow-query log.
+/// <para>Keyed by <c>(Surface, Route, Outcome)</c> and flushed hourly.</para>
+/// <para>Never change <see cref="BucketUpperBoundsMs"/>: stored rows from every release and route are compared and summed
+/// bucket for bucket.</para>
+/// <para>Thread-safe: a <see cref="ConcurrentDictionary{TKey,TValue}"/> with a per-bucket lock in <see cref="Record"/>.</para>
 /// </summary>
 public sealed class ReadLatencyAccumulator
 {
@@ -192,11 +173,11 @@ public sealed class ReadLatencyAccumulator
     internal void Record(ReadSurface surface, string route, ReadOutcome outcome, long elapsedMs, string? windowBand, int inFlightAtStart, long waitMs)
         => Record(surface, route, outcome, elapsedMs, windowBand, inFlightAtStart, waitMs, null);
 
-    /// <summary>Records one read with its caller (#5793): the finished caller string from <see cref="ReadCaller"/>, never
-    /// the request. The key keeps the hour's set of distinct callers, up to <see cref="MaxDistinctCallers"/>. A null caller
-    /// adds nothing to the set. <paramref name="replyBytes"/> (#9433) is the size in bytes of the reply the caller received, taken
-    /// from the answer the read already holds; a read that sent an empty reply adds 0, and a read that did not measure one
-    /// passes null and leaves the key's total as it was (NULL when no read of the key measured).</summary>
+    /// <summary>Records one read with its caller (#5793): the finished string from <see cref="ReadCaller"/>, never the request.
+    /// The key keeps the hour's distinct callers up to <see cref="MaxDistinctCallers"/>, and a null caller adds nothing.
+    /// <paramref name="replyBytes"/> (#9433) is the size of the reply the caller received, taken from the answer the read holds.
+    /// An empty reply adds 0, and a read that did not measure one passes null and leaves the key's total as it was (NULL when no
+    /// read of the key measured).</summary>
     internal void Record(ReadSurface surface, string route, ReadOutcome outcome, long elapsedMs, string? windowBand, int inFlightAtStart, long waitMs, string? caller,
         long? replyBytes = null)
     {

@@ -285,11 +285,12 @@ public sealed class PayloadDimensionGcWindowLiveTests
     /// A refresh that moves a stamp while a batch holds its dimension row skips that row, so the stamp alone is refreshed and
     /// the batch deletes the row. The refresh here holds the stamp until the batch is waiting for it (read from
     /// <c>pg_stat_activity</c>, never a timing) and then commits. The batch deletes the dimension row and the refreshed stamp
-    /// with it, so no stamp is left without its row to hold back the next insert of that content.
+    /// with it, so no stamp is left without its row to hold back the next insert of that content. The plan dimension is not
+    /// here: its batch locks the stamps it reads and skips one a refresh holds, so a plan refreshed alone keeps its stamp and
+    /// its legacy row (#11516, <c>PlanContentWriterLiveTests</c>).
     /// </summary>
     [Theory]
     [InlineData(PayloadDimensions.QueryTextDimTable)]
-    [InlineData(PayloadDimensions.QueryPlanDimTable)]
     public async Task AStampRefreshedAloneWhileTheBatchWaitsForIt_GoesWithItsDimensionRow(string dimTable)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);

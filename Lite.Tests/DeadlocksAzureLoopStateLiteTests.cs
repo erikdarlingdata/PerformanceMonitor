@@ -155,6 +155,35 @@ public class DeadlocksAzureLoopStateLiteTests : IDisposable
         return graphs;
     }
 
+    /// <summary>
+    /// #5640: a run that fans out over databases is ONE <c>collection_log</c> row. The Client Timeouts rate divides a count by
+    /// the span between those run times, so a row per database would collapse the span and inflate the rate.
+    /// </summary>
+    [Fact]
+    public async Task ARunOverThreeDatabases_WritesOneCollectionLogRow()
+    {
+        var rig = await BuildRigAsync();
+        var databases = new List<string> { "master", "alpha", "zeta" };
+        var databasesRead = 0;
+        rig.Service.XeSessionDatabaseListOverrideForTests = (_, _) => Task.FromResult(databases);
+        rig.Service.XeSessionDatabaseEnsureOverrideForTests = (_, _, _, _) => Task.CompletedTask;
+        rig.Service.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(databases);
+        rig.Service.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            databasesRead++;
+            return FakeReader(Row(T1, DBNull.Value, "<deadlock id=\"" + database + "\"/>"));
+        };
+
+        await rig.Service.RunCollectorAsync(rig.Server, DeadlocksCollector.Instance.Name, CancellationToken.None);
+
+        Assert.Equal(3, databasesRead);
+        using var conn = rig.DuckDb.CreateConnection();
+        await conn.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM collection_log WHERE server_id = " + rig.ServerId;
+        Assert.Equal(1L, Convert.ToInt64(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken)));
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]

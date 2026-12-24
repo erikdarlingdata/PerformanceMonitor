@@ -13,9 +13,8 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared visual-tree helpers for resolving the owning <see cref="DataGrid"/> of a context-menu / element,
-/// used by Lite's and Darling's grid context menus and column filters. (The deprecated Full Dashboard is not
-/// developed further and keeps its own inline copies.)
+/// Shared visual-tree helpers for resolving the owning <see cref="DataGrid"/> of a context menu or element, used by Lite's and
+/// Darling's grid context menus and column filters.
 /// </summary>
 public static class DataGridHelpers
 {

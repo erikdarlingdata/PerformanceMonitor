@@ -16,12 +16,10 @@ internal sealed record HousekeepingEntry(string Name, DateTime StartUtc, TimeSpa
 }
 
 /// <summary>
-/// #5731: the housekeeping steps that took a second or more, newest 32 kept. Housekeeping runs on its own loops now, so
-/// a skipped collection slot no longer has the step that caused it in the collection loop's own timings. The report of
-/// skipped slots (<see cref="CollectionCycleSkip.Build"/>) asks this ledger which steps overlapped the gap and says so.
-/// Three loops write while the collection loop reads, so every access takes the one lock; nothing here ever blocks on
-/// anything else and nothing throws into a loop. A step still running is listed too, because the step that is holding
-/// the store when the report is written has not ended yet and is the likeliest cause.
+/// #5731: the housekeeping steps that took a second or more, newest 32 kept. The report of skipped collection slots
+/// (<see cref="CollectionCycleSkip.Build"/>) asks this ledger which steps overlapped the gap. Three loops write while the
+/// collection loop reads, so every access takes the one lock. A step still running is listed too, because it is the likeliest
+/// cause of a gap.
 /// </summary>
 internal sealed class HousekeepingLedger
 {
@@ -107,10 +105,9 @@ internal sealed class HousekeepingLedger
     }
 
     /// <summary>
-    /// The entries that overlapped the gap from <paramref name="fromUtc"/> to <paramref name="toUtc"/>, oldest start
-    /// first: a step overlaps when it started before the gap ended and ended after the gap began, so a step that straddles
-    /// either edge counts and one that ended exactly at the start or began exactly at the end does not. A step still
-    /// running counts as ending now, once it has run <see cref="MinimumLength"/>.
+    /// The entries that overlapped the gap from <paramref name="fromUtc"/> to <paramref name="toUtc"/>, oldest start first. A step
+    /// straddling either edge counts. One that ended exactly at the start or began exactly at the end does not. A step still running
+    /// counts as ending now, once it has run <see cref="MinimumLength"/>.
     /// </summary>
     internal IReadOnlyList<HousekeepingEntry> Overlapping(DateTime fromUtc, DateTime toUtc)
     {

@@ -25,13 +25,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The database-state expectation tools (#6397): <c>get_database_state_expectations</c> reads, and
-/// <c>set_database_state_expected</c> sets or clears, the per-(server, database) expected state the Database State alert compares
-/// against, the same thing the Viewer's override editor edits. Both run <see cref="DatabaseStateExpectedStore"/>, the one copy of the SQL
-/// the Viewer also runs. The write is served only with <c>mcp.allowWrites</c> and is on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: it can opt a database out of the alert (<c>IGNORE</c>), so an agent working an
-/// alert never calls it, the same ruling as the other config writes that silence alerting. The read writes nothing (the Viewer's editor
-/// also seeds baselines on open; the service seeds them in its own sweeps).
+/// #6397: <c>get_database_state_expectations</c> reads, and <c>set_database_state_expected</c> sets or clears, the per-(server, database)
+/// expected state the Database State alert compares against. Both run <see cref="DatabaseStateExpectedStore"/>, shared with the Viewer.
+/// The write needs <c>mcp.allowWrites</c> and is on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: it can opt a database out of the
+/// alert (<c>IGNORE</c>), so an agent working an alert never calls it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpDatabaseStateTools
@@ -105,7 +102,7 @@ public sealed class DarlingMcpDatabaseStateTools
                 server_id = resolved.ServerId,
                 /* #6545: the instant of the snapshot current_state and status were read from (the census's one stamp spelling). Every
                    row comes from the same snapshot, so the first row's stamp is the snapshot's. */
-                captured_at = DateTime.SpecifyKind(rows[0].CapturedAt, DateTimeKind.Utc).ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CapturedAt),
                 allowed_states = AllowedStates(),
                 truncated = rows.Count > MaxRows,
                 databases = rows.Take(MaxRows).Select(r => new

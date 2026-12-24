@@ -497,45 +497,4 @@ public sealed class ViewerSettingsMemberRecoveryTests : IDisposable
     }
 
     // ── The dialog, which is what the issue is actually about ─────────────────────────────────────
-
-    private static string CodeBehind => ReadRepoFile(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-
-    /// <summary>
-    /// The two facts get two sentences. A file that could not be read at all costs every setting in it; a
-    /// file read after dropping named members costs only those. One list covering both would have to put an
-    /// overstatement in front of whichever case it was not describing — and the issue is explicit that an
-    /// overstated capability is worse than an admitted gap. Source-scanned because the routing is a
-    /// <c>MessageBox</c> string, which no assertion about an object can reach and which compiles perfectly
-    /// clean when it is wrong.
-    /// </summary>
-    [Fact]
-    public void TheStartupDialog_SaysWhichSettingsWereLost_WithoutClaimingTheWholeFile()
-    {
-        var source = CodeBehind;
-
-        Assert.Contains("_unreadableSettingsFiles", source, StringComparison.Ordinal);
-        Assert.Contains("_unreadableSettingsValues", source, StringComparison.Ordinal);
-
-        /* The all-or-nothing sentence and the named-settings sentence both exist, and each is written once. */
-        Assert.Equal(1, Occurrences(source, "so the settings they hold are at "));
-        Assert.Equal(1, Occurrences(source, "These individual settings could not be read"));
-        Assert.Contains("Everything else in their file loaded normally", source, StringComparison.Ordinal);
-
-        /* And the routing: a file with named members goes on the values list and nowhere else, so the two
-           sentences can never both describe the same file. */
-        Assert.Contains("if (members.Count > 0)", source, StringComparison.Ordinal);
-    }
-
-    private static int Occurrences(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 }

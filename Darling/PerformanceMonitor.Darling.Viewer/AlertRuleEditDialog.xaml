@@ -51,6 +51,9 @@
                     <TextBlock Grid.Column="4" Grid.Row="0" Text="Window (hours, 0.017 to 24)" TextWrapping="Wrap" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
                     <TextBox Grid.Column="4" Grid.Row="1" x:Name="HoursBox" Text="0.25"/>
                 </Grid>
+                <TextBlock x:Name="GroupsNote" Visibility="Collapsed" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,8"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"
+                           Text="This rule has groups. If you change its settings, it checks one value for each server."/>
 
                 <TextBlock Text="Predicate" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <Grid Margin="0,0,0,8">
@@ -116,7 +119,7 @@
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" Margin="0,0,0,4" MinHeight="18"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
                 <Button Content="_Validate" Width="80" Height="30" Margin="0,0,8,0" Click="Validate_Click"/>
-                <Button Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
+                <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
                 <Button Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
             </StackPanel>
         </StackPanel>

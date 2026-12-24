@@ -16,21 +16,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The saved form of an <see cref="RdsLogSource"/> position (#4708): <c>rds|1|&lt;instance&gt;|&lt;marker&gt;|&lt;file&gt;</c>,
-/// kept in <c>collect.collector_state</c> under the same keys the self-hosted tail keeps its own marker in
-/// (<see cref="PgServerLogTail.ResumeStateKey"/> for the stderr file, <see cref="PgServerLogTail.ResumeStateKeyCsv"/>
-/// for the csv file).
-///
-/// <para><b>Self-describing, because the two transports share the keys.</b> The self-hosted value is
-/// <c>&lt;offset&gt;|&lt;file name&gt;</c> and starts with digits. This one starts with <c>rds|1|</c>, so neither reader
-/// can take the other's value for its own: the self-hosted parser needs a number before the first bar and finds
-/// <c>rds</c>, and this parser needs the whole prefix. A value neither side recognises is ignored, which is the
-/// conservative path (a first contact with the newest file), never a guess at a position. The <c>1</c> is the
-/// format version; a later layout takes a new prefix and today's reader ignores it.</para>
-///
-/// <para><b>The marker sits before the file name</b> so that a bar inside a file name cannot break the parse, the
-/// reason the self-hosted value puts its file name last. An instance identifier and an RDS marker never contain a
-/// bar; a value that would is not saved at all.</para>
+/// The saved form of an <see cref="RdsLogSource"/> position (#4708): <c>rds|1|&lt;instance&gt;|&lt;marker&gt;|&lt;file&gt;</c>
+/// (1 is the format version), under the self-hosted tail's keys (<see cref="PgServerLogTail.ResumeStateKey"/> and
+/// <see cref="PgServerLogTail.ResumeStateKeyCsv"/>). The self-hosted value <c>&lt;offset&gt;|&lt;file&gt;</c> starts with a
+/// digit, so neither reader takes the other's, and an unrecognised value is ignored, never guessed at.
+/// <para>The marker sits before the file name so a bar in a file name cannot break the parse. A value whose instance or marker
+/// holds a bar is not saved.</para>
 /// </summary>
 public static class RdsResumeState
 {
@@ -73,22 +64,14 @@ public static class RdsResumeState
 }
 
 /// <summary>
-/// Keeps an <see cref="RdsLogSource"/>'s positions across a restart (#4708) in <c>collect.collector_state</c>, per
-/// server, under the owning collector's name: <c>pg_plan_capture</c>, <c>pg_deadlocks</c> or <c>pg_log_events</c>,
-/// each of which already declares the two keys (<see cref="PgServerLogTail.ResumeStateKeys"/>). No schema step: the
-/// table is the one the self-hosted tail keeps its markers in.
-///
-/// <para><b>Load once per server, before its first read.</b> <see cref="RestoreAsync"/> seeds the source with what the
-/// last process saved and never overwrites a position the source already holds, so a restore that runs late cannot
-/// move a source backwards. The source then treats a restored position like any other: a file RDS no longer lists is a
-/// missing resume file (the newest file's last lines are read and the chunk says so), an older file is finished before
-/// the newest is opened, and a position for another instance is not used.</para>
-///
-/// <para><b>Save only after the chunk's rows are stored</b> (<see cref="SaveAsync"/>, called after
-/// <see cref="RdsLogSource.CommitResume"/>). A crash between the store write and the save re-reads the window on the
-/// next start; the rows dedupe on their identity hashes, so a repeat costs a re-store of rows the store already has
-/// and a loss cannot happen. Both delegates are the runner's own <c>GetCollectorStateAsync</c> and
-/// <c>SaveCollectorStateAsync</c>, which fail toward "no state" and "keep the older value".</para>
+/// Keeps an <see cref="RdsLogSource"/>'s positions across a restart (#4708) in <c>collect.collector_state</c>, per server and
+/// owning collector, under <see cref="PgServerLogTail.ResumeStateKeys"/>.
+/// <para><see cref="RestoreAsync"/> loads once per server before its first read and never overwrites a position the source
+/// holds, so a late restore cannot move it backwards. A restored file RDS does not list is a missing resume file, an older one
+/// is finished first, and another instance's position is not used.</para>
+/// <para>Save (<see cref="SaveAsync"/>) only after the rows are stored and <see cref="RdsLogSource.CommitResume"/> ran: a crash
+/// in between re-reads the window, and rows dedupe on their identity hashes. A failed load reads as no state and a failed save
+/// keeps the older value.</para>
 /// </summary>
 public sealed class RdsResumeStore
 {
@@ -137,9 +120,8 @@ public sealed class RdsResumeStore
     }
 
     /// <summary>
-    /// Saves the position <paramref name="committed"/> left the source at, for the stderr or csv file. Call it only
-    /// after the chunk's rows are stored and <see cref="RdsLogSource.CommitResume"/> has run. Does nothing when the
-    /// chunk carried no position.
+    /// Saves the position <paramref name="committed"/> left the source at, for the stderr or csv file. Call it only after the
+    /// chunk's rows are stored and <see cref="RdsLogSource.CommitResume"/> has run. Does nothing when the chunk carried no position.
     /// </summary>
     public Task SaveAsync(
         int serverId, RdsLogSource.LogFileKind kind, RdsLogSource.ResumeMarker committed, CancellationToken cancellationToken)

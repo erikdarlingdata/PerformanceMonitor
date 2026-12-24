@@ -11,11 +11,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The wording of Lite's tray notice for a webhook channel that keeps failing (#4750), kept out of the window
-/// so it pins without a window. The text names the channel and, for a failure, the count; a channel that was
-/// turned off says so rather than saying it delivered again. It carries no error
-/// text on purpose: a webhook error can carry the endpoint's URL, and the URL is the credential, so the
-/// balloon (which is readable over a shoulder and lands in the notification history) must not hold it.
+/// The wording of Lite's tray notice for a webhook channel that keeps failing (#4750), kept out of the window so it pins
+/// without one. It names the channel and, for a failure, the count. It carries no error text: a webhook error can carry the
+/// endpoint's URL, which is the credential, and the balloon is readable over a shoulder and lands in the notification history.
 /// </summary>
 internal static class WebhookChannelTrayNotice
 {

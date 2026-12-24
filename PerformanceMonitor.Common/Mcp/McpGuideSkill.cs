@@ -17,19 +17,13 @@ using PerformanceMonitor.Common;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// #11112: the reading guides <c>get_tool_guide</c> serves, served again as one MCP skill (the
-/// <c>io.modelcontextprotocol/skills</c> extension, SEP-2640) for clients that support Skills. The skill's main document
-/// lists every guide with a one-line description, and each guide is its own file under <c>references/</c>, so a client
-/// loads only the guide a task needs and the 24,000-character answer budget of <c>get_tool_guide</c> does not apply.
-///
-/// <para><b>One source.</b> A guide file's bytes are the text <c>get_tool_guide</c> returns for that tool or topic: a
-/// tool's tail from <see cref="McpToolGuideCatalog"/> and a topic's <see cref="McpToolGuideTopic.Guide"/>. Nothing is
-/// copied into a second store, so a guide edit reaches both. The statement filter (#8320) sweeps the files when they
-/// are read (<see cref="SensitiveStatementOutputFilter.ReadResourceInstance"/>), through the same sweep that covers a
-/// tool answer. Authorization is the host's: the skill rides the same HTTP route as the tools, behind the same token gate.</para>
-///
-/// <para><b>Order.</b> The package is built when this is called, from the tools registered so far, so a host calls
-/// <see cref="WithGuideSkill"/> after its last <c>WithGeminiCompatibleTools</c>.</para>
+/// The <c>get_tool_guide</c> reading guides served as one MCP skill (#11112, SEP-2640), one file per guide under
+/// <c>references/</c>, so that tool's answer budget does not apply.
+/// <para>A file is the text <c>get_tool_guide</c> returns (<see cref="McpToolGuideCatalog"/>,
+/// <see cref="McpToolGuideTopic.Guide"/>). The statement filter (#8320) sweeps files when read
+/// (<see cref="SensitiveStatementOutputFilter.ReadResourceInstance"/>). Authorization is the host's.</para>
+/// <para>The package holds the tools registered so far: call <see cref="WithGuideSkill"/> after the last
+/// <c>WithGeminiCompatibleTools</c>.</para>
 /// </summary>
 public static class McpGuideSkill
 {

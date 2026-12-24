@@ -73,7 +73,6 @@ public sealed class PayloadDimensionSeenLiveTests
 
     [Theory]
     [InlineData(PayloadDimensions.QueryTextDimTable)]
-    [InlineData(PayloadDimensions.QueryPlanDimTable)]
     public async Task ARefreshPastTheWideRowInterval_RewritesTheWideRowToo_AndAMissingStampGetsOne(string dimTable)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
@@ -100,6 +99,33 @@ public sealed class PayloadDimensionSeenLiveTests
         Assert.Equal(now, oldAfter.LastSeen);
 
         /* The digest with no stamp row: it has one now, and its wide row (an hour old) was not written. */
+        Assert.Equal(now, await StampAsync(connection, dimTable, unstamped, ct));
+        Assert.Equal(unstampedBefore, await WideRowAsync(connection, dimTable, unstamped, ct));
+    }
+
+    [Fact]
+    public async Task APlanRefreshPastTheWideRowInterval_NeverRewritesTheLegacyRow_AndAMissingStampGetsOne()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+
+        /* The plan dimension's liveness lives on the stamp: its legacy row keeps the last_seen it had, whatever the interval. */
+        var dimTable = PayloadDimensions.QueryPlanDimTable;
+        var now = WholeSecondNow();
+        var pastTheInterval = now.AddHours(-(PayloadDimensionSeen.WideRowRefreshHours + 1));
+        var old = await InsertAsync(connection, dimTable, "interval-a", pastTheInterval, ct);
+        var unstamped = await InsertAsync(connection, dimTable, "interval-b", now.AddHours(-1), ct);
+        await ExecuteAsync(connection, $"DELETE FROM collect.{PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1", ct, Bytea(unstamped));
+        var oldBefore = await WideRowAsync(connection, dimTable, old, ct);
+        var unstampedBefore = await WideRowAsync(connection, dimTable, unstamped, ct);
+
+        var absent = await TouchAsync(connection, dimTable, new[] { old, unstamped, PayloadDimensions.Digest("never-stored") }, now, ct);
+
+        Assert.Equal(new[] { Hex(PayloadDimensions.Digest("never-stored")) }, absent.Select(Hex).ToArray());
+        Assert.Equal(now, await StampAsync(connection, dimTable, old, ct));
+        Assert.Equal(oldBefore, await WideRowAsync(connection, dimTable, old, ct));
         Assert.Equal(now, await StampAsync(connection, dimTable, unstamped, ct));
         Assert.Equal(unstampedBefore, await WideRowAsync(connection, dimTable, unstamped, ct));
     }
@@ -149,7 +175,6 @@ public sealed class PayloadDimensionSeenLiveTests
 
     [Theory]
     [InlineData(PayloadDimensions.QueryTextDimTable)]
-    [InlineData(PayloadDimensions.QueryPlanDimTable)]
     public async Task ARefreshThatCommitsWhileTheGcWaitsForTheWideRow_KeepsTheRowAndItsStamp(string dimTable)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
@@ -401,7 +426,6 @@ public sealed class PayloadDimensionSeenLiveTests
 
     [Theory]
     [InlineData(PayloadDimensions.QueryTextDimTable)]
-    [InlineData(PayloadDimensions.QueryPlanDimTable)]
     public async Task AnUpsertThatLocksAStaleWideRow_KeepsItThroughAGcBatchThatStartsAfterIt(string dimTable)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
@@ -458,6 +482,7 @@ public sealed class PayloadDimensionSeenLiveTests
         var heldStamp = await PlanMapRowAsync(toucher, 2, "held-stamp", old, ct);
         var heldWideBefore = await WideRowAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldWide, ct);
         var heldStampBefore = await StampAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldStamp, ct);
+        var heldStampWideBefore = await WideRowAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldStamp, ct);
 
         /* The first plan's dimension row is held, as a GC batch holds it. The touch returns, stamps the plan's stamp row and leaves
            the held wide row as it was. */
@@ -471,7 +496,7 @@ public sealed class PayloadDimensionSeenLiveTests
 
         Assert.Equal(heldWideBefore, await WideRowAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldWide, ct));
 
-        /* The second plan's stamp row is held. The touch returns, rewrites the wide row and leaves the held stamp as it was. */
+        /* The second plan's stamp row is held. The touch returns and leaves the held stamp as it was; the legacy row is never rewritten. */
         await using (var transaction = await holder.BeginTransactionAsync(ct))
         {
             await ExecuteInAsync(holder, transaction, $"SELECT 1 FROM {PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable)} WHERE digest = $1 FOR UPDATE", ct, Bytea(heldStamp));
@@ -480,7 +505,7 @@ public sealed class PayloadDimensionSeenLiveTests
             await transaction.RollbackAsync(ct);
         }
 
-        Assert.Equal(now, (await WideRowAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldStamp, ct)).LastSeen);
+        Assert.Equal(heldStampWideBefore, await WideRowAsync(toucher, PayloadDimensions.QueryPlanDimTable, heldStamp, ct));
     }
 
     [Theory]
@@ -608,7 +633,7 @@ public sealed class PayloadDimensionSeenLiveTests
     }
 
     [Fact]
-    public async Task ThePlanMapTouch_RewritesTheWideRowOnlyPastTheWideInterval_AndGivesAMissingStampOne()
+    public async Task ThePlanMapTouch_NeverRewritesTheLegacyRow_AndGivesAMissingStampOne()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
@@ -628,16 +653,17 @@ public sealed class PayloadDimensionSeenLiveTests
 
         await ExecuteAsync(connection, $"DELETE FROM {PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable)} WHERE digest = $1", ct, Bytea(unstamped));
         var insideBefore = await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, inside, ct);
+        var pastBefore = await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, past, ct);
         var unstampedBefore = await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, unstamped, ct);
 
         await QueryStoreFetchProbe.TouchAndProbePlansAsync(
             connection, 1, PlanMapDatabase, new (long, string?)[] { (1L, "0xAA"), (2L, "0xAA"), (3L, "0xAA") }, now, 30, ct);
 
-        /* Inside the wide interval: the stamp moved, the wide row was not written. Past it: both moved. */
+        /* Inside the wide interval and past it: the stamp moved, the legacy row was not written. */
         Assert.Equal(now, await StampAsync(connection, PayloadDimensions.QueryPlanDimTable, inside, ct));
         Assert.Equal(insideBefore, await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, inside, ct));
         Assert.Equal(now, await StampAsync(connection, PayloadDimensions.QueryPlanDimTable, past, ct));
-        Assert.Equal(now, (await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, past, ct)).LastSeen);
+        Assert.Equal(pastBefore, await WideRowAsync(connection, PayloadDimensions.QueryPlanDimTable, past, ct));
 
         /* The digest with no stamp row has one now, and its wide row, inside the interval, was not written. */
         Assert.Equal(now, await StampAsync(connection, PayloadDimensions.QueryPlanDimTable, unstamped, ct));

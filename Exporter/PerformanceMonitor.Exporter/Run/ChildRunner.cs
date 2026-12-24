@@ -35,9 +35,8 @@ public sealed record ChildRunnerTiming(TimeSpan SampleInterval, int FreeEveryTic
 }
 
 /// <summary>
-/// Starts the child with the memory guard (R19): refuses to start below `StartMultiplier` x the floor, samples the child's
-/// memory every tick and the host's free memory every `FreeEveryTicks`, kills the child below the floor, runs it at BelowNormal
-/// priority. A short child returns the moment it exits. An abort is exit 9 (a failure), never 3.
+/// Starts the child under the memory guard (R19): refuses to start below `StartMultiplier` x the floor, kills the child
+/// below the floor, runs it at BelowNormal priority. An abort is exit 9 (a failure), never 3.
 /// </summary>
 public sealed class ProcessChildRunner(MemoryGuardSettings guard, IHostMemory memory, TextWriter output, ChildRunnerTiming? timing = null) : IChildRunner
 {

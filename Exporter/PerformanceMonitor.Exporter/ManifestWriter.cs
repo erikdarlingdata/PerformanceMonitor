@@ -39,9 +39,8 @@ public static class ManifestWriter
     }
 
     /// <summary>
-    /// Builds one table's JSON entry. <c>policy_version</c> is added only when non-null, so a core table -- which
-    /// never has a policy -- never gains the key, and the manifest of a core table
-    /// stays byte-identical to what it was before the field existed.
+    /// Builds one table's JSON entry. <c>policy_version</c> is added only when non-null, so a core table's manifest never
+    /// gains the key.
     /// </summary>
     private static IDictionary<string, object?> BuildTableEntry(ManifestTableEntry t)
     {
@@ -79,7 +78,10 @@ public static class ManifestWriter
             AddIfPresent(entry, "content_fetch_calls", timings.ContentFetchCalls);
             AddIfPresent(entry, "content_rows_fetched", timings.ContentRowsFetched);
             AddIfPresent(entry, "content_bytes_fetched", timings.ContentBytesFetched);
+            AddPhases(entry, timings.PhaseMs);
         }
+
+        AddIfPresent(entry, "upload_ms", t.UploadMs);
 
         // Present only on a procedure_plan entry whose reuse mode is shadow or on. identity_skip_bytes is null in `on`
         // (the skipped content was never fetched, so there is nothing to measure).
@@ -114,6 +116,7 @@ public static class ManifestWriter
             AddIfPresent(entry, "compare_only_raw", qs.CompareOnlyRaw);
             AddIfPresent(entry, "compare_only_wide", qs.CompareOnlyWide);
             AddIfPresent(entry, "compare_diff_rows", qs.CompareDiffRows);
+            AddPhases(entry, qs.PhaseMs);
         }
 
         // Present only on a gated plan_shape entry, so every other table's JSON keeps its shape.
@@ -188,6 +191,20 @@ public static class ManifestWriter
         }
 
         return entry;
+    }
+
+    /// <summary>Adds each recorded phase under its own name (already snake_case, see <see cref="ExportPhases"/>). Nothing when there are none.</summary>
+    private static void AddPhases(Dictionary<string, object?> entry, IReadOnlyDictionary<string, double>? phases)
+    {
+        if (phases is null)
+        {
+            return;
+        }
+
+        foreach (var (name, ms) in phases.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            entry[name] = ms;
+        }
     }
 
     private static void AddIfPresent<T>(Dictionary<string, object?> entry, string key, T? value) where T : struct

@@ -15,10 +15,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Manages the list of <see cref="ViewerCredentialProfile"/> records (Add/Edit/Delete) — the viewer port
-/// of Lite's <c>ManageCredentialProfilesDialog</c>, launched from <see cref="ManageServersWindow"/>.
-/// Delete is a constraint, not a cascade: a profile referenced by a server can't be deleted until the
-/// server is reassigned.
+/// Add/Edit/Delete list of <see cref="ViewerCredentialProfile"/> records, launched from <see cref="ManageServersWindow"/>.
+/// A profile a server references can't be deleted until the server is reassigned.
 /// </summary>
 public partial class ManageCredentialProfilesDialog : Window
 {

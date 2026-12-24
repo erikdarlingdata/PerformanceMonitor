@@ -16,9 +16,8 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Queues one command row for the service through <c>config.request_mcp_command</c> (#6230): the only way the <c>mcp</c> login writes a
-/// command row. The function names the command types it accepts, stamps the row <c>mcp</c> whatever the caller sends, and
-/// refuses a repeat inside 15 seconds, so the tools that queue (pause, resume, analyze, purge, connection test) share this one call.
+/// Queues one command row through <c>config.request_mcp_command</c> (#6230), the only way the <c>mcp</c> login writes a command row. The
+/// function names the accepted command types, stamps the row <c>mcp</c>, and refuses a repeat inside 15 seconds.
 /// </summary>
 internal static class DarlingMcpCommandQueue
 {

@@ -16,46 +16,21 @@ using TimeBoundPattern = PerformanceMonitor.Collectors.PgSettingRedactor.TimeBou
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What happens to PostgreSQL's log text before it is stored (#3601, #3944): SQL is normalized, prose is not
-/// touched. Messages are shown as PostgreSQL wrote them; SQL text is normalized with literals replaced by
-/// <c>?</c>.
+/// What happens to PostgreSQL's log text before it is stored (#3601, #3944): SQL literals become <c>?</c>, prose is kept,
+/// since masking it would destroy the evidence (pids, ids, durations) and no pattern list covers its values.
 ///
-/// <para><b>Why prose is left alone</b> (#3944's ruling). PostgreSQL's prose carries values in more shapes than a
-/// pattern list can name: a RAISE message is the application's own text, a libxml DETAIL quotes the input line, a
-/// quoted run after a noun can be a name or a typed value. #3920's four review rounds each found another shape, and
-/// masking every bare number would have destroyed the evidence prose carries (pids, transaction ids, durations). So
-/// the prose masking went, and what stays is the half that CAN be made complete: SQL, read by its own lexical
-/// rules.</para>
-///
-/// <para><b>The one exception: row values in PostgreSQL's own fixed formats.</b> A narrow exception to that decision,
-/// not a reversal of it. Some of the server's formats put row data in a fixed slot: a unique or foreign-key
-/// violation's <c>Key (col)=(value) ...</c>, a NOT NULL or CHECK failure's <c>Failing row contains (...)</c>, a COPY
-/// or JSON input error's CONTEXT quoting the input, and <c>invalid input syntax for type ...: "value"</c>. Unlike
-/// open-ended prose these are a closed list of formats, each catalogue's msgstr verbatim (the tables below, guarded
-/// like <see cref="LexerErrorFormats"/> by <c>PgLogCatalogueShapeTests</c>), so only the value slot is replaced
-/// by <c>?</c> and every column, constraint and table name stays, the way the bind-parameter and PL/pgSQL
-/// parameter-list masking already works. Where the log carries a SQLSTATE (csvlog, jsonlog, a <c>%e</c> prefix) it
-/// names the class whose fields carry values (<see cref="ValueDetailStates"/>, <see cref="ValueMessageStates"/>),
-/// and a field in that class matching no form is withheld (<see cref="WithheldValues"/>) rather than stored as
-/// written; without one, a field that opens like a form and matches none whole is withheld the same way.
-/// Application-authored text (a RAISE message, a value an application quotes itself) stays as written.</para>
+/// <para>The exception is row values in PostgreSQL's own fixed formats (constraint violations, COPY and JSON input errors,
+/// <c>invalid input syntax</c>): a closed list of catalogue msgstr (<c>PgLogCatalogueShapeTests</c>), only the value slot
+/// masked. A SQLSTATE in <see cref="ValueDetailStates"/> or <see cref="ValueMessageStates"/> with no matching form is withheld
+/// (<see cref="WithheldValues"/>), as is a field that opens like a form but does not match whole.</para>
 ///
 /// <list type="bullet">
-/// <item><description><see cref="RedactStatement"/> — a monitored target's <c>STATEMENT:</c> companion, which is
-/// never stored: only its keyed fingerprint is (<see cref="PgLogHashKey.Fingerprint"/>, #4004), so one statement shape
-/// recurs to one fingerprint whatever it ran with. It applies the plan parser's own patterns by INSTANCE
-/// (<see cref="PgPlanLogParser.s_quotedLiteral"/>, <see cref="PgPlanLogParser.s_bareNumber"/>), and it is unchanged
-/// since #3601, so a shape's fingerprint changes only when the store's key does.</description></item>
-/// <item><description><see cref="RedactStoredStatement"/> — SQL text that IS stored: a single-pass lexer that
-/// replaces every literal with <c>?</c> and refuses a statement it cannot read to its end
-/// (<see cref="WithheldStatement"/>).</description></item>
-/// <item><description><see cref="RedactDetail"/> and <see cref="RedactContext"/> — the SQL PostgreSQL writes into
-/// a DETAIL or a CONTEXT, found and put through that lexer; every other line of the field is kept as
-/// written.</description></item>
-/// <item><description><see cref="RedactMessage"/> — a message as written, except auto_explain's plan report, whose
-/// plan carries the statement's text in a form the lexer cannot read (<see cref="WithholdPlan"/>, withheld below
-/// its duration line), and the SQL a syntax error quotes after <c>at or near</c>, in any catalogue's words
-/// (<see cref="LexerErrorFormats"/>, #4006), put through the lexer.</description></item>
+/// <item><description><see cref="RedactStatement"/>: never stored, only fingerprinted (#4004). It uses the plan parser's
+/// pattern instances, so fingerprints change only with the store's key.</description></item>
+/// <item><description><see cref="RedactStoredStatement"/>: stored SQL, lexed, refused if not read to its end.</description></item>
+/// <item><description><see cref="RedactDetail"/> and <see cref="RedactContext"/>: the SQL inside DETAIL or CONTEXT.</description></item>
+/// <item><description><see cref="RedactMessage"/>: kept, except auto_explain plans (<see cref="WithholdPlan"/>) and
+/// syntax-error tokens (<see cref="LexerErrorFormats"/>, #4006).</description></item>
 /// </list>
 /// </summary>
 public static class PgLogTextRedactor
@@ -64,7 +39,36 @@ public static class PgLogTextRedactor
     /// field's length (the longest field they read is <see cref="MaxSqlFieldLength"/>), so this is a backstop, not
     /// a budget: a pattern that outruns it throws, and the field it was reading is withheld
     /// (<see cref="WithheldValues"/>), never kept as written and never left half masked.</summary>
-    private static readonly TimeSpan s_matchTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan s_matchTimeout = ResolveMatchTimeout(AppContext.GetData(MatchTimeoutConfigKey));
+
+    /// <summary>The bound a host that declares none gets, which is every shipped host: one second.</summary>
+    internal const int DefaultMatchTimeoutMs = 1000;
+
+    /// <summary>The runtime configuration property, in milliseconds, a host sets to state its own bound (#11458). Declared as
+    /// a <c>RuntimeHostConfigurationOption</c> in the host's project file. The bound is baked into each compiled pattern when
+    /// this type initializes, so a later setting reaches none of them. <c>Darling.Tests</c> declares a long one: on a
+    /// CPU-starved runner a correct match can pass one second, and the withheld fallback is wrong as a test answer.</summary>
+    internal const string MatchTimeoutConfigKey = "PerformanceMonitor.PgLogRedactor.MatchTimeoutMs";
+
+    /// <summary>The longest bound a host can state, one hour. A value past what <see cref="Regex"/> accepts would
+    /// throw out of this type's initializer and leave the redactor unusable, which is worse than the default it
+    /// replaces.</summary>
+    internal const int MaxMatchTimeoutMs = 60 * 60 * 1000;
+
+    /// <summary>The bound every pattern here runs under in THIS process.</summary>
+    internal static TimeSpan MatchTimeout => s_matchTimeout;
+
+    /// <summary>The declared bound in milliseconds, or <see cref="DefaultMatchTimeoutMs"/> when the host declared
+    /// nothing or something that is not a whole number of milliseconds between 1 and
+    /// <see cref="MaxMatchTimeoutMs"/>.</summary>
+    internal static TimeSpan ResolveMatchTimeout(object? declared) =>
+        TimeSpan.FromMilliseconds(
+            declared is string text
+                && int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var milliseconds)
+                && milliseconds >= 1
+                && milliseconds <= MaxMatchTimeoutMs
+                ? milliseconds
+                : DefaultMatchTimeoutMs);
 
     /* The DETAIL shapes that carry SQL (#3920). A deadlock report opens with its wait-for lines, "Process N
        waits for <lock> on <object>; blocked by process M.", then writes each process's query as "Process N:
@@ -170,46 +174,54 @@ public static class PgLogTextRedactor
     /// <c>track_activity_query_size</c>, 1 kB by default, so this is far past any field it writes itself.</summary>
     internal const int MaxSqlFieldLength = 64 * 1024;
 
-    /// <summary>How many candidate closes one CONTEXT SQL frame may test (#3920's fourth review). Each test re-reads
-    /// the text so far, so an unbounded count made a hostile field quadratic: a 180 KB CONTEXT took 21 s, and the
-    /// self-hosted tail re-reads its overlap window every cycle. Past the cap the close is not taken, which leaves
-    /// the SQL to be withheld. A deadlock report's queries need no cap: their heads are found before any is
-    /// read, and each is read once (<see cref="RedactDetail"/>).</summary>
+    /// <summary>How many candidate closes one CONTEXT SQL frame may test (#3920). Each test re-reads the text so far, so an
+    /// unbounded count made a hostile field quadratic, and the self-hosted tail re-reads its overlap window every cycle. Past
+    /// the cap the close is not taken, which leaves the SQL withheld. A deadlock report's queries need no cap: their heads are
+    /// found before any is read (<see cref="RedactDetail"/>).</summary>
     internal const int MaxBoundaryTests = 32;
 
+    /// <summary>A failed login's <c>Connection matched file "..." line N: "..."</c> line with the quoted <c>pg_hba.conf</c>
+    /// line masked and the file and line number kept (#11728): the quoted line holds the matched rule's options, among them
+    /// <c>ldapbindpasswd=</c> and <c>radiussecrets=</c>. A line that opens like the form in any catalogue and matches none whole
+    /// is withheld with the rest of the field. A line that names <c>pg_hba.conf</c> and matches no form is withheld on its own.</summary>
+    private static string MaskHbaLines(string detail, string[] lines)
+    {
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (MaskValues(lines[i], s_hbaForms) is { } masked)
+            {
+                lines[i] = masked;
+                changed = true;
+            }
+            else if (OpensValueForm(lines[i], s_hbaForms, message: false))
+            {
+                return WithheldValues;
+            }
+            else if (lines[i].Contains("pg_hba.conf", StringComparison.Ordinal))
+            {
+                /* The file name is never translated, so a line that names it and matches no form is the quoted rule
+                   in a wording this build has no catalogue for (the de, es, fr, ja, ko, ru, sv, uk, pt_BR and ka
+                   translations of the PostgreSQL 15 and earlier wording are not in the catalogues): withheld, the
+                   lines around it kept (#11728's review). */
+                lines[i] = WithheldValues;
+                changed = true;
+            }
+        }
+
+        return changed ? string.Join('\n', lines) : detail;
+    }
+
     /// <summary>
-    /// A DETAIL field (#3920, #3944): the SQL PostgreSQL writes into it normalized as a stored statement is
-    /// (<see cref="RedactStoredStatement"/>), and withheld when it cannot be read to its end, which is common: the
-    /// server cuts each query at <c>track_activity_query_size</c>. Only these shapes carry SQL: a crash's
-    /// <c>Failed process was running: query</c>, a logged EXECUTE's <c>prepare: statement</c> and the values a
-    /// statement ran with (<c>parameters: ...</c>, <c>Parameters: ...</c>), each one query to the end of the field,
-    /// and a deadlock report, whose wait-for lines are prose and are followed by each process's
-    /// <c>Process N: query</c>. Every other DETAIL, and a deadlock report's wait-for lines, are kept as
-    /// written.
-    ///
-    /// <para><b>Where one deadlock query ends</b> (#3944's review). DeadLockReport writes one <c>Process N:</c> line
-    /// per wait-for line, in the wait-for lines' order, so the query heads are known before any query is read: a
-    /// line that starts with the next waiter's <c>Process N:</c> starts its query, and every other line belongs to
-    /// the query above it. Each query is then read on its own, from its own first character. When the heads found
-    /// are not the waiters in that order, each once (a query holding a line shaped like another process's head, a
-    /// report that goes on in another shape after its wait-for lines), where one query ends is unknowable and every
-    /// query is withheld; so is every query of a report longer than <see cref="MaxSqlFieldLength"/>. #3920's fourth
-    /// review took a head only where the query before it read to its end, which let one query that did not (cut at
-    /// <c>track_activity_query_size</c> inside a literal, or written to look that way) take in the next and read it
-    /// out of step, a literal kept as a word. A report cut before its last queries keeps the ones it has.</para>
-    ///
-    /// <para><b>A cut report</b> (#3996's review). A report can also be cut between its lines: an RDS chunk is
-    /// consume-once, and the assembler stores an entry cut there as it arrived. Cut before a waiter's real head, a
-    /// line inside the query above it shaped like that head is the only one there is, so the order check passes,
-    /// and when that query did not read to its end the look-alike's text is read out of step. So after a query that
-    /// does not read to its end, a following head is trusted only when <paramref name="complete"/> says the caller
-    /// saw a companion field after the DETAIL (a HINT, CONTEXT or STATEMENT; DeadLockReport always writes its HINT),
-    /// which proves every real head is present and a look-alike a second head the order check refuses. Otherwise
-    /// that query and every one after it are withheld. Null in, null out; idempotent.</para>
+    /// A DETAIL field (#3920, #3944): its SQL is normalized (<see cref="RedactStoredStatement"/>) or withheld if unreadable,
+    /// common since the server cuts queries at <c>track_activity_query_size</c>. Only crash queries, logged EXECUTEs and
+    /// deadlock <c>Process N:</c> lines carry SQL.
+    /// <para>Deadlock query heads must be the waiters in wait-for order, else all queries are withheld. A head counts only if
+    /// the query before it read to its end. A cut report (#3996) needs <paramref name="complete"/> (the HINT followed) after an
+    /// unreadable query, or that query and the rest are withheld. Null in, null out, idempotent.</para>
     /// </summary>
     /// <param name="detail">The DETAIL field's text.</param>
-    /// <param name="complete">True only when a companion field followed the DETAIL in the same entry. False, the
-    /// default, fails closed.</param>
+    /// <param name="complete">True only when a companion field followed the DETAIL. False fails closed.</param>
     public static string? RedactDetail(string? detail, bool complete = false, string? sqlState = null)
     {
         try
@@ -259,10 +271,11 @@ public static class PgLogTextRedactor
             waits++;
         }
 
-        /* Prose, or a deadlock report cut before its first query: nothing here is SQL. */
+        /* Prose, or a deadlock report cut before its first query: nothing here is SQL. The one thing prose can carry
+           is the pg_hba.conf line a failed login's DETAIL quotes (#11728). */
         if (waits == 0 || waits == lines.Length)
         {
-            return detail;
+            return MaskHbaLines(detail, lines);
         }
 
         var output = new List<string>(lines.Length - waits + 1) { string.Join('\n', lines, 0, waits) };
@@ -348,25 +361,11 @@ public static class PgLogTextRedactor
     }
 
     /// <summary>
-    /// A CONTEXT field (#3920, #3944): a frame that quotes the statement it was running (<c>SQL statement "..."</c>,
-    /// PL/pgSQL's <c>expression</c> and <c>assignment</c> frames) has that statement normalized
-    /// (<see cref="RedactStoredStatement"/>), and so does a frame that writes SQL unquoted to its end (postgres_fdw's
-    /// <c>remote SQL command:</c>, a portal's bound parameters, PL/pgSQL's <c>query:</c>); every other line is kept
-    /// as written. PostgreSQL does not escape the quote, so a double quote inside the statement is not its end: the
-    /// statement ends at the first closing quote (a line end, unquoted) before which the text reads to its end and
-    /// after which the next line starts another frame, or the field ends, testing at most
-    /// <see cref="MaxBoundaryTests"/> closes. A frame that no close satisfies, or one in a field longer than
-    /// <see cref="MaxSqlFieldLength"/>, is withheld with everything after it, because what follows may be the rest
-    /// of its statement. Null in, null out; idempotent.
-    ///
-    /// <para><b>An SQL frame is read as SQL on whatever line it opens</b> (#3944). #3920's fourth review read one
-    /// only where a frame could start, so a COPY value running onto a line shaped like a frame stayed part of that
-    /// value's prose mask. With prose kept as written that rule protects nothing, and it cost SQL: a function's
-    /// <c>SQL statement "COPY t FROM '...'"</c> frame under the <c>COPY t, line N</c> frame its own data raised was
-    /// not read as SQL at all. Now a line mistaken for a frame can only be normalized when it did not need to be,
-    /// or withheld: a frame, mistaken or not, that has not closed by the line where the next SQL frame opens is
-    /// withheld with the rest of the field, so a look-alike's text never decides how a real statement is
-    /// read.</para>
+    /// A CONTEXT field (#3920, #3944): a frame's quoted or trailing SQL is normalized, other lines kept. PostgreSQL does not
+    /// escape the quote, so a statement ends at the first close after which it reads to its end and another frame or the field's
+    /// end follows (<see cref="MaxBoundaryTests"/>). An unsatisfied or over-<see cref="MaxSqlFieldLength"/> frame is withheld with
+    /// all after it. A frame not closed where the next SQL frame opens is withheld too, so a look-alike never steers a real
+    /// statement. Null in, null out, idempotent.
     /// </summary>
     public static string? RedactContext(string? context)
     {
@@ -461,12 +460,9 @@ public static class PgLogTextRedactor
         return string.Join('\n', output);
     }
 
-    /// <summary>Whether a CONTEXT line, the one after a frame that quoted a value, reads whole as a frame
-    /// PostgreSQL writes: a COPY or JSON value form (<see cref="MaskValues(string, ValueForm[])"/>), an SQL frame that
-    /// <see cref="CloseSqlFrame"/> then reads to its close or withholds, or a frame with no input in it that fits its
-    /// grammar to the end of the line (<see cref="s_contextPlainFrame"/>). A line that only begins with a frame word
-    /// (<c>while </c>, <c>parallel worker</c>, <c>PL/pgSQL function </c>, <c>SQL function </c>, <c>unnamed portal </c>,
-    /// <c>portal "</c>) is not one.</summary>
+    /// <summary>Whether the line after a value-quoting frame reads whole as a PostgreSQL frame: a value form, an SQL frame
+    /// <see cref="CloseSqlFrame"/> handles, or <see cref="s_contextPlainFrame"/>. A line that only begins with a frame word is
+    /// not one.</summary>
     private static bool ReadsAsFrame(string line)
     {
         var body = line.StartsWith('\t') ? line[1..] : line;
@@ -529,7 +525,8 @@ public static class PgLogTextRedactor
         return (null, -1);
     }
 
-    /* auto_explain's report (auto_explain.c): "duration: N ms  plan:", and the plan on the lines under it. */
+    /* auto_explain's report (auto_explain.c): "duration: N ms  plan:", and the plan on the lines under it. Read
+       after a verbose log's SQLSTATE front, which an entry cut before its LOCATION line keeps (#12065). */
     private static readonly TimeBoundPattern s_planHead = new(
         @"^duration: [0-9]+(?:\.[0-9]+)? ms  plan:$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
@@ -541,7 +538,8 @@ public static class PgLogTextRedactor
     {
         try
         {
-            return firstLineMessage is not null && s_planHead.IsMatch(firstLineMessage);
+            return firstLineMessage is not null
+                && s_planHead.IsMatch(firstLineMessage[StatePrefixLength(firstLineMessage)..]);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -554,10 +552,8 @@ public static class PgLogTextRedactor
     public const string WithheldPlan = "<plan withheld: auto_explain writes the statement's text into it>";
 
     /// <summary>
-    /// A message as it is kept (#3944's review): as PostgreSQL wrote it, unless it is auto_explain's plan report,
-    /// which reaches an error log at <c>auto_explain.log_level = warning</c> or above. Its plan carries the statement
-    /// (<c>Query Text</c>) and the constants its conditions compare against, in text, JSON, YAML or XML the lexer
-    /// cannot read as SQL, so the plan is withheld and the duration line kept. Null in, null out; idempotent.
+    /// A message as kept (#3944), except auto_explain's plan report (at <c>log_level = warning</c> or above): its plan carries the
+    /// statement and constants in text the lexer cannot read, so the plan is withheld and the duration line kept.
     /// </summary>
     public static string? WithholdPlan(string? message)
     {
@@ -569,7 +565,8 @@ public static class PgLogTextRedactor
 
         try
         {
-            if (!s_planHead.IsMatch(message![..newline]))
+            var head = message![..newline];
+            if (!s_planHead.IsMatch(head[StatePrefixLength(head)..]))
             {
                 return message;
             }
@@ -849,6 +846,126 @@ public static class PgLogTextRedactor
         "%s 복사, %llu번째 줄", // ko
     ];
 
+    /// <summary>Every catalogue's <c>Connection matched file "%s" line %d: "%s"</c> (PostgreSQL 16 and later, the release that added <c>include</c> directives to <c>pg_hba.conf</c>: <c>auth.c</c> in REL_16_STABLE writes it, REL_15_STABLE does not): the line a failed login's DETAIL adds, its last slot the <c>pg_hba.conf</c> line as written (#11728), which holds an <c>ldapbindpasswd=</c> or <c>radiussecrets=</c> option.</summary>
+    public static readonly IReadOnlyList<string> HbaMatchDetailFormats =
+    [
+        "Connection matched file \"%s\" line %d: \"%s\"",
+        "Verbindung stimmte mit Datei »%s« Zeile %d überein: »%s«", // de
+        "La conexión coincidió con el archivo «%s» línea %d: «%s»", // es
+        "接続はファイル%sの行%dに一致しました: \"%s\"", // ja
+        "მიერთება დაემთხვა ფაილ %s-ს ხაზზე %d: \"%s\"", // ka
+        "\"%s\" 파일의 %d번째 줄에 지정한 인증 설정이 사용됨: \"%s\"", // ko
+        "A conexão correspondeu ao arquivo \"%s\" linha %d: \"%s\"", // pt_BR
+        "Подключение соответствует строке %2$d в \"%1$s\": \"%3$s\"", // ru
+        "Anslutning matchade filen \"%s\", rad %d: \"%s\"", // sv
+        "З'єднання відповідає файлу \"%s\" рядок %d: \"%s\"", // uk
+        "连接匹配到文件 \"%s\" 第 %d 行: \"%s\"", // zh_CN, 18.7
+        "連線匹配到檔案 \"%s\" 第 %d 行: \"%s\"", // zh_TW, 18.7
+    ];
+
+    /// <summary>Every catalogue's <c>Connection matched pg_hba.conf line %d: "%s"</c> (PostgreSQL 15 and earlier, REL_15_STABLE's <c>auth.c</c>), the same line without the file name (#11728).</summary>
+    public static readonly IReadOnlyList<string> HbaMatchOlderDetailFormats =
+    [
+        "Connection matched pg_hba.conf line %d: \"%s\"",
+        "koneksi telah cocok  %d denga baris pg_hba.conf : « %s »", // id
+        "La connessione si abbina con la riga %d di pg_hba.log: \"%s\"", // it
+        "Połączenie dopasowane do linii %d pg_hba.conf: \"%s\"", // pl
+        "Bağlantı pg_hba.conf %d satırıyla eşleşti: \"%s\"", // tr
+        "与Connection相匹配的文件行位于 pg_hba.conf %d: \"%s\"", // zh_CN
+    ];
+
+    /// <summary>Every catalogue's <c>The failed archive command was: %s</c> (#11728): the DETAIL of a failed <c>archive_command</c>, its one slot the command as configured, which can carry a storage key.</summary>
+    public static readonly IReadOnlyList<string> ArchiveCommandDetailFormats =
+    [
+        "The failed archive command was: %s",
+        "Der fehlgeschlagene Archivbefehl war: %s", // de
+        "La orden fallida era: «%s»", // es
+        "La commande d'archivage qui a échoué était : %s", // fr
+        "Perintah arsip yang gagal adalah : %s", // id
+        "Il comando di archiviazione fallito era: %s", // it
+        "失敗したアーカイブコマンドは次のとおりです: %s", // ja
+        "არქივირების წარუმატებლად გაშვებული ბრძანება იყო: %s", // ka
+        "실패한 아카이브 명령: %s", // ko
+        "Nieudane polecenie archiwizacji było: %s", // pl
+        "O comando de arquivamento que falhou foi: %s", // pt_BR
+        "Команда архивации с ошибкой: %s", // ru
+        "Det misslyckade arkiveringskommandot var: %s", // sv
+        "Başarısız arşiv komuyu: %s", // tr
+        "Команда архівації з помилкою: %s", // uk
+        "执行失败的归档命令是: %s", // zh_CN
+        "执行失败的归档命令为: %s", // zh_CN, 18.7
+        "失敗的封存指令是: %s", // zh_TW, 18.7
+    ];
+
+    /// <summary>Every catalogue's <c>program "%s" failed</c> (#11728): a <c>COPY ... PROGRAM</c> that exited non-zero, its one slot the command line.</summary>
+    public static readonly IReadOnlyList<string> ProgramFailedMessageFormats =
+    [
+        "program \"%s\" failed",
+        "Programm »%s« fehlgeschlagen", // de
+        "el programa «%s» falló", // es
+        "le programme « %s » a échoué", // fr
+        "program « %s » gagal", // id
+        "programma \"%s\" fallito", // it
+        "プログラム\"%s\"の実行に失敗しました", // ja
+        "პროგრამის (\"%s\") შეცდომა", // ka
+        "\"%s\" 프로그램 실패", // ko
+        "program \"%s\" nie wykonał się", // pl
+        "programa \"%s\" falhou", // pt_BR
+        "сбой программы \"%s\"", // ru
+        "program \"%s\" misslyckades", // sv
+        "\"%s\" programı başarısız oldu", // tr
+        "збій програми \"%s\"", // uk
+        "程序\"%s\"失败", // zh_CN
+        "程序 \"%s\" 失败", // zh_CN, 18.7
+        "程式 \"%s\" 失敗", // zh_TW, 18.7
+    ];
+
+    /// <summary>Every catalogue's <c>could not execute command "%s": %m</c> (#11728): a <c>COPY ... PROGRAM</c> the server could not start, its first slot the command line.</summary>
+    public static readonly IReadOnlyList<string> CommandNotExecutedMessageFormats =
+    [
+        "could not execute command \"%s\": %m",
+        "konnte Befehl »%s« nicht ausführen: %m", // de
+        "no se pudo ejecutar la orden «%s»: %m", // es
+        "n'a pas pu exécuter la commande « %s » : %m", // fr
+        "tidak dapat menajakan perintah « %s » : %m", // id
+        "esecuzione del comando \"%s\" fallita: %m", // it
+        "コマンド\"%s\"を実行できませんでした: %m", // ja
+        "ბრძანების (\"%s\") შესრულების შეცდომა: %m", // ka
+        "\"%s\" 명령을 실행할 수 없음: %m", // ko
+        "nie udało się wykonać polecenia \"%s\": %m", // pl
+        "não foi possível executar comando \"%s\": %m", // pt_BR
+        "не удалось выполнить команду \"%s\": %m", // ru
+        "kunde inte köra kommandot \"%s\": %m", // sv
+        "\"%s\" komutu yürütülemedi: %m", // tr
+        "не вдалося виконати команду \"%s\": %m", // uk
+        "无法执行命令 \"%s\": %m", // zh_CN
+        "無法執行指令 \"%s\": %m", // zh_TW, 18.7
+    ];
+
+    /// <summary>Every catalogue's <c>%s "%s": %s</c> (#11728): the first slot is the name of a configuration parameter, the second its value, the third how it failed. Read only after <c>archive_cleanup_command</c> or <c>recovery_end_command</c> (<see cref="RecoveryCommandNames"/>), the two parameters whose value is a command and whose failure the server logs this way.</summary>
+    public static readonly IReadOnlyList<string> RecoveryCommandMessageFormats =
+    [
+        "%s \"%s\": %s",
+        "%s »%s«: %s", // de
+        "%s «%s»: %s", // es
+        "%s « %s »: %s", // fr
+        "%s \"%s\": %s", // it
+        "%s \"%s\": %s", // ja
+        "%s \"%s\": %s", // ka
+        "%s \"%s\": %s", // ko
+        "%s \"%s\": %s", // pl
+        "%s \"%s\": %s", // pt_BR
+        "%s \"%s\": %s", // ru
+        "%s \"%s\": %s", // sv
+        "%s \"%s\": %s", // tr
+        "%s \"%s\": %s", // uk
+        "%s \"%s\": %s", // zh_CN
+    ];
+
+    /// <summary>The configuration parameters whose value is a command and whose failure the server logs as
+    /// <c>name "command": how it failed</c> (<see cref="RecoveryCommandMessageFormats"/>, #11728).</summary>
+    public static readonly IReadOnlyList<string> RecoveryCommandNames = ["archive_cleanup_command", "recovery_end_command"];
+
     /// <summary>Every catalogue's <c>JSON data, line %d: %s%s%s</c>: the JSON parser's frame, everything after the line number the input around the error.</summary>
     public static readonly IReadOnlyList<string> JsonContextFormats =
     [
@@ -917,12 +1034,8 @@ public static class PgLogTextRedactor
         "型別 %s 的輸入語法無效", // zh_TW, 18.7
     ];
 
-    /// <summary>Every catalogue's message that quotes the value an input function or a range check rejected, the first
-    /// slot the value: <c>malformed array literal: "%s"</c> (and the record, range and multirange forms),
-    /// <c>value "%s" is out of range for type %s</c>, <c>"%s" is out of range for type double precision</c> (and
-    /// <c>real</c>), and the date and time range checks (<c>date/time field value out of range: "%s"</c>,
-    /// <c>interval field value out of range: "%s"</c>, <c>time zone displacement out of range: "%s"</c>,
-    /// <c>date out of range: "%s"</c>, <c>timestamp out of range: "%s"</c>). Each major version's wording is listed.</summary>
+    /// <summary>Every catalogue's message that quotes the rejected value of an input function or range check, first slot the
+    /// value. Each major version's wording is listed.</summary>
     public static readonly IReadOnlyList<string> QuotedValueMessageFormats =
     [
         "malformed array literal: \"%s\"",
@@ -1338,17 +1451,14 @@ public static class PgLogTextRedactor
     /// the offending token into its DETAIL. A DETAIL under one of these that matches no form is withheld.</summary>
     public static readonly IReadOnlyList<string> ValueDetailStates = ["23502", "23503", "23505", "23514", "23P01", "22P02"];
 
-    /// <summary>The SQLSTATE whose message PostgreSQL writes the rejected value into: invalid_text_representation
-    /// (<c>invalid input syntax for type %s: "%s"</c>, the <c>malformed ... literal: "%s"</c> family, and
-    /// <c>invalid input value for enum</c>). A message under it that matches no form is withheld. The messages that
-    /// carry a value under other SQLSTATEs (<see cref="QuotedValueMessageFormats"/>) are read by their text alone,
-    /// so a log prefix with no <c>%e</c> keeps no more of them than one with it: a message opening like one of those
-    /// forms and matching none whole is withheld too.</summary>
+    /// <summary>invalid_text_representation, whose message holds the rejected value: a message under it matching no form is
+    /// withheld. Value messages under other SQLSTATEs (<see cref="QuotedValueMessageFormats"/>) are read by text alone, and one
+    /// opening like a form but not matching whole is withheld too.</summary>
     public static readonly IReadOnlyList<string> ValueMessageStates = ["22P02"];
 
     /* A placeholder in one of the value forms: %s, %d or %llu in order, or %n$s where a catalogue reorders them. */
     private static readonly Regex s_valuePlaceholder = new(
-        @"%(?:(?<position>[0-9])\$)?(?<spec>llu|d|s)",
+        @"%(?:(?<position>[0-9])\$)?(?<spec>llu|d|s|m)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         s_matchTimeout);
 
@@ -1383,20 +1493,17 @@ public static class PgLogTextRedactor
         /// <summary>The first slot is the value; a later slot, when there is one, is a name (a type's).</summary>
         Literal,
 
+        /// <summary>The last text slot is the value (#11728): the quoted <c>pg_hba.conf</c> line, or a command, whatever
+        /// the slots before it hold and in whatever order the catalogue writes them.</summary>
+        LastText,
+
         /// <summary>No slot carries a value: the form is recognized so that it is kept, not withheld.</summary>
         None,
     }
 
-    /// <summary>One value form, compiled: the pattern of a whole field in it, and the literal it opens with.
-    ///
-    /// <para><b>No slot backtracks into another.</b> Each slot before the last ends at the FIRST place the text that
-    /// follows it begins (a tempered, atomic run: <c>(?&gt;(?:(?!separator).)*)</c>), and the last slot, which
-    /// <c>$</c> pins to the field's end, takes the rest. A slot can therefore be read in one pass whatever the
-    /// text holds, where lazy slots tried every split of every separator the text repeated. The two value slots that
-    /// run to the LAST place their separator appears (<see cref="ValueSlot.KeyPair"/>, <see cref="ValueSlot.Literal"/>)
-    /// are one atomic scan back from the field's end, linear for the same reason. Text that repeats a
-    /// separator and so does not read as the form whole matches nothing, and is withheld (<see cref="OpensValueForm"/>,
-    /// <see cref="InValueClass"/>) rather than read some other way.</para></summary>
+    /// <summary>One compiled value form. No slot backtracks into another: each ends at the first place its following text
+    /// begins (atomic), the last takes the rest, and the KeyPair and Literal slots scan back from the field's end. Text that
+    /// repeats a separator and does not read whole is withheld (<see cref="OpensValueForm"/>, <see cref="InValueClass"/>).</summary>
     private sealed class ValueForm
     {
         public required TimeBoundPattern Whole { get; init; }
@@ -1419,27 +1526,14 @@ public static class PgLogTextRedactor
         /// <summary>The form's last slot: whatever is left of the field, up to the text that ends the form.</summary>
         private static string Rest(string group, string atom = ".") => $"(?<{group}>{atom}*)";
 
-        /// <summary>A slot that ends where <paramref name="separator"/> (a pattern) LAST appears: one atomic run
-        /// that takes everything to the end of the field and gives back only as far as the last place the separator
-        /// begins (<c>(?&gt;.*(?=separator))</c>). The scan back is a single pass, O(field length x separator length),
-        /// whatever the text repeats, and being atomic it never offers an earlier separator to the slots after it:
-        /// a field that does not read as the form with its last separator does not read as it at all, and is withheld.
-        /// The separator itself is matched by the literal that follows the slot.</summary>
+        /// <summary>A slot ending where <paramref name="separator"/> last appears: one atomic run to the end, backing up only to
+        /// the last separator. If the field does not read with it, it is withheld.</summary>
         private static string Greedy(string group, string separator) =>
             $"(?<{group}>(?>.*(?={separator})))";
 
-        /// <summary>The form's longest literal that has a letter in it, kept only for a form with no <see cref="Head"/>
-        /// (the catalogues that write a slot first): text holding it is a field of this form in a wording this build
-        /// does not list (another major version's, or a minor release's). Empty when the form has a head.
-        ///
-        /// <para><b>A fallback that can only add withholding.</b> It is tried after the forms have all failed to match
-        /// whole, and what it adds is a form's text withheld, never a form's text kept: it cannot make a field that
-        /// was withheld read as kept. Its coverage is the one literal, verbatim, wherever it appears. A wording of another
-        /// major version that changes any character inside that literal, or a value-first message cut inside its value,
-        /// does not contain it and is kept when no SQLSTATE puts the field in the class. A literal short in letters
-        /// (the ko COPY form's five characters) is found in unrelated text too, and a CONTEXT line holding it is
-        /// withheld with everything after it: the fallback may withhold more than the form's text, and does not
-        /// cover every wording.</para></summary>
+        /// <summary>The longest literal with a letter, kept only for a form with no <see cref="Head"/>, so another version's wording
+        /// is still recognized. It only adds withholding, tried after whole matches fail. A changed literal or a value cut inside
+        /// it is kept when no SQLSTATE applies. A short literal (ko COPY) also matches unrelated text, which is then withheld.</summary>
         public required string Tail { get; init; }
 
         /// <summary>Whether a slot of the form carries a value (false for the forms recognized only to be kept).</summary>
@@ -1464,6 +1558,15 @@ public static class PgLogTextRedactor
             var keys = 0;
             var valueOpened = false;
             var tail = string.Empty;
+            var lastText = -1;
+            for (var k = 0; k < placeholders.Count; k++)
+            {
+                if (placeholders[k].Groups["spec"].Value == "s")
+                {
+                    lastText = k;
+                }
+            }
+
             for (var at = 0; at < placeholders.Count; at++)
             {
                 var placeholder = placeholders[at];
@@ -1478,7 +1581,8 @@ public static class PgLogTextRedactor
                 var next = Regex.Escape(literals[at + 1]);
                 var position = placeholder.Groups["position"];
                 argument = position.Success ? position.Value[0] - '0' : argument + 1;
-                if (placeholder.Groups["spec"].Value != "s")
+                /* %m is the operating system's error text: a name slot, like a %s that carries no value. */
+                if (placeholder.Groups["spec"].Value is not ("s" or "m"))
                 {
                     pattern.Append("(?<name>[0-9]+)");
                 }
@@ -1502,6 +1606,7 @@ public static class PgLogTextRedactor
                             pattern.Append(last ? Rest("value") : Greedy("value", next));
                             break;
                         case ValueSlot.Literal when argument == 1:
+                        case ValueSlot.LastText when at == lastText:
                             pattern.Append(last ? Rest("value") : Greedy("value", next));
                             break;
                         case ValueSlot.Row:
@@ -1928,6 +2033,15 @@ public static class PgLogTextRedactor
         .. KeyReferenceUnreadableDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.None, message: false)),
         .. FailingRowDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.Row, message: false)),
         .. PartitionKeyDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.PartitionKey, message: false)),
+        .. ArchiveCommandDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: false)),
+    ];
+
+    /* The line a failed login's DETAIL adds after any prose of its own (auth_failed joins them with a line break), so
+       it is read line by line (#11728). */
+    private static readonly ValueForm[] s_hbaForms =
+    [
+        .. HbaMatchDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.LastText, message: false)),
+        .. HbaMatchOlderDetailFormats.Select(f => ValueForm.Compile(f, ValueSlot.LastText, message: false)),
     ];
 
     private static readonly ValueForm[] s_contextForms =
@@ -1944,7 +2058,18 @@ public static class PgLogTextRedactor
         .. EnumInputMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Input, message: true)),
         .. InputSyntaxMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Input, message: true)),
         .. InputSyntaxBareMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.None, message: true)),
+        .. ProgramFailedMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: true)),
+        .. CommandNotExecutedMessageFormats.Select(f => ValueForm.Compile(f, ValueSlot.Literal, message: true)),
+        .. RecoveryCommandNames.SelectMany(name => RecoveryCommandMessageFormats.Select(f =>
+            ValueForm.Compile(WithParameterName(f, name), ValueSlot.Literal, message: true))),
     ];
+
+    /// <summary>The generic <c>%s "%s": %s</c> form with its first slot, the parameter's name, filled in.</summary>
+    private static string WithParameterName(string format, string name)
+    {
+        var at = format.IndexOf("%s", StringComparison.Ordinal);
+        return format[..at] + name + format[(at + 2)..];
+    }
 
     /// <summary>One catalogue form, compiled (#4006): the pattern of a whole message in it, and the literal text on
     /// either side of its token, which is all a message cut short, or ending in a way no form knows, is recognized
@@ -2021,28 +2146,15 @@ public static class PgLogTextRedactor
     }
 
     /// <summary>
-    /// A message as it is kept (#3944, #3996's reviews, #4006): as PostgreSQL wrote it (<see cref="WithholdPlan"/>),
-    /// except the token a syntax error quotes, in any catalogue's words (<see cref="LexerErrorFormats"/>), which is
-    /// SQL: the scanner writes the statement from the error token on, one token for most errors (a string literal
-    /// among them, value and all), and everything to the end of the input for an unterminated one
-    /// (<c>unterminated dollar-quoted string</c> carries a whole function body). It is read by
-    /// <see cref="RedactStoredStatement"/>, or withheld: under an <see cref="UnterminatedMessages"/> head, which by its
-    /// name cannot be read to its end; in a jsonpath error (<see cref="JsonpathErrorFormats"/>), whose token is not
-    /// SQL; and when it does not read to its end.
-    ///
-    /// <para><b>A message that names a form but does not match it whole</b> is withheld from where its token may
-    /// start: a head that is not clean (<c>improper use of "*" at or near "..."</c>), a message cut before its
-    /// closing quote, or one ending in a way no catalogue writes. Where a form's opening has words in it
-    /// (<c> at or near "</c>), everything after the first one is withheld; where only its closing does (Japanese,
-    /// Turkish and Traditional Chinese write the token FIRST, <c>"'4111...'"またはその近辺で構文エラー</c>), the text
-    /// between its opening quote and its last closing is; and a token-first message that opens with its quote and is
-    /// not whole (<paramref name="cut"/>, or spanning lines, which is how an entry cut between its lines reads) is
-    /// withheld from that quote on, since its closing may be what the cut took. Every form that applies is applied,
-    /// from the earliest start. Null in, null out; idempotent.</para>
+    /// A message as kept (#3944, #3996, #4006): as written except the syntax-error token (<see cref="LexerErrorFormats"/>),
+    /// which is SQL from the error token on. It is read by <see cref="RedactStoredStatement"/> or withheld
+    /// (<see cref="UnterminatedMessages"/>, <see cref="JsonpathErrorFormats"/>, unreadable).
+    /// <para>A partial form match is withheld from where its token may start. Japanese, Turkish and Traditional Chinese write the
+    /// token first, so a cut or multi-line one is withheld from its opening quote. The earliest start applies. Null in,
+    /// null out, idempotent.</para>
     /// </summary>
     /// <param name="message">The message, and its continuation lines.</param>
-    /// <param name="cut">True when the caller knows the message's end may be missing (a stored sample the length cap
-    /// cut on its first line).</param>
+    /// <param name="cut">True when the message's end may be missing (a sample cut by the length cap).</param>
     public static string? RedactMessage(string? message, bool cut = false, string? sqlState = null)
     {
         try
@@ -2217,39 +2329,16 @@ public static class PgLogTextRedactor
     }
 
     /// <summary>
-    /// SQL text that is STORED rather than hashed (#3899, #3915): every literal masked, in ONE left-to-right
-    /// pass over PostgreSQL's own lexical rules, so no construct can make the masking lose its place. A
-    /// quoted literal of any spelling (<c>'...'</c> with <c>''</c>, <c>E'...'</c> / <c>B'...'</c> /
-    /// <c>X'...'</c> / <c>N'...'</c> / <c>U&amp;'...'</c>) and a dollar-quoted string (<c>$$...$$</c>,
-    /// <c>$tag$...$tag$</c>) becomes <c>'?'</c>; a numeric literal (<c>42</c>, <c>1.5e3</c>, <c>0x1F</c>,
-    /// <c>0o17</c>, <c>0b101</c>, <c>1_000</c>) becomes <c>?</c>; a positional parameter (<c>$1</c>), an
-    /// identifier (double-quoted ones included, apostrophes and all) and every operator are kept; comments,
-    /// nested ones included, are dropped; whitespace collapses to single spaces.
+    /// STORED SQL text (#3899, #3915): one left-to-right pass over PostgreSQL's lexical rules. Quoted and dollar-quoted literals
+    /// become <c>'?'</c>, numbers <c>?</c>. Parameters, identifiers and operators are kept, comments dropped.
     ///
-    /// <para><b>Backslash.</b> An escape in an <c>E''</c> literal always, never in <c>B''</c> or <c>X''</c>,
-    /// and in any other literal only when the CLIENT that sent it runs with <c>standard_conforming_strings</c>
-    /// off, which the text does not say. A run of backslashes decides where such a literal ends only when a
-    /// quote follows it, and the two settings then disagree exactly when the run is odd: off, the quote is
-    /// escaped and the literal runs on; on, the quote ends it. Neither reading can be trusted, so the text is
-    /// refused. #3920's review showed that the earlier rule, reading every backslash as an escape, skipped the
-    /// closing quote of <c>'C:\'</c> and unmasked the next literal. An even run, or one before any other
-    /// character, reads the same both ways.</para>
+    /// <para>Backslash escapes in <c>E''</c> always, never in <c>B''</c> or <c>X''</c>, elsewhere only with the client's
+    /// <c>standard_conforming_strings</c> off, which the text does not say. An odd run before a quote is ambiguous, so the text is
+    /// refused (#3920). Only PostgreSQL's whitespace separates tokens, and line comments end at <c>\r</c> too. Non-ASCII
+    /// non-letter identifiers are masked. PostgreSQL 18's IN-list marker comment is kept (#3920).</para>
     ///
-    /// <para>Whitespace and comments follow PostgreSQL's lexer, not .NET's: only
-    /// <c>space \t \n \r \f \v</c> separate tokens (a non-ASCII character is part of an identifier), and a
-    /// line comment ends at <c>\r</c> as well as <c>\n</c>. An identifier holding a non-ASCII character that is
-    /// not a letter is masked like a number, and PostgreSQL 18's normalized IN-list marker, the one comment that
-    /// is part of a statement's text, is kept (#3920's fourth review).</para>
-    ///
-    /// <para><b>Fails closed.</b> Null when the text ends inside a literal, a quoted identifier or a block
-    /// comment, which is what a statement cut at a cap or a read boundary looks like: no mask can be trusted
-    /// to have covered what the cut hid, so the caller keeps no statement at all. The regex pair this
-    /// replaced read <c>"owner's count"</c> as the opening of a literal and <c>/* a /* b */ it's */</c> as
-    /// ending at the first <c>*/</c>, and in both the following literal was left standing (#3915's review).</para>
-    ///
-    /// <para>The log-event pipeline keeps only a keyed hash of a statement (<see cref="PgLogHashKey.Fingerprint"/>), so it hashes
-    /// <see cref="RedactStatement"/>'s output and a <c>DO</c> body stays part of the shape it hashes; this is
-    /// for a surface that keeps the TEXT. Null in, null out.</para>
+    /// <para>Fails closed: null if the text ends inside a literal, identifier or comment (a cut statement). The log pipeline
+    /// hashes <see cref="RedactStatement"/>'s output instead, this is for surfaces that keep text.</para>
     /// </summary>
     public static string? RedactStoredStatement(string? statement)
     {

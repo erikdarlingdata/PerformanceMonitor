@@ -6,11 +6,9 @@ using System.Threading;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Shared WS4 helper: parses already-collected query-plan XML with <see cref="ShowPlanParser"/> +
-/// <see cref="PlanAnalyzer"/> and aggregates the missing indexes and actionable warnings across a
-/// set of plans. Used by both apps' fact collectors (counts → MISSING_INDEX / PLAN_WARNING facts)
-/// and their drill-down enrichers (details → finding.DrillDown), so the parse + dedup logic lives
-/// in exactly one place. A plan that fails to parse is skipped — one bad plan never aborts the set.
+/// Parses already-collected query-plan XML with <see cref="ShowPlanParser"/> + <see cref="PlanAnalyzer"/> and aggregates
+/// the missing indexes and actionable warnings across a set of plans, for both apps' fact collectors and drill-down
+/// enrichers. A plan that fails to parse is skipped.
 /// </summary>
 public static class PlanAdvisoryAggregator
 {
@@ -35,10 +33,9 @@ public static class PlanAdvisoryAggregator
         SummarizeCancellable(planXmls, config: null, cancellationToken);
 
     /// <summary>
-    /// #4535: the config-aware form. A disabled rule's findings never appear in
-    /// <see cref="Summary.WarningCount"/>/<see cref="Summary.CriticalCount"/>; a severity override is
-    /// reflected in <see cref="Summary.CriticalCount"/>. Null <paramref name="config"/> behaves exactly
-    /// like the overload above (<see cref="AnalyzerConfig.Default"/>).
+    /// #4535: the config-aware form. A disabled rule's findings never appear in <see cref="Summary.WarningCount"/> or
+    /// <see cref="Summary.CriticalCount"/>, and a severity override is reflected in the latter. Null
+    /// <paramref name="config"/> behaves like the overload above.
     /// </summary>
     public static Summary SummarizeCancellable(IEnumerable<string> planXmls, AnalyzerConfig? config, CancellationToken cancellationToken)
     {
@@ -51,9 +48,8 @@ public static class PlanAdvisoryAggregator
     }
 
     /// <summary>
-    /// Parses the plans and returns the deduped missing indexes (keyed on schema.table + the
-    /// CREATE text, keeping the highest-impact instance of a duplicate suggestion) and all
-    /// actionable warnings across the set.
+    /// Parses the plans and returns the deduped missing indexes (keyed on schema.table + the CREATE text, keeping the
+    /// highest-impact duplicate) and all actionable warnings across the set.
     /// </summary>
     public static Details Extract(IEnumerable<string> planXmls) =>
         ExtractCancellable(planXmls, CancellationToken.None);
@@ -64,9 +60,9 @@ public static class PlanAdvisoryAggregator
 
     /// <summary>
     /// #4535: the config-aware form <see cref="SummarizeCancellable(IEnumerable{string}, AnalyzerConfig?, CancellationToken)"/>
-    /// delegates to. Threads <paramref name="config"/> into <see cref="PlanAnalysisPipeline.Run(ParsedPlan, AnalyzerConfig?, ServerMetadata?, CancellationToken)"/>
-    /// for every plan, so a disabled rule drops out of <c>plan.AllWarnings</c> before it ever
-    /// reaches this aggregator, and an override is already applied to <c>PlanWarning.Severity</c>.
+    /// delegates to. Passes <paramref name="config"/> to <see cref="PlanAnalysisPipeline.Run(ParsedPlan, AnalyzerConfig?, ServerMetadata?, CancellationToken)"/>
+    /// for every plan, so a disabled rule drops out of <c>plan.AllWarnings</c> and an override is applied to
+    /// <c>PlanWarning.Severity</c>.
     /// </summary>
     public static Details ExtractCancellable(IEnumerable<string> planXmls, AnalyzerConfig? config, CancellationToken cancellationToken) =>
         ExtractCancellable(planXmls, config, serverMetadata: null, cancellationToken);
@@ -79,9 +75,8 @@ public static class PlanAdvisoryAggregator
         ExtractCancellable(planXmls, config: null, serverMetadata, cancellationToken);
 
     /// <summary>
-    /// #4535/#4530 combined: threads both <paramref name="config"/> and <paramref name="serverMetadata"/>
-    /// into <see cref="PlanAnalysisPipeline.Run(ParsedPlan, AnalyzerConfig?, ServerMetadata?, CancellationToken)"/>
-    /// for every plan.
+    /// #4535/#4530: passes both <paramref name="config"/> and <paramref name="serverMetadata"/> to
+    /// <see cref="PlanAnalysisPipeline.Run(ParsedPlan, AnalyzerConfig?, ServerMetadata?, CancellationToken)"/> for every plan.
     /// </summary>
     public static Details ExtractCancellable(IEnumerable<string> planXmls, AnalyzerConfig? config, ServerMetadata? serverMetadata, CancellationToken cancellationToken)
     {

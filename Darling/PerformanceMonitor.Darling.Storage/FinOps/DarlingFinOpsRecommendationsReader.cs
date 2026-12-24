@@ -118,9 +118,8 @@ AND   collection_time >= $2
 HAVING COUNT(*) >= 24";
 
     /// <summary>
-    /// The server's latest collected <c>SERVERPROPERTY('EngineEdition')</c>, for the right-sizing rules that do not
-    /// apply to Azure SQL Database. Same row Lite reads (<c>GetSqlEngineEditionAsync</c>): the newest collected
-    /// <c>server_properties</c> row. $1 server_id.
+    /// The server's latest collected <c>SERVERPROPERTY('EngineEdition')</c>, for the right-sizing rules that do not apply to Azure SQL Database.
+    /// The newest collected <c>server_properties</c> row, as Lite reads (<c>GetSqlEngineEditionAsync</c>). $1 server_id.
     /// </summary>
     public const string EngineEditionSql = @"
 SELECT engine_edition
@@ -310,21 +309,15 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// Runs every monitor-side FinOps recommendation check over the collected store and returns the consolidated
-    /// list sorted by severity. All reads are async I/O (they don't block the UI thread), and each check is
-    /// isolated in its own try/catch so a single failing read degrades to "that check absent" rather than an
-    /// empty tab. <paramref name="monthlyCost"/> is the per-server budget (0 → findings emit with no savings
-    /// estimate, mirroring Lite's <c>monthlyCost &gt; 0 ? … : null</c>).
+    /// Runs every FinOps recommendation check over the store, sorted by severity. A failing check drops only itself.
+    /// <paramref name="monthlyCost"/> of 0 emits findings with no savings estimate, as Lite does.
     /// </summary>
-    /// <param name="secondaryDatabases">Optional (#5558). The databases this node holds only as a secondary copy in an
-    /// Availability Group, as <c>PgSecondaryReplicaScope.ReadAsync</c> resolves them (that class lives in the Analysis project,
-    /// which depends on this one, so the caller resolves the set). The idle, dev/test, TDE-blocker and compression rules drop
-    /// them, because the primary reports the same finding for the same replicated database; the low IO latency rule keeps them,
-    /// since a replica's own storage is that replica's own cost. Null or empty skips nothing, which is how a stale snapshot, a
-    /// standalone server and Azure SQL Database arrive. The edition note still follows the instance-level collected role
-    /// (<c>server_properties.ag_replica_role</c>): an edition is one decision for the whole group, not a finding about a database.</param>
-    /// <param name="onCheckFailed">Optional. Invoked once per failed check with that check's label and the exception.
-    /// It is not invoked for the VM check's inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
+    /// <param name="secondaryDatabases">Optional (#5558). Databases this node holds only as an AG secondary, from
+    /// <c>PgSecondaryReplicaScope.ReadAsync</c> (the caller resolves it: Analysis depends on this project). Idle,
+    /// dev/test, TDE-blocker and compression rules drop them since the primary reports them, low IO latency keeps them,
+    /// and the edition note follows <c>server_properties.ag_replica_role</c>. Null or empty skips nothing.</param>
+    /// <param name="onCheckFailed">Optional. Called per failed check with label and exception, but not for the VM check's
+    /// inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
     public static async Task<List<FinOpsRecommendation>> GetRecommendationsAsync(NpgsqlDataSource dataSource, int serverId, decimal monthlyCost, int commandTimeoutSeconds, Action<string, Exception>? onCheckFailed = null,
         IReadOnlyCollection<string>? secondaryDatabases = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
@@ -396,11 +389,19 @@ ORDER BY lower(database_name), database_name";
 
         FinOpsRecommendation? computeCpuRow = null;
         int? computeCpuTarget = null;
+        FinOpsRecommendation? computeMemoryRow = null;
+        int? computeMemoryTarget = null;
+
+        /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
+           its own try block, so a failed read still reports under all three rule labels. */
+        Task<UtilizationEfficiencyDto?>? utilizationRead = null;
+        Task<UtilizationEfficiencyDto?> ReadUtilizationAsync() => utilizationRead ??=
+            DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
 
         // 2. CPU right-sizing (collected utilization efficiency).
         try
         {
-            var util = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var util = await ReadUtilizationAsync();
             computeCpuRow = cpu24HourWatched && !isAgSecondary ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
             if (computeCpuRow != null)
             {
@@ -417,7 +418,7 @@ ORDER BY lower(database_name), database_name";
         // 3. Memory right-sizing (7-day P95 Total Server Memory vs physical RAM).
         try
         {
-            var util = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var util = await ReadUtilizationAsync();
             /* No memory advice on an Azure SQL Database (engine_edition 5): its memory comes with its service objective
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
@@ -429,7 +430,11 @@ ORDER BY lower(database_name), database_name";
 
                 var memoryRecommendation = FinOpsRecommendationFigures.MemoryRightSizing(util, p95Mb, sampleCount, window, monthlyCost);
                 if (memoryRecommendation != null)
+                {
                     recommendations.Add(memoryRecommendation);
+                    computeMemoryRow = memoryRecommendation;
+                    computeMemoryTarget = FinOpsRecommendationFigures.MemoryRightSizingTargetMb(p95Mb);
+                }
             }
         }
         catch (Exception ex)
@@ -520,7 +525,7 @@ ORDER BY lower(database_name), database_name";
         // 12. VM right-sizing — prescriptive core/memory targets (collected 7-day P95 CPU + memory).
         try
         {
-            var vmUtil = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+            var vmUtil = await ReadUtilizationAsync();
             if (isAgSecondary)
             {
                 recommendations.AddRange(FinOpsRecommendationFigures.VmRightSizing(0m, "", 0, 0, 0, 0, "", monthlyCost, includeCpuRow: false, isAgSecondary: true));
@@ -548,8 +553,15 @@ ORDER BY lower(database_name), database_name";
                 if (vmCpuRowWins && computeCpuRow != null)
                     recommendations.Remove(computeCpuRow);
 
+                /* One memory right-sizing row per server, by the same rule. */
+                var vmMemoryRowWins = FinOpsRecommendationFigures.VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int vmMemoryTarget
+                    && FinOpsRecommendationFigures.PrescriptiveMemoryRowWins(computeMemoryTarget, vmMemoryTarget);
+                if (vmMemoryRowWins && computeMemoryRow != null)
+                    recommendations.Remove(computeMemoryRow);
+
                 foreach (var vmRecommendation in FinOpsRecommendationFigures.VmRightSizing(
-                    p95Cpu24h, cpuWindow, cpuCount, physMb, p95MemMb, memSampleCount, memWindow, monthlyCost, includeCpuRow: vmCpuRowWins))
+                    p95Cpu24h, cpuWindow, cpuCount, physMb, p95MemMb, memSampleCount, memWindow, monthlyCost, includeCpuRow: vmCpuRowWins,
+                    includeMemoryRow: vmMemoryRowWins))
                     recommendations.Add(vmRecommendation);
             }
         }

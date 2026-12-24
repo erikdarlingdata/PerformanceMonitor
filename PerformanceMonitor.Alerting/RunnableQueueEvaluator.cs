@@ -15,19 +15,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One COLLECTION of the Runnable Queue alert's read (#5641): everything <c>cpu_scheduler_stats</c> holds for one
-/// <c>collection_time</c>, folded to one number. The collector can write SEVERAL rows for one collection_time, each
-/// covering only a subset of the schedulers while every row still says the full <c>scheduler_count</c> (#5710; old
-/// rows stay split), so averaging ROWS is wrong. The read folds them: one row uses its own
-/// <c>avg_runnable_tasks_count</c>; several rows use <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>.
+/// One COLLECTION of the Runnable Queue read (#5641). One <c>collection_time</c> can have several rows, each covering
+/// some schedulers yet stating the full <c>scheduler_count</c> (#5710), so averaging rows is wrong: several rows use
+/// <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>.
 /// </summary>
 /// <param name="CollectionTime">The collection's <c>collection_time</c> (naive UTC, microseconds kept).</param>
-/// <param name="PerScheduler">Runnable tasks per visible online scheduler for the whole collection. The number the
-/// bars were measured on. Never the node or offline-CPU columns (#5656).</param>
-/// <param name="TotalRunnableTasks">The collection's <c>SUM(total_runnable_tasks_count)</c> across its rows. Null when
-/// the column was NULL. Carried for the detail block the alert context builder adds (Lane 2 of #5641).</param>
-/// <param name="SchedulerCount">The collection's <c>MAX(scheduler_count)</c> (visible online schedulers), for the
-/// summary text. Null when the column was NULL.</param>
+/// <param name="PerScheduler">Runnable tasks per visible online scheduler. Never the node or offline-CPU columns
+/// (#5656).</param>
+/// <param name="TotalRunnableTasks">The collection's <c>SUM(total_runnable_tasks_count)</c>, or null.</param>
+/// <param name="SchedulerCount">The collection's <c>MAX(scheduler_count)</c>, or null.</param>
 public sealed record RunnableQueueSample(
     DateTime CollectionTime,
     double PerScheduler,
@@ -35,13 +31,11 @@ public sealed record RunnableQueueSample(
     int? SchedulerCount);
 
 /// <summary>
-/// The collections <see cref="RunnableQueueEvaluator.Read"/> judged at one evaluation time: the average, how many
-/// collections it covers and how long they span, plus the newest collection's details for the summary, the
-/// detail block and the engine's fresh-sample guard.
+/// The collections <see cref="RunnableQueueEvaluator.Read"/> judged at one evaluation time.
 /// </summary>
-/// <param name="AveragePerScheduler">The average of the covered collections' <see cref="RunnableQueueSample.PerScheduler"/>.</param>
-/// <param name="SampleCount">How many collections the average covers (3 or more in the 5-minute rule, exactly 3 in the fallback).</param>
-/// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation time (at least 1), for the summary.</param>
+/// <param name="AveragePerScheduler">The average of <see cref="RunnableQueueSample.PerScheduler"/>.</param>
+/// <param name="SampleCount">How many collections the average covers.</param>
+/// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation (at least 1).</param>
 /// <param name="SchedulerCount">The newest collection's scheduler count.</param>
 /// <param name="LatestTotalRunnableTasks">The newest collection's total runnable tasks.</param>
 /// <param name="NewestCollectionTime">The newest collection's time (naive UTC).</param>
@@ -54,37 +48,14 @@ public sealed record RunnableQueueReading(
     DateTime NewestCollectionTime);
 
 /// <summary>
-/// Grades the Runnable Queue alert (#5641): runnable tasks per visible online scheduler, averaged over the stored
+/// Grades the Runnable Queue alert (#5641): runnable tasks per visible online scheduler, averaged over stored
 /// <c>cpu_scheduler_stats</c> collections.
-///
-/// <para><b>The rule, at evaluation time t.</b> If <see cref="MinimumSamples"/> (3) or more collections fall at or
-/// after t - <see cref="WindowMinutes"/> (5) minutes, the value is their average. Otherwise, if the newest 3
-/// collections all fall at or after t - <see cref="FallbackWindowMinutes"/> (10 minutes, or 4 times the collector's
-/// cadence when that is longer) minutes, the value is the average of those 3. Otherwise there is no evaluation: the
-/// alert neither fires nor clears, and its state holds. A standing alert with no evaluation for
-/// <see cref="StaleIncidentMinutes"/> (30) minutes is resolved by the engine, with the reason stated.</para>
-///
-/// <para><b>Why the fallback.</b> Under load the collector ran late (gaps of 2.3, 4 and 5 minutes on the 2026-10-09
-/// incident), so "at least 3 collections in 5 minutes" went blind exactly when the alert mattered. Three collections
-/// that are still fresh within 10 minutes are enough to judge.</para>
-///
-/// <para><b>Why the window scales with the cadence (round 1 of #5709).</b> The shipped Low-Impact preset collects
-/// <c>cpu_scheduler_stats</c> every 5 minutes, and at that cadence the newest three collections are a, a+5 and a+10
-/// minutes old, so a fixed 10-minute window almost never held them and the alert sat blind while settings showed it
-/// on. The cadence is taken from the samples' own spacing (the median gap over the
-/// <see cref="ReadLookbackMinutes"/>-minute read), not from the configured schedule: the shared engine has no
-/// schedule seam in either app, and the spacing is also what the collector ACTUALLY delivered (a disabled, late or
-/// failing collector shows up in it too). At the 1-minute default the window stays 10 minutes, exactly as before.</para>
-///
-/// <para><b>Why the bars are 8 and 16.</b> Measured read-only on the production store: 43 healthy servers,
-/// 4 days, 1-minute samples of <c>avg_runnable_tasks_count</c>, 5-minute average. No server reached 16. Two
-/// servers reached 8 (21 and 4 samples, maxima 13.7 and 9.7). Eight servers reached 4, which is too noisy to
-/// page on. The incident that asked for the alert ran at about 57 per scheduler (228 runnable tasks on 4
-/// schedulers), and another server's incident-window peak was about 25. So Warning at 8 is a rare, real queue
-/// and Critical at 16 is a queue no healthy server in the sample ever showed.</para>
-///
-/// <para><b>Why at least <see cref="MinimumSamples"/> collections.</b> A collection gap must not page on one busy
-/// collection.</para>
+/// <para>The average covers <see cref="WindowMinutes"/> if it holds <see cref="MinimumSamples"/> collections, else
+/// the newest <see cref="MinimumSamples"/> if all fall within <see cref="FallbackWindowMinutes"/>, else there is no
+/// evaluation: the alert neither fires nor clears. A standing alert with none for <see cref="StaleIncidentMinutes"/> is
+/// resolved by the engine.</para>
+/// <para>The fallback covers a late collector, and its window scales with the delivered cadence (median gap, #5709),
+/// because some presets collect slowly.</para>
 /// </summary>
 public static class RunnableQueueEvaluator
 {
@@ -141,18 +112,16 @@ public static class RunnableQueueEvaluator
 
     /// <summary>
     /// The collector's cadence as the samples show it: the median of the newest <see cref="CadenceGapCount"/> gaps
-    /// between consecutive collections, in minutes (fewer when fewer exist; the lower of the two middle gaps when the
-    /// count is even, so with only two gaps one outage cannot double the cadence). Null with fewer than 3 samples
-    /// (two gaps). The median ignores one outage gap or a few late collections, so a busy host does not widen the
-    /// window, and only the newest gaps count, so a changed cadence is picked up within three collections.
+    /// between consecutive collections, in minutes (the lower middle gap when the count is even, so one outage cannot
+    /// double the cadence). Null with fewer than 3 samples. The median ignores one outage gap, and only the newest gaps
+    /// count, so a changed cadence is picked up within three collections.
     /// </summary>
     public static double? MedianGapMinutes(IReadOnlyList<RunnableQueueSample>? samples) =>
         MedianGapOfTimes(samples?.Select(s => s.CollectionTime).ToList());
 
     /// <summary>
-    /// <see cref="MedianGapMinutes(IReadOnlyList{RunnableQueueSample})"/> over bare collection times, so another alert
-    /// that judges the freshness of a collector's runs (the Client Timeouts alert, #5640) applies this one rule
-    /// instead of a copy of it. The times may arrive in any order.
+    /// <see cref="MedianGapMinutes(IReadOnlyList{RunnableQueueSample})"/> over bare collection times, shared with the
+    /// Client Timeouts alert (#5640). The times may arrive in any order.
     /// </summary>
     public static double? MedianGapOfTimes(IReadOnlyList<DateTime>? collectionTimes)
     {
@@ -173,17 +142,16 @@ public static class RunnableQueueEvaluator
     }
 
     /// <summary>
-    /// The fallback window in minutes: <see cref="FallbackMinutes"/> (10), or <see cref="CadenceMultiplier"/> (4) times
-    /// the median collection gap when that is longer, never more than <see cref="ReadLookbackMinutes"/>. Samples that
-    /// give no cadence (fewer than 3) get the 10-minute floor.
+    /// The fallback window in minutes: <see cref="FallbackMinutes"/>, or <see cref="CadenceMultiplier"/> times the
+    /// median collection gap when longer, capped at <see cref="ReadLookbackMinutes"/>. Fewer than 3 samples give the floor.
     /// </summary>
     public static double FallbackWindowMinutes(IReadOnlyList<RunnableQueueSample>? samples) =>
         FallbackWindowOfTimes(samples?.Select(s => s.CollectionTime).ToList());
 
     /// <summary>
-    /// <see cref="FallbackWindowMinutes(IReadOnlyList{RunnableQueueSample})"/> over bare collection times (#5640's
-    /// reuse; see <see cref="MedianGapOfTimes(IReadOnlyList{DateTime})"/>). The cap is this alert's read lookback, which
-    /// the Client Timeouts read shares (<c>AttentionEvaluator.ReadLookbackMinutes</c> is pinned equal to it).
+    /// <see cref="FallbackWindowMinutes(IReadOnlyList{RunnableQueueSample})"/> over bare collection times (#5640).
+    /// The cap is this alert's read lookback, which the Client Timeouts read shares
+    /// (<c>AttentionEvaluator.ReadLookbackMinutes</c> is pinned equal to it).
     /// </summary>
     public static double FallbackWindowOfTimes(IReadOnlyList<DateTime>? collectionTimes)
     {
@@ -194,10 +162,9 @@ public static class RunnableQueueEvaluator
     }
 
     /// <summary>
-    /// Applies the window rule to the collections at evaluation time <paramref name="now"/> (on the same clock as
-    /// the collections' <c>collection_time</c>, naive UTC). Null is "not observed": fewer than 3 collections in the
-    /// primary window and the newest 3 not all inside the fallback (10 minutes, or 4 times the cadence when longer). The engine then holds a standing alert where it
-    /// is rather than clearing it, and fires nothing. The samples may arrive in any order.
+    /// Applies the window rule at evaluation time <paramref name="now"/> (the same clock as <c>collection_time</c>,
+    /// naive UTC). Null is "not observed": the engine holds a standing alert where it is and fires nothing.
+    /// The samples may arrive in any order.
     /// </summary>
     public static RunnableQueueReading? Read(IReadOnlyList<RunnableQueueSample>? samples, DateTime now)
     {
@@ -238,7 +205,7 @@ public static class RunnableQueueEvaluator
     /// <summary>
     /// Grades the reading's average against the two bars. Null when under the Warning bar or when there is no
     /// reading (use <see cref="Read"/> to tell those apart). The average is compared at the collector's own
-    /// two-decimal precision, so an average that sits exactly at a bar is not lost to floating point error.
+    /// two-decimal precision, so an average exactly at a bar is not lost to floating point error.
     /// </summary>
     public static Finding? Evaluate(RunnableQueueReading? reading, int warningPerScheduler, int criticalPerScheduler)
     {
@@ -272,9 +239,8 @@ public static class RunnableQueueEvaluator
     }
 
     /// <summary>
-    /// The summary sentence, plain and concrete: "Runnable tasks averaged 23.6 per scheduler over the last 3
-    /// collections (5 minutes, 4 schedulers)." The scheduler clause is left out when the newest collection carried
-    /// no scheduler count.
+    /// The summary sentence, e.g. "Runnable tasks averaged 23.6 per scheduler over the last 3 collections
+    /// (5 minutes, 4 schedulers)." The scheduler clause is omitted when there is no scheduler count.
     /// </summary>
     public static string Summary(double averagePerScheduler, int sampleCount, int spanMinutes, int? schedulerCount)
     {
@@ -288,7 +254,7 @@ public static class RunnableQueueEvaluator
     /// <summary>One reading over a bar.</summary>
     /// <param name="Severity">Warning, or Critical when the average reached the Critical bar.</param>
     /// <param name="AveragePerScheduler">The collections' average (two decimals).</param>
-    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>: the threshold the alert row stores.</param>
+    /// <param name="BarCrossed">The bar of <paramref name="Severity"/>, the threshold the alert row stores.</param>
     /// <param name="SampleCount">How many collections the average covers.</param>
     /// <param name="SpanMinutes">Whole minutes from the oldest covered collection to the evaluation.</param>
     /// <param name="SchedulerCount">The newest collection's scheduler count.</param>

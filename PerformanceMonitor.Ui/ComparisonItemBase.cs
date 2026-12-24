@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Collections.Generic;
 using System.Windows.Media;
 
 namespace PerformanceMonitor.Ui;
@@ -26,6 +28,33 @@ public abstract class ComparisonItemBase
     public double BaselineAvgCpuMs { get; set; }
     public double BaselineAvgReads { get; set; }
 
+    /// <summary>
+    /// #11995: hours the current and the baseline window were really read over (the baseline after <c>ShiftComparisonRange</c>
+    /// ended it where the window starts). 0 is unknown, and then <see cref="ExecutionDeltaPct"/> compares the raw counts.
+    /// </summary>
+    public double WindowHours { get; set; }
+    public double BaselineWindowHours { get; set; }
+
+    /// <summary>The column tooltip for Exec Delta (#11995).</summary>
+    public const string ExecutionDeltaToolTip =
+        "Change in executions between the window and the baseline. When the baseline is shorter than the window "
+        + "(Past week against Yesterday) the delta compares executions per hour of each, and the counts shown stay the raw totals.";
+
+    /// <summary>
+    /// #11995: records the lengths of the two windows a comparison read covered, so the execution delta compares like with like
+    /// when they differ.
+    /// </summary>
+    public static void StampWindows(IEnumerable<ComparisonItemBase> items, DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd)
+    {
+        var hours = (currentEnd - currentStart).TotalHours;
+        var baselineHours = (baselineEnd - baselineStart).TotalHours;
+        foreach (var item in items)
+        {
+            item.WindowHours = hours;
+            item.BaselineWindowHours = baselineHours;
+        }
+    }
+
     // Flags
     public bool IsNew => ExecutionCount > 0 && BaselineExecutionCount == 0;
     public bool IsGone => ExecutionCount == 0 && BaselineExecutionCount > 0;
@@ -34,7 +63,12 @@ public abstract class ComparisonItemBase
     public double? DurationDeltaPct => ComputeDelta(AvgDurationMs, BaselineAvgDurationMs);
     public double? CpuDeltaPct => ComputeDelta(AvgCpuMs, BaselineAvgCpuMs);
     public double? ReadsDeltaPct => ComputeDelta(AvgReads, BaselineAvgReads);
-    public double? ExecutionDeltaPct => ComputeDelta(ExecutionCount, BaselineExecutionCount);
+    /* #11995: a baseline shorter than the window (Yesterday against Past week) holds fewer executions of even a steady
+       query, so lengths that differ compare executions per hour. Equal lengths, or lengths not known, compare the counts. */
+    public double? ExecutionDeltaPct =>
+        WindowHours > 0 && BaselineWindowHours > 0 && Math.Abs(WindowHours - BaselineWindowHours) > 1e-9
+            ? ComputeDelta(ExecutionCount / WindowHours, BaselineExecutionCount / BaselineWindowHours)
+            : ComputeDelta(ExecutionCount, BaselineExecutionCount);
 
     // Display helpers for grid binding
     public string DurationDeltaDisplay => FormatDelta(DurationDeltaPct);

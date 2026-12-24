@@ -12,13 +12,10 @@ using System.Globalization;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The plan viewer's node row line: the rows an operator actually returned against the rows it was expected to,
-/// printed as <c>"{actual} of {expected} ({percent}%)"</c>. <c>ActualRows</c> in SQL Server's showplan XML is a
-/// total (across every execution of the operator and, in a parallel zone, across every thread) while
-/// <c>EstimateRows</c> is per execution, so the expected figure the total is set against is
-/// <see cref="RowEstimateHelper.GetExpectedRows"/>, also a total: the estimate times <c>ActualExecutions</c> on the
-/// inner side of a Nested Loops join, the estimate itself everywhere else (#4627). PerformanceStudio#594 prints the
-/// same totals.
+/// The plan viewer's node row line, <c>"{actual} of {expected} ({percent}%)"</c>. <c>ActualRows</c> in
+/// showplan XML is a total (across executions and parallel threads) while <c>EstimateRows</c> is per
+/// execution, so the expected figure is <see cref="RowEstimateHelper.GetExpectedRows"/>, also a total (#4627).
+/// PerformanceStudio#594 prints the same totals.
 /// </summary>
 public static class PlanRowAccuracy
 {
@@ -26,25 +23,16 @@ public static class PlanRowAccuracy
     private const int MaxAgreementDecimals = 4;
 
     /// <summary>
-    /// The plan node's row line: <c>"{actual} of {expected} ({percent}%)"</c>, both numbers totals. The rule, word for word:
-    /// <i>Print N0. If the whole percent computed from the printed numbers differs from the printed percentage, add the
-    /// fewest decimals (fixed-point, never scientific, capped at 4) at which they agree. A non-zero value never prints as
-    /// zero. If it would, print it fixed-point to its first significant digit.</i>
+    /// The plan node's row line: <c>"{actual} of {expected} ({percent}%)"</c>, both totals. Numbers print as <c>N0</c>.
     /// <list type="bullet">
     /// <item>The percentage is <c>actualRows / expectedRows * 100</c> to a whole number, from the unrounded values. It is
-    /// left off, and the line prints just <c>"X of Y"</c>, when <paramref name="expectedRows"/> is not above zero (there is
-    /// nothing to divide by).</item>
-    /// <item>The agreement search runs from 0 to 4 decimals. At each count a whole number prints <c>N0</c> and any other
-    /// number prints <c>N</c> plus that count. The text is parsed back (group separator allowed, so "2,983" reads as
-    /// 2983) and the search stops at the first count where the whole percent of the printed numbers equals the printed
-    /// percentage. A printed divisor of zero never agrees. At 4 it stops either way, so a value like 0.00012345 can
-    /// print a line that still contradicts its percentage: the cap wins.</item>
-    /// <item>A non-zero value whose text would read as zero is reprinted with as many decimals as it takes to show its
-    /// first significant digit (0.000005 prints "0.000005"); the cap does not apply to that.</item>
-    /// <item>Only <c>N</c> formats print the row counts, so no magnitude prints an exponent. Culture follows
-    /// <paramref name="provider"/>, the current culture by default.</item>
+    /// left off (<c>"X of Y"</c>) when <paramref name="expectedRows"/> is not above zero.</item>
+    /// <item>If the whole percent of the printed numbers differs from it, the fewest decimals (up to 4) at which they agree
+    /// are added. A printed divisor of zero never agrees, and at 4 the search stops even if they differ.</item>
+    /// <item>A non-zero value that would print as zero shows its first significant digit, uncapped.</item>
+    /// <item>Only <c>N</c> formats are used, so no exponent prints. Culture follows <paramref name="provider"/>,
+    /// the current culture by default.</item>
     /// </list>
-    /// A Key Lookup that ran 117 times for 1 row (estimate 0.00964372 each) reads <c>1 of 1.128 (89%)</c>.
     /// </summary>
     public static string FormatActualOfExpected(double actualRows, double expectedRows, IFormatProvider? provider = null)
     {

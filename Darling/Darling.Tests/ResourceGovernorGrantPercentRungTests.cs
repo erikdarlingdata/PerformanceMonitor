@@ -60,7 +60,7 @@ public sealed class ResourceGovernorGrantPercentRungTests
         {
             /* Fresh: the generated table already carries the column (from the collector's payload) and the rung's ALTER no-ops. */
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             var freshColumns = await ColumnOrderAsync(connection, ct);
             Assert.Equal("request_max_memory_grant_percent", freshColumns[^1]);
             Assert.Equal("sample_interval_seconds", freshColumns[^2]);
@@ -86,7 +86,7 @@ public sealed class ResourceGovernorGrantPercentRungTests
                 + CollectionIdGenerator.Next() + ", timestamp '2026-12-08 10:00:00', " + TestServerId + ", 'grant-test', 2, 'default', 2, 1000, 10, 100, 1, 100, 300)", ct);
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(freshColumns, await ColumnOrderAsync(connection, ct));
             Assert.Equal(DBNull.Value, await CapAsync(connection, 2, ct));
 

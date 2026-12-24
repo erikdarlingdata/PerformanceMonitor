@@ -29,11 +29,10 @@ internal sealed class FrontDoorSecretValue
 }
 
 /// <summary>
-/// The front door's tokens for its stores (#6840), resolved the way <see cref="McpTokenEntry.ResolveToken"/> resolves a named
-/// token: the DPAPI-encrypted value first, then the plain value or its <c>env:</c>/<c>file:</c> reference. Each is resolved on
-/// first use and kept for the life of the process, like the rest of the file's settings (an edit takes effect on a restart). A
-/// token that cannot be resolved is logged once, by store and setting and never by value, and answers null, so one store's bad
-/// reference costs that store its calls and not the front door its start.
+/// The front door's tokens for its stores (#6840), resolved like <see cref="McpTokenEntry.ResolveToken"/>: the DPAPI value first,
+/// then the plain value or its <c>env:</c>/<c>file:</c> reference. Each resolves on first use and is kept for the process life.
+/// An unresolvable token is logged once by store and setting, never by value, and answers null, so one bad reference costs that
+/// store its calls and not the front door its start.
 /// </summary>
 internal sealed class DarlingFrontDoorSecrets : IFrontDoorSecrets
 {

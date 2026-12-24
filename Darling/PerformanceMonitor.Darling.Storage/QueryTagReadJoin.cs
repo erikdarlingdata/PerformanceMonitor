@@ -40,20 +40,12 @@ public sealed record QueryTagFilter(IReadOnlyList<int> TagIds, bool Untagged, bo
 }
 
 /// <summary>
-/// The one join the Darling query reads use to carry a query tag and to filter by it (#5984, wave 2 of #5971). The tag of a row
-/// is read from <c>config.query_tag_map</c> by (server, key kind, key): <c>query_hash</c> for a <c>hash</c> row, the qualified
-/// <c>database.schema.name</c> for an <c>object</c> row. The map holds at most one tag per key (the builder's precedence,
-/// #5985), so a row has at most one tag and an unmapped key has none. A read never builds the map and never writes it.
-///
-/// <para><b>The filter is in the statement, before the cap.</b> A SQL text carries the token
-/// <c>/*TAG:hash:query_hash*/</c> (or <c>/*TAG:object:database_name,schema_name,object_name*/</c>) as a comment at the place its
-/// database filter sits; <see cref="Apply"/> turns it into an <c>EXISTS</c> (or <c>NOT EXISTS</c> for <c>untagged</c>) test
-/// against the map, so a filtered read returns that tag's top rows, not the tag's share of the unfiltered top rows. With no filter
-/// the text is returned unchanged (the tokens are comments). The ids are integers read from the store and written in
-/// invariant form; no caller text reaches the statement.</para>
-///
-/// <para><b>The row's tag is a second, page-sized read</b> (<see cref="LookupAsync"/>), a left join in effect: a key with no map row
-/// has no entry and the row simply carries no <c>tag</c> key.</para>
+/// The join Darling query reads use to carry and filter by a query tag (#5984), from <c>config.query_tag_map</c> by
+/// (server, key kind, key), at most one tag per key (#5985). A read never writes the map.
+/// <para>The filter is applied before the cap: <see cref="Apply"/> turns a <c>/*TAG:...*/</c> token in the SQL into
+/// <c>EXISTS</c> (<c>NOT EXISTS</c> for <c>untagged</c>). With no filter it stays a comment. Ids are integers from the
+/// store, so no caller text reaches the statement.</para>
+/// <para>The row's tag is a second page-sized read (<see cref="LookupAsync"/>).</para>
 /// </summary>
 public static class QueryTagReadJoin
 {
@@ -130,9 +122,9 @@ public static class QueryTagReadJoin
         string.Join(PathSeparator, text.Split('/').Select(p => p.Trim()));
 
     /// <summary>
-    /// Resolves a read's <c>tag</c> argument. Blank is no filter. A name matches every tag so named (a name can repeat under
-    /// different parents) or a tag whose path name (<c>Parent / Child</c>) equals it, each with every tag beneath it, ignoring case.
-    /// The word <c>untagged</c> matches rows with no tag unless a tag is named so. A name nobody carries is <c>Unknown</c>.
+    /// Resolves a read's <c>tag</c> argument. Blank is no filter. A name matches every tag so named, or a tag whose path name
+    /// (<c>Parent / Child</c>) equals it, each with every tag beneath it, ignoring case. <c>untagged</c> matches rows with no tag unless
+    /// a tag is named so. A name nobody carries is <c>Unknown</c>.
     /// </summary>
     public static async Task<QueryTagFilter> ResolveAsync(NpgsqlDataSource postgres, string? tag, CancellationToken cancellationToken)
     {
@@ -212,9 +204,8 @@ public static class QueryTagReadJoin
     }
 
     /// <summary>
-    /// The tag of each key, as its path name (<c>Parent / Child</c>), for a page of rows. A key with no map row is not in the
-    /// result. Every key compares exactly (#5984): the map's primary key is (server_id, key_kind, key), so a lower() on either side would
-    /// defeat it. Nothing folds case: the map holds the sighted key text as collected (#5985) and the fact row carries the same collected text, so the two agree with no lower() on either side.
+    /// The tag of each key as its path name (<c>Parent / Child</c>), for a page of rows. A key with no map row is not in the result.
+    /// Keys compare exactly (#5984): the map's primary key is (server_id, key_kind, key), so a lower() on either side would defeat it.
     /// </summary>
     public static async Task<Dictionary<string, string>> LookupAsync(
         NpgsqlDataSource postgres, int serverId, string keyKind, IEnumerable<string?> keys, CancellationToken cancellationToken)
@@ -258,9 +249,8 @@ public static class QueryTagReadJoin
     }
 
     /// <summary>
-    /// Puts <c>tag</c> (the path name) on each row of a page whose key has a map row, and leaves every other row exactly as it was: an
-    /// unmapped key has no <c>tag</c> member at all. <paramref name="keyOf"/> reads the row's key (the stored <c>query_hash</c>, or the
-    /// qualified object name).
+    /// Puts <c>tag</c> on each row of a page whose key has a map row. An unmapped key has no <c>tag</c> member.
+    /// <paramref name="keyOf"/> reads the row's key (the stored <c>query_hash</c>, or the qualified object name).
     /// </summary>
     public static async Task AttachAsync(
         NpgsqlDataSource postgres, int serverId, string keyKind, IEnumerable<JsonObject> rows, Func<JsonObject, string?> keyOf,

@@ -16,12 +16,10 @@ using PerformanceMonitorLite.Mcp;
 namespace PerformanceMonitorLite.Investigations;
 
 /// <summary>
-/// Lite's tool names for the investigation brief (#5820): the family-call table and the nameable tools, which
-/// <see cref="InvestigationBriefComposer"/> takes as <see cref="Tools"/>. They name Lite's MCP tools, so they stay in Lite
-/// while the composer is shared. Lite differs from Darling's table in two places: blocking is
-/// <c>get_blocked_process_reports</c> (Darling's <c>get_blocking</c>), and availability has no <c>get_ag_health</c> (Lite
-/// serves no Availability Group read), so it points at the wait statistics. Lite monitors SQL Server only, so the
-/// PostgreSQL table is empty.
+/// Lite's tool names for the investigation brief (#5820): the family-call table and the nameable tools, which <see cref="InvestigationBriefComposer"/>
+/// takes as <see cref="Tools"/>. They name Lite's MCP tools, so they stay in Lite while the composer is shared.
+/// Blocking is <c>get_blocked_process_reports</c>, and availability has no <c>get_ag_health</c> (Lite serves no Availability Group read),
+/// so it points at the wait statistics. Lite monitors SQL Server only, so the PostgreSQL table is empty.
 /// </summary>
 internal static class LiteInvestigationBriefTools
 {

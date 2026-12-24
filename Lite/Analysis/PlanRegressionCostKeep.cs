@@ -7,11 +7,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The rows the plan regression cost statement returned, kept for <see cref="KeepFor"/> so the reads that ask for the same rows share
-/// one scan (#9888, #9957). One keep belongs to a store (<see cref="For"/>), not to a collector: the scheduled pass and every MCP call
-/// build their own <see cref="AnalysisService"/>, and with it their own <see cref="DuckDbFactCollector"/>, so a keep held by the
-/// collector never answered a second read. An <see cref="AnalysisService"/> gives its collector the store's keep; a collector built
-/// on its own keeps a private one.
+/// The rows the plan regression cost statement returned, kept for <see cref="KeepFor"/> so reads that ask for the same rows
+/// share one scan (#9888, #9957). One keep belongs to a store (<see cref="For"/>), not to a collector, because the scheduled
+/// pass and every MCP call build their own <see cref="AnalysisService"/> and collector. A collector built on its own keeps a
+/// private one.
 /// </summary>
 internal sealed class PlanRegressionCostKeep
 {

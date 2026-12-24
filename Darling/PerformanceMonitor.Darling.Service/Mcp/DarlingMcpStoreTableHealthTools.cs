@@ -23,10 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health of the monitoring store's OWN tables as an MCP read (#8787): which store table carries empty space, which
-/// one autovacuum is behind on, which one would gain from a rewrite. <c>get_store_metrics</c> sizes hypertables,
-/// aggregates, the payload dimensions and jobs; this adds the plain and partitioned tables and the empty-space estimate.
-/// The read is <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
+/// The health of the monitoring store's OWN tables (#8787): empty space, autovacuum backlog, and which table would gain from a rewrite.
+/// It adds the plain and partitioned tables and the empty-space estimate to what <c>get_store_metrics</c> sizes. The read is
+/// <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreTableHealthTools
@@ -49,8 +48,29 @@ public sealed class DarlingMcpStoreTableHealthTools
     /// <summary>The sentence every answer carries about the as-of fields: a part is read from the store at most once in
     /// <see cref="DarlingStoreTableHealthCache.Lifetime"/>, so the answer says when each part it returns was read.</summary>
     internal static readonly string AsOfNote = string.Create(CultureInfo.InvariantCulture,
-        $"Each part (tables, indexes, partition index coverage, autovacuum settings) is read from the store's catalogs once when the service starts and then at most once every {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes, and held in memory between reads. A call after that time gets the held part at once, with its own as_of and age_seconds, and a new read of it runs behind the call. ")
+        $"Each part (tables, indexes, partition index coverage, autovacuum settings) is read from the store's catalogs once when the service starts and then at most once every {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes, and held in memory between reads. A call after that time gets the held part at once, with its own as_of and age_seconds, and a new read of it runs behind the call. A held part older than {DarlingStoreTableHealthCache.StaleCap.TotalMinutes:0} minutes is not answered at once: the call starts the new read of every such part together and waits at most {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds in total for them (not per part), and a part whose new read does not finish in that time answers held with a stale_note field for the part (tables_stale_note, indexes_stale_note, partition_index_coverage_stale_note, autovacuum_settings_stale_note), and that new read runs on behind the call, so a later call gets the fresh figures. ")
         + "tables_as_of, indexes_as_of, partition_index_coverage_as_of and autovacuum_settings.as_of are when the store answered that read (UTC), and the matching age_seconds is how old it is as of this response. held_for_seconds is how long a read is held before a call starts a new read behind it.";
+
+    /// <summary>#11714: the note a part carries when its answer is older than <see cref="DarlingStoreTableHealthCache.StaleCap"/>, which means the
+    /// held part answered and says why no new read did. A part within the cap carries none.</summary>
+    private static void AddStaleNote(Dictionary<string, object?> result, string part, long ageSeconds, StaleWaitOutcome outcome)
+    {
+        if (ageSeconds < (long)DarlingStoreTableHealthCache.StaleCap.TotalSeconds)
+        {
+            return;
+        }
+
+        var why = outcome switch
+        {
+            StaleWaitOutcome.NotStarted => string.Create(CultureInfo.InvariantCulture,
+                $"No new read was started for this call because one failed less than {DarlingStoreTableHealthCache.Lifetime.TotalMinutes:0} minutes ago."),
+            StaleWaitOutcome.RefreshFailed => "The new read failed.",
+            _ => string.Create(CultureInfo.InvariantCulture,
+                $"The new read did not finish inside the {DarlingStoreTableHealthCache.DefaultStaleWaitBudget.TotalSeconds:0} seconds this call waits in total for all its parts. It is running behind this call, so a later call gets the fresh figures once it ends."),
+        };
+        result[part + "_stale_note"] = string.Create(CultureInfo.InvariantCulture,
+            $"The {part.Replace('_', ' ')} part answers with a read that is {CountText.Grouped(ageSeconds)} seconds old (see {part}_as_of), older than the {DarlingStoreTableHealthCache.StaleCap.TotalMinutes:0} minutes after which a call asks for a new read. {why} These figures may be well out of date.");
+    }
 
     /// <summary>The sentence a tables answer carries about the autovacuum fields.</summary>
     internal static readonly string AutovacuumNote = string.Create(CultureInfo.InvariantCulture,
@@ -72,7 +92,7 @@ public sealed class DarlingMcpStoreTableHealthTools
         + "whether plain VACUUM can give the space back, and rewrite_candidate. Also the store's autovacuum settings and write budget. "
         + "Per index: size, scans, bloat estimate, validity; plus index coverage for partitioned parents. "
         + "<<GUIDE>> Also per table: plain, partitioned, hypertable and continuous aggregate kinds, the size split (heap, index, toast), visibility map coverage, insert, update, delete and HOT rates since the statistics were reset, last vacuum and analyze, autovacuum off, 7-day growth where store_metrics records it. Per index: scans, index-to-heap ratio, larger_than_heap and rarely_used. Reads the catalogs of the "
-        + "monitoring store once when the service starts and then at most once every 5 minutes: each part (tables, indexes, partition index coverage, autovacuum settings) is held in memory between reads, and a call after the 5 minutes gets the held part at once while a new read runs behind it, "
+        + "monitoring store once when the service starts and then at most once every 5 minutes: each part (tables, indexes, partition index coverage, autovacuum settings) is held in memory between reads, and a call after the 5 minutes gets the held part at once while a new read runs behind it (a part older than 20 minutes is read again for the call: all such parts together wait at most 2 seconds in total, and a part whose read is not done by then answers held with a *_stale_note while the read runs on behind the call, so a later call gets the fresh figures), "
         + "and tables_as_of, indexes_as_of, partition_index_coverage_as_of and autovacuum_settings.as_of say when the store answered it (UTC), with the matching age_seconds as of this response. "
         + "top, offset, candidates_only and section cut the held rows, so they never cause a store read. Hypertable chunks and the relations holding compressed data roll up to the hypertable "
         + "(chunk_count), a continuous aggregate to its view name, and a partitioned table's leaves to the parent (leaf_count); a "
@@ -110,7 +130,8 @@ public sealed class DarlingMcpStoreTableHealthTools
         + "tables_behind and tables_repeatedly_cancelled count them. autovacuum_settings is the store server's settings as they apply (an autovacuum_* value of -1 falls back to the vacuum_* "
         + "or maintenance_work_mem value, and cost_limit_setting, cost_delay_setting and work_mem_setting name the one in force): autovacuum_on, max_workers, workers_running (autovacuum "
         + "workers in pg_stat_activity at the read), naptime_seconds, cost_limit, cost_delay_ms, work_mem_kb, and write_budget_mb_per_s, the most all autovacuum workers together may "
-        + "dirty per second (cost_limit / vacuum_cost_page_dirty pages every cost_delay_ms; null when cost_delay_ms is 0, which is unthrottled). cancels_24h is every cancel in the window "
+        + "dirty per second (cost_limit / vacuum_cost_page_dirty pages every cost_delay_ms; null when cost_delay_ms is 0, which is unthrottled). On a store on Windows a cost_delay_ms below 16 sleeps about one timer tick (12 to 16 ms), so the real rate is "
+        + "lower than write_budget_mb_per_s says: set " + PerformanceMonitor.Common.WindowsVacuumTick.PairText + " for the same budget. cancels_24h is every cancel in the window "
         + "and cancels_unresolved those whose relation no longer exists or is in another database, which count for no table. Which relation a running vacuum is on and how far it "
         + "has got (pg_stat_progress_vacuum) is not read: PostgreSQL shows it only to members of pg_read_all_stats, which the store's roles are not. "
         + "The reply is also held to the 32,768-byte response budget, whole rows only, "
@@ -128,13 +149,10 @@ public sealed class DarlingMcpStoreTableHealthTools
         GetStoreTableHealth(postgres, top, candidates_only, section, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null:
-    /// the Store Health page asks for one section at a time and draws every row it asked for. <paramref name="indexSource"/> is the store
-    /// the index reads use (the tool's own store when null): a test gives it a store whose statements trip the deadline. <paramref name="coverageSource"/> is
-    /// the same for the partition index coverage read alone (the index source when null). <paramref name="cache"/> holds the reads
-    /// (#8924); null is the process's cache for the store each part reads (<see cref="DarlingStoreTableHealthCache.For"/>), and a test
-    /// hands in one over a clock it steps and reads that count their calls. top, offset, candidates_only and section cut the held rows,
-    /// so two calls that differ only in those share one store read.
+    /// The read with its response budget: the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>, the web route null
+    /// (it draws every row of one section). Tests use <paramref name="indexSource"/> (null: the tool's own store) and
+    /// <paramref name="coverageSource"/> (null: the index source) to trip the deadline. <paramref name="cache"/> holds the reads (#8924,
+    /// null: <see cref="DarlingStoreTableHealthCache.For"/>), and top, offset, candidates_only and section only cut the held rows.
     /// </summary>
     internal static async Task<string> GetStoreTableHealth(
         NpgsqlDataSource postgres, int top, bool candidates_only, string? section, int offset, int? responseByteBudget, CancellationToken cancellationToken,
@@ -176,6 +194,24 @@ public sealed class DarlingMcpStoreTableHealthTools
             IReadOnlyList<DarlingStoreTableHealthReader.StoreIndexHealthRow> indexRows = Array.Empty<DarlingStoreTableHealthReader.StoreIndexHealthRow>();
             IReadOnlyList<DarlingStoreTableHealthReader.StoreIndexCoverageRow> coverageRows = Array.Empty<DarlingStoreTableHealthReader.StoreIndexCoverageRow>();
 
+            /* #11714: every part asked for that is past the cap starts its refresh here, before any is waited on, and they all share one wait
+               (the window), so the call waits at most one budget however many parts are old. */
+            var window = (cache ?? DarlingStoreTableHealthCache.For(postgres)).NewStaleWaitWindow();
+            if (wantTables)
+            {
+                var held = cache ?? DarlingStoreTableHealthCache.For(postgres);
+                held.StartStaleRefresh(StoreHealthPart.Tables, postgres, window);
+                held.StartStaleRefresh(StoreHealthPart.AutovacuumSettings, postgres, window);
+            }
+
+            if (wantIndexes)
+            {
+                var source = indexSource ?? postgres;
+                (cache ?? DarlingStoreTableHealthCache.For(source)).StartStaleRefresh(StoreHealthPart.Indexes, source, window);
+                var coverageStore = coverageSource ?? source;
+                (cache ?? DarlingStoreTableHealthCache.For(coverageStore)).StartStaleRefresh(StoreHealthPart.IndexCoverage, coverageStore, window);
+            }
+
             string? tablesTimeout = null;
             string? indexesTimeout = null;
             string? coverageTimeout = null;
@@ -186,10 +222,11 @@ public sealed class DarlingMcpStoreTableHealthTools
                 try
                 {
                     var held = cache ?? DarlingStoreTableHealthCache.For(postgres);
-                    var read = await held.GetTablesAsync(postgres, cancellationToken: cancellationToken);
+                    var read = await held.GetTablesAsync(postgres, waitWhenOverCap: true, staleWait: window, cancellationToken: cancellationToken);
                     all = read.Rows;
                     result["tables_as_of"] = read.ReadAtUtc;
                     result["tables_age_seconds"] = read.AgeSeconds(held.UtcNow());
+                    AddStaleNote(result, "tables", read.AgeSeconds(held.UtcNow()), read.StaleWait);
                 }
                 catch (StoreTableHealthTimeoutException ex)
                 {
@@ -234,8 +271,9 @@ public sealed class DarlingMcpStoreTableHealthTools
                     try
                     {
                         var held = cache ?? DarlingStoreTableHealthCache.For(postgres);
-                        var settings = await held.GetAutovacuumSettingsAsync(postgres, cancellationToken: cancellationToken);
+                        var settings = await held.GetAutovacuumSettingsAsync(postgres, waitWhenOverCap: true, staleWait: window, cancellationToken: cancellationToken);
                         result["autovacuum_settings"] = Settings(settings, held.UtcNow());
+                        AddStaleNote(result, "autovacuum_settings", settings.AgeSeconds(held.UtcNow()), settings.StaleWait);
                     }
                     catch (StoreTableHealthTimeoutException ex)
                     {
@@ -256,10 +294,11 @@ public sealed class DarlingMcpStoreTableHealthTools
                 {
                     var source = indexSource ?? postgres;
                     var held = cache ?? DarlingStoreTableHealthCache.For(source);
-                    var read = await held.GetIndexesAsync(source, cancellationToken: cancellationToken);
+                    var read = await held.GetIndexesAsync(source, waitWhenOverCap: true, staleWait: window, cancellationToken: cancellationToken);
                     indexRows = read.Rows;
                     result["indexes_as_of"] = read.ReadAtUtc;
                     result["indexes_age_seconds"] = read.AgeSeconds(held.UtcNow());
+                    AddStaleNote(result, "indexes", read.AgeSeconds(held.UtcNow()), read.StaleWait);
                 }
                 catch (StoreTableHealthTimeoutException ex)
                 {
@@ -273,10 +312,11 @@ public sealed class DarlingMcpStoreTableHealthTools
                     {
                         var source = coverageSource ?? indexSource ?? postgres;
                         var held = cache ?? DarlingStoreTableHealthCache.For(source);
-                        var read = await held.GetIndexCoverageAsync(source, cancellationToken: cancellationToken);
+                        var read = await held.GetIndexCoverageAsync(source, waitWhenOverCap: true, staleWait: window, cancellationToken: cancellationToken);
                         coverageRows = read.Rows;
                         result["partition_index_coverage_as_of"] = read.ReadAtUtc;
                         result["partition_index_coverage_age_seconds"] = read.AgeSeconds(held.UtcNow());
+                        AddStaleNote(result, "partition_index_coverage", read.AgeSeconds(held.UtcNow()), read.StaleWait);
                     }
                     catch (StoreTableHealthTimeoutException ex)
                     {

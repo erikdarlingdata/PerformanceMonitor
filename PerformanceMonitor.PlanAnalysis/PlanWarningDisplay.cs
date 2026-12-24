@@ -12,21 +12,16 @@ using System.Linq;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// #4546: the viewer's warning header text and ordering, pulled out of
-/// <c>PlanViewerControl.Properties.cs</c> (WPF, Windows-only, can't run in a unit test on macOS) into
-/// plain functions this project's test suite can call directly. Mirrors PerformanceStudio's
-/// <c>PlanViewerControl.Properties.cs</c> plan-warning and node-warning sections: same ordering
-/// (benefit descending, nulls last), same header suffix.
+/// The viewer's warning header text and ordering (#4546), kept out of <c>PlanViewerControl.Properties.cs</c>
+/// (WPF, Windows-only) so this project's tests can call it. Matches PerformanceStudio: benefit descending,
+/// nulls last, same header suffix.
 /// </summary>
 public static class PlanWarningDisplay
 {
     /// <summary>
-    /// The warning's display header: "⚠ {type}{source tag}{legacy tag}: up to {N}% benefit" when
-    /// <see cref="PlanWarning.MaxBenefitPercent"/> has a value, or just "⚠ {type}{source tag}{legacy tag}"
-    /// when it's null (not quantifiable). Matches PerformanceStudio's plan-warning and
-    /// node-warning header text exactly, including the " [legacy]" tag (#4566), ported from
-    /// erikdarlingdata/PerformanceStudio dev (85492a1) <c>src/PlanViewer.App/Controls/PlanViewerControl.Properties.cs:862,948,1024</c>:
-    /// source tag, then legacy tag, then the benefit suffix.
+    /// The warning header: "⚠ {type}{source tag}{legacy tag}: up to {N}% benefit", or without the benefit suffix
+    /// when <see cref="PlanWarning.MaxBenefitPercent"/> is null. Matches PerformanceStudio's header text, including
+    /// the " [legacy]" tag (#4566, erikdarlingdata/PerformanceStudio dev (85492a1) <c>PlanViewerControl.Properties.cs</c>).
     /// </summary>
     public static string PlanWarningHeader(PlanWarning warning)
     {
@@ -54,27 +49,23 @@ public static class PlanWarningDisplay
         warning.Source == PlanWarningSource.SqlServer ? " [SQL Server]" : "";
 
     /// <summary>
-    /// Formats a benefit percentage the way this warning header does: a bare number, whole once it
-    /// reaches 100 and one decimal below that. <see cref="WaitRowText"/>'s wait-row benefit text uses
-    /// its own whole-number format instead, matching PerformanceStudio's wait-row display.
+    /// A benefit percentage as a bare number: whole from 100 up, one decimal below. <see cref="WaitRowText"/>
+    /// uses its own whole-number format, as PerformanceStudio's wait row does.
     /// </summary>
     private static string FormatBenefitPercent(double pct) =>
         pct >= 100 ? $"{pct:N0}" : $"{pct:N1}";
 
     /// <summary>
-    /// #4572: a warning's severity as a fixed colour, tuned for a dark background. The plan viewer paints warning text with
-    /// theme brushes per severity (<c>PlanViewerControl.WarningSeverityBrush</c>, as PerformanceStudio's helper of that name
-    /// does) and falls back to these values only when a host's theme lacks the key.
+    /// A warning severity as a fixed color for a dark background (#4572). The viewer uses theme brushes
+    /// (<c>PlanViewerControl.WarningSeverityBrush</c>) and falls back to these when the theme lacks the key.
     /// </summary>
     public static string WarningSeverityColorHex(PlanWarningSeverity severity) =>
         severity == PlanWarningSeverity.Critical ? "#E57373"
         : severity == PlanWarningSeverity.Warning ? "#FFB347" : "#6BB5FF";
 
     /// <summary>
-    /// #8447: what a statement's warnings are, everywhere the viewer counts or lists them (the root
-    /// operator's badge, the root tooltip and the Statements grid): the statement-level warnings, then
-    /// every operator's warnings in tree order, at every severity. A statement whose findings are all
-    /// statement-level, such as a memory grant warning, still counts them.
+    /// What a statement's warnings are wherever the viewer counts or lists them (#8447): the statement-level
+    /// warnings, then every operator's warnings in tree order, at every severity.
     /// </summary>
     public static List<PlanWarning> StatementWarnings(PlanStatement statement)
     {
@@ -92,12 +83,10 @@ public static class PlanWarningDisplay
     }
 
     /// <summary>
-    /// #4534: the text the viewer needs to turn a warning header into a link to the operator it came
-    /// from. Null when <paramref name="originNodeIds"/> is empty — a finding with no known operator
-    /// origin (for example one that happened before any row was read) gets no affordance, rather than
-    /// a link that would go somewhere arbitrary. Mirrors PerformanceStudio's
-    /// <c>AttachOriginNavigation</c>: one origin names it directly, several name the first as the
-    /// navigation target and list the rest in the tooltip so the count is visible.
+    /// The text that turns a warning header into a link to its operator (#4534). Null when
+    /// <paramref name="originNodeIds"/> is empty, so a finding with no known operator gets no link.
+    /// Mirrors PerformanceStudio's <c>AttachOriginNavigation</c>: one origin names it, several name the
+    /// first as the target and list the rest in the tooltip.
     /// </summary>
     public static (string Suffix, string Tooltip)? OriginNavigationText(IReadOnlyList<int> originNodeIds)
     {

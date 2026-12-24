@@ -14,14 +14,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The lock between an agent's server action and whoever changes that server's switch for that action (#5632).
-/// <c>config.config_server_actions</c> is SELECT-only for every role but the store owner, and PostgreSQL will not lock a row for a role
-/// that cannot update it, so the lock is an advisory one on a key for (server, action), in the style of the store's other advisory locks
-/// (<c>hashtextextended(..., 5632)</c>).
-/// <para>An agent's write takes the <b>shared</b> form in its own transaction, before it re-reads the switch, and holds it to the end of
-/// the transaction, which is the end of the write. A switch writer must take the <b>exclusive</b> form (<see cref="AcquireExclusiveAsync"/>)
-/// in the transaction that changes the row. Then a switch turned off waits for the writes in flight, and a write that starts after it sees
-/// the committed switch. Many agent writes share the lock and never wait on each other.</para>
+/// Lock between an agent's server action and whoever changes that server's switch for it (#5632). It is an advisory lock on
+/// (server, action) because <c>config.config_server_actions</c> is SELECT-only except to the owner and PostgreSQL will not row-lock
+/// for a role that cannot update.
+/// <para>An agent write takes it SHARED in its own transaction before re-reading the switch, held to the end of the write. A switch
+/// writer takes it EXCLUSIVE (<see cref="AcquireExclusiveAsync"/>) in the transaction changing the row, so turning a switch off
+/// waits for writes in flight, and later writes see the committed switch. Agent writes share the lock.</para>
 /// </summary>
 public static class ServerActionSwitchLock
 {

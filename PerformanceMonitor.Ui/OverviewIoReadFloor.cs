@@ -13,12 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7624: the read count an Overview I/O latency point needs behind it before the lane may mark it an anomaly. An average over a
-/// handful of reads is noise (one read at 80 ms is a red dot for the whole bucket). This is the web strip's rule
-/// (<c>minReadsFor</c> and <c>ANOMALY_MIN_READS_PER_15_MIN</c> in <c>wwwroot/js/pages/overview-strips.js</c>, #7621): 250 reads per fifteen minutes
-/// of the span the point's reads were counted over, the bar the PostgreSQL I/O baseline puts on a bucket
-/// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>). This project does not reference <c>PerformanceMonitor.Analysis</c>, but Lite and the
-/// Darling Viewer do, so each passes that constant in as <c>minReadsPer15Minutes</c> and the bar has one definition.
+/// #7624: the read count an Overview I/O latency point needs before the lane may mark it an anomaly, because an average
+/// over a few reads is noise. It is the web strip's rule (<c>minReadsFor</c> and <c>ANOMALY_MIN_READS_PER_15_MIN</c> in
+/// <c>wwwroot/js/pages/overview-strips.js</c>, #7621) and the PostgreSQL I/O baseline's bar
+/// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>). This project does not reference <c>PerformanceMonitor.Analysis</c>,
+/// so Lite and the Viewer pass that constant in as <c>minReadsPer15Minutes</c>.
 /// </summary>
 public static class OverviewIoReadFloor
 {
@@ -33,9 +32,8 @@ public static class OverviewIoReadFloor
     }
 
     /// <summary>
-    /// The reads every point of the series needs: the floor for the larger of the bucket width and the collection step (the median gap
-    /// between the points' own times). A collector scheduled slower than the bucket leaves one point per collection, and that point
-    /// holds the reads of the whole step, not of one bucket.
+    /// The reads every point of the series needs: the floor for the larger of the bucket width and the collection step
+    /// (the median gap between points). A collector slower than the bucket leaves one point per collection holding a whole step's reads.
     /// </summary>
     public static long MinReadsFor(int bucketMinutes, IEnumerable<DateTime> pointTimes, double minReadsPer15Minutes)
     {

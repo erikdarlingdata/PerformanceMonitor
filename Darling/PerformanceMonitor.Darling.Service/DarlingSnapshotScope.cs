@@ -12,10 +12,9 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #7643: marks the collector runs an operator asked for by hand (<c>snapshot_now</c>, which the MCP tool <c>run_collectors_now</c>
-/// sends) as against the scheduled sweep. The schema pass reads every database in full for such a run, so a change the change-tracking
-/// session cannot see (no grant to create it) still shows up when the operator asks. Flows with the async call, so the dispatch deep in
-/// the run sees it without a parameter on every collector.
+/// #7643: marks collector runs an operator asked for by hand (<c>snapshot_now</c>, sent by the MCP tool <c>run_collectors_now</c>)
+/// as against the scheduled sweep. The schema pass reads every database in full for such a run, so a change the change-tracking
+/// session cannot see still shows up. Flows with the async call, so the dispatch deep in the run sees it without a parameter.
 /// </summary>
 public static class DarlingSnapshotScope
 {

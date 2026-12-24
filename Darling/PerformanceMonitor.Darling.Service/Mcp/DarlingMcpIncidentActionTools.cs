@@ -25,20 +25,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The incident actions that run inside the service (#6230, part B): <c>test_connection</c>, <c>analyze_now</c> and <c>purge_now</c>,
-/// and the reads that show their result (<c>get_command_result</c>) and the plan changes an operator can still undo
-/// (<c>get_agent_changes</c>). The writes are served under <c>mcp.allowWrites</c> and are never offered to an investigation agent
-/// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
-///
-/// <para><b>One path.</b> Each tool queues the same <c>config_command</c> row the Viewer and the CLI queue, through
-/// <c>config.request_mcp_command</c>: the <c>mcp</c> login holds no privilege on the command queue, and that function names
-/// four command types, builds a connection test from the stored server row (no credential or connection string is an argument),
-/// and refuses anything else. The command executor then runs the row on its next poll, with the plan
-/// <see cref="DarlingCommandExecutor.ResolvePlan"/> resolves; this class asks that plan first, so the argument checks live once.
-/// Nothing here runs an action a second way.</para>
-///
-/// <para>An answer says what was queued, gives the command id and the read that shows the result, and says what undoes it
-/// (for these three: nothing to undo, or, for a purge, that deleted rows are gone).</para>
+/// In-service incident actions (#6230): <c>test_connection</c>, <c>analyze_now</c>, <c>purge_now</c>,
+/// <c>get_command_result</c> and <c>get_agent_changes</c>. Writes need <c>mcp.allowWrites</c> and are never offered to an
+/// investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
+/// <para>They queue through <c>config.request_mcp_command</c>: the <c>mcp</c> login has no queue privilege, and no
+/// credential is an argument. <see cref="DarlingCommandExecutor.ResolvePlan"/> checks arguments once.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpIncidentActionTools
@@ -72,7 +63,7 @@ public sealed class DarlingMcpIncidentActionTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "purge_now"), Description(
-        "Starts the retention purge across the WHOLE store now, for example when the store disk fills. With no retention_days it purges to each collector's configured retention; with retention_days it purges every collector to that many days. PURGED DATA CANNOT COME BACK: there is no undo, and a short retention_days deletes every row older than it. Two steps: the first call queues nothing and answers what would be deleted (each collector's retention and the oldest time kept) with a confirm value that works once and expires after 5 minutes; only a second call that passes it back queues the purge. Fleet-wide, not per server. It is queued as a command and the service starts it on its next command poll; the answer gives the command_id, and get_command_result shows that it started or that an earlier purge still holds the slot. Needs mcp.allowWrites or a named operator token; never offered to an investigation agent.")]
+        "Starts the retention purge across the WHOLE store now, for example when the store disk fills. With no retention_days it purges to each collector's configured retention; with retention_days it purges every collector to that many days. PURGED DATA CANNOT COME BACK: there is no undo, and a short retention_days deletes every row older than it, except that the deadlock, blocking snapshot, blocked process report, CPU utilization and memory pressure tables drop whole chunks of up to 7 days, so they can keep up to 7 days more (deadlock and blocked process XML carry query text). Two steps: the first call queues nothing and answers what would be deleted (each collector's retention and the oldest time kept) with a confirm value that works once and expires after 5 minutes; only a second call that passes it back queues the purge. Fleet-wide, not per server. It is queued as a command and the service starts it on its next command poll; the answer gives the command_id, and get_command_result shows that it started or that an earlier purge still holds the slot. Needs mcp.allowWrites or a named operator token; never offered to an investigation agent.")]
     public static Task<string> PurgeNow(
         NpgsqlDataSource postgres,
         [Description("Leave empty on the first call: it shows what the purge would delete and answers a confirm value. To queue the purge, call again with the same retention_days and that confirm value; it works once and expires after 5 minutes.")] string? confirm = null,

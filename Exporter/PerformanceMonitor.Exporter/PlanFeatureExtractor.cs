@@ -11,9 +11,8 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// One row per output table for a single key (plan_digest): the flat statement-level features (<see
-/// cref="PlanFeatureRow"/>), plus the two child tables (<see cref="PlanWarningRow"/>, <see
-/// cref="PlanMissingIndexRow"/>).
+/// One row per output table for a single plan_digest: the flat statement-level features (<see cref="PlanFeatureRow"/>) and
+/// the two child tables (<see cref="PlanWarningRow"/>, <see cref="PlanMissingIndexRow"/>).
 /// </summary>
 public sealed record PlanFeatureResult(
     IReadOnlyList<PlanFeatureRow> Features,
@@ -79,40 +78,17 @@ public sealed record PlanMissingIndexRow(
     string CreateStatement);
 
 /// <summary>
-/// Turns one SQL Server showplan XML document into the rows for plan_features, plan_warnings and plan_missing_indexes.
-/// Pure function: no store or upload I/O. Never throws — parse or analysis failures become an
-/// <c>ExtractionStatus</c> value instead of an exception, because a bad plan document must not stop the export run
-/// that carries it. A stack overflow cannot be caught and ends the process, so the parser's recursion is bounded two
-/// ways: a plan nested deeper than <see cref="MaxRelOpDepth"/> or <see cref="MaxElementDepth"/> is not parsed
-/// (<c>too_deep</c>), and every parse runs on a thread with a <see cref="ParseStackBytes"/> stack, whatever stack the
-/// caller is on.
+/// Turns one SQL Server showplan XML document into rows for plan_features, plan_warnings and plan_missing_indexes. Pure:
+/// no store or upload I/O. Never throws: a parse or analysis failure becomes an <c>ExtractionStatus</c>, because a bad plan
+/// must not stop the export run that carries it. A stack overflow cannot be caught and ends the process, so recursion is
+/// bounded: a plan nested deeper than <see cref="MaxRelOpDepth"/> or <see cref="MaxElementDepth"/> is not parsed
+/// (<c>too_deep</c>), and every parse runs on a thread with a <see cref="ParseStackBytes"/> stack.
 /// </summary>
 public static class PlanFeatureExtractor
 {
     /// <summary>
-    /// 8 since the Key Lookup, RID Lookup, Exchange Spill, Many-to-Many Merge Join and Table-Valued Function messages no longer open with
-    /// their own warning type, and the Nested Loops inner executions sentence reads "1 execution" and "1 join execution" for a count of one
-    /// and prints a ratio under 0.01 as a non-zero figure, so the old and new warning rows stay apart.
-    /// 7 since the Key Lookup residual line reads "filtered 1 row", its no-statement-time line and the Row Estimate Mismatch and Nested
-    /// Loops outer-side sentences write every number in the invariant culture and read "1 row x 500 executions" and "estimated
-    /// 1 row", every other analyzer and parser sentence writes its numbers in the invariant culture, a percentage keeps its sign
-    /// beside the number, and the many-to-many worktable reads "1 logical read", so the old and new warning rows stay apart.
-    /// 6 since the exchange spill warning reads "1 write to TempDB" and "4 writes to TempDB", the Key Lookup grade "over 1 lookup"
-    /// and the Lazy Spool message "1 rewind (cache hit)", so the old and new warning rows stay apart.
-    /// 5 since the warning messages that carry a count write it as a person says it: the Bare Scan message reads "1 column" and
-    /// "3 columns" and the three spill prefixes "1 thread" and "2 threads", so the old and new warning rows stay apart.
-    /// 4 since the analyzer's warning set changed in one release: Bare Scan and Scan With Predicate need 10,000 rows read
-    /// and a tenth of the statement's time when the plan carries those figures (#7891, #8381), Top Above Scan is quiet over
-    /// an ordered scan that the Top stops early (#7890), the Data Type Mismatch and Table-Valued Function text changed and
-    /// Local Variables yields to Optimize For Unknown (#7898), a Sort that only waited across an exchange gets no Expensive
-    /// Operator warning (#7979), a Key Lookup's severity follows its share of the statement's time rather than its presence
-    /// (#7889), and every warning message reads with plain punctuation in place of an em dash (#7536). One bump covers the
-    /// release, so each plan digest is parsed once more and the old and new warning rows stay apart.
-    /// 3 since the exporter moved into this repository and builds against the current PlanAnalysis, not the 4d730bb42
-    /// copy that version 2 used. PlanAnalysis changed by about 1,200 lines between the two, so the same plan XML can give
-    /// different feature, warning and missing-index rows. A new version keeps the two sets apart in the lake.
-    /// 2 since the pin moved to 4d730bb42: the parser reads an IF condition's query plan (#4470), and the analyzer's
-    /// warning set changed.
+    /// Bump when the rows for the same plan XML change (a warning message or its number format, an analyzer or parser rule,
+    /// the PlanAnalysis build), so each digest is parsed again and old and new rows stay apart in the lake.
     /// </summary>
     public const int FeatureVersion = 8;
 
@@ -123,24 +99,21 @@ public static class PlanFeatureExtractor
     public const int MaxParseChars = 16 * 1024 * 1024;
 
     /// <summary>
-    /// Deepest RelOp nesting that is parsed. <c>ShowPlanParser.ParseRelOp</c> recurses once per RelOp level and its
-    /// frame is about 12 KB (measured: 80 levels overflow a 1 MB stack, 146 levels need about 1.9 MB, 1,000 levels
-    /// need about 16 MB with the analyzer). 512 levels need about 8 MB, against the <see cref="ParseStackBytes"/> stack. The deepest real plan measured has 146.
+    /// Deepest RelOp nesting that is parsed. <c>ShowPlanParser.ParseRelOp</c> recurses once per RelOp with a frame of about
+    /// 12 KB, so 512 levels need about 8 MB of the <see cref="ParseStackBytes"/> stack. A 1 MB stack overflows at 80 levels.
     /// </summary>
     public const int MaxRelOpDepth = 512;
 
     /// <summary>
-    /// Deepest XML element nesting that is parsed. The parser and analyzer also recurse through nested scalar
-    /// operators (<c>ScopedDescendants</c> nests one iterator per level, about 0.4 KB per level measured), so
-    /// 8,192 levels need about 4 MB. The deepest real plan measured has 426.
+    /// Deepest XML element nesting that is parsed. The parser and analyzer also recurse through nested scalar operators
+    /// (<c>ScopedDescendants</c> nests one iterator per level, about 0.4 KB), so 8,192 levels need about 4 MB.
     /// </summary>
     public const int MaxElementDepth = 8192;
 
     /// <summary>
-    /// Stack of the thread that parses and analyzes one plan. Thread-pool threads (and the main thread on
-    /// Windows) have 1 MB, and a stack overflow ends the process (it cannot be caught). 64 MB is address space that
-    /// is reserved and only committed when used. It is more than 4 times the stack the depth limits above need
-    /// together (512 RelOp levels at about 16 KB, plus 8,192 scalar levels at about 0.4 KB).
+    /// Stack of the thread that parses and analyzes one plan. Thread-pool threads and the main thread on Windows have 1 MB, and
+    /// a stack overflow ends the process. 64 MB is reserved address space, committed only when used, and over 4 times what the
+    /// depth limits above need together.
     /// </summary>
     public const int ParseStackBytes = 64 * 1024 * 1024;
 
@@ -191,9 +164,9 @@ public static class PlanFeatureExtractor
             Array.Empty<PlanMissingIndexRow>());
 
     /// <summary>
-    /// One forward-only <see cref="XmlReader"/> pass (no recursion, no DOM) that reports whether the document nests
-    /// deeper than <see cref="MaxElementDepth"/> elements or <see cref="MaxRelOpDepth"/> RelOp elements. A document
-    /// the reader cannot read to the end is not reported here: the parser turns it into <c>parse_failed</c>.
+    /// One forward-only <see cref="XmlReader"/> pass (no recursion, no DOM) that reports whether the document nests deeper than
+    /// <see cref="MaxElementDepth"/> elements or <see cref="MaxRelOpDepth"/> RelOp elements. A document the reader cannot read to
+    /// the end is not reported here: the parser turns it into <c>parse_failed</c>.
     /// </summary>
     internal static bool ExceedsDepthLimits(string xml)
     {
@@ -254,11 +227,10 @@ public static class PlanFeatureExtractor
             return StatusOnly(planDigest, "parse_failed", planXmlBytes);
         }
 
-        // ShowPlanParser.Parse no longer throws: a malformed document, a plan nested past its own depth limit
-        // (MaxParseDepth) and any exception during the tree walk all set ParseError and leave whatever parsed before the
-        // failure in the plan. That content is partial, so none of it is reported as features.
-        // A well-formed document that is not a showplan has no Version: no batches and no Version means the XML is
-        // not a plan. Checking this instead of a second XDocument.Parse keeps the parse count at one per plan.
+        // ShowPlanParser.Parse does not throw: a malformed document, a plan past its depth limit and any exception in the tree
+        // walk set ParseError and leave the partial plan, so none of it is reported as features.
+        // A well-formed non-showplan document has no batches and no Version. Checking that instead of a second XDocument.Parse
+        // keeps the parse count at one per plan.
         if (!string.IsNullOrWhiteSpace(plan.ParseError) || (plan.Batches.Count == 0 && plan.BuildVersion is null))
         {
             return new PlanFeatureResult(

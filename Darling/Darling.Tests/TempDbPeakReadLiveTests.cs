@@ -31,7 +31,7 @@ public sealed class TempDbPeakReadLiveTests
     private const string ServerName = "darling-tempdb-peak-10369";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
-    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
+    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
 
     [Fact]
     public async Task ThePeak_IsTheFullestSample_AndTheWorstHolderRowRidesBesideIt()

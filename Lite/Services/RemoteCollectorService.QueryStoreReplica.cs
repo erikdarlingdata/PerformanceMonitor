@@ -21,9 +21,9 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #6254, #6279: the Lite host's half of Query Store reads from a readable replica. The rules (routing, cutoff, ship
-/// guard, capturing-secondary tracker) are the shared layer's; this file holds the per-server state the definition
-/// runner keeps between runs and the replica connection.
+/// #6254, #6279: the Lite host's half of Query Store reads from a readable replica. The shared layer holds the rules (routing,
+/// cutoff, ship guard, capturing-secondary tracker). This file holds the per-server state the runner keeps between runs and the
+/// replica connection.
 /// </summary>
 public partial class RemoteCollectorService
 {
@@ -49,10 +49,9 @@ public partial class RemoteCollectorService
         _queryStoreServerStates.GetOrAdd(serverId, static _ => new QueryStoreServerState());
 
     /// <summary>
-    /// Seeds the capturing-secondary tracker once per process per server, from the store: each database with a non-primary
-    /// <c>replica_role</c> row in the last 24 hours, with its newest <c>collection_time</c>. Read through the view that
-    /// unions the archive, as every other read of <c>query_store_stats</c> is. A failed read leaves the tracker to learn
-    /// from the first reads instead; it never blocks the run.
+    /// Seeds the capturing-secondary tracker once per process per server from the store: each database with a non-primary
+    /// <c>replica_role</c> row in the last 24 hours, with its newest <c>collection_time</c>, read through the view that unions the
+    /// archive. A failed read leaves the tracker to learn from the first reads and never blocks the run.
     /// </summary>
     private async Task SeedQueryStoreTrackerAsync(int serverId, QueryStoreServerState state, DateTime nowUtc, CancellationToken cancellationToken)
     {
@@ -97,10 +96,9 @@ public partial class RemoteCollectorService
     private sealed record QueryStoreItemRead(QueryStoreRouteDecision Decision, DateTime? NewWatermark, bool Cut);
 
     /// <summary>
-    /// Opens the replica connection for one run: the server's own login at <see cref="ServerConnection.QueryStoreReplica"/>
-    /// with <c>ApplicationIntent=ReadOnly</c>. Null when it cannot be opened: the caller then reads every database from the
-    /// primary this run (<c>replica_unavailable</c>). A test supplying <see cref="ReplicaReaderOverrideForTests"/> gets an
-    /// unopened stand-in, and is counted.
+    /// Opens the replica connection for one run: the server's own login at <see cref="ServerConnection.QueryStoreReplica"/> with
+    /// <c>ApplicationIntent=ReadOnly</c>. Null when it cannot be opened, and the caller reads every database from the primary this
+    /// run (<c>replica_unavailable</c>). A test supplying <see cref="ReplicaReaderOverrideForTests"/> gets an unopened stand-in.
     /// </summary>
     private async Task<SqlConnection?> TryOpenQueryStoreReplicaAsync(ServerConnection server, CancellationToken cancellationToken)
     {

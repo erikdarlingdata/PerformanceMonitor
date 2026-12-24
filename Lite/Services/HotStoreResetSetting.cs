@@ -14,8 +14,7 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The amount of data in the hot store at which Lite archives every hot table to Parquet and recreates <c>monitor.duckdb</c>
-/// (#9238), and where that number came from. <see cref="Source"/> is <see cref="HotStoreResetSetting.SourceDefault"/> or
-/// <see cref="HotStoreResetSetting.SourceSetting"/>.
+/// (#9238), and its source: <see cref="HotStoreResetSetting.SourceDefault"/> or <see cref="HotStoreResetSetting.SourceSetting"/>.
 /// </summary>
 internal sealed record HotStoreResetLimit(double Mb, string Source)
 {
@@ -30,25 +29,18 @@ internal sealed record HotStoreResetLimit(double Mb, string Source)
     internal const double FileCeilingFactor = 2;
 
     /// <summary>
-    /// True when the store is due a reset (#9238). The reset point counts the DATA in the store (<paramref name="usedMb"/>, the used
-    /// blocks), not the file: DuckDB keeps freed blocks in the file, so the file runs well past its data, and a file-length check
-    /// reset the store long before the data warranted it. A null <paramref name="usedMb"/> (the read timed out behind a checkpoint or
-    /// failed) does not decide: the file length is not the data, so falling back to it would bring back the early reset. Only the file
-    /// reaching <see cref="FileCeilingMb"/>, twice the reset point, resets without the data read, and the next housekeeping tick
-    /// reads again.
+    /// True when the store is due a reset (#9238). The reset point counts the DATA (<paramref name="usedMb"/>, the used blocks), not
+    /// the file, because DuckDB keeps freed blocks in the file. A null <paramref name="usedMb"/> (the read timed out or failed) does
+    /// not decide. Only the file reaching <see cref="FileCeilingMb"/> resets without the data read.
     /// </summary>
     internal bool IsReached(double? usedMb, double fileMb) => fileMb >= FileCeilingMb || (usedMb is { } used && used >= Mb);
 }
 
 /// <summary>
-/// The <c>hot_store_reset_mb</c> setting (#9238). The reset point was a fixed 512 MB, and a headless install with six servers and
-/// the default collectors already holds 470 to 520 MB, so it reset routinely and held collection for a few seconds each time.
-/// Automatic scaling with the server count was not chosen: a larger hot file has a cost (see the guide), and an operator
-/// should weigh it knowingly.
-///
-/// <para>A number of MB. The default is <see cref="DefaultMb"/>, the floor <see cref="MinMb"/> and the ceiling
-/// <see cref="MaxMb"/>. A value outside the range is clamped to the nearest bound, and the log says so once. A value that is not a
-/// number is the default, also logged once. It is read once at startup, so a changed value takes effect at the next start.</para>
+/// The <c>hot_store_reset_mb</c> setting (#9238), in MB. The default is <see cref="DefaultMb"/>, the floor <see cref="MinMb"/>
+/// and the ceiling <see cref="MaxMb"/>. A value outside the range is clamped and a non-number is the default, each logged once.
+/// It is read once at startup. It does not scale with the server count because a larger hot file has a cost an operator should
+/// weigh knowingly.
 /// </summary>
 internal static class HotStoreResetSetting
 {

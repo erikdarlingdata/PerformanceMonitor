@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /// pending layout pass has actually run -- which this test project cannot reproduce without a real,
 /// sized WPF window. So these pins split in two: a source scan of
 /// <c>PlanViewerControl.Minimap.cs</c> for the ordering/deferral the fix depends on (fails on the old
-/// code, the same technique <see cref="PlanViewerCapabilityPinTests"/> uses for paste-path ordering),
+/// code),
 /// plus a pure-math reproduction of the issue's own measured pixel numbers against
 /// <see cref="MinimapLayout.GetNodeCenterOffset"/>, which needs no WPF at all. Also pins a follow-on
 /// fix from #4643: a latent re-queue loop in the #4622 zero-size-canvas retry (<c>CloseMinimapPanel</c>

@@ -23,16 +23,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>/lean</c> URL path (#9388): a short <c>tools/list</c> for clients that load every listed tool into the model's context.
-/// It lists the four entry tools, <c>find_tools</c> and <c>call_tool</c>. The session still SERVES the caller's whole tool set
-/// (after the token and write policy), so <c>find_tools</c> can search every tool the caller can call, a direct <c>tools/call</c> of an
-/// unlisted tool works as it does on <c>/</c> (the same token can call it there, so this path adds no reach), and
-/// <c>call_tool</c> can dispatch.
-///
-/// <para><c>call_tool</c> is served on <c>/lean</c> only. It runs no tool itself. <see cref="CallToolFilter"/>, the OUTERMOST call-tool
-/// filter, checks the rules, rewrites the request to the inner tool's name, arguments and matched tool, and calls next, so every later
-/// filter (the unknown-argument guard, the latency record, GCF, the database-name filter, the data-detail mask, the statement filter)
-/// and the SDK's dispatch see a direct call. A handler that called the inner tool's own <c>InvokeAsync</c> would skip them all.</para>
+/// The <c>/lean</c> URL path (#9388): a short <c>tools/list</c> (entry tools, <c>find_tools</c>, <c>call_tool</c>) for clients
+/// that load every listed tool. The session still serves the caller's whole permitted set, so unlisted tools work directly.
+/// <para><c>call_tool</c> (<c>/lean</c> only) runs nothing itself: <see cref="CallToolFilter"/>, the outermost filter, checks the
+/// rules and rewrites the request so later filters and dispatch see a direct call. Calling the inner <c>InvokeAsync</c> from a
+/// handler would skip them all.</para>
 /// </summary>
 internal static class DarlingLeanToolProfile
 {

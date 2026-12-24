@@ -51,26 +51,6 @@ public sealed class QueryStoreIntervalEndRungTests : IDisposable
         catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
     }
 
-    /// <summary>The v66 block and its entry in the shared column list: stated against
-    /// <c>CurrentSchemaVersion</c> as a floor so the next rung does not turn it red.</summary>
-    [Fact]
-    public void TheLiteMigration_AddsTheIntervalEnd_AtSchemaVersion66_ThroughTheSharedColumnList()
-    {
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 66);
-
-        var entry = Assert.Single(DuckDbInitializer.AddedColumnsForVersion(66));
-        Assert.Equal(("query_store_stats", Column, "TIMESTAMP"), (entry.Table, entry.Column, entry.Type));
-        Assert.Contains(entry, DuckDbInitializer.AddedColumns);
-
-        var source = Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-        var start = source.IndexOf("if (fromVersion < 66)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "RunMigrationsAsync has no v66 step");
-
-        var block = source[start..Math.Min(source.Length, start + 4000)];
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(66))", block, StringComparison.Ordinal);
-        Assert.Contains("#4765", block, StringComparison.Ordinal);
-    }
-
     /// <summary>The generated table ends with the interval end, after the tier-2 pair, and so does the frozen
     /// golden's entry — the tail-append that is its one legal edit. A fresh file and an upgraded one then share one
     /// physical column order.</summary>

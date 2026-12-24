@@ -12,14 +12,11 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The rules for the per-server AWS role (#5452): which IAM role Darling assumes to reach an Amazon RDS or Aurora
-/// target, and the optional external ID that goes with it. One validator for every surface that takes the two
-/// values (darling.json, the MCP and web edit paths, the desktop viewer), so they cannot disagree. The store's
-/// <c>config_monitored_servers_aws_role_check</c> is a coarser backstop for a blind write; the exact rules live
-/// here.
-///
-/// <para>Both values are trimmed, and a blank value is "not set" (<see cref="Normalize"/>). The patterns are ASCII
-/// only, with no <c>\w</c>: in .NET <c>\w</c> matches Unicode letters, and AWS does not.</para>
+/// The rules for the per-server AWS role (#5452): the IAM role Darling assumes to reach an RDS or Aurora target, and its optional
+/// external ID. One validator for every surface that takes them (darling.json, MCP and web edits, the viewer). The store's
+/// <c>config_monitored_servers_aws_role_check</c> is a coarser backstop.
+/// <para>Values are trimmed and a blank is "not set" (<see cref="Normalize"/>). The patterns are ASCII only, with no <c>\w</c>:
+/// .NET <c>\w</c> matches Unicode letters and AWS does not.</para>
 /// </summary>
 public static class AwsRoleSettings
 {
@@ -85,9 +82,8 @@ public static class AwsRoleSettings
     }
 
     /// <summary>
-    /// The error text for a malformed role ARN, or null when it is fine or not set. Pass a value already through
-    /// <see cref="Normalize"/>. Accepts an IAM role in the <c>aws</c> partition or an <c>aws-*</c> one (China,
-    /// GovCloud), with an optional path.
+    /// The error text for a malformed role ARN, or null when fine or not set. Pass a value through <see cref="Normalize"/> first.
+    /// Accepts an IAM role in the <c>aws</c> partition or an <c>aws-*</c> one (China, GovCloud), with an optional path.
     /// </summary>
     public static string? ValidateRole(string? role)
     {
@@ -156,9 +152,8 @@ public static class AwsRoleSettings
     }
 
     /// <summary>
-    /// True when an edit changes the role to a new one while the target has an external ID stored and the edit
-    /// sent none: the old ID would silently become the new role's, so the caller has to say what it wants. A
-    /// cleared role, an unchanged role and a target with no stored ID never need one.
+    /// True when an edit changes the role to a new one while the target has an external ID stored and the edit sent none: the old ID
+    /// would silently become the new role's. A cleared role, an unchanged role and a target with no stored ID never need one.
     /// </summary>
     public static bool RoleChangeNeedsExternalId(string? oldRole, string? newRole, bool externalIdStored, bool externalIdSent)
     {

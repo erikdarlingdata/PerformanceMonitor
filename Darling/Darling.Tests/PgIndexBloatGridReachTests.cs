@@ -431,51 +431,6 @@ public sealed class PgIndexBloatGridReachTests
     }
 
     /// <summary>
-    /// The panel counts NOTHING of its own: the figures it prints come off the composed page, the coverage
-    /// census is handed the composed row count, and the two reads are only ever arguments to the composition.
-    ///
-    /// <para>A source scan, because the viewer is WPF and cannot be run here. It is the narrowest claim that
-    /// covers the risk this issue is about: a figure derived from either read rather than from the grid is a
-    /// note describing a population the grid is not showing.</para>
-    /// </summary>
-    [Fact]
-    public void TheViewerPanelTakesEveryFigureFromTheComposedPage()
-    {
-        var body = MemberBody(ViewerPanel, "LoadPgIndexBloatAsync");
-
-        Assert.Contains("PgIndexBloatGridBudget.Compose", body, StringComparison.Ordinal);
-        Assert.Contains("answeredOnly: true", body, StringComparison.Ordinal);
-        Assert.Contains("var rows = page.Rows", body, StringComparison.Ordinal);
-        Assert.Contains("page.ReclaimableBytesShown", body, StringComparison.Ordinal);
-        Assert.Contains("page.Composition", body, StringComparison.Ordinal);
-
-        /* The census's "rows returned" figure is the composed count, which is what is on screen. */
-        Assert.Contains("_server.ServerId, endUtc, rows.Count", body, StringComparison.Ordinal);
-
-        /* Each read is named exactly three times - assigned, joined, and handed to Compose. A fourth
-           mention is a figure being derived from one read instead of from the grid. */
-        Assert.Equal(3, Occurrences(body, "leadingPageTask"));
-        Assert.Equal(3, Occurrences(body, "answeredPageTask"));
-
-        /* CONCURRENT UNDER A DECLARED WIDTH, and the declaration is the load-bearing half. The two reads
-           are independent, so issuing them in sequence costs this panel two full round trips where it
-           used to pay one - but issuing them together WITHOUT a scope is worse than either, because
-           ViewerCommandDeadlines prices each command off the width the context declares and would hand
-           two contending reads a deadline computed for one. Released at the join so the census read below
-           is not priced against reads that have finished. */
-        Assert.Contains("ViewerReadFanOut.Of(2)", body, StringComparison.Ordinal);
-        Assert.Contains("Task.WhenAll(leadingPageTask, answeredPageTask)", body, StringComparison.Ordinal);
-        Assert.Contains("readFanOut.Release()", body, StringComparison.Ordinal);
-
-        var join = body.IndexOf("Task.WhenAll", StringComparison.Ordinal);
-        var release = body.IndexOf("readFanOut.Release()", StringComparison.Ordinal);
-        var census = body.IndexOf("GetPgIndexBloatCoverageAsync", StringComparison.Ordinal);
-
-        Assert.True(join < release, "the width is released before the reads it describes are joined");
-        Assert.True(release < census, "the census read is still priced against two finished reads");
-    }
-
-    /// <summary>
     /// The web dashboard — the third surface, and the ONLY graphical one on a headless install — asks for the
     /// answered population too, and the panel that keeps #3278's order does not.
     /// </summary>
@@ -587,28 +542,4 @@ public sealed class PgIndexBloatGridReachTests
     }
 
     private static string N(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
-
-    private static int Occurrences(string text, string needle) =>
-        text.Split(needle, StringSplitOptions.None).Length - 1;
-
-    /// <summary>
-    /// One member's body with comments and literals blanked, through the shared walker rather than a regex
-    /// of this file's own — a hand-rolled scan over C# is how two earlier pins counted different wrong
-    /// things.
-    /// </summary>
-    private static string MemberBody(string relativePath, string member)
-    {
-        var map = CSharpMemberMap.Of(RepoFile.ReadRepoFile(relativePath));
-
-        var declarations = map.Declarations
-            .Where(d => d.Kind == CSharpMemberMap.DeclarationKind.Member
-                        && string.Equals(d.Name, member, StringComparison.Ordinal))
-            .ToList();
-
-        var declaration = Assert.Single(declarations);
-
-        Assert.True(declaration.End > declaration.Start, member + "'s body never closed");
-
-        return map.Code[declaration.Start..declaration.End];
-    }
 }

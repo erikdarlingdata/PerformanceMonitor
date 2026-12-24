@@ -21,9 +21,12 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
+   live collection. */
 public sealed class ComposeQueryStoreStampPlanLiveTests
 {
-    internal sealed record PlanNode(string Type, string? Relation, string? Index, long Loops, double Rows, string Conditions, int Depth, string Path);
+    internal sealed record PlanNode(string Type, string? Relation, string? Index, long Loops, double Rows, string Conditions, int Depth, string Path, double Removed = 0);
 
     /// <summary>Compiles a panel on the stamp route and runs it under EXPLAIN (ANALYZE, FORMAT JSON); returns every plan node, flattened.</summary>
     internal static async Task<(string Sql, IReadOnlyList<PlanNode> Nodes)> ExplainAsync(
@@ -32,6 +35,8 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
         var plan = QueryStoreRankedHarness.Parse(planJson);
         var (compiled, error) = QueryStoreRankedHarness.Product(plan, context);
         Assert.True(error is null, error);
+        /* A run that scopes by resolved ids binds them before the statement runs (#11777); a compile with no ids parameter is left alone. */
+        await ComposePanelRunner.BindServerIdsAsync(connection, compiled!, ct);
         await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + compiled!.Sql, connection) { CommandTimeout = 120 };
         foreach (var parameter in compiled.Parameters)
         {
@@ -53,7 +58,7 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
         var conditions = string.Join(" ;; ", new[] { "Index Cond", "Filter", "Recheck Cond", "Join Filter", "Hash Cond", "Merge Cond" }
             .Select(k => node[k]?.GetValue<string>() is { } v ? k + ": " + v : null).Where(x => x is not null));
         into.Add(new PlanNode(type, relation, node["Index Name"]?.GetValue<string>(), node["Actual Loops"]?.GetValue<long>() ?? 1,
-            node["Actual Rows"]?.GetValue<double>() ?? 0, conditions, depth, path));
+            node["Actual Rows"]?.GetValue<double>() ?? 0, conditions, depth, path, node["Rows Removed by Filter"]?.GetValue<double>() ?? 0));
         if (node["Plans"] is JsonArray children)
         {
             foreach (var child in children)
@@ -185,6 +190,83 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
         finally
         {
             await ComposeStampLiveSupport.CleanupAsync(scratch, connection, source, bodySucceeded);
+        }
+    }
+
+    private const string ScopedPanel = "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":5,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}";
+
+    private static bool IsStamp(PlanNode n) => string.Equals(n.Relation, "query_store_compose_stamp", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11777: a scoped panel on the stamp route reads the scoped server's stamp rows of the window about once, however many hours the build
+    /// ledger holds for that server. The scope sits on the fact row, so the planner cannot start from the registry and walk the stamp index
+    /// once per ledger hour (the ledger holds 201 hours of the scoped server, the window 24). The count is the rows each stamp scan returns
+    /// plus the rows it removes with a filter, times its loops.
+    /// </summary>
+    [Fact]
+    public async Task AScopedStampRead_ReadsTheScopedServersWindowRowsOnce_WhateverHoursTheLedgerHolds()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ComposeStampLiveSupport.BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            var hourNow = ComposeStampLiveSupport.ThisHour();
+            const int LedgerHours = 201;
+            const int WindowHours = 24;
+            var newestHour = hourNow.AddHours(-3);
+            var start = newestHour.AddHours(-(WindowHours - 1));
+            var end = hourNow.AddMinutes(-40);
+            var through = hourNow.AddHours(-2);
+
+            /* Forty registered servers, each with 30 stamp rows to the hour for 201 hours (the 24 of the window and 177 older), so the window
+               is a small slice of a stamp table the planner reads through its index. The ledger holds all 201 hours for the scoped server
+               (server 1) and the window's 24 for the others. */
+            await ComposeStampLiveSupport.ExecAsync(connection,
+                "INSERT INTO collect.servers (server_id, server_name, is_enabled) SELECT i, 'plan-srv' || i, TRUE FROM generate_series(1, 40) AS i", ct);
+            await ComposeStampLiveSupport.ExecAsync(connection, $@"
+INSERT INTO collect.query_store_compose_stamp_built (server_id, hour, late_seq, built_seq, built_at, source_rows, stamp_rows)
+SELECT s.i, h.hour, 1, 1, h.hour, 30, 30
+FROM generate_series(1, 40) AS s (i)
+CROSS JOIN LATERAL (SELECT TIMESTAMP '{ComposeStampLiveSupport.At(newestHour)}' - g * interval '1 hour' AS hour
+                    FROM generate_series(0, CASE WHEN s.i = 1 THEN {LedgerHours - 1} ELSE {WindowHours - 1} END) AS g) AS h", ct);
+            await ComposeStampLiveSupport.ExecAsync(connection, $@"
+INSERT INTO collect.query_store_compose_stamp
+(collection_time, wide_rows, ec_count, ec_min, ec_max, ec_sum, server_id, database_name, module_name, query_hash)
+SELECT h.hour + (k % 12) * interval '5 minutes', 1, 1, k, k, k, s.i, 'db' || (k % 4), 'mod' || k, 'hash' || k
+FROM generate_series(1, 40) AS s (i)
+CROSS JOIN LATERAL (SELECT TIMESTAMP '{ComposeStampLiveSupport.At(newestHour)}' - g * interval '1 hour' AS hour FROM generate_series(0, {LedgerHours - 1}) AS g) AS h
+CROSS JOIN generate_series(0, 29) AS k
+ORDER BY h.hour, s.i, k", ct);
+            await ComposeStampLiveSupport.ExecAsync(connection,
+                "ANALYZE collect.query_store_compose_stamp; ANALYZE collect.query_store_compose_stamp_built; ANALYZE collect.servers", ct);
+
+            var windowRows = await ComposeStampLiveSupport.CountAsync(connection,
+                $"SELECT count(*) FROM collect.query_store_compose_stamp WHERE server_id = 1 AND collection_time >= TIMESTAMP '{ComposeStampLiveSupport.At(start)}' AND collection_time < TIMESTAMP '{ComposeStampLiveSupport.At(through)}'", ct);
+            Assert.Equal(WindowHours * 30, windowRows);
+            Assert.Equal(LedgerHours, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE server_id = 1", ct));
+
+            var context = QueryStoreRankedHarness.WideContext(start, end, new[] { "plan-srv1" }) with { QueryStoreStampThrough = through, ScopeByResolvedIds = true };
+            var (sql, nodes) = await ExplainAsync(connection, ScopedPanel, context, ct);
+            Assert.Contains("collect.query_store_compose_stamp AS f", sql, StringComparison.Ordinal);
+            var stamp = nodes.Where(n => IsStamp(n) && n.Type.Contains("Scan", StringComparison.Ordinal)).ToList();
+            Assert.True(stamp.Count > 0, "the plan reads no stamp scan\n" + Dump(nodes));
+
+            var read = stamp.Sum(n => (n.Rows + n.Removed) * n.Loops);
+            Assert.True(read < 2 * windowRows,
+                $"the stamp scans read {read} rows (returned plus removed, times loops) for {windowRows} scoped rows in the window\n{Dump(nodes)}");
+            Assert.True(stamp.All(n => n.Loops <= WindowHours),
+                $"a stamp scan loops {stamp.Max(n => n.Loops)} times, more than the window has hours ({WindowHours})\n{Dump(nodes)}");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
 }

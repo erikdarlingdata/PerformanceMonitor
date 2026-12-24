@@ -16,9 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects memory grant statistics from sys.dm_exec_query_resource_semaphores via the
-    /// shared <see cref="MemoryGrantsCollector"/> definition (query text, composite delta key,
-    /// and payload order live there — the cross-SKU parity contract).
+    /// Collects memory grant statistics from sys.dm_exec_query_resource_semaphores via the shared
+    /// <see cref="MemoryGrantsCollector"/> definition.
     /// </summary>
     private Task<int> CollectMemoryGrantStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(MemoryGrantsCollector.Instance, server, cancellationToken);

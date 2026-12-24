@@ -38,7 +38,10 @@ CREATE TABLE collect.pg_statement_stats (
     delta_total_exec_time_ms bigint,
     delta_rows bigint,
     sample_interval_seconds integer,
-    database_name text
+    database_name text,
+    jit_functions bigint,
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision
 );
 
 CREATE TABLE collect.pg_database_stats (
@@ -55,7 +58,23 @@ CREATE TABLE collect.pg_database_stats (
     temp_bytes bigint,
     deadlocks bigint,
     stats_reset timestamp without time zone,
-    numbackends integer
+    numbackends integer,
+    conflicts bigint,
+    checksum_failures bigint,
+    tup_returned bigint,
+    tup_fetched bigint,
+    tup_inserted bigint,
+    tup_updated bigint,
+    tup_deleted bigint,
+    session_time double precision,
+    active_time double precision,
+    idle_in_transaction_time double precision,
+    sessions bigint,
+    sessions_abandoned bigint,
+    sessions_fatal bigint,
+    sessions_killed bigint,
+    parallel_workers_to_launch bigint,
+    parallel_workers_launched bigint
 );
 
 CREATE TABLE collect.pg_wait_stats (
@@ -117,7 +136,8 @@ CREATE TABLE collect.pg_cpu_utilization (
     memory_cached_bytes bigint,
     memory_buffers_bytes bigint,
     memory_active_bytes bigint,
-    configured_memory_bytes bigint
+    configured_memory_bytes bigint,
+    memory_percent double precision
 );
 
 CREATE TABLE collect.pg_write_stats (
@@ -194,7 +214,16 @@ CREATE TABLE collect.pg_replication_slot_stats (
     catalog_xmin_age bigint,
     inactive_since timestamp without time zone,
     invalidation_reason text,
-    conflicting boolean
+    conflicting boolean,
+    spill_txns bigint,
+    spill_count bigint,
+    spill_bytes bigint,
+    stream_txns bigint,
+    stream_count bigint,
+    stream_bytes bigint,
+    total_txns bigint,
+    total_bytes bigint,
+    stats_reset timestamp without time zone
 );
 
 CREATE TABLE collect.pg_xmin_horizon (

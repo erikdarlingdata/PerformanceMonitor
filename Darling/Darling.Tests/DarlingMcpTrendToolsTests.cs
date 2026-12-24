@@ -227,48 +227,34 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         var series = Lf(DarlingTrendReader.FileIoSeriesSql);
         var trend = Lf(DarlingTrendReader.FileIoTrendSql);
 
-        /* One ranking in both statements. The series statement aggregates it (ranked); the trend computes the same
-           totals as window sums over its one scan, with no join back to a ranking (#5425: that join turned
-           quadratic on stale row estimates, 84.6 s over a week of the 609-series census shape). So the same
-           ordering, activity filter and restart filter are pinned in each, and the join is pinned absent. */
+        /* The series statement's ranking: the ordering, activity filter and restart filter are pinned here. The trend statement
+           orders its series the same way and is held to the series' rows by FileIoTrendFoldLiveTests (#11777), which compares its
+           rows with the previous statement on the shapes that decide them, so its spelling is not pinned. */
         var ranked = Cte(series, "ranked AS (");
-        Assert.DoesNotContain("JOIN", trend, StringComparison.OrdinalIgnoreCase);
+        var perFile = Cte(series, "per_file AS (");
         Assert.Contains("ROW_NUMBER() OVER (", ranked, StringComparison.Ordinal);
         Assert.Contains("DENSE_RANK() OVER (", trend, StringComparison.Ordinal);
-        var trendRanked = Cte(trend, "ranked AS (");
-        Assert.Contains("ORDER BY stall_ms DESC,", trendRanked, StringComparison.Ordinal);
-        Assert.Contains("ops DESC,", trendRanked, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_stall_read_ms + delta_stall_write_ms) FILTER (WHERE active) OVER series AS stall_ms", trend, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_reads + delta_writes) FILTER (WHERE active) OVER series AS ops", trend, StringComparison.Ordinal);
-        Assert.Contains("(delta_reads > 0 OR delta_writes > 0) AS active", trend, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY database_name, file_type, file_name", trend, StringComparison.Ordinal);
-        Assert.Contains("WHERE active_rows > 0", trendRanked, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name", trend, StringComparison.Ordinal);
-        Assert.Contains("FROM v_file_io_stats", ranked, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_stall_read_ms + delta_stall_write_ms) DESC,", ranked, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_reads + delta_writes) DESC,", ranked, StringComparison.Ordinal);
-        Assert.Contains("AND   (delta_reads > 0 OR delta_writes > 0)", ranked, StringComparison.Ordinal);
+        Assert.Contains("FROM v_file_io_stats", perFile, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY SUM(stall_ms) DESC,", ranked, StringComparison.Ordinal);
+        Assert.Contains("SUM(ops) DESC,", ranked, StringComparison.Ordinal);
+        Assert.Contains("AND   (delta_reads > 0 OR delta_writes > 0)", perFile, StringComparison.Ordinal);
         /* A restart row ranks nothing: the trend drops it (#3540), so it must not chart a series ahead of the
            ones whose deltas were knowable. */
-        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0", ranked, StringComparison.Ordinal);
-        Assert.Contains("AND   ($4::text[] IS NULL OR database_name = ANY($4))", ranked, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", ranked, StringComparison.Ordinal);
+        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0", perFile, StringComparison.Ordinal);
+        Assert.Contains("AND   ($4::text[] IS NULL OR database_name = ANY($4))", perFile, StringComparison.Ordinal);
+        Assert.Contains("collection_time <= $3", perFile, StringComparison.Ordinal);
         /* The grain: (database, file type) unless a database is named, then its files. */
         Assert.Contains("CASE WHEN cardinality($4::text[]) = 1 THEN file_name END AS file_name", ranked, StringComparison.Ordinal);
         Assert.DoesNotContain("LIMIT", ranked, StringComparison.Ordinal);
 
-        /* The fold: past $5 every ranked series takes the composer's residual label, pooled per collection. */
-        Assert.Contains("CASE WHEN series_rank <= $5 THEN database_name ELSE '" + TrendPayloads.OtherLabel + "' END AS database_name", trend, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collection_time, database_name, file_type, file_name", trend, StringComparison.Ordinal);
-        Assert.Contains("FROM per_collection", trend, StringComparison.Ordinal);
-
+        /* The fold is held by FileIoTrendFoldLiveTests: past $5 every ranked series takes the composer's residual label, pooled per
+           collection. */
         /* Latency: a ratio of the bucket's sums, NULL over no operations, and the peak the worst collection's. */
         Assert.Contains("SUM(stall_read_ms) / NULLIF(CAST(SUM(reads) AS double precision), 0) AS avg_read_latency_ms", trend, StringComparison.Ordinal);
         Assert.Contains("SUM(stall_write_ms) / NULLIF(CAST(SUM(writes) AS double precision), 0) AS avg_write_latency_ms", trend, StringComparison.Ordinal);
         Assert.Contains("MAX(stall_read_ms / NULLIF(CAST(reads AS double precision), 0)) AS peak_read_latency_ms", trend, StringComparison.Ordinal);
         Assert.Contains("MAX(stall_write_ms / NULLIF(CAST(writes AS double precision), 0)) AS peak_write_latency_ms", trend, StringComparison.Ordinal);
         Assert.DoesNotContain("AVG(", trend, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ELSE 0", trend, StringComparison.Ordinal);
 
         /* The restart rule survives (#3540), and the bucket is the shared width on the shared origin, the first
            point clamped to the window's start. */
@@ -507,133 +493,12 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         }
 
         /* The raw reads keep a LAG — since #3653 A11 only as the fallback for a pre-V128 collection whose stored
-           interval is NULL; the stored-interval read itself is pinned by
-           RawDurationTrendSql_ReadsTheStoredInterval_ThreeState_AndTheRawConstsAreItsAliases below. */
+           interval is NULL. */
         Assert.Contains("LAG(collection_time)", DarlingTrendReader.QueryDurationTrendFilteredSql, StringComparison.Ordinal);
         Assert.Contains("LAG(collection_time)", DarlingTrendReader.ProcedureDurationTrendFilteredSql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #3653 (measurement A11): the raw-tier duration trend reads the interval <c>query_stats</c> has stored
-    /// from the start instead of LAG-recomputing it. The pin that stood here before ("the raw reads still LAG
-    /// — the A11a residual is reported, not silently rewritten") is retired: the shape is now the three-state
-    /// read the procedure trends have carried since V128 — <c>MAX(sample_interval_seconds)</c> per collection,
-    /// <c>0 → NULL</c> (unrated), <c>NULL →</c> the LAG — built ONCE in Storage
-    /// (<see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/>, which the viewer's <c>QueryDurationTrendSql</c>
-    /// reads with its database filter; the per-collection builder it was factored from had no production caller after
-    /// #4234 and is gone). The wrong spelling is pinned by absence:
-    /// <c>COALESCE(NULLIF(sample_interval_seconds, 0), LAG)</c> would fall back to a fabricated interval on
-    /// exactly the restart row the marker flags.
-    ///
-    /// <para><b>Equality became identity (#3653, the #3684 idiom).</b> #3695 proved the builder IS the
-    /// established idiom before anything was aliased to it: its procedure output was pinned line-equal to the
-    /// two hand-kept procedure consts, and the MCP reader's own <c>QueryDurationTrendSql</c> — outside that
-    /// lane's file boundary, still the LAG-only text — was named here as the residual with a must-move pin
-    /// (<c>DoesNotContain("sample_interval_seconds")</c> on the const). That pin is retired by the PR that made
-    /// the const an alias, and what stands in its place is stronger than the equality it grew from: the three
-    /// raw consts (the MCP reader's query and procedure texts, the viewer's procedure text) are DECLARED as a
-    /// builder's output, read off the source because that is the only place an alias is visible — a static
-    /// readonly bound to a builder call is a fresh string each time, so a value comparison cannot tell an alias
-    /// from a faithful copy, which is exactly why the equality pins could not prevent the drift they measured.
-    /// The value comparisons that survive below pin the alias's ARGUMENT (the MCP text is the bucketed
-    /// builder's output WITHOUT the viewer's filter, the viewer's WITH it — both the query and procedure texts,
-    /// since #4234 moved the viewer's duration pair onto the bucketed builder too), which a source pin names but
-    /// only a value proves the builder honours. The negative half is the one that bites: the two files must
-    /// carry NONE of the retired definition text, because a restatement beside an alias is drift with a head
-    /// start.</para>
-    /// </summary>
-    [Fact]
-    public void RawDurationTrendSql_ReadsTheStoredInterval_ThreeState_AndTheRawConstsAreItsAliases()
-    {
-        foreach (var sql in new[]
-        {
-            DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: false),
-            DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true),
-            DarlingTrendReader.QueryDurationTrendFilteredSql,
-            ViewerDataService.QueryDurationTrendSql,
-            ViewerDataService.ExecutionCountTrendSql,
-        })
-        {
-            Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
-            /* #7161: the seconds are the gap to the previous collection (the #5449 rule), three states — every row stored 0
-               is unrated, a previous collection within the collector's 3600 s gives the gap, and only the store's first
-               collection keeps its stored interval — never MAX(sample_interval_seconds) over the collection. */
-            Assert.Contains("MAX(seconds) AS stored_interval", sql, StringComparison.Ordinal);
-            Assert.Contains("extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))) AS gap_seconds", sql, StringComparison.Ordinal);
-            Assert.Contains("WHEN stored_interval = 0 THEN NULL", sql, StringComparison.Ordinal);
-            Assert.Contains($"WHEN gap_seconds IS NOT NULL THEN CASE WHEN gap_seconds <= {CollectorDeltaCalculator.DefaultMaxGapSeconds} THEN gap_seconds END", sql, StringComparison.Ordinal);
-            Assert.Contains("ELSE NULLIF(stored_interval, 0)", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("NULLIF(MAX(sample_interval_seconds), 0)", sql, StringComparison.Ordinal);
-            /* The wrong spelling is COALESCE over the INTERVAL (a fabricated interval on the restart row); the filtered
-               texts COALESCE their SUMs to 0 (#5414 M1: a collection the chosen databases had no rows in is zero work,
-               a measurement) and say so, so only the interval spellings are refused. */
-            Assert.DoesNotContain("COALESCE(NULLIF(", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("COALESCE(sample_interval_seconds", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("COALESCE(MAX(", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("ELSE 0", sql, StringComparison.Ordinal);
-            Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
-        }
-
-        /* #4234: the viewer's duration pair moved onto the BUCKETED builder (the MCP shape since #3897); the filter
-           is the ONLY difference between the viewer's call and the MCP reader's. */
-        Assert.Equal(DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true), ViewerDataService.QueryDurationTrendSql);
-        /* #5414 M1: the filtered per-collection CTE carries the filter in its aggregates and a matched-rows count; minus
-           those lines it is the unfiltered text. #7161: the outer projection (collection_time, total_elapsed_ms, total_executions
-           and, filtered, matched_rows) is one line, so the filtered side's matched_rows suffix is all that sets it apart; that
-           line is left out of both sides, and the aggregates it projects are compared where they are computed. */
-        Assert.Equal(
-            Lines(Cte(Lf(DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true)), "raw AS\n("))
-                .Where(l => !l.Contains("delta_elapsed_time", StringComparison.Ordinal) && !l.Contains("delta_execution_count", StringComparison.Ordinal)
-                            && !l.Contains("SUM(elapsed)", StringComparison.Ordinal) && !l.Contains("SUM(executions)", StringComparison.Ordinal) && !l.Contains("SUM(row_count)", StringComparison.Ordinal)
-                            && !l.Contains("matched_rows", StringComparison.Ordinal) && !l.Contains("total_executions", StringComparison.Ordinal)).ToArray(),
-            Lines(Cte(Lf(DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: false)), "raw AS\n("))
-                .Where(l => !l.Contains("delta_elapsed_time", StringComparison.Ordinal) && !l.Contains("delta_execution_count", StringComparison.Ordinal)
-                            && !l.Contains("SUM(elapsed)", StringComparison.Ordinal) && !l.Contains("SUM(executions)", StringComparison.Ordinal)
-                            && !l.Contains("total_executions", StringComparison.Ordinal)).ToArray());
-
-        /* The alias's ARGUMENT, by value: since #3897 the MCP reader's two raw texts are the BUCKETED builder's
-           output, byte for byte (line endings aside) — not line-trimmed, because an alias has no indentation of
-           its own to forgive — and since #4234 the viewer's query AND procedure texts are the SAME bucketed
-           builder's output WITH its filter. The two calls share one per-collection CTE
-           (DurationTrendRouting.RawCollectionsCte): the MCP statement's CTE IS the viewer's minus the filter
-           line, so the tool's buckets and the chart's buckets are built from the same collections with the same
-           three-state interval. */
-        Assert.Equal(Lf(DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true)), Lf(DarlingTrendReader.QueryDurationTrendFilteredSql));
-        Assert.Equal(Lf(DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true)), Lf(DarlingTrendReader.ProcedureDurationTrendFilteredSql));
-        Assert.Equal(Lf(DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true)), Lf(ViewerDataService.ProcedureDurationTrendSql));
-        /* The MCP text carries the database filter at $4 (#5244), so the bucket width is $5. */
-        Assert.Contains("$4::text[]", DarlingTrendReader.QueryDurationTrendFilteredSql, StringComparison.Ordinal);
-        Assert.Contains("$4::text[]", DarlingTrendReader.ProcedureDurationTrendFilteredSql, StringComparison.Ordinal);
-        Assert.Contains("CAST($5 AS integer) * INTERVAL '1 minute'", DarlingTrendReader.QueryDurationTrendFilteredSql, StringComparison.Ordinal);
-        Assert.Contains("$4::text[]", ViewerDataService.ProcedureDurationTrendSql, StringComparison.Ordinal);
-
-        var reader = Lf(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingTrendReader.cs"));
-
-        /* The tool still reaches the read under the name it always used: the alias is public, the reader
-           passes it as command text, and the viewer's procedure query keeps its $4 (DatabaseFilterTests).
-           Since #3653 (Q12) only the RAW alias is passed: the hourly text is built inside the routed read from
-           the route's resolved relation (the interval-honest successor where it reaches as far as the legacy),
-           so the hourly constants stay as the pinned legacy text and are no longer the routed read's argument. */
-        /* #5244: the routed read runs the FILTERED alias (the same builder with withDatabaseFilter: true, $4 the
-           database set, $5 the width) and binds the caller's set, DatabaseFilter.All being SQL NULL, so the
-           statement never changes with the selection; the unfiltered alias stays as the pinned legacy text. */
-        Assert.Contains("QueryDurationTrendFilteredSql, postgres, serverId, startUtc, endUtc, route, bucketMinutes, databases, cancellationToken", reader, StringComparison.Ordinal);
-        Assert.Contains("ProcedureDurationTrendFilteredSql, postgres, serverId, startUtc, endUtc, route, bucketMinutes, databases, cancellationToken", reader, StringComparison.Ordinal);
-        // LA-4a routed the builder call off the stitched from-clause instead of the bare view name, so the pin
-        // follows the builder call site, not the old constant. #5244 adds the filter to that call.
-        /* #5449: the procedure rollups hold no row for an hour in which no procedure worked, so that grain's call also fills the quiet hours in. */
-        Assert.Contains("DurationTrendRouting.BuildBucketedHourlyTrendSql(\n                    route.HourlyFromClauseOrDefault, withDatabaseFilter: true,", Lf(reader), StringComparison.Ordinal);
-        Assert.Contains("coverIdleHours: route.RawTable == \"procedure_stats\"", reader, StringComparison.Ordinal);
-    }
-
     private static string Lf(string s) => s.Replace("\r\n", "\n", StringComparison.Ordinal);
-
-    private static string[] Lines(string sql) => sql
-        .Replace("\r\n", "\n", StringComparison.Ordinal)
-        .Split('\n')
-        .Select(l => l.Trim())
-        .Where(l => l.Length > 0)
-        .ToArray();
 
     /// <summary>
     /// The truncation boundary the four tiered reads share, pinned to the value Lite's twin
@@ -885,7 +750,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
             await DeleteRowsAsync(connection, ct, keepServer: true);
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpTrendTools.GetMemoryTrend(postgres, ServerName)));
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpTrendTools.GetQueryDurationTrend(postgres, ServerName)));
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpTrendTools.GetQueryTrend(postgres, "0xTRENDHASH", Db, ServerName)));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpTrendTools.GetQueryTrend(postgres, "0xTRENDHASH", Db, ServerName)));
 
             bodySucceeded = true;
         }

@@ -18,13 +18,10 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The Runnable Queue alert's sample read (#5641): one <see cref="RunnableQueueSample"/> per
-    /// <c>cpu_scheduler_stats</c> <c>collection_time</c> in the last <paramref name="lookbackMinutes"/> minutes,
-    /// newest first. A collection with one row uses that row's <c>avg_runnable_tasks_count</c> exactly; a collection the
-    /// collector split across several rows (each covering a subset of the schedulers while saying the full
-    /// <c>scheduler_count</c>, #5710) uses <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>, folded by the shared
-    /// <see cref="CpuSchedulerCollectionSql"/>. The twin of
-    /// <c>DarlingAlertReadAdapter.RunnableQueueSql</c>, in DuckDB's dialect. See <see cref="RunnableQueueSamplesSql"/>.
+    /// The Runnable Queue alert's sample read (#5641): one <see cref="RunnableQueueSample"/> per <c>cpu_scheduler_stats</c>
+    /// <c>collection_time</c> in the last <paramref name="lookbackMinutes"/> minutes, newest first. A collection the collector split across several
+    /// rows (#5710) uses <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c> from <see cref="CpuSchedulerCollectionSql"/>.
+    /// Twin of <c>DarlingAlertReadAdapter.RunnableQueueSql</c> in DuckDB's dialect. See <see cref="RunnableQueueSamplesSql"/>.
     /// </summary>
     public async Task<IReadOnlyList<RunnableQueueSample>> GetRunnableQueueSamplesAsync(int serverId, int lookbackMinutes)
     {
@@ -58,13 +55,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// <see cref="GetRunnableQueueSamplesAsync"/>'s text, exposed for the parity pins. One row per
-    /// <c>collection_time</c>, newest first (no tie is possible after the GROUP BY). The per-collection fold is NOT
-    /// written here: it is <see cref="CpuSchedulerCollectionSql.PerCollection"/> (#5710; one definition for every reader,
-    /// #5641 review), and this select takes <c>avg_runnable_tasks_count</c> from it as <c>per_scheduler</c>: the lone
-    /// row's own average, or the summed total over the highest scheduler count when the collection was split. A row whose
-    /// <c>avg_runnable_tasks_count</c> is NULL (no visible online scheduler) is not a row: the filter is on the stored
-    /// rows, before the fold. $1 server_id, $2 the naive-UTC floor.
+    /// <see cref="GetRunnableQueueSamplesAsync"/>'s text, exposed for the parity pins. One row per <c>collection_time</c>, newest first.
+    /// The per-collection fold is <see cref="CpuSchedulerCollectionSql.PerCollection"/> (#5710), not written here. A row whose
+    /// <c>avg_runnable_tasks_count</c> is NULL (no visible online scheduler) is not a row: the filter is on the stored rows, before the fold.
+    /// $1 server_id, $2 the naive-UTC floor.
     /// </summary>
     public static readonly string RunnableQueueSamplesSql = $"""
 SELECT

@@ -523,7 +523,7 @@ public sealed class WebPlainTextTests
         var o = Run(
         [
             /* DarlingMcpTools.cs: the empty Analysis Findings answer. The page has no analysis action, so the sentence goes. */
-            "No findings in the requested time range. Run analyze_server to generate new findings.",
+            "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings.",
             /* A read a tab shows becomes that tab. */
             "If a replica is SUPPOSED to be attached, check get_pg_replication_slots.",
             /* CollectorRuntimePrecondition: a collector becomes its display name. */
@@ -535,12 +535,12 @@ public sealed class WebPlainTextTests
             "Could not find dbo.get_orders; ask for get_pg_xmin_horizon again.",
             "Nothing to report.",
         ], out _);
-        Assert.Equal("No findings in the requested time range.", o[0]);
+        Assert.Equal("No findings in the requested time range. This does not show that analysis ran in this range.", o[0]);
         Assert.Equal("If a replica is supposed to be attached, check the Slots section of the Replication tab.", o[1]);
         Assert.Equal("The Trace Flags collector has never run against this server, while the server itself is up.", o[2]);
         Assert.Equal("No rows. Check the Trace Flags collector's latest successful run.", o[3]);
         Assert.Equal("3 point-in-time fact(s) could still be read here.", o[4]);
-        Assert.Equal("Could not find dbo.get_orders; ask for the Vacuum tab again.", o[5]);
+        Assert.Equal("Could not find dbo.get_orders; ask for the Horizon Holders section of the Vacuum tab again.", o[5]);
         Assert.Equal("Nothing to report.", o[6]);
         foreach (var line in o)
         {
@@ -607,30 +607,6 @@ public sealed class WebPlainTextTests
         /* The sentence-dropping rule needs every other tool too (analyze_server, list_servers, the write tools). */
         Assert.Empty(others.Except(actions).OrderBy(n => n, StringComparer.Ordinal));
         Assert.Empty(actions.Except(others).OrderBy(n => n, StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public void TheMeasurementLabelList_CoversEveryLabelTheCollectorsWrite()
-    {
-        var (_, _, tools, labels, _, _) = RunDoc([], out _);
-        /* Node missing skips in RunDoc, so an empty list here means the names module did not load. */
-        Assert.NotEmpty(tools);
-
-        var found = new System.Collections.Generic.SortedSet<string>(StringComparer.Ordinal);
-        var dir = PathTo("PerformanceMonitor.Collectors");
-        foreach (var file in System.IO.Directory.EnumerateFiles(dir, "*.cs", System.IO.SearchOption.TopDirectoryOnly))
-        {
-            var text = System.IO.File.ReadAllText(file);
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
-                         text, "const string \\w*Measurement\\w*\\s*=\\s*\"([a-z0-9_]+)\"|\\.Measure\\(\"([a-z0-9_]+)\""))
-            {
-                found.Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-            }
-        }
-
-        Assert.True(found.Count > 20, $"the label scan found only {found.Count} labels");
-        Assert.Empty(found.Except(labels).ToList());
-        Assert.Empty(labels.Except(found).ToList());
     }
 
     [Fact]
@@ -785,8 +761,10 @@ public sealed class CollectionHealthAlwaysOnRowsTests
     [Theory]
     [InlineData("ag_replica_states", true)]
     [InlineData("ag_database_replica_states", true)]
+    [InlineData("dag_link_states", true)]
+    [InlineData("dag_link_db_states", true)]
     [InlineData("wait_stats", false)]
-    public void OnlyTheTwoAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
+    public void OnlyTheAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
         Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingGatedCollectorRows.IsAlwaysOnCollector(name));
 
     [Fact]

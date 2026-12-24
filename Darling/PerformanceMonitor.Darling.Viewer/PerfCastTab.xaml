@@ -78,6 +78,13 @@
                 <TextBlock Grid.Row="0" Text="Assumptions" FontWeight="Bold" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
                 <ScrollViewer Grid.Row="1" x:Name="AssumptionsScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsControl x:Name="AssumptionsList">
+                        <!-- #11224: UI Automation names an item from its container, else from the item's ToString(), which for the
+                             assumption record is its type, key and braces. The container takes the sentence, so a screen reader reads that. -->
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Sentence, Mode=OneTime}"/>
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundBrush}"/>

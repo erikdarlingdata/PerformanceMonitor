@@ -208,6 +208,18 @@ out.varsReordered = report(await draw("Waits vars", 5, withValues({ b: "2", a: "
 out.varsChanged = report(await draw("Waits vars", 5, withValues({ a: "1", b: "3" })));
 out.varsChangedBack = report(await draw("Waits vars", 5, withValues({ a: "1", b: "2" })));
 
+// 7. the hours a panel is drawn over: the same brush on each, measured against a panel drawn over 100 hours
+const brushedMs = async (title, slot, scope) => {
+  await brush(await draw(title, slot, scope));
+  const at = (t) => Date.parse(/Z$/.test(t) ? t : t + "Z");
+  return at(last().windowEnd) - at(last().windowStart);
+};
+const hundred = await brushedMs("Axis hundred", 7, { server: "A", hours: 100 });
+out.axisHours = {
+  noRange: (100 * (await brushedMs("Axis default", 8, { server: "A" }))) / hundred,
+  tooLong: (100 * (await brushedMs("Axis longest", 9, { server: "A", hours: 100000 }))) / hundred,
+};
+
 fs.rmSync(scratch, { recursive: true, force: true });
 console.log(JSON.stringify(out));
 process.exit(0);

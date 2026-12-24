@@ -14,8 +14,8 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// What Lite keeps about one generic webhook destination's signing key besides the key itself (#6012): whether a key is
-/// saved and when the previous key stops signing. Both are plain facts: the settings row keeps them in settings.json, a
-/// route in its table row. The keys are in Windows Credential Manager.
+/// saved and when the previous key stops signing. The settings row keeps them in settings.json, a route in its table row.
+/// The keys are in Windows Credential Manager.
 /// </summary>
 public readonly record struct LiteSigningState(bool HasKey, DateTime? PreviousUntilUtc)
 {
@@ -36,12 +36,11 @@ public sealed record LiteSigningKeyResult(string? NewKey, LiteSigningState State
 }
 
 /// <summary>
-/// The signing keys of Lite's generic webhooks (#6012, Darling's #5998 ported). Lite is the sender, so it holds the keys:
-/// the settings row's generic URL has one key and each route with its own generic URL has one (decision D2). A key lives in
-/// Credential Manager (through <see cref="RouteSecretAccess"/>, as Lite's bearer token headers and route destinations do),
-/// the current key and, for the 7 days of <see cref="WebhookSigning.RotationOverlap"/> after a rotation, the previous one
-/// (D3). A saved flag with a key that will not open is reported as unreadable, and the caller turns the destination off, so a
-/// signed destination is never sent unsigned. Nothing here logs, returns in an error, or prints a key.
+/// The signing keys of Lite's generic webhooks (#6012, Darling's #5998). The settings row's generic URL has one key and
+/// each route with its own generic URL has one. A key lives in Credential Manager (through <see cref="RouteSecretAccess"/>):
+/// the current key and, for <see cref="WebhookSigning.RotationOverlap"/> after a rotation, the previous one. A saved flag
+/// with a key that will not open is reported as unreadable and the caller turns the destination off, so a signed
+/// destination is never sent unsigned. Nothing here logs, returns in an error, or prints a key.
 /// </summary>
 public static class LiteWebhookSigningKeys
 {
@@ -93,9 +92,9 @@ public static class LiteWebhookSigningKeys
     public static string ActionText(LiteSigningState state) => state.HasKey ? "Rotate key" : "Generate key";
 
     /// <summary>
-    /// Makes a new key and saves it as the current one; a current key already saved becomes the previous one for
-    /// <see cref="WebhookSigning.RotationOverlap"/>. The previous key is written first and the new one read back, so a refused
-    /// write leaves the saved state as it was. The caller saves the returned <see cref="LiteSigningKeyResult.State"/>.
+    /// Makes a new key and saves it as the current one. A current key already saved becomes the previous one for
+    /// <see cref="WebhookSigning.RotationOverlap"/>. The previous key is written first and the new one read back, so a
+    /// refused write leaves the saved state as it was. The caller saves the returned <see cref="LiteSigningKeyResult.State"/>.
     /// </summary>
     public static LiteSigningKeyResult Generate(RouteSecretAccess secrets, string currentName, string previousName, LiteSigningState state, DateTime nowUtc)
     {
@@ -137,12 +136,11 @@ public static class LiteWebhookSigningKeys
     }
 
     /// <summary>
-    /// <see cref="Generate(RouteSecretAccess, string, string, LiteSigningState, DateTime)"/> plus the save of the flag's home
-    /// (#6012, round 2): a new key is returned only after Credential Manager and <paramref name="saveState"/> both took it.
-    /// <paramref name="saveState"/> writes the new state (settings.json for the settings row, the route's row for a route) and
-    /// returns null when it worked, else why not. When it fails or throws, both Credential Manager names are put back as they
-    /// were before the call, no key is returned, and the error says so; if the put-back fails too, the error says that.
-    /// The error never contains a key.
+    /// <see cref="Generate(RouteSecretAccess, string, string, LiteSigningState, DateTime)"/> plus the save of the flag's
+    /// home (#6012): a new key is returned only after Credential Manager and <paramref name="saveState"/> both took it.
+    /// <paramref name="saveState"/> returns null when it worked, else why not. When it fails or throws, both Credential
+    /// Manager names are put back, no key is returned, and the error says so (and says if the put-back fails too). The
+    /// error never contains a key.
     /// </summary>
     public static LiteSigningKeyResult Generate(
         RouteSecretAccess secrets, string currentName, string previousName, LiteSigningState state, DateTime nowUtc,
@@ -246,9 +244,9 @@ public static class LiteWebhookSigningKeys
     }
 
     /// <summary>
-    /// Opens the keys of a destination. No saved flag is <see cref="WebhookSigningKeys.None"/>, unsigned. A saved flag whose
-    /// current key will not open sets <paramref name="unreadable"/> and gives none: the caller turns the destination off. The
-    /// previous key is read only while its window is open, and one that will not open is left out (the current key still signs).
+    /// Opens the keys of a destination. No saved flag is <see cref="WebhookSigningKeys.None"/>. A saved flag whose
+    /// current key will not open sets <paramref name="unreadable"/> and gives none, so the caller turns the destination
+    /// off. The previous key is read only while its window is open, and one that will not open is left out.
     /// </summary>
     public static WebhookSigningKeys Open(RouteSecretAccess secrets, string currentName, string previousName, LiteSigningState state, DateTime nowUtc, out bool unreadable)
     {

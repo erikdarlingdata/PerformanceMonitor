@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -239,6 +241,36 @@ public sealed class TrendBucketsTests
         var passed = TrendBuckets.AggregateNote(360, requested: true, 200);
         Assert.StartsWith("Each point summarizes the collections in one 6-hour bucket", passed, StringComparison.Ordinal);
         Assert.EndsWith("The width is the bucket_minutes you passed.", passed, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12988: 7 series over 5,000 hours is up to 1,470 points at the widest bucket. The note goes by the points in the reply: it names
+    /// their count when they are over the target, and claims no miss at or under it.</summary>
+    [Theory]
+    [InlineData(35, 0, false)]
+    [InlineData(150, 50, false)]
+    [InlineData(150, 51, true)]
+    [InlineData(1000, 234, true)]
+    public void TheCurrentWaitsNote_GoesByThePointsInTheReply_NotTheBoundForTheWindow(int waitPoints, int blockedPoints, bool missed)
+    {
+        var bound = TrendBuckets.PointsOverTarget(5000, TrendBuckets.MaxBucketMinutes, 7, 200, requested: false);
+        Assert.Equal(1470, bound);
+
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var root = JsonDocument.Parse(TrendPayloads.CurrentWaitsTrend(
+            new Dictionary<string, object?>(),
+            Enumerable.Range(0, waitPoints).Select(i => new CurrentWaitsWaitPoint(start.AddDays(i), "CXPACKET", 10, 20, 3)).ToArray(),
+            Enumerable.Range(0, blockedPoints).Select(i => new CurrentWaitsBlockedPoint(start.AddDays(i), "Db1", 1.5, 2, 3)).ToArray(),
+            TrendBuckets.MaxBucketMinutes, false, 200, bound)).RootElement;
+
+        var held = root.GetProperty("waiting_tasks").GetArrayLength() + root.GetProperty("blocked_sessions").GetArrayLength();
+        Assert.Equal(waitPoints + blockedPoints, held);
+        var note = root.GetProperty("aggregate_note").GetString()!;
+        Assert.DoesNotContain("1,470", note, StringComparison.Ordinal);
+        Assert.Equal(missed, note.Contains("could not bring", StringComparison.Ordinal));
+        if (missed)
+        {
+            Assert.Contains(held.ToString("N0", CultureInfo.InvariantCulture), note, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>File I/O's lines: every series when folding would pool just one into "(other)" (a line of one series

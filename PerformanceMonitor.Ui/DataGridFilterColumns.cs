@@ -13,19 +13,16 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Decorates a DataGrid's bound columns with per-column filter buttons at runtime, so a grid
-/// authored with plain-string headers gains the same filter affordance as hand-built
-/// StackPanel headers — without repeating the StackPanel+Button markup on every column.
-/// Pair with <see cref="DataGridFilterManager{T}"/>: each button's Tag is the column's binding
-/// path, which is the property name the manager filters on and looks up when styling the icons.
+/// Decorates a DataGrid's bound columns with per-column filter buttons at runtime, so a grid with plain-string headers gains
+/// the filter affordance of hand-built StackPanel headers. Pair with <see cref="DataGridFilterManager{T}"/>: each button's Tag
+/// is the column's binding path, the property name the manager filters on and looks up when styling the icons.
 /// </summary>
 public static class DataGridFilterColumns
 {
     /// <summary>
-    /// Wraps each bound column's plain-string header in a horizontal StackPanel containing a
-    /// filter button (styled via the "ColumnFilterButtonStyle" resource, Tag = binding path) and
-    /// the original header text. Template columns, unbound columns, and columns whose header is
-    /// already a StackPanel are left untouched, so the call is idempotent.
+    /// Wraps each bound column's plain-string header in a horizontal StackPanel with a filter button (style
+    /// "ColumnFilterButtonStyle", Tag = binding path) and the header text. Template columns, unbound columns, and columns whose
+    /// header is already a StackPanel are untouched, so the call is idempotent.
     /// </summary>
     public static void AddFilterButtons(DataGrid grid, RoutedEventHandler onFilterClick)
     {

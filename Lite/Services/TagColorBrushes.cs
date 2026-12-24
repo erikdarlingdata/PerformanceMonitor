@@ -14,10 +14,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Turns a stored tag colour (<c>#RRGGBB</c>, or null for "no colour") into a frozen WPF brush, with a neutral
-/// fallback for an unset or malformed value. The Lite twin of the Darling viewer's <c>TagColorBrushes</c> —
-/// same fixed neutral/label values and frozen-brush caching, so a tag pill looks identical across the two apps;
-/// the palette values themselves live in the shared <see cref="TagColorPalette"/>.
+/// Turns a stored tag colour (<c>#RRGGBB</c>, or null for "no colour") into a frozen WPF brush, with a neutral fallback for
+/// an unset or malformed value. The Lite twin of the Darling viewer's <c>TagColorBrushes</c>, with the same neutral and
+/// label values so a tag pill looks identical in both apps. The palette lives in <see cref="TagColorPalette"/>.
 /// </summary>
 public static class TagColorBrushes
 {

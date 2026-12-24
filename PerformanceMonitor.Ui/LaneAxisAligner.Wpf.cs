@@ -18,10 +18,9 @@ namespace PerformanceMonitor.Ui;
 internal static partial class LaneAxisAligner
 {
     /// <summary>
-    /// WPF entry point: aligns a stack of lane controls at the size they are actually laid out at,
-    /// falling back to <see cref="FallbackMeasureHeight"/> before first layout.
+    /// WPF entry point: aligns a stack of lane controls at the size they are laid out at, with
+    /// <see cref="FallbackMeasureHeight"/> before first layout.
     /// </summary>
-    /// <returns>The shared gutter width in pixels, or 0 if nothing was aligned.</returns>
     internal static float AlignLeftGutters(IReadOnlyList<ScottPlot.WPF.WpfPlot> lanes)
     {
         if (lanes is null || lanes.Count == 0)

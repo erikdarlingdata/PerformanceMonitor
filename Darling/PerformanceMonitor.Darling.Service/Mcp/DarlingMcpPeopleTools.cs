@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The people directory read (#7107): every person an administrator named, their identities and their grants. A read, served with writes off,
-/// on the <c>mcp</c> role's own pool (it holds SELECT on the three tables and nothing more). There is no MCP write of a person, an identity or a
-/// grant: only an administrator changes them, in the Viewer or on a signed-in admin web seat.
+/// The people directory read (#7107): every person an administrator named, their identities and their grants. Served with
+/// writes off, on the <c>mcp</c> role's own pool (SELECT on the three tables only). There is no MCP write of a person.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPeopleTools

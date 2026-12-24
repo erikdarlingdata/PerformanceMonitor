@@ -20,9 +20,8 @@ namespace PerformanceMonitorLite.Helpers;
 public sealed record QueryTagAssignTarget(QueryTagKeyKind Kind, string? Hash, string? Database, string? Schema, string? Name, string Display);
 
 /// <summary>
-/// #5993 part B: the pure side of the Queries grids' tag column, tag filter and "Assign query tag..." menu item. The grids read
-/// through the #5992 readers (<see cref="QueryTagReadScope"/>), which apply the filter before the top-N cut and name each row's tag;
-/// nothing here resolves a rule or keeps a tag rule of its own.
+/// #5993 part B: the pure side of the Queries grids' tag column, tag filter and "Assign query tag..." menu item.
+/// The grids read through the #5992 readers (<see cref="QueryTagReadScope"/>), which apply the filter before the top-N cut.
 /// </summary>
 public static class QueryTagGrid
 {

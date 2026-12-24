@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects server edition/version/hardware metadata via the shared
-    /// <see cref="ServerPropertiesCollector"/> definition (Azure edition/tier naming, the vCore
-    /// parse, and the best-effort WS5 health probe live there — the cross-SKU parity contract).
+    /// Collects server edition, version and hardware metadata via <see cref="ServerPropertiesCollector"/>.
     /// </summary>
     private Task<int> CollectServerPropertiesAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(ServerPropertiesCollector.Instance, server, cancellationToken);

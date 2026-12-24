@@ -27,12 +27,10 @@ internal sealed record HeadroomMaintenanceSection(string Status, object? Mainten
 
 /// <summary>
 /// #10527: the maintenance windows section of <c>get_headroom_projection</c>. The server's tagged Agent jobs (V339) are projected through
-/// <see cref="DarlingPerfCastMaintenanceReader.ProjectTaggedAsync"/> over the tool's lookback ending at its as_of, the same window the CPU
-/// section reads, at today's data. A server whose engine has no Agent job history (an Azure SQL Database, a PostgreSQL target) answers
-/// <see cref="StatusNotCollected"/> whether or not a job is tagged. The section's reads share one deadline, <see cref="SectionSeconds"/>,
-/// shorter than the reply's, so a stalled read cannot hold the reply past a caller's own deadline. A read that throws or passes that
-/// deadline gives a null section and a note, so the CPU, storage and limits sections beside it still return. The section lists at most
-/// <see cref="JobsListed"/> jobs, nearest to missing their window first, so it stays bounded on every page.
+/// <see cref="DarlingPerfCastMaintenanceReader.ProjectTaggedAsync"/> over the tool's lookback, at today's data. A server with no Agent job
+/// history (an Azure SQL Database, a PostgreSQL target) answers <see cref="StatusNotCollected"/> whether or not a job is tagged. The reads share
+/// one deadline, <see cref="SectionSeconds"/>, shorter than the reply's. A read that throws or passes it gives a null section and a note, so the
+/// other sections still return. The section lists at most <see cref="JobsListed"/> jobs, nearest to missing their window first.
 /// </summary>
 internal static class DarlingMcpHeadroomMaintenance
 {
@@ -69,9 +67,9 @@ internal static class DarlingMcpHeadroomMaintenance
 
     /// <summary>
     /// Reads and builds the section over the <paramref name="lookbackDays"/> days ending at <paramref name="windowEnd"/> (naive UTC). The
-    /// engine is asked first through the job history collector's capability check, the one <c>get_job_history</c> answers
-    /// <c>not_collected</c> from. That read failing gives <see cref="StatusFailed"/> like the section's other reads (#10750). Only the
-    /// caller's own cancellation propagates: the section's deadline gives <see cref="StatusFailed"/>.
+    /// engine is asked first through the job history collector's capability check, the one <c>get_job_history</c> answers <c>not_collected</c>
+    /// from. That read failing gives <see cref="StatusFailed"/> (#10750). Only the caller's cancellation propagates: the section's deadline
+    /// gives <see cref="StatusFailed"/>.
     /// </summary>
     internal static async Task<HeadroomMaintenanceSection> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, ILogger? logger, CancellationToken cancellationToken)
@@ -110,8 +108,7 @@ internal static class DarlingMcpHeadroomMaintenance
 
     /// <summary>
     /// The most bytes the section takes. It is the same in every page, so with the storage and limits sections'
-    /// <see cref="DarlingMcpHeadroomTools.SectionsBytes"/> it leaves the CPU days and hours the rest of the reply budget. Five jobs with
-    /// 128-character ASCII names fit it, and longer encoded names list fewer.
+    /// <see cref="DarlingMcpHeadroomTools.SectionsBytes"/> it leaves the CPU the rest of the reply budget.
     /// </summary>
     internal const int SectionBytes = 5 * 1024;
 

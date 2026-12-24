@@ -17,9 +17,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7662: the database_states readings (collected every minute) that date a <c>state_desc</c> change by the minute the new state
-/// was seen instead of the next config snapshot. The web read (the MCP tool) and the desktop viewer's grid both run this, so the
-/// SQL and the bounds cannot drift. It lives here, in the project both of them reference.
+/// #7662: the database_states readings (collected every minute) that date a <c>state_desc</c> change by the minute the new state was
+/// seen instead of the next config snapshot. The MCP tool and the desktop viewer's grid share this SQL and its bounds.
 /// </summary>
 public static class DatabaseStateReadings
 {

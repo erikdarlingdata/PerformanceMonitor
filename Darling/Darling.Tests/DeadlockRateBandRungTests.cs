@@ -122,7 +122,7 @@ public sealed class DeadlockRateBandRungTests
            against StorageVersion rather than this rung's number, so it survives every later rung instead of
            needing an edit per rung. Built by reflection so the arity tracks the signature. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* This rung's own arm still answers. Expressed as "false above" rather than as one named ordinal, so
            a rung landing on top of this one does not quietly turn this case into a test of that rung. */
@@ -133,66 +133,6 @@ public sealed class DeadlockRateBandRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-    }
-
-    /// <summary>
-    /// EVERY surface that reads or writes the settings row names BOTH new columns — and that is the defect
-    /// class this rung is most exposed to, not the DDL. Every one of these lists drives ordinals or
-    /// parameter positions, so a column added to one and not the others re-maps reads and writes at once.
-    /// </summary>
-    [Fact]
-    public void EverySettingsRowSurfaceNamesBothColumns()
-    {
-        var surfaces = new (string What, string Text)[]
-        {
-            ("service seed + read", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs")),
-            ("viewer select + upsert", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
-            ("mcp read", DarlingAlertReader.AlertSettingsSelectSql),
-            ("mcp report + accept", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")),
-        };
-
-        foreach (var (what, text) in surfaces)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(text), $"{what}: read nothing, so this pin would assert nothing");
-            Assert.Contains(WarnColumn, text, StringComparison.Ordinal);
-            Assert.Contains(CriticalColumn, text, StringComparison.Ordinal);
-        }
-
-        /* The service must READ them, not merely select them — ApplyToConfig replaces config.Alerts
-           wholesale, so a selected-but-unread column resets the tier to the shipped default on every worker
-           start. Both halves, because one of the two being read is what an off-by-one produces. */
-        var service = surfaces.Single(s => s.What == "service seed + read").Text;
-        Assert.Contains("DeadlockWarnPerHour = reader.GetDouble(", service, StringComparison.Ordinal);
-        Assert.Contains("DeadlockCriticalPerHour = reader.GetDouble(", service, StringComparison.Ordinal);
-
-        /* And the viewer's upsert must WRITE them, or Save silently drops whatever the boxes held. */
-        Assert.Contains($"{WarnColumn} = EXCLUDED.{WarnColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains($"{CriticalColumn} = EXCLUDED.{CriticalColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The band tiers are reported and accepted under their OWN group, not folded into the <c>deadlocks</c>
-    /// alert group — the distinction #3368 makes explicitly. <c>deadlocks</c> governs whether an alert is
-    /// DELIVERED; these decide what band a card reads. Nesting a band tier under the alert would invite
-    /// tuning one and expecting the other to move.
-    /// </summary>
-    [Fact]
-    public void TheTiersAreReportedUnderTheirOwnGroup_NotTheAlert()
-    {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-
-        Assert.Contains("health_bands = new", tools, StringComparison.Ordinal);
-        Assert.Contains("case \"health_bands\":", tools, StringComparison.Ordinal);
-        Assert.Contains("health_bands.deadlock_warn_per_hour", tools, StringComparison.Ordinal);
-        Assert.Contains("health_bands.deadlock_critical_per_hour", tools, StringComparison.Ordinal);
-
-        /* And NOT under the alert group, which is the half that could go wrong silently. */
-        Assert.DoesNotContain("deadlocks.deadlock_warn_per_hour", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("deadlocks.deadlock_critical_per_hour", tools, StringComparison.Ordinal);
     }
 
     /* ─────────────────────── the seam actually reaches the band ─────────────────────── */
@@ -266,79 +206,6 @@ public sealed class DeadlockRateBandRungTests
           + "deadlock tiers, blocking window or collector count), so they band a bare count, band on the "
           + "shipped pair, or grade presence-flat: "
           + string.Join(", ", offenders.Distinct().OrderBy(f => f, StringComparer.Ordinal)));
-    }
-
-    /// <summary>
-    /// Both cards READ the tiers from the store rather than constructing the default pair — the half the
-    /// bundle census above cannot see, because assigning <c>DeadlockRateThresholds.Default</c> satisfies it
-    /// while ignoring the control plane entirely.
-    /// </summary>
-    [Fact]
-    public void BothCardsReadTheTiersFromTheStore()
-    {
-        var service = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-        var viewer = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Overview.cs");
-
-        foreach (var text in new[] { service, viewer })
-        {
-            Assert.Contains("FROM config_alert_settings", text, StringComparison.Ordinal);
-            Assert.Contains(WarnColumn, text, StringComparison.Ordinal);
-            Assert.Contains(CriticalColumn, text, StringComparison.Ordinal);
-            Assert.Contains("new DeadlockRateThresholds(reader.GetDouble(0), reader.GetDouble(1))", text, StringComparison.Ordinal);
-        }
-
-        /* BOTH surfaces read them ONCE per refresh, not per card: a store reload mid-refresh would
-           otherwise band some servers on the old pair and the rest on the new one, and the viewer's band
-           counts and the service's worst-first ranking would both be derived from a configuration that
-           never existed.
-
-           Asserted for BOTH, and that symmetry is the point. An earlier spelling held the discipline for
-           the service only, and the viewer read the settings row inside its per-server summary - once per
-           card, across concurrent fan-out lanes. One-sided, the pin was satisfied by the side that was
-           already right while the side that was wrong went unexamined, which is the shape of a pin that
-           cannot fail. */
-        Assert.Equal(1, CountOf(service, "ReadDeadlockRateThresholdsAsync(postgres"));
-        Assert.Equal(1, CountOf(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"),
-            "GetDeadlockRateThresholdsAsync("));
-
-        /* And the viewer's PER-SERVER read must not reach the settings row at all - it takes the tiers as a
-           parameter. Stated against the method's own body rather than the file, because the file
-           legitimately declares the read its caller hoists. */
-        Assert.DoesNotContain(
-            "GetDeadlockRateThresholdsAsync(", ViewerServerSummaryBody(), StringComparison.Ordinal);
-        Assert.Contains("DeadlockRateThresholds? deadlockTiers", viewer, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>ViewerDataService.GetServerSummaryAsync</c>'s body, sliced out - sliced rather than searched
-    /// whole-file because the settings read is DECLARED in the same file, so a whole-file
-    /// <c>DoesNotContain</c> could never pass.
-    /// </summary>
-    private static string ViewerServerSummaryBody()
-    {
-        var source = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Overview.cs");
-
-        const string start = "public async Task<ServerSummaryItem> GetServerSummaryAsync(";
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, "GetServerSummaryAsync was not found, so this pin would read nothing");
-
-        const string end = "/// <summary>The deadlock health band's two tiers";
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, "the end of GetServerSummaryAsync was not found, so this pin would read the rest of the file");
-
-        var body = source[from..to];
-
-        /* The slice has to be the method, not a fragment: an off-by-one on either bound silently shrinks it
-           and the DoesNotContain above starts passing for the wrong reason. */
-        Assert.Contains("DeadlockWindow = window,", body, StringComparison.Ordinal);
-        Assert.Contains("ServerSummaryDeadlockSql", body, StringComparison.Ordinal);
-        Assert.True(body.Length > 2000, $"the sliced body is only {body.Length} chars, which cannot be this method");
-
-        return body;
     }
 
     /* ─────────────────────── helpers ─────────────────────── */

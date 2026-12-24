@@ -12,40 +12,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where an EVENT surface says its data starts (#4966). Blocked process reports, deadlocks and the other grids that
-/// list events filter on the event's own time, and a server's first collection stores the server's event history, so
-/// a row can carry an event time from before the server was added. The shared probe
-/// (<see cref="DataWindowFloor"/>) answers where the collector's COVERAGE starts:
-/// the later of the server's first collection and the table's retention edge. A notice that named only that would name
-/// a time later than the earliest row the grid shows, and read as a cut where history reaches further back.
-///
-/// <para>So the notice names the earlier of the coverage start and the earliest event the grid shows. A grid whose
-/// history reaches the range's start then names a time at or before it, and the banner stays hidden; a quiet start
-/// (the store covered the range, but the first event came late) still names the coverage, which is at or before the
-/// range's start, and stays hidden too.</para>
+/// Where an EVENT surface says its data starts (#4966): the earlier of the coverage start
+/// (<see cref="DataWindowFloor"/>) and the earliest event shown, because a first collection stores event history that
+/// is older than the coverage start.
 /// </summary>
 public static class ViewerEventDataStart
 {
     /// <summary>
-    /// The instant an event surface's "Showing since" notice names: <paramref name="coverageStartUtc"/>, or the earliest
-    /// event the grid shows (<paramref name="earliestShownUtc"/>) when that is earlier.
+    /// The instant the "Showing since" notice names: <paramref name="coverageStartUtc"/>, or
+    /// <paramref name="earliestShownUtc"/> when that is earlier.
     ///
-    /// <para>The probe answers one of three ways, and they are not the same. It found coverage
-    /// (<paramref name="coverageStartUtc"/> set): the rule above. It found NONE in the window
-    /// (<paramref name="coverageStartUtc"/> null: the range ends before the server's first collection, or the collector never
-    /// ran in it), yet the grid can still list history, because an event carries its own time and a server's first collection
-    /// stores the events that came before it: the notice names the earliest event shown, and the notice's own check
-    /// (<see cref="RawWindowFloor.IsTruncated"/>) raises it only when that comes later than
-    /// the range's start by more than the slack. Or it FAILED (<paramref name="probeFailed"/>): the store could not vouch
-    /// for anything, so the notice names nothing, and the grid's own first row does not stand in for the coverage.</para>
+    /// <para>With no coverage in the window the earliest event shown is named, and <see cref="RawWindowFloor.IsTruncated"/>
+    /// raises it only when later than the range start by more than the slack. When the probe FAILED
+    /// (<paramref name="probeFailed"/>) nothing is named.</para>
     ///
-    /// <para>A read that hit its row cap (<paramref name="readHitCap"/>, see <see cref="ReadHitCap"/>) returns the newest
-    /// rows and stops, so the grid does not reach back further than its oldest row, whatever the store covers: the
-    /// notice names that row. It comes from the rows themselves, so it needs no answer from the probe. A grid fed by
-    /// several reads can hold fewer rows than its cap while one of its reads filled its own: that read's oldest row
-    /// (<paramref name="cappedSourceOldestUtc"/>, see <see cref="CappedSourceStart"/>) bounds the grid the same way,
-    /// and when both name one the later wins, since the grid is complete only from there. A read that stayed under its
-    /// cap keeps the rule above.</para>
+    /// <para>A read that hit its row cap (<paramref name="readHitCap"/>, see <see cref="ReadHitCap"/>) returns the newest rows,
+    /// so its oldest row is named. One capped read of several bounds the grid the same way
+    /// (<paramref name="cappedSourceOldestUtc"/>, see <see cref="CappedSourceStart"/>), and of the two the later wins.</para>
     /// </summary>
     public static DateTime? Of(
         DateTime? coverageStartUtc, DateTime? earliestShownUtc, bool readHitCap = false, bool probeFailed = false, DateTime? cappedSourceOldestUtc = null)
@@ -74,9 +57,8 @@ public static class ViewerEventDataStart
     /// <summary>
     /// Where a grid fed by several newest-first reads, each with its own <paramref name="rowCap"/>, is complete from: the
     /// later of the oldest rows of the reads that filled their cap, or null when none did. A merge can leave fewer rows
-    /// than the cap while one read stopped at its own (the rows another read already holds, or its own repeats within a
-    /// minute, drop out), so the merged count never shows it; the older rows of that read are missing all the same. Rows with
-    /// no event time never name a start.
+    /// than the cap while one read stopped at its own (repeats drop out), so the merged count never shows it. Rows with no
+    /// event time never name a start.
     /// </summary>
     public static DateTime? CappedSourceStart(int rowCap, params IReadOnlyCollection<DateTime?>[] sourceEventTimesUtc)
     {
@@ -95,9 +77,8 @@ public static class ViewerEventDataStart
     }
 
     /// <summary>
-    /// True when a read that keeps its newest <paramref name="rowCap"/> rows returned that many: it may have left older
-    /// rows out, so the grid's oldest row is where its data starts. A read with no cap (<paramref name="rowCap"/> null)
-    /// never hits one.
+    /// True when a read that keeps its newest <paramref name="rowCap"/> rows returned that many, so it may have left older
+    /// rows out. A read with no cap (<paramref name="rowCap"/> null) never hits one.
     /// </summary>
     public static bool ReadHitCap(int shownRowCount, int? rowCap) => rowCap is int cap && shownRowCount >= cap;
 

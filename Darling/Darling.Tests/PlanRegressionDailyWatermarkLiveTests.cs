@@ -605,7 +605,8 @@ VALUES (@s, 'wmdb', 1, 1, NULL, 1, @f, @f + interval '35 minutes', 'hashb', 'qhb
         Assert.Equal(await TotalsAsync(connection, todayDay, ct), built);
     }
 
-    /// <summary>#9458: a plan whose first interval is in the new hour has no stored row, so the slice inserts it.</summary>
+    /// <summary>#9458: a plan whose first interval is in the new hour has no stored row, so the slice inserts it. #11220: the day's <c>source_rows</c> is its row count after the
+    /// slice (two new plans and one existing, all with a NULL replica role), which the partitioned table cannot count in the statement.</summary>
     [Fact]
     public async Task APlanThatFirstAppearsInTheNewHour_IsInsertedBySlice_AndTheOtherPlansAreNotTouched()
     {
@@ -619,16 +620,20 @@ VALUES (@s, 'wmdb', 1, 1, NULL, 1, @f, @f + interval '35 minutes', 'hashb', 'qhb
         await PgMigrations.MigrateAsync(connection, ct);
 
         var (now, todayDay, watermark) = await PrepareSliceDayAsync(connection, ct);
-        var before = await XminsAsync(connection, todayDay, "1, 2, 3, 4, 5", ct);
+        var before = await XminsAsync(connection, todayDay, "2, 3, 4, 5", ct);
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d AND query_id = 6", ct, ("s", ServerA), ("d", todayDay)));
 
         await PlanRowAsync(connection, 6, watermark.AddHours(-1).AddMinutes(15), 9, null, false, 0, ct);
+        await PlanRowAsync(connection, 7, watermark.AddHours(-1).AddMinutes(20), 4, null, false, 0, ct);
+        await PlanRowAsync(connection, 1, watermark.AddHours(-1).AddMinutes(25), 3, null, false, 0, ct);
 
         await TickAsync(scratch, now, ct);
 
-        Assert.Equal(before, await XminsAsync(connection, todayDay, "1, 2, 3, 4, 5", ct));
+        Assert.Equal(before, await XminsAsync(connection, todayDay, "2, 3, 4, 5", ct));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d AND query_id = 6", ct, ("s", ServerA), ("d", todayDay)));
         Assert.Equal(StampText(watermark), await TextAsync(connection, StampOfTheDay, ct, ("s", ServerA), ("d", todayDay)));
+        Assert.Equal(7L, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d", ct, ("s", ServerA), ("d", todayDay)));
+        Assert.Equal(7L, await ScalarAsync(connection, "SELECT source_rows FROM collect.plan_regression_daily_built WHERE server_id = @s AND day = @d", ct, ("s", ServerA), ("d", todayDay)));
 
         var sliced = await TotalsAsync(connection, todayDay, ct);
         await BuildAsync(connection, todayDay, watermark, ct);
@@ -917,7 +922,7 @@ CROSS JOIN generate_series(1, 2) AS p", ct, ("s", ServerA), ("f", first), ("l", 
         }
 
         await ExecAsync(connection,
-            "UPDATE collect.plan_regression_daily_built SET " + PartialAwareStamp + ", built_at = @d, source_rows = 0 WHERE server_id = @s AND day = @d",
+            "UPDATE collect.plan_regression_daily_built SET " + PartialAwareStamp + ", built_at = @d, source_rows = (SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day = @d) WHERE server_id = @s AND day = @d",
             ct, ("s", ServerA), ("d", day), ("q", seq), ("t", through));
     }
 

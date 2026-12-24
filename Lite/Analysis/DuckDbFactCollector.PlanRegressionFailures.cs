@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -8,17 +9,15 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The failure half of the PLAN_REGRESSION fact (#6267), Lite's twin of Darling's <c>PgFactCollector.PlanRegressionFailures</c>:
-/// a query whose Aborted (timeout) or Exception (error) runs rose. The cost read counts Regular runs only, so a plan that
-/// regresses into timeouts or errors was invisible to it. The rule and its constants are the shared
-/// <see cref="PlanRegressionFailureRule"/>, the same ones Darling reads.
+/// The failure half of the PLAN_REGRESSION fact (#6267), Lite's twin of Darling's <c>PgFactCollector.PlanRegressionFailures</c>: a query whose
+/// Aborted (timeout) or Exception (error) runs rose. The cost read counts Regular runs only. The rule is the shared
+/// <see cref="PlanRegressionFailureRule"/>.
 /// </summary>
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// The failure read: $1 server, $2 window start, $3 recent start, $4 recent hours, $5 baseline hours, $6 window end, then
-    /// the secondary-database names. The interval dedup is the cost read's (the latest snapshot of each interval, per outcome),
-    /// over the non-Regular rows only, and like it reads the rows collected by the window's end.
+    /// The failure read: $1 server, $2 window start, $3 recent start, $4 recent hours, $5 baseline hours, $6 window end, then the
+    /// secondary-database names. The interval dedup is the cost read's, over the non-Regular rows only.
     /// </summary>
     internal static readonly string PlanRegressionFailureSql = $@"
 WITH {FailureChain("", "v_query_store_stats", OneWindowFilters, "$3", "$4", "$5")}
@@ -30,14 +29,13 @@ LIMIT {PlanRegressionFailureRule.ReadLimit}";
     AND   execution_type_desc <> 'Regular'
     AND   last_execution_time >= $2
     AND   collection_time <= $6
-    /*SEC*/";
+    /*SEC*/
+    /*DB*/";
 
     /// <summary>
-    /// The failure read for two windows in one scan (#9994): the non-Regular rows of both windows are read once, and each window's
-    /// dedup, aggregate and rule are the one-window statement's steps over them, so each window's rows are the rows its own statement
-    /// returns, column for column. $1 server, $2 the earlier window start, $3 the later window end, then for each window (the first
-    /// from $4, the second from $9) its start, its recent start, the recent hours, the baseline hours and its end, then the
-    /// secondary-database names. The last column is <c>win</c> (0 the first window, 1 the second).
+    /// The failure read for two windows in one scan (#9994): each window's steps are the one-window statement's over the shared non-Regular
+    /// rows. $1 server, $2 the earlier window start, $3 the later window end, then each window (first from $4, second from $9) its start,
+    /// recent start, recent hours, baseline hours and end, then the secondary-database names. The last column <c>win</c> is 0 or 1.
     /// </summary>
     internal static readonly string PlanRegressionFailurePairSql = BuildPlanRegressionFailurePairSql();
 
@@ -70,6 +68,7 @@ WITH nr AS MATERIALIZED
     AND   last_execution_time >= $2
     AND   collection_time <= $3
     /*SEC*/
+    /*DB*/
 ),
 {Window(0, 4)},
 {Window(1, 9)},
@@ -85,10 +84,19 @@ FROM
 ORDER BY win, (recent_timeouts + recent_errors) DESC, database_name, query_id";
     }
 
+    /// <summary>The columns that name one interval of a query's plan in Query Store: the snapshots of an interval are the rows that share them.</summary>
+    private const string IntervalKeyColumns = "database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, execution_type_desc";
+
+    /// <summary>The order of an interval's snapshots in the dedup, the one that is kept first: the latest collection, then the larger count, then the later id.</summary>
+    private const string IntervalDedupOrder = "collection_time DESC, execution_count DESC, collection_id DESC";
+
+    /// <summary>The columns of a snapshot a sliced failure read keeps: its interval's key, the count and last execution time the rule reads, and the collection time and id the dedup ranks by.</summary>
+    private const string IntervalWinnerColumns = IntervalKeyColumns + ", execution_count, last_execution_time, collection_time, collection_id";
+
     /// <summary>
-    /// The steps of one window's failure read, from the interval dedup to the rule: the CTEs <c>deduped</c>, <c>agg</c> and
-    /// <c>flagged</c> (each named with <paramref name="tag"/>), reading <paramref name="source"/> under <paramref name="filters"/>. The
-    /// one-window statement and each window of the two-window statement are built from this text, so they cannot drift apart.
+    /// The steps of one window's failure read, from the interval dedup to the rule: the CTEs <c>deduped</c>, <c>agg</c> and <c>flagged</c>
+    /// (named with <paramref name="tag"/>), reading <paramref name="source"/> under <paramref name="filters"/>. Both statements build from this
+    /// text, so they cannot drift apart.
     /// </summary>
     private static string FailureChain(string tag, string source, string filters, string recentStart, string recentHours, string baselineHours) => $@"deduped{tag} AS
 (
@@ -100,8 +108,8 @@ ORDER BY win, (recent_timeouts + recent_errors) DESC, database_name, query_id";
         last_execution_time,
         ROW_NUMBER() OVER
         (
-            PARTITION BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, execution_type_desc
-            ORDER BY collection_time DESC, execution_count DESC, collection_id DESC
+            PARTITION BY {IntervalKeyColumns}
+            ORDER BY {IntervalDedupOrder}
         ) AS rn
     FROM {source}
     {filters}
@@ -156,9 +164,12 @@ WHERE timeouts_rise OR errors_rise";
         }
     }
 
-    /// <summary>Reads the queries whose timeouts or errors rose (#6267) on the caller's open connection.</summary>
+    /// <summary>
+    /// Reads the queries whose timeouts or errors rose (#6267) on the caller's open connection. With <paramref name="databases"/> (#11484)
+    /// the statement reads those databases' rows alone, which gives the same rows as reading beside other databases. Null reads every database.
+    /// </summary>
     internal static async Task<List<PlanRegressionFailureRule.Failure>> ReadPlanRegressionFailuresAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan)
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases = null)
     {
         var window = FailureWindowBounds.For(context);
 
@@ -170,7 +181,9 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = window.BaselineHours });
         cmd.Parameters.Add(new DuckDBParameter { Value = window.End });
         /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7));
+        /* The names are collected text, so the predicate is written after every other rewrite (DatabaseFilter). */
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7), window.Start)
+            .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var rows = new List<PlanRegressionFailureRule.Failure>();
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);
@@ -189,12 +202,13 @@ WHERE timeouts_rise OR errors_rise";
             reader.GetBoolean(first + 6), reader.GetBoolean(first + 7), reader.GetBoolean(first + 8), reader.GetBoolean(first + 9));
 
     /// <summary>
-    /// Reads the failures of two windows of one server in one scan (#9994) on the caller's open connection: each window's rows are the
-    /// rows <see cref="ReadPlanRegressionFailuresAsync"/> returns for it. The two windows share <paramref name="first"/>'s server and
-    /// secondary-replica scope, and <paramref name="plan"/> is planned for the earlier of their starts.
+    /// Reads the failures of two windows of one server in one statement (#9994) on the caller's open connection: each window's rows equal
+    /// <see cref="ReadPlanRegressionFailuresAsync"/>'s. The windows share <paramref name="first"/>'s server and secondary-replica scope, and
+    /// <paramref name="plan"/> is planned for the earlier start. The compare's own read takes the same rows in slices
+    /// (<see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/>).
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second)> ReadPlanRegressionFailuresForBothAsync(
-        DuckDBConnection connection, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan)
+        DuckDBConnection connection, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, IReadOnlyList<string>? databases = null)
     {
         var a = FailureWindowBounds.For(first);
         var b = FailureWindowBounds.For(second);
@@ -205,7 +219,8 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = a.End > b.End ? a.End : b.End });
         a.AddTo(cmd);
         b.AddTo(cmd);
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14));
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14), a.Start < b.Start ? a.Start : b.Start)
+            .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var firstRows = new List<PlanRegressionFailureRule.Failure>();
         var secondRows = new List<PlanRegressionFailureRule.Failure>();
@@ -216,5 +231,44 @@ WHERE timeouts_rise OR errors_rise";
         }
 
         return (firstRows, secondRows);
+    }
+
+    /// <summary>
+    /// The failures in the statement's order and up to its limit (#11484): most recent failed runs first, then database name (ordinal), then
+    /// query id, so the order is total. Slices of databases put through it give one statement's rows, because each slice keeps its own best
+    /// <see cref="PlanRegressionFailureRule.ReadLimit"/>. The reads in slices of collection time put every flagged row through it at once.
+    /// </summary>
+    internal static List<PlanRegressionFailureRule.Failure> InFailureOrder(IEnumerable<PlanRegressionFailureRule.Failure> rows) =>
+        rows.OrderByDescending(f => f.RecentTimeouts + f.RecentErrors)
+            .ThenBy(f => f.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(f => f.QueryId)
+            .Take(PlanRegressionFailureRule.ReadLimit)
+            .ToList();
+
+    /// <summary>
+    /// One window's failures (#6267), read as <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> reads the cost: list
+    /// the databases with a non-Regular row, then run slices of them, each under its own hold of the store read lock
+    /// sized from the previous hold (<paramref name="holdTarget"/>) (#11484). A database predicate skips no part of the archive,
+    /// so each slice scans the whole window. A window's own read takes
+    /// <see cref="ReadPlanRegressionFailuresInSlicesAsync"/> (#11656), and this read is the reference for its rows.
+    /// <paramref name="inFirstHold"/> runs in the first hold before its first statement,
+    /// <paramref name="inSlice"/> inside each slice's hold, and <paramref name="betweenSlices"/> before each later
+    /// hold with no lock. With no such row, one statement over every database returns nothing.
+    /// </summary>
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresByDatabaseAsync(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
+        Action? inSlice = null)
+    {
+        var window = FailureWindowBounds.For(context);
+        var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+            duckDb, context, plan,
+            (connection, databases, _) =>
+            {
+                inSlice?.Invoke();
+                return ReadPlanRegressionFailuresAsync(connection, context, plan, databases);
+            },
+            betweenSlices, onlyDatabases: null, holdTarget, new PlanRegressionCostWindow(window.Start, window.End), reducedWindows: null,
+            listFailures: true, inFirstHold: inFirstHold);
+        return (InFailureOrder(rows), time);
     }
 }

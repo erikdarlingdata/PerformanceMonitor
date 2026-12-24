@@ -108,6 +108,110 @@ public sealed class ReadCacheWebEndToEndTests
         return (app, postgres);
     }
 
+    /// <summary>#11848: the metrics of a Server-Timing header, by name: the description (hit or miss, or null) and the duration.</summary>
+    private static Dictionary<string, (string? Desc, double Ms)> ParseServerTiming(HttpResponseMessage response)
+    {
+        Assert.True(response.Headers.TryGetValues("Server-Timing", out var values), "the response has a Server-Timing header");
+        var metrics = new Dictionary<string, (string?, double)>();
+        foreach (var metric in string.Join(", ", values!).Split(", "))
+        {
+            var parts = metric.Split(';');
+            string? desc = null;
+            double? ms = null;
+            foreach (var part in parts.Skip(1))
+            {
+                if (part.StartsWith("desc=", StringComparison.Ordinal))
+                {
+                    desc = part["desc=".Length..].Trim('"');
+                }
+                else if (part.StartsWith("dur=", StringComparison.Ordinal))
+                {
+                    ms = double.Parse(part["dur=".Length..], System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+
+            Assert.True(ms is >= 0, "every metric carries a parseable duration: " + metric);
+            metrics[parts[0]] = (desc, ms!.Value);
+        }
+
+        return metrics;
+    }
+
+    /// <summary>#11848: a signed-in <c>/api/read/*</c> answer carries Server-Timing with the spans the endpoint measures: a cache miss that
+    /// ran the read has admit, cache (miss), store, sweep and total, and the repeat that the cache answers has cache (hit), sweep and total
+    /// and no store. The header holds no text beyond the metric names, the durations and the hit or miss word.</summary>
+    [Fact(Timeout = 60_000)]
+    public async Task AWebRead_CarriesServerTiming_WithTheSpansItRan()
+    {
+        const string route = "get_test_server_timing";
+        var band = DarlingWebEndpoints.WebWindowBand(route, _ => null);
+        var admission = HeavyAdmission(2, ReadSurface.Web, route, band);
+        using var entry = new ReadLatencyWebRecordingTests.ExtraDispatchEntryScope((route, (_, _, _) =>
+            Task.FromResult("{\"rows\":[1]}")));
+        var (app, postgres) = await BuildServer(admission, new ReadLatencyAccumulator());
+        await using var _app = app;
+        await using var _postgres = postgres;
+        using var client = app.GetTestServer().CreateClient();
+
+        using var miss = await client.GetAsync("/api/read/" + route + "?server=secret-host", TestContext.Current.CancellationToken);
+        using var hit = await client.GetAsync("/api/read/" + route + "?server=secret-host", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, miss.StatusCode);
+        var missMetrics = ParseServerTiming(miss);
+        Assert.Equal(["admit", "cache", "store", "sweep", "total"], missMetrics.Keys.ToArray());
+        Assert.Equal("miss", missMetrics["cache"].Desc);
+        Assert.True(missMetrics["total"].Ms >= missMetrics["store"].Ms, "the whole request is at least as long as the read inside it");
+
+        Assert.Equal(HttpStatusCode.OK, hit.StatusCode);
+        var hitMetrics = ParseServerTiming(hit);
+        Assert.Equal(["cache", "sweep", "total"], hitMetrics.Keys.ToArray());
+        Assert.Equal("hit", hitMetrics["cache"].Desc);
+
+        foreach (var header in miss.Headers.GetValues("Server-Timing").Concat(hit.Headers.GetValues("Server-Timing")))
+        {
+            Assert.DoesNotContain("secret-host", header, StringComparison.Ordinal);
+            Assert.DoesNotContain(route, header, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#11848: the pages served before sign-in, and an <c>/api/read/*</c> request without a session, carry no Server-Timing.</summary>
+    [Fact(Timeout = 60_000)]
+    public async Task ServerTiming_IsNotOnAPreAuthPage_NorOnAnUnauthenticatedRead()
+    {
+        const string route = "get_test_server_timing_anon";
+        using var entry = new ReadLatencyWebRecordingTests.ExtraDispatchEntryScope((route, (_, _, _) =>
+            Task.FromResult("{\"rows\":[1]}")));
+        var (app, postgres) = await BuildServer(
+            HeavyAdmission(2, ReadSurface.Web, route, ReadWindowBand.None), new ReadLatencyAccumulator(),
+            next => context =>
+            {
+                if (context.Request.Headers.ContainsKey("X-Test-Anonymous"))
+                {
+                    context.Request.Headers.Remove("Cookie");
+                }
+
+                return next(context);
+            });
+        await using var _app = app;
+        await using var _postgres = postgres;
+        using var client = app.GetTestServer().CreateClient();
+
+        using var signedIn = await client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        Assert.True(signedIn.Headers.Contains("Server-Timing"));
+
+        using var anonymous = new HttpRequestMessage(HttpMethod.Get, "/api/read/" + route);
+        anonymous.Headers.Add("X-Test-Anonymous", "1");
+        using var refused = await client.SendAsync(anonymous, TestContext.Current.CancellationToken);
+        Assert.NotEqual(HttpStatusCode.OK, refused.StatusCode);
+        Assert.False(refused.Headers.Contains("Server-Timing"));
+
+        using var page = new HttpRequestMessage(HttpMethod.Get, "/");
+        page.Headers.Add("X-Test-Anonymous", "1");
+        using var pageResponse = await client.SendAsync(page, TestContext.Current.CancellationToken);
+        Assert.False(pageResponse.Headers.Contains("Server-Timing"));
+    }
+
     /// <summary>#9433: a web read records the size of the reply it sent, in the hourly histogram and in the slow-read row, and both equal the bytes
     /// the client received. The answer holds multi-byte text, so a count of characters instead of bytes would not match.</summary>
     [Fact(Timeout = 60_000)]

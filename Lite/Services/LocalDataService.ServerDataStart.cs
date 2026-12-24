@@ -24,16 +24,11 @@ public sealed partial class LocalDataService
     private readonly ConcurrentDictionary<int, (DateTime? First, DateTime ReadUtc)> _serverDataStarts = new();
 
     /// <summary>
-    /// When the server was first collected, for the charts' X axis (#7386), or null when that cannot be said without reading the
-    /// Parquet archive (the axis then stays as picked). One cheap read of the hot <c>collection_log</c>, the table
-    /// <see cref="GetCollectorLastRunAsync"/> takes the server's first collection from, kept per server for
-    /// <see cref="ServerDataStartMaxAge"/>.
-    ///
-    /// <para><b>It never scans the archive.</b> Archiving moves the oldest rows out of the hot table, so the hot table's oldest row
-    /// is the server's first collection only when the archive holds nothing at or after <paramref name="windowStartUtc"/>: every row
-    /// from there on is hot, and a first collection later than the start means the server had nothing before it. That is the same
-    /// archive span the window-floor probes use (<see cref="GetArchiveSpanAsync"/>), read once per archive generation for every
-    /// reader (#7256). An archive that may hold rows in the window, or an unknown span, answers null.</para>
+    /// When the server was first collected, for the charts' X axis (#7386), or null when that cannot be said without reading the Parquet
+    /// archive. One cheap read of the hot <c>collection_log</c>, kept per server for <see cref="ServerDataStartMaxAge"/>.
+    /// <para>It never scans the archive. The hot table's oldest row is the first collection only when the archive holds nothing at or after
+    /// <paramref name="windowStartUtc"/> (the span the window-floor probes use, <see cref="GetArchiveSpanAsync"/>, #7256). An archive that may
+    /// hold rows in the window, or an unknown span, answers null.</para>
     /// </summary>
     public async Task<DateTime?> GetServerDataStartAsync(int serverId, DateTime windowStartUtc, CancellationToken cancellationToken = default)
     {
@@ -66,15 +61,11 @@ AND   collector_name <> '{CollectionCycleSkip.CollectorName}'";
     private readonly ConcurrentDictionary<int, (long Generation, DateTime? Oldest, DateTime ReadUtc)> _oldestRetained = new();
 
     /// <summary>
-    /// The oldest instant the store holds data from for <paramref name="serverId"/>, for the time range picker's "Data starts"
-    /// note, or null when the server has no row yet. The archive's span (<see cref="GetArchiveSpanAsync"/>) covers every server's
-    /// rows, so when it holds none the answer is the server's first hot collection (<see cref="GetServerDataStartAsync"/>), the
-    /// cached read the charts already make. When the archive holds rows, the hot table's oldest row cannot say where this
-    /// server's data starts: an archive-and-reset leaves every server with a recent hot start, and a server added today has
-    /// nothing in the archive at all. That case reads <c>MIN(collection_time)</c> over <c>v_collection_log</c> for the server,
-    /// once per server per archive view generation and for at most <see cref="ServerDataStartMaxAge"/>, so a store whose archive
-    /// stands still costs one read per server, and an archive pass is followed by one more. The generation is sampled before
-    /// the read, so a rebuild that lands mid-read leaves an entry the next call reads again.
+    /// The oldest instant the store holds data from for <paramref name="serverId"/>, for the time range picker's "Data starts" note, or null
+    /// when the server has no row yet. When the archive span (<see cref="GetArchiveSpanAsync"/>) holds none, the answer is the first hot collection
+    /// (<see cref="GetServerDataStartAsync"/>). When the archive holds rows, the hot table's oldest row cannot say where this server's data starts,
+    /// so it reads <c>MIN(collection_time)</c> over <c>v_collection_log</c>, cached per server per archive view generation for at most
+    /// <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a rebuild mid-read leaves an entry the next call reads again.
     /// </summary>
     public async Task<DateTime?> GetOldestRetainedAsync(int serverId, CancellationToken cancellationToken = default)
     {

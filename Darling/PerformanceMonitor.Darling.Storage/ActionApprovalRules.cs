@@ -28,11 +28,9 @@ public static class ActionApprovalRules
     public const string NobodyCanApproveMessage = "Nobody can approve this. Map a person, or turn on single-person approval.";
 
     /// <summary>
-    /// The rule. <paramref name="routes"/> holds, for each metric of the request, the route <c>NotificationRouter.ResolveAgent</c> picks (null
-    /// when none does). The request needs approval when any of them has <c>action_approval</c> <c>required</c> (an unknown word reads as
-    /// <c>required</c>), and always when it is a chat request, whatever the routes say: a person's text can come from anywhere, so a press is
-    /// the one step a person must take before a change to a server. <see cref="ActionApprovalState.SinglePerson"/> holds only when every
-    /// picked route has <c>approval_single_person</c> on: one route without it needs a second person.
+    /// <paramref name="routes"/> holds, for each metric of the request, the route <c>NotificationRouter.ResolveAgent</c> picks (null when none).
+    /// Approval is needed when any route has <c>action_approval</c> <c>required</c> (an unknown word reads as <c>required</c>), and always for
+    /// a chat request. <see cref="ActionApprovalState.SinglePerson"/> holds only when every picked route has <c>approval_single_person</c> on.
     /// </summary>
     public static ActionApprovalState ForRequest(IEnumerable<NotificationRoute?> routes, string? triggerKind)
     {
@@ -76,9 +74,8 @@ SELECT EXISTS (
 
     /// <summary>
     /// True when nobody can approve a <paramref name="serverAction"/> proposal on <paramref name="serverId"/> (#7109): the routes do not allow
-    /// single-person approval and no enabled mapped person holds <c>approve</c> for that server and that kind (the #7107 grants). The one
-    /// check the agent's <c>proposed</c> answer, the route page and the proposal notice use. Reads the people tables, so it runs on a store
-    /// built over the owner's data source.
+    /// single-person approval and no enabled mapped person holds <c>approve</c> for that server and kind (#7107). Reads the people tables, so
+    /// it needs a store built over the owner's data source.
     /// </summary>
     public async Task<bool> NobodyCanApproveAsync(int serverId, string serverAction, bool singlePerson, CancellationToken cancellationToken = default)
     {

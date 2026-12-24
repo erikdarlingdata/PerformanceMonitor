@@ -14,16 +14,10 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The identity of one <c>query_stats</c> statement plan (#5158), the key of its
-/// <see cref="PlanDigestCache{TKey}"/>: the server, the database item the row came from, the
-/// <c>plan_handle</c> bytes, the statement's two offsets, <c>creation_time</c> and
-/// <c>plan_generation_num</c>.
-///
-/// <para><b>Why the last two.</b> A statement-level recompile keeps the same <c>plan_handle</c> and offsets
-/// but gets a new <c>creation_time</c> and a higher <c>plan_generation_num</c>, and its plan can differ.
-/// Without them a recompiled statement would hit the cache and keep sending the old plan's digest.</para>
-///
-/// <para>The handle compares by value: a struct holding a <c>byte[]</c> would otherwise compare references,
-/// and every run would miss.</para>
+/// <see cref="PlanDigestCache{TKey}"/>: server, database, <c>plan_handle</c> bytes, the statement's two offsets,
+/// <c>creation_time</c> and <c>plan_generation_num</c>.
+/// <para>The last two are in the key because a statement-level recompile keeps the handle and offsets but can change
+/// the plan. The handle compares by value, since a struct holding a <c>byte[]</c> would compare references.</para>
 /// </summary>
 internal readonly record struct QueryStatsPlanKey(
     int ServerId,
@@ -102,12 +96,8 @@ internal readonly record struct QueryStatsPlanKey(
 
 /// <summary>
 /// #8994: a statement plan's shape, the key the deferred fetch stores one plan per. Ad hoc statements that differ only in
-/// their literals each compile their own <c>plan_handle</c>, so each is a new <see cref="QueryStatsPlanKey"/>, and each
-/// plan's XML carries its own literals (<c>StatementText</c>, the compiled values), so each would store a new digest. They
-/// share <c>query_hash</c> and <c>query_plan_hash</c>: the same statement with the same plan operators. A row whose shape
-/// the host already committed links to that stored plan instead of rendering and storing another copy. The database is in
-/// the key because one statement run in two databases can share both hashes while its plan names the other database's
-/// objects.
+/// literals each get their own <c>plan_handle</c> and plan XML, but share <c>query_hash</c> and <c>query_plan_hash</c>.
+/// The database is in the key because one statement in two databases can share both hashes while naming other objects.
 /// </summary>
 internal readonly record struct QueryStatsPlanShapeKey(
     int ServerId,

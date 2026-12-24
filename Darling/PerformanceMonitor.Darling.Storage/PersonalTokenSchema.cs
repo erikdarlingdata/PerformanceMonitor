@@ -18,10 +18,11 @@ public static class PersonalTokenSchema
     public const int Version = 275;
 
     /// <summary>
-    /// The table, its index and the owner-only lockdown, applied atomically by the migration runner. Every statement is written literally, with
-    /// no dynamic SQL except the revoke block, which finds the roles holding a grant at run time (<see cref="RevokeFromEveryRoleSql"/>). The trigger function follows <c>config.password_key_owner_only()</c> (V165, which guards <c>config.pseudonym_key</c>):
-    /// it tests <c>pg_has_role(session_user, &lt;table owner&gt;, 'USAGE')</c>, so a later GRANT made by mistake still cannot write. It has its
-    /// own function, because the shared one raises <c>PW010</c> with a password-key message and these rows raise <c>42501</c>.
+    /// The table, its index and the owner-only lockdown, applied atomically by the migration runner. Statements are literal except the revoke
+    /// block, which finds the roles holding a grant at run time (<see cref="RevokeFromEveryRoleSql"/>). The trigger follows
+    /// <c>config.password_key_owner_only()</c> (V165): it tests <c>pg_has_role(session_user, &lt;table owner&gt;, 'USAGE')</c>, so a later
+    /// mistaken GRANT still cannot write. It has its own function because the shared one raises <c>PW010</c> with a password-key message and
+    /// these rows raise <c>42501</c>.
     /// </summary>
     public static readonly string CreateSql = CreateSqlHead + RevokeFromEveryRoleSql("config", "admin", "viewer", "web", "mcp") + CreateSqlTail;
 
@@ -94,9 +95,8 @@ ALTER TABLE config.mcp_personal_token ENABLE ALWAYS TRIGGER trg_mcp_personal_tok
 """;
 
     /// <summary>
-    /// The managed-roles re-revoke: takes every privilege on the table, and on each of its columns, from PUBLIC, the four roles and every other role
-    /// that holds a grant on it, and grants nothing back. It runs after every blanket grant, so none of them can put a privilege back. Guarded, so a
-    /// store below V275 is left alone.
+    /// The managed-roles re-revoke: takes every privilege on the table and its columns from PUBLIC, the four roles and every other role
+    /// holding a grant, and grants nothing back. It runs after every blanket grant. Guarded, so a store below V275 is left alone.
     /// </summary>
     public static string ReassertPermissionsSql(string config, string admin, string viewer, string web, string mcp) =>
         RevokeFromEveryRoleSql(config, admin, viewer, web, mcp);
@@ -105,9 +105,9 @@ ALTER TABLE config.mcp_personal_token ENABLE ALWAYS TRIGGER trg_mcp_personal_tok
     private static string Lit(string value) => value.Replace("'", "''", System.StringComparison.Ordinal);
 
     /// <summary>
-    /// Closes the table to every role but its owner, in the pattern of <c>config.harden_web_access_groups()</c>: custom default privileges can grant a
-    /// new <c>config</c> table to roles beyond the product's four logins, so the roles to strip are PUBLIC, the four named ones and whatever
-    /// <c>aclexplode</c> finds on the table or its columns. Used by the rung and by the managed-roles batch (and mirrored in
+    /// Closes the table to every role but its owner, in the pattern of <c>config.harden_web_access_groups()</c>: custom default privileges can
+    /// grant a new <c>config</c> table to roles beyond the four logins, so it strips PUBLIC, the four named roles and whatever
+    /// <c>aclexplode</c> finds on the table or its columns. Used by the rung and the managed-roles batch (and mirrored in
     /// <c>Darling/tools/provision-roles.sql</c>). Guarded on the table existing.
     /// </summary>
     internal static string RevokeFromEveryRoleSql(string config, string admin, string viewer, string web, string mcp) => $"""

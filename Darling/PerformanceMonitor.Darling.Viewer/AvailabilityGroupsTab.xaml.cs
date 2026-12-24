@@ -19,14 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The fleet-level Availability Groups tab (#991) — the desktop twin of the web dashboard's AG page, following
-/// the same self-loading control convention as <see cref="JobHistoryTab"/>: construct, <c>Initialize</c> with the
-/// data service, then <c>RefreshAgAsync</c> from the shell on tab activation and on the refresh timer.
+/// The fleet Availability Groups tab (#991), twin of the web AG page, self-loading like <see cref="JobHistoryTab"/>
+/// (<c>Initialize</c>, then <c>RefreshAgAsync</c> on activation and timer).
 ///
-/// <para>The tab is HIDDEN until the store actually has AG rows — Always On is opt-in and most fleets have none,
-/// so a permanently visible tab that only ever says "nothing here" is noise. The shell owns that reveal (it owns
-/// the TabItem); this control reports whether it found anything via <see cref="HasAvailabilityGroups"/>. Deep
-/// state is never lost by hiding: the tab renders an honest empty state if it is shown with no rows.</para>
+/// <para>Hidden until the store has AG rows. The shell owns the reveal through <see cref="HasAvailabilityGroups"/>, and the tab
+/// renders an empty state if shown with no rows.</para>
 /// </summary>
 public partial class AvailabilityGroupsTab : UserControl
 {
@@ -103,6 +100,9 @@ public partial class AvailabilityGroupsTab : UserControl
         {
             var groups = await ViewerServerTab.Timed(timer, "availability groups read", _dataService.GetAvailabilityGroupsAsync());
 
+            /* #12342: the distributed AG links render on their own, before the cards' unchanged-digest return below. */
+            await LoadDagLinksAsync(timer);
+
             /* Same rows as the last render — skip reconciling and re-binding 40+ cards entirely, rather than
                walking them to discover that nothing would change on screen (#4238). */
             var digest = AgTopology.ComputeDigest(groups);
@@ -126,6 +126,39 @@ public partial class AvailabilityGroupsTab : UserControl
         {
             _loading = false;
         }
+    }
+
+    /// <summary>The distributed AG links (#12342). A failed read leaves the grid as it was and reports in plain words, and never blanks the cards.</summary>
+    private async Task LoadDagLinksAsync(ViewerLoadTimer timer)
+    {
+        try
+        {
+            RenderDagLinks(await ViewerServerTab.Timed(timer, "distributed availability groups read", _dataService!.GetDagLinksAsync()));
+        }
+        catch (Exception ex)
+        {
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Distributed availability groups", timer, ex));
+        }
+    }
+
+    /// <summary>The links last bound, and the fingerprint they were bound under (<see cref="DagLinkTopology.ComputeDigest"/>).</summary>
+    private int? _lastDagDigest;
+
+    /// <summary>Binds the distributed AG grid and shows or hides its section. <c>internal</c> so a test drives it with constructed links.
+    /// A fleet with no link collapses the section: a distributed AG is rare, and a permanently empty grid is noise.</summary>
+    internal void RenderDagLinks(List<DagLinkView> links)
+    {
+        DagSection.Visibility = links.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DagSummaryText.Text = DagLinkTopology.BuildSummary(links);
+
+        var digest = DagLinkTopology.ComputeDigest(links);
+        if (_lastDagDigest == digest)
+        {
+            return;
+        }
+
+        _lastDagDigest = digest;
+        DagGrid.ItemsSource = links;
     }
 
     /// <summary>Applies a freshly read topology to the tab. <c>internal</c> so tests can drive it directly with

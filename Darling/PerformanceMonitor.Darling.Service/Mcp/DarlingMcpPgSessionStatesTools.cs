@@ -22,36 +22,23 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for session states, paired with the <c>pg_session_states</c> collector (#2540).
-/// <para>The tool's job is the half the collector deliberately does not do: deciding what a long
-/// idle-in-transaction session MEANS. The collector stores durations and a horizon age; the judgement that
-/// separates "this is starving your vacuum" from "this is a connection pool doing nothing harmful" lives
-/// here, and it is gated on <c>peak_horizon_age</c> rather than on the duration.</para>
+/// The MCP surface for session states, from the <c>pg_session_states</c> collector (#2540). The collector stores durations and a horizon age. This tool
+/// decides what a long idle-in-transaction session MEANS, gated on <c>peak_horizon_age</c> and not on duration.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgSessionStatesTools
 {
     /// <summary>
-    /// The duration past which an idle-in-transaction session is worth a human's attention even when it
-    /// pins nothing.
-    /// <para>Five minutes. It holds no snapshot and no transaction id, so it is costing vacuum nothing — but
-    /// it IS holding a connection and any locks the transaction took, and at five minutes it has stopped
-    /// looking like application latency and started looking like a code path that forgot to commit. The
-    /// finding says exactly that rather than borrowing the vacuum argument, which does not apply.</para>
+    /// The duration past which an idle-in-transaction session deserves attention even when it pins nothing. Five minutes: it costs vacuum nothing but
+    /// holds a connection and any locks, and looks like a code path that forgot to commit rather than application latency.
     /// </summary>
     internal const long IdleWithoutHorizonAttentionMs = 5 * 60 * 1000;
 
     /// <summary>
-    /// What this session was actually doing to the database, and the one place in this feature where the
-    /// causal claim is made or withheld.
-    ///
-    /// <para><b><c>peak_horizon_age</c> decides, not the duration.</b> Four idle-in-transaction shapes were
-    /// measured on a live PostgreSQL 16.15 instance and two of them pin nothing: a READ COMMITTED
-    /// transaction that only read released its snapshot when the statement ended, and one whose UPDATE
-    /// matched zero rows never got a transaction id at all. Both sat idle in transaction indefinitely with
-    /// <c>backend_xmin</c> and <c>backend_xid</c> NULL. A tool that reasoned from the state string and the
-    /// clock would tell someone to kill those sessions to save their vacuum, and killing them would change
-    /// nothing about the horizon.</para>
+    /// What this session was doing to the database, and the one place the causal claim is made or withheld.
+    /// <para><c>peak_horizon_age</c> decides, not the duration. Measured on PostgreSQL 16.15: a READ COMMITTED transaction that only read releases its
+    /// snapshot when the statement ends, and an UPDATE matching zero rows never gets a transaction id. Both sit idle in transaction with
+    /// <c>backend_xmin</c> and <c>backend_xid</c> NULL, and killing them would not move the horizon.</para>
     /// </summary>
     internal static string HorizonFinding(DarlingPgSessionStatesReader.PgSessionStateRow r)
     {
@@ -156,12 +143,19 @@ public sealed class DarlingMcpPgSessionStatesTools
                      + "matched no rows: the snapshot is released at the end of each statement. It is "
                      + "costing VACUUM nothing, so killing it will not help bloat or wraparound.";
 
-            return r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs
+            return r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs
                 ? note + " It is still worth looking at on its own terms: at "
-                       + FormatDuration(r.PeakStateDurationMs) + " idle inside a transaction it is holding a "
+                       + FormatDuration(r.PeakIdleInTransactionDurationMs) + " idle inside a transaction it is holding a "
                        + "connection and any locks the transaction already took, which is a forgotten "
                        + "commit rather than a vacuum problem."
                 : note;
+        }
+
+        /* #12643: only a plain VACUUM is stored with a snapshot or xid age and no horizon age. */
+        if (r.PeakHorizonAge < 0 && (r.PeakXminAge >= 0 || r.PeakXidAge >= 0))
+        {
+            return "Pinned nothing - a plain VACUUM, which PostgreSQL leaves out when it works out what cleanup "
+                 + "may remove.";
         }
 
         if (r.PeakHorizonAge < 0)
@@ -177,14 +171,12 @@ public sealed class DarlingMcpPgSessionStatesTools
     }
 
     /// <summary>
-    /// The long-idle-in-transaction sentence both holder branches of <see cref="HorizonFinding"/> share, so
-    /// the text agrees with <see cref="SessionSeverity"/>'s Warning arm (same condition) whichever branch the
-    /// row lands in. Empty when the row is not long idle. <paramref name="tail"/> is what is particular to
-    /// the branch, and starts with its own punctuation.
+    /// The long-idle-in-transaction sentence both holder branches of <see cref="HorizonFinding"/> share, so the text agrees with the Warning arm of
+    /// <see cref="SessionSeverity"/>. Empty when the row is not long idle. <paramref name="tail"/> starts with its own punctuation.
     /// </summary>
     private static string LongIdleOtherAxis(DarlingPgSessionStatesReader.PgSessionStateRow r, string tail)
-        => r.IdleInTransactionSamples > 0 && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs
-            ? " It is a finding on the OTHER axis though: at " + FormatDuration(r.PeakStateDurationMs)
+        => r.IdleInTransactionSamples > 0 && r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs
+            ? " It is a finding on the OTHER axis though: at " + FormatDuration(r.PeakIdleInTransactionDurationMs)
               + " idle inside a transaction it is holding a connection and any locks the transaction took"
               + tail
             : "";
@@ -205,13 +197,8 @@ public sealed class DarlingMcpPgSessionStatesTools
           + "severity is reported as unknown.";
 
     /// <summary>
-    /// Severity band, server-computed so the browser and the WPF row styles paint the same thing from the
-    /// same decision rather than each re-deriving it.
-    /// <para>The four words are the HOUSE vocabulary — <c>Healthy</c>, <c>Warning</c>, <c>Critical</c>,
-    /// <c>Unknown</c>, capitalised — the same set <c>IndexSeverity</c> and <c>BloatSeverity</c> return, and
-    /// the only set the shared <c>sev-*</c> CSS defines. A private vocabulary here would be worse than
-    /// wrong: <c>sev-info</c> and <c>sev-none</c> match no rule, so the badge would render unstyled rather
-    /// than failing, which is the kind of defect that ships.</para>
+    /// Severity band, server-computed so the browser and the WPF row styles paint the same decision. The words are the house vocabulary (<c>Healthy</c>,
+    /// <c>Warning</c>, <c>Critical</c>, <c>Unknown</c>), the only set the shared <c>sev-*</c> CSS defines: another word renders unstyled.
     /// </summary>
     internal static string SessionSeverity(DarlingPgSessionStatesReader.PgSessionStateRow r)
     {
@@ -237,7 +224,7 @@ public sealed class DarlingMcpPgSessionStatesTools
            transactions each take turns being oldest, none of them clears the sustained threshold, and
            that gate would have painted every one of them Healthy - the dangerous direction. The viewer
            and the finding text were changed to agree with THIS instead. */
-        if (r.IdleInTransactionSamples > 0 && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs)
+        if (r.IdleInTransactionSamples > 0 && r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs)
         {
             return "Warning";
         }
@@ -249,10 +236,8 @@ public sealed class DarlingMcpPgSessionStatesTools
         return "Healthy";
     }
 
-    /// <summary>#7528: the reader answers -1 for a duration the collector did not measure (an autovacuum worker in
-    /// state <c>starting</c> has no query start). The <c>*_duration</c> text twins already read "not measured"; the
-    /// numeric <c>_ms</c> field answers null so -1 cannot be read as a measured duration. Same treatment as the
-    /// replication slot sizes in <c>get_pg_replication_slots</c>. peak_horizon_age and the xmin/xid ages keep their
+    /// <summary>#7528: the reader answers -1 for a duration the collector did not measure (an autovacuum worker in state <c>starting</c> has no query
+    /// start). The numeric <c>_ms</c> field answers null so -1 is not read as a measurement. <c>peak_horizon_age</c> and the xmin/xid ages keep their
     /// documented -1 (pinned nothing).</summary>
     internal static long? MeasuredMs(long milliseconds) => milliseconds >= 0 ? milliseconds : null;
 
@@ -290,9 +275,8 @@ public sealed class DarlingMcpPgSessionStatesTools
         GetPgSessionStates(postgres, server_name, hours_back, limit, as_of, full_text, logger, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_pg_session_states under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the rows that fit it, the web viewer's <c>/api/read</c>
-    /// mirror passes null and keeps its page exactly.
+    /// get_pg_session_states under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool keeps the rows that fit
+    /// <see cref="McpResponseBudget.DefaultBytes"/>, the web <c>/api/read</c> mirror passes null and keeps its page.
     /// </summary>
     internal static async Task<string> GetPgSessionStates(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, bool full_text, ILogger? logger,
@@ -338,8 +322,13 @@ public sealed class DarlingMcpPgSessionStatesTools
             }
 
             /* #4966: decided after the empty branch, whose not-collected answer carries no notice. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
+            var (notice, capturesAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
                 postgres, "get_pg_session_states", resolved.ServerName, start, end, emptyAnswer: false, logger, cancellationToken);
+            if (capturesAfter is DateTime after)
+            {
+                /* #12933: the collection log outlives the session rows, so the counts beside them cover the kept part. */
+                captures = await DarlingPgSessionStatesReader.GetPgSessionStatesCaptureCountsAsync(postgres, resolved.ServerId, after, end, cancellationToken);
+            }
 
             var sessions = rows.Select(r => new
             {
@@ -376,6 +365,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                 peak_xact_duration = FormatDuration(r.PeakXactDurationMs),
                 peak_state_duration_ms = MeasuredMs(r.PeakStateDurationMs),
                 peak_state_duration = FormatDuration(r.PeakStateDurationMs),
+                peak_idle_in_transaction_duration_ms = MeasuredMs(r.PeakIdleInTransactionDurationMs),
+                peak_idle_in_transaction_duration = r.PeakIdleInTransactionDurationMs < 0 ? null : FormatDuration(r.PeakIdleInTransactionDurationMs),
                 peak_query_duration_ms = MeasuredMs(r.PeakQueryDurationMs),
                 /* How long the BACKEND has existed, against how long it has held its transaction. The pair
                    separates two different bugs that look identical in the transaction duration alone: a
@@ -392,8 +383,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                 horizon_holder_samples = r.HorizonHolderSamples,
                 idle_in_transaction_samples = r.IdleInTransactionSamples,
                 sample_count = r.SampleCount,
-                first_seen_at = r.FirstSeenAt.ToString("o"),
-                last_seen_at = r.LastSeenAt.ToString("o"),
+                first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                last_seen_at = McpHelpers.FormatUtcInstant(r.LastSeenAt),
                 state_was_redacted = r.StateWasRedacted,
                 /* Capture context from this backend's most recent sample: two idle-in-transaction sessions
                    out of six connections is a different instance from two out of four thousand. */
@@ -443,8 +434,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                     /* The denominator, always, on a sampled surface. */
                     captures_in_window = captures.CapturesTotal,
                     captures_with_sessions = captures.CapturesWithSessions,
-                    first_capture_at = captures.FirstCaptureAt?.ToString("o"),
-                    last_capture_at = captures.LastCaptureAt?.ToString("o"),
+                    first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
+                    last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
                     redacted_row_count = redacted,
                     truncated,
                     offset,
@@ -489,12 +480,9 @@ public sealed class DarlingMcpPgSessionStatesTools
     }
 
     /// <summary>
-    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no long
-    /// transactions" said about a SQL Server target is not a weak answer but a false one.
-    /// <para>The denominator comes from <c>collection_log</c> and not from the data, because this is an
-    /// EXCEPTION surface like <c>pg_blocking_edges</c>: the collector stores nothing when every session is
-    /// behaving, so an absence of rows is the HEALTHY state and probing the table itself would report a
-    /// perfectly monitored server as uncollected (#2508).</para>
+    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no long transactions" is false for a SQL Server target.
+    /// <para>The denominator comes from <c>collection_log</c>, not the data. This is an EXCEPTION surface: the collector stores nothing when every session
+    /// behaves, so no rows is the healthy state and probing the table would report a monitored server as uncollected (#2508).</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, int hoursBack,
@@ -508,27 +496,53 @@ public sealed class DarlingMcpPgSessionStatesTools
             return gated;
         }
 
+        /* #4966: the all-clear carries the window floor beside its own hints; an unavailable answer stays bare. #12933: the collection log
+           outlives the session rows, so the all-clear speaks only for the captures from where the kept rows start. */
+        var (notice, capturesAfter) = captures.CapturesTotal == 0
+            ? (McpWindowNotice.Unavailable, null)
+            : await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
+                postgres, "get_pg_session_states", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
+        var kept = capturesAfter is DateTime after
+            ? await DarlingPgSessionStatesReader.GetPgSessionStatesCaptureCountsAsync(postgres, serverId, after, end, cancellationToken)
+            : captures;
+
         var hints = new
         {
             server = displayName,
             hours_back = hoursBack,
-            captures_in_window = captures.CapturesTotal,
-            captures_with_sessions = captures.CapturesWithSessions,
-            first_capture_at = captures.FirstCaptureAt?.ToString("o"),
-            last_capture_at = captures.LastCaptureAt?.ToString("o"),
+            captures_in_window = kept.CapturesTotal,
+            captures_with_sessions = kept.CapturesWithSessions,
+            first_capture_at = McpHelpers.FormatUtcInstant(kept.FirstCaptureAt),
+            last_capture_at = McpHelpers.FormatUtcInstant(kept.LastCaptureAt),
         };
 
-        if (captures.CapturesTotal > 0)
+        if (DarlingMcpWindowNotice.HoldsNothing(notice))
         {
-            /* #4966: the all-clear carries the window floor beside its own hints; the unavailable answer below stays bare. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_session_states", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
+            /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
+            return McpHelpers.Status(
+                "unavailable",
+                DarlingMcpWindowNotice.NotHeldFinding(
+                    "session", "no session can be shown", kept.CapturesTotal,
+                    $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
+                new
+                {
+                    hints.server,
+                    hints.hours_back,
+                    effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
+                    window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
+                    truncation_note = notice.TruncationNote,
+                });
+        }
+
+        if (kept.CapturesTotal > 0)
+        {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
-                    factual: $"No session held a transaction open past the collector's floor on {displayName} in the last "
-                        + $"{CountText.Plural(hoursBack, "hour")}, across {CountText.Plural(captures.CapturesTotal, "capture")}",
+                notice.QuietUnlessCut(
+                    factual: $"No session held a transaction open past the collector's floor on {displayName} "
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
                     coveredClaim: ". This is the healthy "
                         + "state and a real all-clear rather than missing data - the collector stores nothing when "
                         + "every transaction is short.",
@@ -544,14 +558,20 @@ public sealed class DarlingMcpPgSessionStatesTools
                     hints.first_capture_at,
                     hints.last_capture_at,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 }), cancellationToken, start);
         }
 
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, displayName,
-            $"No captures at all for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so the window says "
+            (captures.CapturesTotal > 0
+                ? $"The session rows the store holds for this window start at {notice.EffectiveStart}, and no successful capture is logged from "
+                    + $"then to its end for {displayName}"
+                : $"No captures at all for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}")
+            + ", so the window says "
             + "nothing either way - this is NOT an all-clear. Check that collection is running and enabled "
             + "for this server with get_collection_health, or widen hours_back.",
             hints, cancellationToken);

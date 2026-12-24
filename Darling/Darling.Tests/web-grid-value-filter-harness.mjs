@@ -238,6 +238,50 @@ const scenarios = {
     await reload();
     out.restartAfterClearAll = shownIx(build(["sa", "app", "job_svc", ""]));
   },
+  /* #11288: a kept Does not contain filter reads back as Does not contain, its text sits where an older build reads none,
+     and a column whose operator the page does not know is dropped rather than read as Contains. */
+  async keptNotContains() {
+    newRoute();
+    const hash = globalThis.location.hash;
+    const rows = ["sa", "app", "job_svc", "etl"];
+    let w = build(rows);
+    open(w, 0);
+    const sel = byClass(w, "grid-filter-op")[0];
+    sel.value = "notContains";
+    sel.fire("change");
+    type(w, "SVC, etl");
+    out.shown = shownIx(w);
+    const doc = stored();
+    const entry = Object.values(doc.grids[0][1])[0];
+    out.entry = { op: entry.op, text: entry.text, notText: entry.notText };
+    await reload();
+    w = build(rows);
+    out.restartShown = shownIx(w);
+    out.restartChip = chips(w);
+    open(w, 0);
+    out.restartOp = byClass(w, "grid-filter-op")[0].value;
+    out.restartText = textBox(w).value;
+    // The same column stored with an operator this page does not know: dropped, every row shows.
+    const colId = Object.keys(doc.grids[0][1])[0];
+    const key = doc.grids[0][0];
+    const withEntry = (e) => JSON.stringify({ v: 1, grids: [[key, { [colId]: e }]] });
+    storage.items.set("pm.gridFilters.v1", withEntry({ op: "futureOperator", text: "sa" }));
+    await reload();
+    out.unknownOpShown = shownIx(build(rows));
+    // An unknown operator with a value part drops the whole column, the value part too.
+    storage.items.set("pm.gridFilters.v1", withEntry({ op: "futureOperator", text: "", values: { mode: "hide", set: ["sa"], blank: false } }));
+    await reload();
+    out.unknownOpWithValuesShown = shownIx(build(rows));
+    // Does not contain with its text only in `text` (the field an older build writes for Contains) holds no text: dropped.
+    storage.items.set("pm.gridFilters.v1", withEntry({ op: "notContains", text: "sa" }));
+    await reload();
+    out.textFieldOnlyShown = shownIx(build(rows));
+    // A missing operator is not Contains either.
+    storage.items.set("pm.gridFilters.v1", withEntry({ text: "sa" }));
+    await reload();
+    out.noOpShown = shownIx(build(rows));
+    globalThis.location = { hash };
+  },
   async keptBad() {
     const bads = ["{not json", "[]", "null", "42", '{"v":2,"grids":[]}', '{"v":1,"grids":"x"}', '{"v":1,"grids":[["k",5],[7,{}],["k2",{"c":{"op":"contains","text":"","values":{"mode":"hide","set":[1],"blank":false}}}]]}'];
     out.drawn = [];

@@ -20,7 +20,7 @@ The **Lite** app and the **Darling** viewer have the same main-window tabs and n
 | **PerfCast (projection)** | Darling viewer only. One server's headroom projection, from the same read and engine as the `get_headroom_projection` tool. Pick a server, a lookback and lookahead of 7, 14, 21 or 28 days, and a growth in queries from 1x to 3x. The chart draws the projected hourly 95th percentile, the 80% and 95% bands, the limit line and a level step. The tab also shows the limits the server runs under and the headroom left under each. It lists the queries at risk when the data grows (plan risk). It shows the guardrail of a saved projection. Read only. The PerfCast tool and tab are not in Lite |
 | **Alert Rules** | Darling viewer only. A window opened from Alert History, next to Manage Mute Rules. It lists the custom alert rules with their status, scope, expiry, state and last fire. You can add a rule, add one from a template, edit, pause, resume and delete. The form uses the same metric catalog, checks, templates and expiry rules as the web page. The buttons are on only when the store login can insert, update and delete on the rules table |
 | **Custom Views** | Darling viewer only. A window opened from Alert History, next to Known Patterns. It lists the shared dashboards and notebooks by folder. You can create, edit, rename, move, delete, import and export them, with the same checks as the web page. **Run view** draws the saved view for one server or for all servers. Table panels are grids, line panels are charts, stat panels are tiles, and a notebook also shows its text cells. A panel that reads a fixed report instead of the composer says "Open it in the web dashboard." and is not run. The viewer has no personal views |
-| **Availability Groups** | Replica and per-database health from the Availability Group collectors. The tab is hidden until there is Availability Group data |
+| **Availability Groups** | Replica and per-database health from the Availability Group collectors, and the link state of distributed availability groups. The tab is hidden until there is Availability Group data |
 | **FinOps** | Twelve sub-tabs. Utilization, Database Resources, Storage Growth, Locking & Contention, Database Sizes, and Version Store (PVS). Optimization, High Impact, Application Connections, and Server Inventory. Index Analysis (runs sp_IndexCleanup) and Recommendations. Column-level filtering on most grids |
 | **Recommendations** | Prioritized findings drawn from collected metrics, grouped into incidents, each card showing the affected database, the recommendation, the reasoning behind it, and a copyable MCP investigation prompt |
 
@@ -53,7 +53,7 @@ Opening a server from the Overview cards shows these tabs. This list is Lite's. 
 | **tempdb** | Space usage breakdown and tempdb file I/O |
 | **Blocking** | Sub-tabs: Trends, Current Waits, Blocked Process Reports, Deadlocks, and Blocking Stats. It has the visual block-chain and deadlock-graph viewers |
 | **Perfmon** | Selectable SQL Server performance counters over time |
-| **Running Jobs** | SQL Agent jobs that are running now, with start time, current duration, average and P95 duration, and percent of average. It needs access to `msdb` |
+| **Running Jobs** | SQL Agent jobs that are running now, with start time, current duration, average and P95 duration, and percent of average. It needs access to `msdb`. If the first load lands while the store is finishing a write, the empty grid says "Waiting for a store write to finish. The running jobs show when it ends." |
 | **Configuration** | Sub-tabs: Server Configuration, Database Configuration, Scoped Configuration, Query Store, Automatic Tuning, and Trace Flags |
 | **Daily Summary** | A composite health summary for each day (times in UTC). Click a day for detail and drill-in. Its alert count is the alerts that paged someone: alerts held back from paging (including the analysis singles in the Daily Digest), dismissed alerts and resolution notices are not in it |
 | **Latches & Spinlocks** | Latch classes from the latest snapshot, with wait deltas and wait times |
@@ -73,7 +73,9 @@ In the Darling viewer, the tabs for one server differ from Lite in these ways:
 
 Both feature auto-refresh, chart drill-down to Active Queries, right-click CSV export, system tray integration, Dark, Light and Cool Breeze themes with user-adjustable palette colors (see [Appearance](lite-guide.md#appearance)), and timezone display options (server time, local time, or UTC).
 
-Both also share one time range picker with the web pages. It has presets, calendar periods, and typed ranges such as `last 3 days` or `since 9am`. A text column's filter lists its values to tick, like Excel, and stays set across refreshes and restarts.
+Both also share one time range picker with the web pages. It has presets, calendar periods, and typed ranges such as `last 3 days` or `since 9am`. A text column's filter lists its values to tick, like Excel, and stays set across refreshes and restarts. On the web, if you clear the start or end box, Apply stays off. The preview and the Apply button say "Enter a start time." or "Enter an end time."
+
+A column's text filter has a Match list. **Contains** and **Does not contain** are offered on every filterable column, in the desktop apps and on the web dashboard. A comma separates alternatives, so `db1, db2` means either one. **Contains** keeps a row when its cell holds any of them. **Does not contain** keeps a row only when its cell holds none of them. A blank cell holds nothing, so it passes **Does not contain**. Both ignore case. A number typed with thousands separators, such as `1,000`, is one value, not a list. A filter set to **Does not contain** is kept in a field that older builds do not read, so after a rollback the filter is dropped, never turned into **Contains**.
 
 Lite has Investigations and Manage Query Tags buttons in its sidebar. The Darling viewer opens Investigations from Settings.
 
@@ -129,4 +131,4 @@ The page for one SQL Server has these tabs:
 - Config Changes, Activity, and System Events
 - Collection Health and Recommendations (accounts that can edit get Generate now, which queues the same analysis run as the Viewer; every finding has Ask AI, which copies the same prompt)
 
-The page for one PostgreSQL server has these tabs: Overview, Activity, Vacuum, Waits, I/O, Replication, Storage, and Configuration.
+The page for one PostgreSQL server has these tabs: Overview, Activity, Vacuum, Waits, I/O, Replication, Storage, Configuration, and Timeline.

@@ -21,32 +21,33 @@ namespace PerformanceMonitor.Common;
 public sealed record ObjectExecutionTotals(string ModuleName, long Executions, DateTime? LastExecutionUtc);
 
 /// <summary>What the stored Query Store data says about module executions over the window (#8784).</summary>
-/// <param name="CoveredFromUtc">The oldest Query Store data the read found in the window. Null when there was none.</param>
+/// <param name="CoveredFromUtc">The oldest Query Store data found in the window, or null.</param>
 /// <param name="CoveredToUtc">The newest.</param>
 /// <param name="Source">Where the counts came from, a sentence the reply carries.</param>
 /// <param name="Modules">One row per module that ran.</param>
-/// <param name="DaysWithData">How many days of the window hold Query Store data for THIS database, or null where the read cannot say. The
-/// covered range is the oldest and newest such day, so a hole between them shows here and not there, and the classification goes by this
-/// count where it is known.</param>
-/// <param name="QueryCaptureMode">The database's Query Store capture mode (<c>query_capture_mode_desc</c> verbatim: <c>ALL</c>, <c>AUTO</c>,
-/// <c>CUSTOM</c> or <c>NONE</c>) from the stored health snapshots in the window: the newest one that is not <c>ALL</c> where there is one,
-/// otherwise the newest. Null where none was stored.</param>
+/// <param name="DaysWithData">Days of the window holding Query Store data for this database, or null. It exposes holes that
+/// the covered range hides, and classification goes by it where known.</param>
+/// <param name="QueryCaptureMode">The stored <c>query_capture_mode_desc</c>: the newest non-<c>ALL</c> one in the window,
+/// else the newest, else null.</param>
+/// <param name="DaySums">Server-wide days read from per-day sums (#12496), so it can exceed
+/// <paramref name="DaysWithData"/>. Null where the product keeps none. Left out of the record's serialization.</param>
 public sealed record ObjectExecutionWindow(
     DateTime? CoveredFromUtc,
     DateTime? CoveredToUtc,
     string Source,
     IReadOnlyList<ObjectExecutionTotals> Modules,
     int? DaysWithData = null,
-    string? QueryCaptureMode = null);
+    string? QueryCaptureMode = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] int? DaySums = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] int? DaySumsOf = null);
 
 /// <summary>One procedure, function or view in the stored object list (Darling's <c>object_inventory</c>, #8784).</summary>
 /// <param name="SchemaName">The schema.</param>
 /// <param name="ObjectName">The name.</param>
-/// <param name="TypeDesc">The <c>sys.objects.type_desc</c>, e.g. <c>SQL_STORED_PROCEDURE</c>.</param>
+/// <param name="TypeDesc">The <c>sys.objects.type_desc</c>.</param>
 /// <param name="CreateDate">When it was created (server-local, as stored).</param>
 /// <param name="ModifyDate">When it was last altered (server-local, as stored).</param>
-/// <param name="IsNativelyCompiled">A natively compiled module, which Query Store does not record unless its statistics collection has been
-/// turned on for it.</param>
+/// <param name="IsNativelyCompiled">A natively compiled module, not recorded by Query Store by default.</param>
 public sealed record ObjectInventoryEntry(
     string SchemaName, string ObjectName, string TypeDesc, DateTime? CreateDate, DateTime? ModifyDate, bool IsNativelyCompiled = false);
 
@@ -55,18 +56,18 @@ public sealed record ObjectInventoryEntry(
 /// <param name="Objects">The objects.</param>
 public sealed record ObjectInventory(DateTime CapturedAtUtc, IReadOnlyList<ObjectInventoryEntry> Objects);
 
-/// <summary>One registration's evidence: its table and index window, its module executions, and (Darling) its object list.</summary>
+/// <summary>One registration's evidence: its table and index window, module executions and (Darling) object list.</summary>
 /// <param name="ServerDisplayName">The registration's display name.</param>
 /// <param name="Tables">The index and object stats window.</param>
 /// <param name="ToUtc">Converts a server-local stamp from <paramref name="Tables"/> or <paramref name="Inventory"/> to UTC.</param>
-/// <param name="Executions">The module executions, or null when this registration has none to read.</param>
-/// <param name="Inventory">The object list, or null where none is kept (Lite, or a store with no capture yet).</param>
-/// <param name="References">The names Query Store statements referenced over the window (#8784 part 2), or null where none were read.</param>
-/// <param name="Dependencies">The dependency list (Darling's <c>object_dependencies</c>), or null where none is kept.</param>
-/// <param name="InboundDependencies">The edges from the other databases' newest lists on the same server into this one
-/// (<see cref="ObjectDependencyFilter.ToInboundEdge"/>), each target taken as used, or null where none are kept.</param>
-/// <param name="AnsweredFrom">Which read answered the table window (#9885): <c>chain</c>, or <c>fold: </c> and the short reason the persisted chain could
-/// not answer it. Null where the product keeps no chain to choose between, and the reply then names no path.</param>
+/// <param name="Executions">The module executions, or null when there are none to read.</param>
+/// <param name="Inventory">The object list, or null where none is kept.</param>
+/// <param name="References">The names Query Store statements referenced (#8784), or null where none were read.</param>
+/// <param name="Dependencies">The dependency list (<c>object_dependencies</c>), or null where none is kept.</param>
+/// <param name="InboundDependencies">Edges from other databases' newest lists on this server into this one
+/// (<see cref="ObjectDependencyFilter.ToInboundEdge"/>), each target taken as used, or null.</param>
+/// <param name="AnsweredFrom">Which read answered the table window (#9885): <c>chain</c>, or <c>fold: </c> plus the reason.
+/// Null where there is no chain to choose.</param>
 public sealed record ObjectUsageSide(
     string ServerDisplayName,
     ObjectUsageWindowResult Tables,
@@ -79,73 +80,28 @@ public sealed record ObjectUsageSide(
     string? AnsweredFrom = null);
 
 /// <summary>
-/// The <c>get_object_usage</c> reply (#8784), built the same way on both products from each side's evidence, so Lite and Darling answer in
-/// one shape and only their store reads differ.
-///
-/// <para><b>Classification.</b> A table or indexed view is <c>Not used in window</c> with no reads, no writes and no last-seen stamp at or
-/// after the window start; <c>Write-only</c> with writes (or a write stamp in the window) and no reads; <c>Read</c> otherwise. A procedure or
-/// function is <c>Executed</c> with at least one execution in Query Store over the window, and <c>Not executed in window</c> when the object
-/// list holds it and Query Store never saw it run. Where there is no object list (Lite), a module that never ran is not listed at all, and the
-/// reply says so: an absent row is not evidence of no use.</para>
-///
-/// <para><b>Not tracked.</b> Some objects leave no trace in the evidence whatever their use, and calling them unused would be wrong. A
-/// memory-optimized table has no rows in <c>sys.dm_db_index_usage_stats</c>, and a table whose every stored row predates the collection of
-/// that flag cannot be told from one, so with no counted use it is not called unused. An inline table-valued function is expanded into the
-/// statement that calls it, a CLR module has no T-SQL statements and a natively compiled module is not recorded by default, so Query Store
-/// attributes no executions to any of them. These are <c>Not tracked</c>, ordered last, with the reason in <c>caveat</c>. A scalar function
-/// that never ran stays <c>Not executed in window</c> but carries a caveat: SQL Server 2019 and later can inline it into its caller, and
-/// then it is not attributed executions either. A procedure that never ran carries one too: Query Store records the statements a
-/// procedure runs itself, so one whose body only calls other modules shows nothing however often it runs, and the catalog cannot tell
-/// which procedures those are.</para>
-///
-/// <para><b>No executions is only evidence where Query Store was looked at.</b> A module is <c>Not executed in window</c> because Query
-/// Store held data for the database and the module was not in it. With no Query Store data for the database in the window (Query Store
-/// off, or the summary not built yet) there is nothing to conclude, and every module that did not run is <c>Not tracked</c>. With data for
-/// only part of the window the module stays <c>Not executed in window</c> and its caveat says how much of the window was covered. How much
-/// is the count of days that hold data where the read knows it, so a database whose Query Store was off for weeks in the middle of the
-/// window says so, and the span from the oldest to the newest day otherwise.</para>
-///
-/// <para><b>Capture mode.</b> Under a capture mode other than <c>ALL</c> (<c>AUTO</c>, the default from SQL Server 2019, <c>CUSTOM</c> or
-/// <c>NONE</c>) Query Store leaves out statements it judges infrequent or cheap, or every new one, so a procedure that runs once a quarter can
-/// have no rows while it is plainly in use. A module that did not run where any side's stored mode in the window is not <c>ALL</c> is
-/// therefore <c>Not tracked</c>, with a caveat that names the mode.</para>
-///
-/// <para><b>Created inside the window.</b> A module created after the window start could only have run since then, so a <c>Not executed in
-/// window</c> one says how many of the days asked for it existed.</para>
-///
-/// <para><b>More than one side.</b> Darling stores a ReadOnlyIntent connection as its own registration (<c>X:RO</c>). Index usage counters are
-/// per instance, so a table read only by read-only reporting looks unused from the primary: each table's counts are summed across the sides
-/// and its stamps are the newest of either. Query Store is different: a database has ONE Query Store, which lives on the primary (a readable
-/// secondary shows the primary's, and with Query Store for secondary replicas the secondaries' workload is written to it), so two
-/// registrations read the same executions. A module's executions are therefore the LARGER of the sides' reads, never their sum.
-/// <c>by_server</c> shows each side's own numbers. Every side's object list is added before any side's executions, so a module is matched to
-/// its typed row whichever side holds the list.</para>
-///
-/// <para><b>Names are matched exactly.</b> A case-sensitive database can hold <c>dbo.Orders</c> and <c>dbo.ORDERS</c> as two objects, so
-/// rows are keyed by ordinal comparison. Every name here comes from the catalog (<c>sys.objects</c> for tables and the object list, Query
-/// Store's own object id for modules), so the same object is spelled the same way in every source.</para>
-///
-/// <para><b>Views (#8784 part 2).</b> A view that is not indexed is expanded at compile time, so reading it moves only its base tables'
-/// counters and its name is left only in the statement text. Each side's <see cref="ObjectUsageSide.References"/> are the names Query Store
-/// statements named as table sources over the window, found by parsing the text. A view (or a table-valued function, or an indexed view the
-/// index counters call unused) that a statement names is <c>Referenced</c>, with the executions of those statements and the newest of
-/// them. A name written without a schema binds through the caller's default schema, so it matches the name under any schema, and names are
-/// matched ignoring case, since a case-insensitive database lets a statement spell a view any way: both can only make a view look used. As
-/// with modules, the sides read one Query Store, so a view's count is the larger of the sides', not the sum.</para>
-///
-/// <para><b>Used through another object.</b> A view used only through another view, or through an inline function, is not named in any
-/// statement. So the dependency list is walked from everything the evidence shows in use (every name a statement referenced and every module
-/// that ran): an object it reaches is <c>Referenced</c> too, and <c>used_via</c> names the object it was reached from. This also reaches a
-/// procedure that is only ever called by other procedures, which Query Store shows no executions for.</para>
-///
-/// <para><b>A view no statement named</b> is <c>Not used in window</c> only where the evidence could have shown it: statement text for the
-/// database in the window, a capture mode of <c>ALL</c>, and a dependency list to walk. Without any of them it is <c>Not tracked</c>, with
-/// the reason in <c>caveat</c>. Where no side has an object list (Lite), a view that was never named cannot be listed at all, so only the
-/// names statements referenced that are not a table or module the evidence knows are listed, as views, with a caveat that they could also be
-/// synonyms.</para>
-///
-/// <para>Rows are ordered decommission candidates first (not used, then write-only, then the rest, not tracked last), then by type, schema
-/// and name, and held to the shared response budget.</para>
+/// The <c>get_object_usage</c> reply (#8784), built the same way on Lite and Darling.
+/// <para>A table or indexed view is <c>Not used in window</c>, <c>Write-only</c> or <c>Read</c>. A procedure or function is
+/// <c>Executed</c> or, when listed and never seen by Query Store, <c>Not executed in window</c>. Without an object list
+/// (Lite) a module that never ran is not listed, and the reply says so.</para>
+/// <para><b>Not tracked</b> objects leave no trace whatever their use, so they sort last with a <c>caveat</c>:
+/// memory-optimized tables (absent from <c>sys.dm_db_index_usage_stats</c>), inline table-valued functions, CLR and
+/// natively compiled modules. A never-run scalar function (inlining, 2019+) or procedure (only its own statements are
+/// recorded) stays <c>Not executed in window</c> with a caveat.</para>
+/// <para>No executions is evidence only where Query Store was looked at: with no data every unrun module is
+/// <c>Not tracked</c>, with partial data the caveat says how much was covered. Under a capture mode other than <c>ALL</c>
+/// on any side, unrun modules are <c>Not tracked</c>. A module created after the window start says how many days it
+/// existed.</para>
+/// <para>With several sides (a ReadOnlyIntent <c>X:RO</c> registration): index counters are per instance and summed, stamps
+/// newest. A database has one Query Store, so executions are the larger of the sides', never the sum. <c>by_server</c> shows
+/// each side. All object lists are added before any executions.</para>
+/// <para>Names match ordinally (case-sensitive databases).</para>
+/// <para>Views are expanded at compile time, so a view that statements name as a table source is <c>Referenced</c>. An
+/// unqualified name matches any schema, ignoring case, which can only make a view look used. The dependency list is walked
+/// from everything in use (<c>used_via</c>). A view is <c>Not used in window</c> only with statement text, mode <c>ALL</c>
+/// and a dependency list, else <c>Not tracked</c>. Lite lists only referenced names no table or module owns, caveated as
+/// possible synonyms.</para>
+/// <para>Rows: decommission candidates first (not tracked last), then type, schema, name, held to the response budget.</para>
 /// </summary>
 public static class ObjectUsageReport
 {
@@ -528,9 +484,9 @@ public static class ObjectUsageReport
         rows.Values.ToLookup(r => r.ObjectName, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Adds each side's referenced names to the rows they match (#8784 part 2). A name can match a table, a view, a function or a module;
-    /// every row but a plain table records it. The sides read one Query Store, so a row's count is the larger of the sides' sums. With no
-    /// object list on any side, a parsed name that matches no row and is not named as a function becomes a view row of its own.
+    /// Adds each side's referenced names to the rows they match (#8784). A name can match a table, view, function or module,
+    /// and every row but a plain table records it. The sides read one Query Store, so a row's count is the larger of the
+    /// sides' sums. With no object list on any side, a parsed name that matches no row and is not a function becomes a view row.
     /// </summary>
     private static void AddReferences(Dictionary<string, Row> rows, IReadOnlyList<ObjectUsageSide> sides, bool hasInventory)
     {
@@ -600,10 +556,9 @@ public static class ObjectUsageReport
         schema.Length == 0 && CompatibilityCatalogNames.Contains(name);
 
     /// <summary>
-    /// Walks every side's dependency list from what the evidence shows in use (#8784 part 2): every name a statement referenced, and every
-    /// module that ran. A row it reaches that has no use of its own is marked used, with <c>used_via</c> naming the object it was reached
-    /// from, and the walk goes on from it. Names are matched the same way as references: ignoring case, and under any schema where none was
-    /// written.
+    /// Walks every side's dependency list from what the evidence shows in use (#8784): every name a statement referenced and
+    /// every module that ran. A row it reaches that has no use of its own is marked used, with <c>used_via</c> naming where it
+    /// was reached from, and the walk continues. Names match as references do: ignoring case, under any schema where none was written.
     /// </summary>
     private static void WalkDependencies(Dictionary<string, Row> rows, IReadOnlyList<ObjectUsageSide> sides)
     {
@@ -931,12 +886,24 @@ public static class ObjectUsageReport
         };
     }
 
-    /// <summary>Adds <c>answered_from</c> (#9885) so a slow first call can be told from a chain read. Left out where the product keeps no chain, so its reply is unchanged.</summary>
-    private static JsonObject WithAnsweredFrom(JsonObject tables, string? answeredFrom)
+    /// <summary>Adds <c>answered_from</c> (#9885) so a slow first call can be told from a chain read, and <c>day_sums</c> (#12496), the server's days in the
+    /// window the read took from per-day sums, so a first call during the backfill reads as not built yet, and <c>day_sums_of</c> (#12565), the days with
+    /// rows the plan looked at. Each is left out where the product keeps none, so its reply is unchanged.</summary>
+    private static JsonObject WithAnsweredFrom(JsonObject tables, string? answeredFrom, int? daySums, int? daySumsOf)
     {
         if (answeredFrom is not null)
         {
             tables["answered_from"] = answeredFrom;
+        }
+
+        if (daySums is not null)
+        {
+            tables["day_sums"] = daySums;
+        }
+
+        if (daySumsOf is not null)
+        {
+            tables["day_sums_of"] = daySumsOf;
         }
 
         return tables;
@@ -965,7 +932,7 @@ public static class ObjectUsageReport
                 ["index_resets"] = t.IndexResets,
                 ["resets"] = new JsonArray(t.Resets.Take(20).Select(ResetJson).ToArray()),
                 ["answering_servers"] = new JsonArray(t.AnsweringServerNames.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray()),
-            }, side.AnsweredFrom),
+            }, side.AnsweredFrom, side.Executions?.DaySums, side.Executions?.DaySumsOf),
             ["executions"] = side.Executions is { } e
                 ? new JsonObject
                 {
@@ -1087,7 +1054,10 @@ public static class ObjectUsageReport
         return string.Join(" ", parts);
     }
 
-    private static string? Iso(DateTime? value) => value?.ToString("o", CultureInfo.InvariantCulture);
+    /* #11913: every instant this report prints is UTC (a server-local stamp goes through side.ToUtc first, the covered bounds and
+       collection times are the store's own UTC). A value read back from the store has Kind=Unspecified, and a plain "o" printed no
+       Z beside window_start_utc, which has one. */
+    private static string? Iso(DateTime? value) => McpHelpers.FormatUtcInstant(value);
 
     private static DateTime? Newest(DateTime? a, DateTime? b) => ObjectUsageWindow.Newest(a, b);
 

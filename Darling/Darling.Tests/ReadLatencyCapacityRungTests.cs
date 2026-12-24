@@ -109,7 +109,7 @@ VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', fal
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("3|3|0|0|10", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE window_band = 'none') || '|' || max(max_in_flight) || '|' || sum(wait_total_ms) || '|' || sum(run_count)
 FROM collect.read_latency", ct));

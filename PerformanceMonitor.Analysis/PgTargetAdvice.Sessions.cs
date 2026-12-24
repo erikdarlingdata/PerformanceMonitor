@@ -6,71 +6,30 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for connection saturation (filled by lane 3 of #3542, design §3.6): <c>peak / (max_connections −
-/// superuser_reserved_connections)</c> stated with all three numbers and the state breakdown of the peak capture,
-/// so the operator sees WHICH population fills the pool; <c>PG_MONITORING_PERMISSIONS</c> says what the monitoring
-/// login could not see and why no ratio was built on it.
-///
-/// <para><b>Value-stated, never folklore.</b> The composed block reads the fact the scorer graded —
-/// <c>peak_total_sessions</c>, <c>usable_connections</c>, <c>max_connections</c>,
-/// <c>superuser_reserved_connections</c>, the active / idle-in-transaction / other split, <c>captures_with_rows</c>,
-/// the newest capture — and says those numbers. <b>The numerator names its instrument</b> (#3691 lane 25): when
-/// <see cref="PgTargetScorer.SaturationNumeratorSourceKey"/> says <c>numbackends</c>, the division is stated in
-/// client backends from <c>pg_stat_database.numbackends</c> (the level, summed over databases at one instant) and
-/// the peak session CAPTURE is introduced as what it is — the exception-driven series the state breakdown comes
-/// from, at its own instant and count; when it says the capture peak, the block is lane 3's byte for byte plus ONE
-/// sentence saying the numerator is the peak of the session captures (exception-driven) and why the level was not
-/// used — not collected on this store, or carried by too few of the window's samples
-/// (<see cref="PgTargetScorer.NumbackendsPartialKey"/>). The idle-in-transaction share is always the capture's own
-/// (its denominator is the capture's <c>total_sessions</c>; <c>numbackends</c> has no state), and the prose says
-/// so where it states it beside a <c>numbackends</c> numerator. <b>The level-only card</b> (#3691 lane 26 — a
-/// window with no capture, graded from <c>numbackends</c> alone; witnessed by the ABSENCE of
-/// <c>peak_total_sessions</c>): the division sentence and headline are the level's, the breakdown sentence is
-/// replaced by one saying the count is <c>pg_stat_database.numbackends</c> and that state, application and
-/// idle-in-transaction shares are unobserved, no share or newest-capture figure is stated, and the tool sentence says
-/// <c>get_pg_session_states</c> has no rows for the window rather than pointing at an empty page. A fact WITH a
-/// capture composes byte for byte as lane 25 left it.</para>
-///
-/// <para>Where lane 2's <c>CONFIG_PG_WORK_MEM</c> context fact is in the set, the memory cost of raising <c>max_connections</c> is stated in this server's own <c>work_mem</c>, never an
-/// assumed one (D4 composition without RAM). The static block (an empty fact set — the read-time fallback for a
-/// finding persisted without frozen story text) says what the family concludes without claiming a figure it
-/// does not have.</para>
-///
-/// <para><b>The cliff is stated as an outage, and both levers carry their counter-objective</b> (OtterTune
-/// doctrine): a pooler (pgbouncer, RDS Proxy) trades session-level state — transaction pooling does not preserve
-/// prepared statements, <c>SET</c>, advisory locks or <c>LISTEN</c> across statements — and adds a hop; raising
-/// <c>max_connections</c> costs memory headroom (<c>work_mem</c> is per sort or hash node PER backend, so the
-/// ceiling multiplies it) and takes a restart (<c>pg_settings.context = postmaster</c>). Neither is chosen for
-/// the reader: the breakdown says which one the evidence points at — parked idle-in-transaction sessions are an
-/// application scoping fault a bigger pool would only defer. No DDL is written here (D8).</para>
-///
-/// <para><b>Offered vs delivered</b> (v2 — #3691 lane 18, design §3.6 / D7): when the scorer's amplifier stamped
-/// <see cref="PgTargetScorer.OfferedVsDeliveredKey"/> — the session-count anomaly fired against this server's own
-/// hour-of-week baseline while the transaction-rate anomaly did not — the composed block adds ONE sentence stating
-/// the multiple it read (<see cref="PgTargetScorer.SessionSpikeRatioKey"/>): connections rose to N× this hour's
-/// norm while throughput stayed at its norm, so arrivals are queueing, not working. Absent the stamp the block is
-/// byte-identical to lane 3's; the sentence never reads a raw in-window TPS trend (retired on the 2026-09-19
-/// calibration's evidence, <c>PgTargetScorer.OfferedVsDeliveredBoost</c>).</para>
-///
-/// <para><b><c>PG_IDLE_IN_TRANSACTION</c></b> (v2 — #3691 lane 14, design §3.10) names the longest holder — the
-/// application, the role, the database (<see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>, the two
-/// string seams), how long, in how many captures, how many were parked at once at the peak — and says what the
-/// parked transaction is costing in the engine's own terms: its snapshot (the xmin horizon, when <c>horizon_age
-/// &gt; 0</c>; explicitly NOTHING when the collector's <c>-1</c> says it pins no xid), its locks, its slot. The
-/// three chains it leafs are named ONLY when the sibling fact is in the set and fired: <c>PG_XMIN_HOLD</c> (a
-/// session is the winning holder), a fired <c>Lock</c> wait, a fired <c>PG_CONNECTION_SATURATION</c>. The lever is
-/// the APPLICATION — commit or roll back before the connection goes back to its pool — and both server-side
-/// backstops carry their counter-objective: <c>idle_in_transaction_session_timeout</c> terminates the session and
-/// rolls its work back, so a legitimately long client-side pause inside a transaction dies with the defect;
-/// <c>pg_terminate_backend</c> does the same to the one session now. Neither is a tuning win.</para>
+/// Advice for connection saturation: <c>peak / (max_connections - superuser_reserved_connections)</c> with all three
+/// numbers and the peak capture's state breakdown. <c>PG_MONITORING_PERMISSIONS</c> says what the login could not see.
 /// </summary>
+/// <remarks>
+/// The text names the numerator's source (#3691, <see cref="PgTargetScorer.SaturationNumeratorSourceKey"/>):
+/// <c>numbackends</c>, or the capture peak with the reason. Idle-in-transaction share is always the capture's.
+/// A level-only card (no <c>peak_total_sessions</c>) says states and applications are unobserved.
+/// With <c>CONFIG_PG_WORK_MEM</c>, the memory cost of raising <c>max_connections</c> uses this server's
+/// <c>work_mem</c>. Both levers carry their counter-objective: a transaction pooler drops session state, and more
+/// connections cost memory and a restart. No DDL.
+/// <see cref="PgTargetScorer.OfferedVsDeliveredKey"/> adds that arrivals are queueing, never read from a raw TPS trend.
+/// <c>PG_IDLE_IN_TRANSACTION</c> names the longest holder and what it costs, and names sibling facts only when they
+/// fired. A collector <c>-1</c> means it pins no xid. The lever is the application: the idle timeout and
+/// <c>pg_terminate_backend</c> both roll the session's work back.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_saturationStatic = new(
@@ -144,9 +103,8 @@ public static partial class PgTargetAdvice
             "holds are what other sessions are waiting on.");
 
     /// <summary>
-    /// The composed block for a saturation, permissions or idle-in-transaction root, or the family's static block
-    /// when the fact set does not carry the key (the <see cref="Static"/> path, and a story whose facts were not
-    /// passed).
+    /// The composed block for a saturation, permissions or idle-in-transaction root, or the family's static block when
+    /// the fact set lacks the key (the <see cref="Static"/> path).
     /// </summary>
     private static partial AdviceBlock? ComposeSessions(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -156,6 +114,11 @@ public static partial class PgTargetAdvice
                 return factsByKey.TryGetValue(key, out var saturation)
                     ? ComposeSaturation(saturation, factsByKey)
                     : s_saturationStatic;
+
+            case PgTargetFactKeys.SessionsDropped:
+                return factsByKey.TryGetValue(key, out var dropped)
+                    ? ComposeDroppedSessions(dropped)
+                    : s_droppedSessionsStatic;
 
             case PgTargetFactKeys.IdleInTransaction:
                 return factsByKey.TryGetValue(key, out var parked)
@@ -170,6 +133,75 @@ public static partial class PgTargetAdvice
             default:
                 return null;
         }
+    }
+
+    private static readonly AdviceBlock s_droppedSessionsStatic = new(
+        Headline: "Sessions are ending abandoned, on a fatal error or by a kill",
+        Investigation:
+            "pg_stat_database counts how sessions ended. Abandoned means the client went away without closing the connection. " +
+            "Fatal means the server ended the session on an error. Killed means an operator or a timeout ended it.",
+        Remediation:
+            "For abandoned sessions, check the clients for crashes, lost networks and missing closes. For fatal ones, read the server log. " +
+            "For killed ones, check who calls pg_terminate_backend and which timeouts apply.");
+
+    /// <summary>The dropped-sessions card: which of the three dominates, in which database, and what it means (#12769).</summary>
+    private static AdviceBlock ComposeDroppedSessions(Fact fact)
+    {
+        var abandoned = fact.Metadata.GetValueOrDefault("sessions_abandoned");
+        var fatal = fact.Metadata.GetValueOrDefault("sessions_fatal");
+        var killed = fact.Metadata.GetValueOrDefault("sessions_killed");
+        var dropped = fact.Metadata.GetValueOrDefault("dropped_sessions");
+        var sessions = fact.Metadata.GetValueOrDefault("sessions");
+        var share = fact.Metadata.TryGetValue("dropped_share", out var measured)
+            ? string.Format(CultureInfo.InvariantCulture, " ({0:0}%)", measured * 100)
+            : string.Empty;
+        var (word, count, meaning, remedy) =
+            abandoned >= fatal && abandoned >= killed
+                ? ("abandoned", abandoned, "the client went away without closing the connection",
+                    "Check the client for crashes, lost networks, and code paths that never close the connection.")
+                : fatal >= killed
+                    ? ("fatal", fatal, "the server ended the session on an error",
+                        "Read the server log for the FATAL messages in this window: get_pg_log_events lists them.")
+                    : ("killed", killed, "an operator or a timeout ended the session",
+                        "Check who calls pg_terminate_backend, and whether idle_session_timeout or idle_in_transaction_session_timeout is ending sessions.");
+        var where = string.IsNullOrEmpty(fact.DatabaseName) ? string.Empty : $" Most of them were in database `{fact.DatabaseName}`.";
+
+        return s_droppedSessionsStatic with
+        {
+            Headline = string.Format(CultureInfo.InvariantCulture, "{0:N0} sessions ended badly, mostly {1}", dropped, word),
+            Investigation = string.Format(CultureInfo.InvariantCulture,
+                "{0:N0} sessions ended badly in this window against {1:N0} new sessions{2}: {3:N0} abandoned, {4:N0} fatal, {5:N0} killed. " +
+                "{6:N0} were {7}: {8}.{9}",
+                dropped, sessions, share, abandoned, fatal, killed, count, word, meaning, where),
+            Remediation = remedy,
+        };
+    }
+
+    /// <summary>Who held the slots in the connection capture nearest the peak (#12769). Nothing when that collector stored no rows.</summary>
+    private static void AppendHolders(StringBuilder text, Fact fact)
+    {
+        foreach (var (prefix, idlePrefix, label) in new[]
+        {
+            (PgTargetConnectionNames.UserHolder, PgTargetConnectionNames.UserHolderIdle, "users"),
+            (PgTargetConnectionNames.ApplicationHolder, PgTargetConnectionNames.ApplicationHolderIdle, "applications"),
+        })
+        {
+            var top = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m =>
+                {
+                    var name = m.Key[prefix.Length..];
+                    var idle = fact.Metadata.GetValueOrDefault(idlePrefix + name);
+                    return string.Format(CultureInfo.InvariantCulture, "`{0}` ({1:N0}, {2:N0} idle 10 minutes or more)", name, m.Value, idle);
+                })
+                .ToList();
+            if (top.Count > 0)
+                text.Append(CultureInfo.InvariantCulture, $" Largest {label} in the connection capture nearest the peak: {string.Join(", ", top)}.");
+        }
+
+        if (fact.Metadata.TryGetValue(PgTargetConnectionNames.HoldersTotal, out var total))
+            text.Append(CultureInfo.InvariantCulture,
+                $" Of its {total:N0} connections, {fact.Metadata.GetValueOrDefault(PgTargetConnectionNames.HoldersLongIdle):N0} were idle 10 minutes or more.");
     }
 
     private static AdviceBlock ComposeSaturation(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -269,6 +301,8 @@ public static partial class PgTargetAdvice
         inv.Append(" The ceiling is the engine's own line; the 80% / 90% bands on the ratio sit far above anything the measured fleet reached (fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1).");
         if (fromNumbackends)
             inv.Append(" That fleet read was of the capture peak; the level was read against the same ceilings on 2026-09-20 (numbackends/ceiling p99 median 1.8%, fleet maximum 10.0% over 20 h across the same 50 clusters) and agrees with the capture peak within 10%, so the bars stand.");
+
+        AppendHolders(inv, fact);
 
         var rem = new StringBuilder();
         if (idleShare >= PgTargetScorer.IdleInTransactionShareBar)

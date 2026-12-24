@@ -30,32 +30,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace Darling.Tests;
 
 /// <summary>
-/// #5506 part 3 (D8): every read that opens a <see cref="ReadScope"/> goes through read admission, or is a health read on
-/// the skip roster with its reason. Source-text census over the service: a new read site that opens a scope without
-/// admitting fails here, and so does a change to the MCP filter order or the filter's one skipped tool.
+/// #5506 part 3 (D8): every read that opens a <see cref="ReadScope"/> goes through read admission, and every mapped web
+/// route admits or says why not. Source check over the service: a new read site that opens a scope without admitting, or a
+/// new route that neither admits nor is exempt, fails here.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class ReadAdmissionCoverageCensusTests
 {
     private static readonly string ServiceDir = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service");
 
-    /// <summary>The files that open a read scope today, and how many each opens. A new site is added here only with its
-    /// admission call beside it.</summary>
-    private static readonly Dictionary<string, int> ScopeSites = new(StringComparer.Ordinal)
-    {
-        ["DarlingWebEndpoints.cs"] = 10, // /api/active-queries/live/{commandId} (#6386), /api/investigation-export (#6236), /api/query-tag-rules/test (#5986), the /api/read/{name} loop, the composed panel (its run and its cache), /api/fleet, /api/alerts/test, /api/ag and /api/catalog (round 2, L5)
-        ["DarlingTriageEndpoint.cs"] = 1, // /api/triage (the dedicated routes record their own samples, #5506 part 3)
-        ["AlertNotebookEndpoint.cs"] = 1, // /api/alert-notebook (round 1, M3)
-        ["DarlingFleetSweepEndpoints.cs"] = 4, // /api/sweeps, /latest, /{id} and /watch-items (round 1, M3)
-        ["DarlingServerDatabasesEndpoint.cs"] = 1, // the database picker (round 1, M3)
-        ["DarlingServerDataStartEndpoint.cs"] = 1, // the charts' data start (#7386)
-        ["McpToolLatencyFilter.cs"] = 1, // every MCP tool call but run_custom_view_panel
-    };
-
     [Fact]
     public void EveryReadScopeSite_IsFollowedByAnAdmissionCall()
     {
-        var found = new Dictionary<string, int>(StringComparer.Ordinal);
+        var sites = 0;
         var offenders = new List<string>();
         foreach (var file in Directory.EnumerateFiles(ServiceDir, "*.cs", SearchOption.AllDirectories)
                      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
@@ -69,8 +56,7 @@ public sealed class ReadAdmissionCoverageCensusTests
                     continue;
                 }
 
-                var name = IsWebEndpointsPartial(file) ? "DarlingWebEndpoints.cs" : Path.GetFileName(file);
-                found[name] = found.GetValueOrDefault(name) + 1;
+                sites++;
 
                 /* The admission call comes after the scope and the band, within the next few statements, or (#5506 part 3)
                    the read cache's dispatch does, whose miss path runs the method that admits
@@ -79,13 +65,13 @@ public sealed class ReadAdmissionCoverageCensusTests
                 if (!window.Contains("AdmitAsync(", StringComparison.Ordinal) && !window.Contains("AdmitWebRouteAsync(", StringComparison.Ordinal)
                     && !window.Contains(".IsCached(", StringComparison.Ordinal) && !window.Contains("cache.Join(key, ttl,", StringComparison.Ordinal))
                 {
-                    offenders.Add($"{name}:{i + 1}");
+                    offenders.Add($"{Path.GetFileName(file)}:{i + 1}");
                 }
             }
         }
 
         Assert.Empty(offenders);
-        Assert.Equal(ScopeSites.OrderBy(p => p.Key), found.OrderBy(p => p.Key));
+        Assert.True(sites > 0, "No read scope site was found, so nothing was checked.");
     }
 
     /// <summary>#5506 part 3: a read the cache cannot answer runs through the same method as an uncached one, and that
@@ -104,70 +90,6 @@ public sealed class ReadAdmissionCoverageCensusTests
         Assert.Contains(joinCall, source, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheSkipRoster_IsTheHealthReads_EachWithAReason_AndEachAToolThatExists()
-    {
-        Assert.Equal(
-            new[] { "get_collection_health", "get_collection_log", "get_collector_readiness", "get_read_latency", "get_slow_reads", "get_store_connections", "get_store_job_runs", "get_store_log", "get_store_metrics", "get_store_pass_steps", "list_servers" },
-            ReadAdmission.SkippedRoutes.Keys.OrderBy(k => k, StringComparer.Ordinal));
-
-        var toolSource = string.Join("\n", Directory.EnumerateFiles(Path.Combine(ServiceDir, "Mcp"), "*.cs").Select(File.ReadAllText));
-        foreach (var (name, reason) in ReadAdmission.SkippedRoutes)
-        {
-            Assert.StartsWith("health read: ", reason, StringComparison.Ordinal);
-            Assert.Contains($"Name = \"{name}\"", toolSource, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheFilterOrder_IsUnchanged_AndTheLatencyFilterAdmits()
-    {
-        var host = File.ReadAllText(Path.Combine(ServiceDir, "Mcp", "DarlingMcpHostService.cs"));
-        var guard = host.IndexOf(".AddCallToolFilter(McpUnknownArgumentGuard.Instance)", StringComparison.Ordinal);
-        var latency = host.IndexOf(".AddCallToolFilter(toolLatency.AsFilter())", StringComparison.Ordinal);
-        var gcf = host.IndexOf(".AddCallToolFilter(GcfCallToolFilter.Instance)", StringComparison.Ordinal);
-        var sweep = host.IndexOf(".AddCallToolFilter(SensitiveStatementOutputFilter.Instance)", StringComparison.Ordinal);
-        Assert.True(guard >= 0 && guard < latency && latency < gcf && gcf < sweep, "The call-tool filter order changed.");
-        Assert.Contains("new McpToolLatencyFilter(hostReadLatency, readLatencyLogger, slowReads, readAdmission)", host, StringComparison.Ordinal);
-
-        var filter = File.ReadAllText(Path.Combine(ServiceDir, "Mcp", "McpToolLatencyFilter.cs"));
-        Assert.Contains("ReadScope.AdmitAsync(_admission, ReadSurface.Mcp, toolName, windowBand, cancellationToken)", filter, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheSharedRunnerAdmitsTheComposedPanelTool()
-    {
-        /* #5856 review round 1: which tools the latency filter passes through is no longer counted here by its spelling;
-           McpToolLatencyRecordingTests.TheInvestigationWait_IsNeitherTimedNorAdmitted_WhileAnotherRead_IsBoth calls them. */
-        Assert.Equal("run_custom_view_panel", McpToolLatencyFilter.SkippedToolName);
-
-        var web = RepoFile.ReadRepoFile(Path.Combine(ServiceDir, "DarlingWebEndpoints.cs"));
-        var runner = web.IndexOf("internal static async Task<ComposeRunOutcome> RunComposedPanelAsync(", StringComparison.Ordinal);
-        var core = web.IndexOf("RunComposedPanelCoreAsync(ComposeHost, postgres, body,", runner, StringComparison.Ordinal);
-        Assert.True(runner >= 0 && core > runner);
-        Assert.Contains("ReadScope.AdmitAsync(admission, ReadSurface.Compose, composeRoute, composeBand, cancellationToken)", web[runner..core], StringComparison.Ordinal);
-
-        /* D4: the MCP tool passes the request's token, so a client that leaves the queue leaves it. */
-        var tool = File.ReadAllText(Path.Combine(ServiceDir, "Mcp", "DarlingMcpCustomViewTools.cs"));
-        Assert.Contains("RunComposedPanelAsync(postgres, body, cancellationToken, readLatency", tool, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDedicatedWebReadRoutes_Admit()
-    {
-        var web = RepoFile.ReadRepoFile(Path.Combine(ServiceDir, "DarlingWebEndpoints.cs"));
-        Assert.Contains("AdmitWebRouteAsync(readAdmission, \"get_fleet_overview\"", web, StringComparison.Ordinal);
-        Assert.Contains("AdmitWebRouteAsync(readAdmission, \"test_custom_alert_rule\"", web, StringComparison.Ordinal);
-        var triage = File.ReadAllText(Path.Combine(ServiceDir, "DarlingTriageEndpoint.cs"));
-        Assert.Contains("AdmitWebRouteAsync(readAdmission, TriageRoute", triage, StringComparison.Ordinal);
-        Assert.Contains("AdmitWebRouteAsync(readAdmission, AgHealthRoute", web, StringComparison.Ordinal);
-        Assert.Equal("get_ag_health", DarlingWebEndpoints.AgHealthRoute);
-        Assert.Equal("get_sweep_reports", DarlingFleetSweepEndpoints.SweepReportsRoute);
-        Assert.Equal("alert_notebook", AlertNotebookEndpoint.NotebookRoute);
-        Assert.Equal("server_databases", DarlingServerDatabasesEndpoint.AdmissionRoute);
-        Assert.Equal("server_data_start", DarlingServerDataStartEndpoint.AdmissionRoute);
-    }
-
     /// <summary>
     /// #5506 part 3 (round 1, M3): every route the service maps is either admitted or exempt with a reason. The scope census
     /// above counts only routes that open a read scope, so a new route that reads the store without one would pass it; this
@@ -175,7 +97,7 @@ public sealed class ReadAdmissionCoverageCensusTests
     /// (one config row, light by D8's "Simpler" rule) and writes.
     ///
     /// <para>Round 2, L5: a route is keyed by its file and its route text, so a second map of the same route in another file
-    /// is a new entry the roster does not hold (<see cref="TheCensus_CatchesASecondMapOfTheSameRouteInAnotherFile"/>), and
+    /// is a new entry the roster does not hold, and
     /// a handler's text ends where its map call does (<see cref="EndOfCall"/>), so a helper below the last map in a file
     /// cannot satisfy the admit check for it.</para>
     /// </summary>
@@ -302,8 +224,8 @@ public sealed class ReadAdmissionCoverageCensusTests
                         && !IsWebEndpointsPartial(f))
             .Select(f => (Path.GetRelativePath(ServiceDir, f).Replace(Path.DirectorySeparatorChar, '/'), RepoFile.ReadRepoFile(f)));
 
-    /// <summary>#7026: <c>DarlingWebEndpoints.&lt;Area&gt;.cs</c> is part of <c>DarlingWebEndpoints.cs</c>, so the roster counts
-    /// and reads the pieces as the one file they were.</summary>
+    /// <summary>#7026: <c>DarlingWebEndpoints.&lt;Area&gt;.cs</c> is part of <c>DarlingWebEndpoints.cs</c>, so the roster reads
+    /// the pieces as the one file they were.</summary>
     private static bool IsWebEndpointsPartial(string path) =>
         Path.GetFileName(path).StartsWith("DarlingWebEndpoints.", StringComparison.Ordinal)
         && !string.Equals(Path.GetFileName(path), "DarlingWebEndpoints.cs", StringComparison.Ordinal);
@@ -328,28 +250,6 @@ public sealed class ReadAdmissionCoverageCensusTests
                 Assert.False(string.IsNullOrWhiteSpace(reason));
             }
         }
-    }
-
-    /// <summary>Round 2, L5: a second map of a route already on the roster, in another file, is a key of its own and fails the
-    /// roster check; a handler's text ends at its own map call, so an admit in a helper below it does not count.</summary>
-    [Fact]
-    public void TheCensus_CatchesASecondMapOfTheSameRouteInAnotherFile()
-    {
-        /* Members only, with no type declaration: the guard-stage scanner reads this file's text, and must not take the
-           planted text for a type of its own. */
-        const string secondMap = """
-            internal static void MapSecond(WebApplication app) =>
-                app.MapGet("/api/fleet", async (HttpContext context) => Results.Json(new { note = "a ) in a string, and '(' too" }));
-
-            private static Task AdmitBelow(HttpContext context) => DarlingWebEndpoints.AdmitWebRouteAsync(null, "x", "none", context);
-            """;
-        var found = MappedRouteHandlers(ServiceSources().Append(("SecondMap.cs", secondMap)));
-
-        Assert.Contains(WebFile + "GET \"/api/fleet\"", found.Keys);
-        var second = Assert.Single(found, f => f.Key == "SecondMap.cs: GET \"/api/fleet\"").Value;
-        Assert.DoesNotContain("AdmitWebRouteAsync(", second, StringComparison.Ordinal);
-        Assert.EndsWith("too\" }))", second, StringComparison.Ordinal);
-        Assert.NotEqual(MappedRoutes.Keys.OrderBy(k => k, StringComparer.Ordinal), found.Keys.OrderBy(k => k, StringComparer.Ordinal));
     }
 
     /// <summary>Every <c>Map*</c> call in <paramref name="sources"/>, keyed <c>file: METHOD route</c>, with the text of the

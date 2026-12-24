@@ -18,29 +18,21 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's install id (#4961): the eight characters (see <see cref="InstallId"/>) that tell this install's
-/// Extended Events sessions from another install's, kept in its own file at the data root,
-/// <c>install-id.json</c>, beside the machine name and Windows user SID it was made for.
+/// Lite's install id (#4961, <see cref="InstallId"/>): tells this install's Extended Events sessions from another's. Kept in
+/// <c>install-id.json</c> with the machine name and Windows user SID it was made for.
 ///
-/// <para><b>Made once.</b> A process-wide lock and a cache make the first resolve happen once however many
-/// collectors ask at the same moment. Across processes a new id is written to a temp file in the same folder and
-/// moved to its place without replacing anything, which only one creator can win and which a crash cannot leave
-/// half done: the final path never holds a partial file. A loser re-reads the winner's file and uses its id. A reader
-/// that finds the file locked waits for the holder instead of treating the lock as a damaged file.</para>
+/// <para>A new id is written to a temp file and moved into place without replacing, so one creator wins and the final path
+/// never holds a partial file. A loser re-reads the winner's file. A locked file is waited for, not treated as damaged.</para>
 ///
-/// <para><b>Rebuilt when its content does not fit.</b> A value that is not eight lowercase hex digits, a file that is
-/// not the id record (not JSON, or no record), and a file made for a different machine or Windows user (a data folder
-/// copied to another machine or opened by another user) each make a new id, and one Warning that names the old id (or
-/// "invalid") and the new one. The bad file is renamed aside and the new id is then created the way a first one is, so processes that replace the same file end on one id and a reader never sees half a file.
-/// Sessions made under the old id are left alone: the install it belonged to may still be running.</para>
+/// <para>A bad value, a file that is not the id record, or one made for another machine or user gets a new id and one
+/// Warning naming both. The bad file is renamed aside first. The old id's sessions are left alone, since that install may
+/// still be running.</para>
 ///
-/// <para><b>Never replaced unread, never used unsaved.</b> A file that exists but cannot be read (an I/O error, or a lock
-/// held past the wait) says nothing about the id in it, so it is left alone and the store has no id: the callers create,
-/// start and drop no session, and ask again on a later cycle, no sooner than a minute after the last try. A new id that
-/// cannot be saved is not used either, because sessions made under it could not be found again after a restart. The first
-/// failure is one Warning with the error; the repeats are Debug until an id is read.</para>
+/// <para>A file that cannot be read is never replaced: the store has no id and callers retry no sooner than a minute later.
+/// A new id that cannot be saved is not used, because its sessions could not be found after a restart.
+/// The first failure is one Warning, repeats are Debug.</para>
 ///
-/// <para>Import Settings never carries this file (<see cref="SettingsImport"/>): two installs that shared an id
+/// <para>Import Settings never carries this file (<see cref="SettingsImport"/>): two installs sharing an id
 /// would drop each other's sessions.</para>
 /// </summary>
 public sealed class InstallIdStore
@@ -55,9 +47,8 @@ public sealed class InstallIdStore
     private const int MaxResolveAttempts = 4;
 
     /// <summary>
-    /// How long a read waits for another process that still holds the file open: the creator's few
-    /// milliseconds of writing, with room for a scanner that opens a new file for a moment. Past this the file is
-    /// read as unreadable.
+    /// How long a read waits for another process that holds the file open (the creator's write, or a scanner).
+    /// Past this the file is unreadable.
     /// </summary>
     private static readonly TimeSpan s_lockedReadBudget = TimeSpan.FromSeconds(2);
 
@@ -150,11 +141,9 @@ public sealed class InstallIdStore
     }
 
     /// <summary>
-    /// This install's id, or null while it cannot be had. The first call resolves it (reads the file, or makes it) under
-    /// the process-wide lock, so parallel first sweeps share one resolve; every later call returns the cached value
-    /// without touching the disk. A resolve that ends with no id (the file exists and cannot be read, or a new id cannot
-    /// be saved) is not cached: calls within a minute answer null without touching the file, and the first call after it
-    /// tries again.
+    /// This install's id, or null while it cannot be had. The first call resolves it under the process-wide lock,
+    /// later calls return the cache. A resolve with no id is not cached: calls within a minute answer null
+    /// without touching the file.
     /// </summary>
     public string? GetId()
     {
@@ -260,13 +249,10 @@ public sealed class InstallIdStore
     }
 
     /// <summary>
-    /// Replaces a file whose content does not fit, and says so in one Warning that names both ids. The bad file is renamed
-    /// aside first and the new id is then created the way a first id is, without replacing anything, so of several processes
-    /// that found the same bad file one wins each step and every other ends on the winner's id: a loser of the rename finds
-    /// the file gone, and a loser of the create finds the winner's file and reads it back (<see cref="ReplaceOutcome.Again"/>).
-    /// A replacer that was slow can move aside a file that is no longer the one it judged, a good one another process has
-    /// just made; it puts that file back and reads again. Null (with <paramref name="failure"/>) when the new id cannot be
-    /// saved: it is not used, and the file is put back as it was.
+    /// Replaces a file whose content does not fit, with one Warning naming both ids. The bad file is renamed aside, then
+    /// the new id is created without replacing anything, so competing processes end on the winner's id
+    /// (<see cref="ReplaceOutcome.Again"/>). A slow replacer that moved aside a good file another process just made puts
+    /// it back and reads again. Null (with <paramref name="failure"/>) when the new id cannot be saved: the file is put back.
     /// </summary>
     private ReplaceOutcome Replace(ReadResult read, out string? id, out string? failure)
     {
@@ -384,9 +370,8 @@ public sealed class InstallIdStore
         JsonSerializer.SerializeToUtf8Bytes(new IdFile { Id = id, Machine = _machineName, UserSid = _userSid }, s_writeOptions);
 
     /// <summary>
-    /// Writes the id to a temp file beside the id file and moves it into place without replacing anything, so the final
-    /// path never holds a partial file, whatever stops the write. "Conflict" means the final path already exists, which
-    /// is the other process winning (its file is left as it is); anything else that goes wrong is "not saved".
+    /// Writes the id to a temp file and moves it into place without replacing anything. "Conflict" means another
+    /// process won (its file is left alone), anything else is "not saved".
     /// </summary>
     private CreateOutcome TryCreate(string id, out string? failure)
     {
@@ -419,9 +404,8 @@ public sealed class InstallIdStore
     }
 
     /// <summary>
-    /// Writes the id to a new temp file beside the id file, flushes it through to the disk, and returns its path. The flush
-    /// comes before any move: a move is a rename, so without it a power loss shortly after the move could leave the final
-    /// path holding a file whose content never reached the disk.
+    /// Writes the id to a new temp file and flushes it to disk before any move: a rename after a power loss could
+    /// otherwise leave the final path holding a file whose content never reached the disk.
     /// </summary>
     private string WriteTemp(string id)
     {
@@ -446,10 +430,9 @@ public sealed class InstallIdStore
     }
 
     /// <summary>
-    /// Reads the file. A file that is locked (the other process is still writing it) is waited for, up to a couple of
-    /// seconds, rather than read as damaged; a missing file is a first start. A file that is there and still cannot be
-    /// read after the wait (an I/O error, a lock held past it, access refused) is unreadable, which is never a reason to
-    /// replace it. A file that is read but is not the id record is invalid, which is.
+    /// Reads the file. A locked file is waited for (a couple of seconds), a missing file is a first start. A file that
+    /// stays unreadable (I/O error, lock, access refused) is never replaced. A file that reads but is not the id record
+    /// is invalid, which is.
     /// </summary>
     private ReadResult ReadFile(string path)
     {

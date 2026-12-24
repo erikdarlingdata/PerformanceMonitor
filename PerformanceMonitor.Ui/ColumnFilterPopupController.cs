@@ -14,11 +14,9 @@ using System.Windows.Controls.Primitives;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared host/apply plumbing for the per-grid column-filter <see cref="ColumnFilterPopup"/>. Extracted from the
-/// byte-identical quartet (EnsureFilterPopup + FilterButton_Click + FilterPopup_FilterApplied +
-/// FilterPopup_FilterCleared) that lived in Lite's and Darling's ServerTab / FinOps partials. Each host owns its
-/// grid -> filter-manager dictionary and hands it here; the thin XAML-wired <c>FilterButton_Click</c> forwards to
-/// <see cref="HandleFilterButtonClick"/>. Internal — reached by both apps via Ui's InternalsVisibleTo.
+/// Shared host/apply plumbing for the per-grid column-filter <see cref="ColumnFilterPopup"/>. Each host owns its grid to
+/// filter-manager dictionary and hands it here, and the XAML-wired <c>FilterButton_Click</c> forwards to
+/// <see cref="HandleFilterButtonClick"/>. Internal, reached by both apps via Ui's InternalsVisibleTo.
 /// </summary>
 internal sealed class ColumnFilterPopupController
 {

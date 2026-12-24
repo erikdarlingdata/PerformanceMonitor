@@ -19,27 +19,17 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The core of the confirmation both products' destructive write tools share (#9562): the call answers "input required" with one
-/// yes or no question, the client asks its user and sends the same call again with the answer, and only then does the tool run. It
-/// uses the SDK's multi round-trip flow (the 2026-07-28 revision, SEP-2322), so both stateless endpoints stay stateless: nothing is
-/// held between the two calls and no session is needed.
-///
-/// <para>Each host passes what is its own: the tools that ask, the question each one asks (read from the call's own arguments), and
-/// whether a call is an agent's. Darling's is <c>DarlingMcpWriteConfirmation</c>, Lite's is <c>McpWriteConfirmationLite</c>.</para>
-///
-/// <para><b>When it asks.</b> The tool is listed and served to this caller, the client negotiated the multi round-trip flow
-/// (<see cref="McpServer.IsMrtrSupported"/>) and declares the elicitation capability, the call carries no answer yet, and the host
-/// says the call is not an agent's. Every other client runs as before.</para>
-///
-/// <para><b>The answer.</b> Accept with the box left on is yes and the call runs. Decline, cancel, or an accept with the box cleared
-/// is no: nothing runs, and the call answers <c>status: declined</c> as a normal result, not an error.</para>
-///
-/// <para><b>A yes counts only for the question that was asked, once.</b> Every question carries a <c>requestState</c>, which the client
-/// echoes when it sends the call again (<see cref="McpConfirmationStates"/>). An answer counts only on a call that echoes a state this
-/// process issued for this same tool and these same arguments, less than ten minutes ago, that no earlier answer has used. A call that
-/// carries an answer with no state, or a state for another tool or other arguments, or an altered, expired or already used state, is
-/// treated as having no answer yet: it is asked again and nothing runs. A host may issue its own state for a tool, as Darling's
-/// <c>purge_now</c> does with the confirm value its own two-step flow issues (which is single use and expires on its own).</para>
+/// The confirmation both products' destructive write tools share (#9562): the call answers "input required" with one yes or
+/// no question, and the tool runs only after the client sends the call again with a yes (SDK multi round-trip flow,
+/// SEP-2322, so stateless endpoints stay stateless).
+/// <para>Each host passes its asking tools, their questions and the agent test: <c>DarlingMcpWriteConfirmation</c> and
+/// <c>McpWriteConfirmationLite</c>.</para>
+/// <para>It asks when the tool is listed and served to this caller, the client negotiated the flow
+/// (<see cref="McpServer.IsMrtrSupported"/>) and declares elicitation, the call carries no answer and is not an agent's.
+/// Decline, cancel or a cleared box answers <c>status: declined</c>, a normal result.</para>
+/// <para>A yes counts once, only with a <c>requestState</c> this process issued for the same tool and arguments, unexpired
+/// and unused (<see cref="McpConfirmationStates"/>). Otherwise it asks again and nothing runs. A host may issue its own
+/// state, as Darling's <c>purge_now</c> does.</para>
 /// </summary>
 public static class McpWriteConfirmation
 {
@@ -58,13 +48,11 @@ public static class McpWriteConfirmation
     /// <summary>Builds the call-tool filter.</summary>
     /// <param name="toolNames">The tools that ask.</param>
     /// <param name="question">The question for a listed call.</param>
-    /// <param name="isAgentCall">Whether the call is an agent's: it has no user to ask and runs as before.</param>
-    /// <param name="onYes">Runs after a yes and before the tool, or null for nothing.</param>
-    /// <param name="hostState">Whether a state is one the host issued for the tool itself (a <see cref="Question"/> that carried its own
-    /// state). The host's own flow then spends it. Null when the host issues none.</param>
-    /// <param name="hostDeclined">Called with the tool and the state when the answer to a host-issued state is no, so the host spends it
-    /// (a yes is spent by the host's own flow when the tool runs). Null when the host issues no state.</param>
-    /// <param name="states">The states this class issues, or null for the process-wide <see cref="McpConfirmationStates.Shared"/>.</param>
+    /// <param name="isAgentCall">Whether the call is an agent's, which runs without asking.</param>
+    /// <param name="onYes">Runs after a yes and before the tool, or null.</param>
+    /// <param name="hostState">Whether the host issued a state itself, which its own flow spends. Null when it issues none.</param>
+    /// <param name="hostDeclined">Spends a host-issued state on a no. Null when the host issues no state.</param>
+    /// <param name="states">The states this class issues, or null for <see cref="McpConfirmationStates.Shared"/>.</param>
     public static McpRequestFilter<CallToolRequestParams, CallToolResult> Create(
         IReadOnlyCollection<string> toolNames,
         QuestionOf question,

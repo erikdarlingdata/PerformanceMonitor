@@ -3,14 +3,10 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Run-scoped cache around one Query Store raw-window DuckDB temp file (<see
-/// cref="QueryStoreWindow.BuildRawWindowFileAsync"/>). Built at most once per <see
-/// cref="ExportRunner.RunAsync"/>, on the first consumer that actually needs it --
-/// `query_store_stats`, or plan_shape/query_text when `--dimension-origin` is `query_store` or
-/// `both` -- so a run that needs only the Query Store keys (not the `query_store_stats` table
-/// itself) still triggers exactly one raw read, and a run that needs none of the three never
-/// reads Query Store at all. The temp file is deleted once, in the caller's `finally`, when
-/// <see cref="DisposeAsync"/> (or <see cref="Dispose"/>) runs -- never per-consumer.
+/// Run-scoped cache around one Query Store raw-window DuckDB temp file (<see cref="QueryStoreWindow.BuildRawWindowFileAsync"/>).
+/// Built lazily at most once per <see cref="ExportRunner.RunAsync"/> by the first consumer that needs it (`query_store_stats`,
+/// or plan_shape/query_text when `--dimension-origin` is `query_store` or `both`), so a run needing none never reads Query Store.
+/// The temp file is deleted once, in the caller's `finally`, by <see cref="DisposeAsync"/> or <see cref="Dispose"/>, never per consumer.
 /// </summary>
 public sealed class QueryStoreRawWindowCache : IDisposable
 {
@@ -41,9 +37,8 @@ public sealed class QueryStoreRawWindowCache : IDisposable
     public QueryStoreSourceReport? SourceReport => _sourceReport;
 
     /// <summary>
-    /// Builds the standard production cache: one window read per (connectionStringBuilder, options). In raw mode (the
-    /// default) that is exactly the raw read, with no extra store query; in wide/compare mode see
-    /// <see cref="QueryStoreWindow.BuildWindowFileAsync"/>.
+    /// Builds the production cache: one window read per (connectionStringBuilder, options). In raw mode (the default) that is the
+    /// raw read with no extra store query. For wide/compare mode see <see cref="QueryStoreWindow.BuildWindowFileAsync"/>.
     /// </summary>
     public static QueryStoreRawWindowCache Create(NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options) =>
         Create(connectionStringBuilder, options, () => DateTime.UtcNow);
@@ -67,9 +62,8 @@ public sealed class QueryStoreRawWindowCache : IDisposable
     public Task<string> GetOrBuildAsync(CancellationToken ct) => GetOrBuildAsync(null, ct);
 
     /// <summary>
-    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its
-    /// wall time to <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window
-    /// already built, by this or another exporter, adds nothing.
+    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its wall time to
+    /// <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window already built adds nothing.
     /// </summary>
     public async Task<string> GetOrBuildAsync(ExportTimings? timings, CancellationToken ct)
     {

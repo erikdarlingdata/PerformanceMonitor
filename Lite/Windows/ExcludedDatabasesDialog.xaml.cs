@@ -35,9 +35,8 @@ public partial class ExcludedDatabasesDialog : Window
     private bool _masterUnreachableFellBackToConnectedDb;
 
     /// <summary>
-    /// #7639: true when the dialog edits <see cref="ServerConnection.XeSessionDatabases"/> (the databases that get Extended
-    /// Events sessions on Azure SQL Database) instead of the excluded databases. Same picker, same checkboxes: a checked
-    /// database is on the list. An empty list means every database.
+    /// #7639: true when the dialog edits <see cref="ServerConnection.XeSessionDatabases"/> (databases that get Extended Events sessions
+    /// on Azure SQL Database) instead of the excluded databases. A checked database is on the list. An empty list means every database.
     /// </summary>
     private readonly bool _xeSessionsMode;
 
@@ -133,9 +132,8 @@ public partial class ExcludedDatabasesDialog : Window
     }
 
     /// <summary>
-    /// The status line for a database list that could not be read, in plain words that say what to do: a server that cannot be
-    /// reached, a login the server refused, or any other failure, which points at the log. The exception's own text never
-    /// reaches the dialog.
+    /// The status line for an unreadable database list: unreachable server, refused login, or another failure that points at the log.
+    /// The exception's own text never reaches the dialog.
     /// </summary>
     internal static string LoadFailureText(string serverName, Exception ex)
     {
@@ -223,12 +221,13 @@ ORDER BY d.name;", connection);
     }
 
     /// <summary>
-    /// Writes the checked databases to the server (the XE session list in XE-sessions mode, the excluded databases otherwise)
-    /// and saves servers.json. This touches no credential, so it goes through <see cref="ServerManager.UpdateServerSettings"/>:
-    /// <see cref="ServerManager.UpdateServer"/> with no username would delete an Entra MFA server's stored username (#7639).
+    /// Writes the checked databases (XE session list in XE-sessions mode, excluded databases otherwise) and saves servers.json.
+    /// Uses <see cref="ServerManager.UpdateServerSettings"/> because <see cref="ServerManager.UpdateServer"/> with no username
+    /// would delete an Entra MFA server's stored username (#7639).
     /// </summary>
     internal static void PersistSelection(ServerManager serverManager, ServerConnection server, List<string> checkedNames, bool xeSessionsMode)
     {
+        var (excluded, xeSessions) = (server.ExcludedDatabases, server.XeSessionDatabases);
         if (xeSessionsMode)
         {
             server.XeSessionDatabases = checkedNames;
@@ -238,7 +237,16 @@ ORDER BY d.name;", connection);
             server.ExcludedDatabases = checkedNames;
         }
 
-        serverManager.UpdateServerSettings(server);
+        try
+        {
+            serverManager.UpdateServerSettings(server);
+        }
+        catch
+        {
+            /* Collection reads these lists from this object, so a list that was not saved must not stay on it (#12972). */
+            (server.ExcludedDatabases, server.XeSessionDatabases) = (excluded, xeSessions);
+            throw;
+        }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)

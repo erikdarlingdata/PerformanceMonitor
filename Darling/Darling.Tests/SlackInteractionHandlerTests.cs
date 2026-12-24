@@ -38,7 +38,6 @@ public sealed class SlackInteractionHandlerTests
     private const string CardTs = "1700000000.000200";
     private static readonly Guid Request = Guid.Parse("76580000-0000-0000-0000-0000000000e1");
     private static readonly Guid Proposal = Guid.Parse("76580000-0000-0000-0000-0000000000a1");
-    private static readonly DateTime Now = new(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
     private static readonly Uri ResponseUrl = new("https://hooks.slack.com/actions/T0TEAM/1/abc");
     private static readonly SlackPerson Erik = new(7, 70, "Erik", true);
 
@@ -200,7 +199,7 @@ public sealed class SlackInteractionHandlerTests
         if (mapped)
             commands.People[Team + ":" + User] = Erik;
         var api = new RecordingApi();
-        var handler = new SlackInteractionHandler(cards, commands, api, logger ?? NullLogger.Instance, detail, () => "https://pm.example", () => Now);
+        var handler = new SlackInteractionHandler(cards, commands, api, logger ?? NullLogger.Instance, detail, () => "https://pm.example");
         return (handler, cards, commands, api);
     }
 
@@ -464,36 +463,44 @@ public sealed class SlackInteractionHandlerTests
     }
 
     [Fact]
-    public async Task Undo_ShowsTheStatementFirst_ChecksTheGrantAtTheConfirm_RunsOnlyTheShownStatement_AndEditsTheCard()
+    public async Task Undo_ChecksTheGrantBeforeTheFirstPress_ShowsTheStatementFirst_RunsOnlyTheShownStatement_AndEditsTheCard()
     {
         var (handler, cards, commands, api) = Build(ChangeCard());
         var ct = TestContext.Current.CancellationToken;
 
+        /* #11727: without the grant the first press connects to nothing and shows no statement. */
+        await handler.HandleInteractiveAsync(Press(SlackCardActions.UndoFirst, "4242"), ct);
+        Assert.Empty(commands.UndoCalls);
+        Assert.Equal(1, commands.GrantChecks);
+        Assert.Contains("undo grant", api.Responses[0].Text);
+        Assert.DoesNotContain("mute", api.Responses[0].BlocksJson);
+        Assert.Empty(api.Updates);
+
+        commands.Grants.Add((7, PersonCapabilities.Undo, 7));
         await handler.HandleInteractiveAsync(Press(SlackCardActions.UndoFirst, "4242"), ct);
         Assert.Equal((4242L, "7", false, (string?)null), Assert.Single(commands.UndoCalls));
-        Assert.Equal(0, commands.GrantChecks);
-        Assert.Contains("mute", api.Responses[0].BlocksJson);
+        Assert.Contains("mute", api.Responses[1].BlocksJson);
         var confirmValue = ConfirmValueIn(api, SlackCardActions.UndoConfirm);
         Assert.Equal(SlackConfirmValue.HashOf(commands.UndoStatement), SlackConfirmValue.Parse(confirmValue)!.StatementHash);
         Assert.Empty(api.Updates);
 
-        /* Without the grant the confirming press runs nothing. */
+        /* The grant is gone by the confirming press: it runs nothing. */
+        commands.Grants.Clear();
         await handler.HandleInteractiveAsync(Press(SlackCardActions.UndoConfirm, confirmValue, ts: "9.9"), ct);
-        Assert.Equal(1, commands.GrantChecks);
         Assert.Single(commands.UndoCalls);
-        Assert.Contains("undo grant", api.Responses[1].Text);
+        Assert.Contains("undo grant", api.Responses[2].Text);
         Assert.Empty(api.Updates);
 
         commands.Grants.Add((7, PersonCapabilities.Undo, 7));
         await handler.HandleInteractiveAsync(Press(SlackCardActions.UndoConfirm, confirmValue, ts: "9.9"), ct);
         Assert.Equal(2, commands.UndoCalls.Count);
         Assert.Equal((4242L, "7", true, SlackConfirmValue.HashOf(commands.UndoStatement)), commands.UndoCalls[1]);
-        Assert.Contains("Undone", api.Responses[2].Text);
+        Assert.Contains("Undone", api.Responses[3].Text);
         var update = Assert.Single(api.Updates);
         Assert.Contains("undone", update.Text);
         Assert.DoesNotContain("\"actions\"", update.BlocksJson);
         Assert.Equal((Channel, CardTs, "person:7"), Assert.Single(cards.Decided));
-        Assert.Equal(["confirm", "no_grant", "undone"], commands.Journal.Select(r => r.Detail["outcome"]!.GetValue<string>()));
+        Assert.Equal(["no_grant", "confirm", "no_grant", "undone"], commands.Journal.Select(r => r.Detail["outcome"]!.GetValue<string>()));
     }
 
     [Fact]
@@ -576,6 +583,7 @@ public sealed class SlackInteractionHandlerTests
     public async Task AtMetadataOnly_TheUndoAnswerWithholdsTheStatement_AndTheFactsLeaveOutTheStatement()
     {
         var (handler, _, commands, api) = Build(ChangeCard(), detail: McpDataDetail.MetadataOnly);
+        commands.Grants.Add((7, PersonCapabilities.Undo, null));
         commands.Change = new SlackChangeFacts(4242, AgentChangeKinds.PlanForce, 7, true);
         commands.UndoStatement = "EXEC sp_query_store_unforce_plan @query_id = 9, @plan_id = 5;";
         await handler.HandleInteractiveAsync(Press(SlackCardActions.UndoFirst, "4242"), TestContext.Current.CancellationToken);

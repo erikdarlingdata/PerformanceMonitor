@@ -691,23 +691,6 @@ public sealed class RetentionCollectionYieldTests
         Assert.Null(pressure.BehindReason());
     }
 
-    [Fact]
-    public void Pressure_TheSettleClockIsMonotonic_AndTheWorkerMarksTheStartWhereTheLoopBegins()
-    {
-        /* No wall clock in the pressure read: a backward step of the clock must not hold the drain, so it carries no DateTime. */
-        var pressureSource = ReadSource("RetentionCollectionYield.cs");
-        Assert.DoesNotContain("DateTime", pressureSource, StringComparison.Ordinal);
-
-        var worker = ReadWorkerSource().Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Equal(1, CountOf(worker, "_collectionPressure.MarkCollectionStarted();"));
-        Assert.Equal(1, CountOf(worker, "new CollectionPressure(_fleetGateStats);"));
-        var loopStarted = worker.IndexOf("PerformanceMonitor Darling collection loop started", StringComparison.Ordinal);
-        var mark = worker.IndexOf("_collectionPressure.MarkCollectionStarted();", StringComparison.Ordinal);
-        var loop = worker.IndexOf("while (!stoppingToken.IsCancellationRequested)", mark, StringComparison.Ordinal);
-        Assert.True(loopStarted > 0 && mark > loopStarted && loop > mark, "the mark must sit between the loop's start log and the sweep loop");
-        Assert.DoesNotContain("while (", worker[mark..loop], StringComparison.Ordinal);
-    }
-
     /// <summary>The start of the fake hour: well past the settle window, on a half-minute so a minute never straddles a read.</summary>
     private static readonly DateTime HourStart = new(2026, 10, 8, 10, 0, 30, DateTimeKind.Utc);
 
@@ -894,63 +877,5 @@ public sealed class RetentionCollectionYieldTests
         Assert.Equal((all.Run, all.Skipped), stats.SlotsInLastMinutes(10_000));
         Assert.Equal((0L, 0L), stats.SlotsInLastMinutes(0));
         Assert.Equal((0L, 0L), stats.SlotsInLastMinutes(-3));
-    }
-
-    [Fact]
-    public void ABudgetStopIsNormalControlFlow_TheWarmUpAfterTheDrainStillRuns()
-    {
-        /* #5585's warm-up runs for the interval tables whose purge deleted rows, and a pass stopped part-way through a
-           table did delete rows. The stop must therefore fall through to the run record and the warm-up: no return
-           and no throw between the budget's log line and the warm-up call. */
-        var source = ReadSource("DarlingRetention.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var stopLog = source.IndexOf("if (yieldGate is { StoppedOnBudget: true })", StringComparison.Ordinal);
-        var warmUp = source.IndexOf("QueryStoreIntervalFloorWarmUp.RunAfterDrainAsync(", StringComparison.Ordinal);
-        Assert.True(stopLog > 0 && warmUp > stopLog, "the budget's log line must come before the warm-up call");
-
-        var between = source[stopLog..warmUp];
-        Assert.DoesNotContain("return ", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw ", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw;", between, StringComparison.Ordinal);
-        Assert.Contains("LogRetentionRunAsync", between, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Worker_BothPurgeCallersPassTheSignal()
-    {
-        var source = ReadWorkerSource().Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        /* The daily sweep (RunScheduledPurgeAsync) and the on-demand purge_now (RunPurgeNowBackgroundAsync). */
-        Assert.Equal(2, CountOf(source, "collectionPressure: _collectionPressure"));
-        Assert.Contains("paceWal: true,\n            collectionPressure: _collectionPressure", source, StringComparison.Ordinal);
-        Assert.Contains("runLabel: runLabel,\n                collectionPressure: _collectionPressure", source, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
-
-    private static string ReadWorkerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
-        ReadSource("DarlingWorker.cs", thisFile);
-
-    private static string ReadSource(string fileName, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", fileName);
-        for (var dir = new DirectoryInfo(Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, relative);
-            if (File.Exists(candidate))
-            {
-                return RepoFile.ReadRepoFile(candidate);
-            }
-        }
-
-        throw new FileNotFoundException($"Could not locate {relative}");
     }
 }

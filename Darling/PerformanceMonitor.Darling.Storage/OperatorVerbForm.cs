@@ -14,11 +14,9 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// How an operator types one of the service's command-line verbs on the host the service runs on (#6071). The
-/// Windows service is <c>PerformanceMonitor.Darling.Service.exe</c>. Everywhere else (the Linux container and
-/// the systemd install) it is a framework-dependent app started as <c>dotnet PerformanceMonitor.Darling.Service.dll</c>,
-/// so an alert or a log line that names only <c>--backfill-rollups</c>, or names the <c>.exe</c> form, leaves a
-/// Linux operator without a command they can run. Pure: the platform is an argument, so both forms pin.
+/// How an operator types one of the service's command-line verbs on the host (#6071). The Windows service is <c>PerformanceMonitor.Darling.Service.exe</c>.
+/// Elsewhere (the Linux container, the systemd install) it is started as <c>dotnet PerformanceMonitor.Darling.Service.dll</c>,
+/// so an alert or log line naming only <c>--backfill-rollups</c> or the <c>.exe</c> form leaves a Linux operator without a command they can run. The platform is an argument, so both forms pin.
 /// </summary>
 public static class OperatorVerbForm
 {
@@ -39,12 +37,9 @@ public static class OperatorVerbForm
     /// <summary>The same, for the host this process is running on.</summary>
     public static string CommandHere(string verb) => Command(verb, OperatingSystem.IsWindows());
 
-    /// <summary>The command to type for the entry point, naming the install folder when the host is not Windows
-    /// (#9703). A Linux operator is usually not in the install folder (<c>/opt/darling</c> in the quick start), so
-    /// <c>dotnet PerformanceMonitor.Darling.Service.dll</c> alone fails for them where
-    /// <c>dotnet /opt/darling/PerformanceMonitor.Darling.Service.dll</c> runs from anywhere. The path is one
-    /// <see cref="ShellWord"/> (#9693), so a folder with a space, a <c>$(</c>, a backtick or a <c>;</c> is in single quotes,
-    /// and a folder no quoting makes safe is left out. Pure: the platform and the folder are arguments.</summary>
+    /// <summary>The command to type for the entry point, naming the install folder when the host is not Windows (#9703).
+    /// A Linux operator is usually not in the install folder (<c>/opt/darling</c> in the quick start), so a bare <c>dotnet PerformanceMonitor.Darling.Service.dll</c> fails.
+    /// The path is one <see cref="ShellWord"/> (#9693), single-quoted when it holds a space, <c>$(</c>, a backtick or <c>;</c>, and left out when no quoting makes it safe.</summary>
     public static string EntryPoint(bool isWindows, string? installDir)
     {
         if (isWindows || string.IsNullOrWhiteSpace(installDir))
@@ -55,12 +50,10 @@ public static class OperatorVerbForm
         return ShellWord(dll, isWindows: false) is { } word ? "dotnet " + word : PortableEntryPoint;
     }
 
-    /// <summary>The entry point as the first words of a command that runs as printed when it is pasted into the host's shell
-    /// (#9693). On Windows that shell is PowerShell, the shell the documentation shows: the call operator and the full path of the
-    /// service executable in <paramref name="installDir"/>, which runs from any folder in Windows PowerShell 5.1 and in
-    /// PowerShell 7, and which cmd.exe refuses at its first character instead of running a part of the line. Everywhere else it
-    /// is <see cref="EntryPoint"/>. Null when the Windows folder is unknown or holds a character <see cref="ShellWord"/> does
-    /// not print. Pure: the platform and the folder are arguments.</summary>
+    /// <summary>The entry point as the first words of a command that runs as printed when pasted into the host's shell (#9693).
+    /// On Windows that is PowerShell: the call operator and the full path of the service executable in <paramref name="installDir"/>,
+    /// which runs from any folder in Windows PowerShell 5.1 and PowerShell 7, and which cmd.exe refuses at its first character. Elsewhere it is <see cref="EntryPoint"/>.
+    /// Null when the Windows folder is unknown or holds a character <see cref="ShellWord"/> does not print.</summary>
     public static string? PasteableEntryPoint(bool isWindows, string? installDir)
     {
         if (!isWindows)
@@ -87,25 +80,15 @@ public static class OperatorVerbForm
     private const string BareCharacters = "._:/=-";
 
     /// <summary>
-    /// One word of a printed command, safe to paste into bash or zsh or, when <paramref name="isWindows"/> is true, into
-    /// PowerShell (#9693). Null when the word cannot be printed safely, and the caller then prints no command.
-    ///
-    /// <para>bash and zsh: a word whose every character is an ASCII letter, a digit or one of <c>. _ : / = -</c> and that does
-    /// not start with <c>-</c>, <c>@</c> or <c>=</c> (zsh expands a leading <c>=</c>) is printed as it is. Any other word is in
-    /// single quotes, where the shell takes nothing (a quote in the word is written <c>'\''</c>). Null for a control character,
-    /// a line or paragraph separator, a format character such as a right-to-left override, an unassigned or private-use code
-    /// point, a lone surrogate and U+FFFD: no quoting makes those safe to read or paste.</para>
-    ///
-    /// <para>PowerShell: the word is always in single quotes, where PowerShell reads nothing but the quote itself, so a single
-    /// quote in the word is written as two and a backslash is written as it is (PowerShell has no backslash escape, and a named
-    /// instance such as <c>SQL01\INST</c> has to reach the executable with its one backslash). It is printed only when every
-    /// character is an ASCII letter, a digit, one of <c>. _ : / = - '</c>, a space or a backslash, it is not empty and it does
-    /// not end in a backslash. Windows PowerShell 5.1 and PowerShell before 7.3 hand a word to an executable without escaping a
-    /// <c>"</c> in it, drop an empty word and let a last backslash swallow the quote they add around a word with a space, so
-    /// those words become other arguments. The characters cmd.exe acts on (<c>&amp; | &lt; &gt; ^ %</c>) and every other
-    /// character PowerShell reads (<c>` $ ; , ( ) { } @ #</c>, the curly quotes, which PowerShell reads as single quotes,
-    /// anything outside ASCII) get no command either, so a line pasted into the wrong shell still runs nothing a name or a host
-    /// put there.</para>
+    /// One word of a printed command, safe to paste into bash or zsh, or PowerShell when <paramref name="isWindows"/> (#9693).
+    /// Null when the word cannot be printed safely, and the caller prints no command.
+    /// <para>bash and zsh: ASCII letters, digits and <c>. _ : / = -</c> not starting <c>-</c>, <c>@</c> or <c>=</c> print as is. Others are
+    /// single-quoted (a quote is <c>'\''</c>). Null for control, line or paragraph separator, format (such as a right-to-left
+    /// override), unassigned, private-use, lone surrogate and U+FFFD characters: no quoting makes those safe.</para>
+    /// <para>PowerShell: always single-quoted (a quote doubled, a backslash as is). Printed only for ASCII letters, digits,
+    /// <c>. _ : / = - '</c>, space and backslash, not empty and not ending in a backslash: Windows PowerShell 5.1 and pwsh before 7.3
+    /// mangle those into other arguments. Characters cmd.exe or PowerShell act on get no command, so a line pasted into the wrong
+    /// shell runs nothing a name or host put there.</para>
     /// </summary>
     public static string? ShellWord(string text, bool isWindows)
     {

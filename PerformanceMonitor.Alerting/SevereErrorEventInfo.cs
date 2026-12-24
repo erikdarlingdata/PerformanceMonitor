@@ -14,10 +14,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One severe engine error the Severe Error alert judges (#8890): an <c>error_reported</c> event from the <c>system_health</c> session, stored by the
-/// system_health collector and shredded by <see cref="SystemHealthParser.ParseSevereError"/>. <see cref="EventTimeUtc"/> is the event's own time (XE timestamps
-/// are UTC), <see cref="CollectedAtUtc"/> when the collector stored it. <see cref="DatabaseName"/> is the name the event's database id carried at the error's
-/// time, empty when the error has no database context.
+/// One severe engine error the Severe Error alert judges (#8890): an <c>error_reported</c> event from the <c>system_health</c>
+/// session, shredded by <see cref="SystemHealthParser.ParseSevereError"/>. <see cref="EventTimeUtc"/> is the event's own time,
+/// <see cref="CollectedAtUtc"/> when the collector stored it. <see cref="DatabaseName"/> is empty when the error has no database context.
 /// </summary>
 public sealed record SevereErrorEventInfo(
     DateTime EventTimeUtc,
@@ -55,9 +54,9 @@ public static class SevereErrorAlertRule
         AlwaysPagedErrorNumbers.Contains(errorNumber) || severity >= CriticalSeverity;
 
     /// <summary>
-    /// The qualifying errors in a set of stored <c>error_reported</c> events, each event once. The collector can store the same ring-buffer event more than
-    /// once, so an event is kept once per (event time, error number, state, message), the copy stored first. <paramref name="resolveDatabase"/> names the
-    /// database id at the error's time; null leaves the name empty.
+    /// The qualifying errors in a set of stored <c>error_reported</c> events, each once. The collector can store the same
+    /// ring-buffer event more than once, so the first stored of each (event time, error number, state, message) is kept.
+    /// <paramref name="resolveDatabase"/> names the database id at the error time, and null leaves the name empty.
     /// </summary>
     public static List<SevereErrorEventInfo> FromStoredEvents(
         IEnumerable<(string EventXml, DateTime CollectedAtUtc)> storedEvents,

@@ -155,9 +155,12 @@ public sealed class RangePickerAndMoreMenuAt900Tests
                 try
                 {
                     StaTestThread.Settle(window);
-                    /* The read the tab makes for its charts with every refresh: the server's data start. The picker's note is fed from it. */
+                    /* The reads the tab makes with every refresh: the server's data start for its charts, and, after the tab's own load,
+                       the oldest instant the store holds (#11757). The picker's note is fed from the second. */
                     var read = (Task)typeof(ServerTab).GetMethod("RefreshServerDataStartAsync", Instance)!.Invoke(tab, new object?[] { 4, null })!;
                     await read;
+                    var noteRead = (Task)typeof(ServerTab).GetMethod("RefreshOldestRetainedAsync", Instance)!.Invoke(tab, null)!;
+                    await noteRead;
 
                     var picker = (TimeRangePicker)tab.FindName("RangePicker");
                     /* Past 4 hours is on screen, and the reader types a week: the note must name where the data starts, three days back. */

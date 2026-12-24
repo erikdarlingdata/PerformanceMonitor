@@ -117,6 +117,25 @@ public sealed class ViewerAlertRulesTests
         }
     }
 
+    // #12845: a saved grouped rule, written without the hysteresis, scope and unit the form always writes.
+    private const string GroupedRule =
+        "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1.0,\"groupBy\":[\"wait_type\"]},"
+        + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":5}}";
+
+    [Fact]
+    public void AGroupedRuleWithNoSettingChanged_BuildsTheStoredJson_AndAChangedOneDropsGroupBy()
+    {
+        // The form as the dialog fills it: the loaded values, with the default unit selected.
+        var untouched = AlertRuleEditorModel.Load(GroupedRule)! with { Unit = "ms" };
+
+        Assert.Null(AlertRuleEditorModel.TryBuild(GroupedRule, untouched, out var same));
+        Assert.Equal(GroupedRule, same);
+
+        Assert.Null(AlertRuleEditorModel.TryBuild(GroupedRule, untouched with { Warn = "9" }, out var changed));
+        Assert.Null(JsonNode.Parse(changed)!["metric"]!["groupBy"]);
+        Assert.Equal(9, (double)JsonNode.Parse(changed)!["predicate"]!["warnThreshold"]!);
+    }
+
     private const string ScopeRuleHead =
         "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"unit\":\"ms\",\"hours\":1},\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000},\"scope\":";
 

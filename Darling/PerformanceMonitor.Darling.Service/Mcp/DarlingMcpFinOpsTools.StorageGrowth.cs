@@ -118,9 +118,8 @@ public sealed partial class DarlingMcpFinOpsTools
     internal static string StorageGrowthObjectKey(ObjectSizeGrowthDto o) => $"{o.SchemaName}.{o.TableName}";
 
     /// <summary>
-    /// The objects in the desktop's order (<see cref="FinOpsHeatmapBuilder.RankTopGrowers"/>: growth descending with a
-    /// missing growth counted as 0, then key ordinal), cut to <paramref name="limit"/>; the second value says whether
-    /// more were left out.
+    /// The objects in the desktop's order (<see cref="FinOpsHeatmapBuilder.RankTopGrowers"/>), cut to <paramref name="limit"/>;
+    /// the second value says whether more were left out.
     /// </summary>
     internal static (List<ObjectSizeGrowthDto> Ranked, bool Truncated) RankStorageGrowthObjects(IReadOnlyCollection<ObjectSizeGrowthDto> objects, int limit)
     {
@@ -132,9 +131,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// The ranked objects' rows with their heatmap cells, built the viewer's way: rank, then pivot the day samples
-    /// (rows bottom to top, so the biggest grower is the last matrix row), then band the matrix. Days are the
-    /// calendar days from the first sample day to the last, ascending; a day with no sample keeps its place with empty cells.
+    /// The ranked objects' rows with heatmap cells, built the viewer's way. Rows run bottom to top, so the biggest grower is the last matrix row.
+    /// A day with no sample keeps its place with empty cells.
     /// </summary>
     internal static (List<string> Days, List<object> Rows) StorageGrowthObjectRows(
         IReadOnlyList<ObjectSizeGrowthDto> ranked, IEnumerable<FinOpsObjectDaySample> samples)
@@ -279,9 +277,8 @@ public sealed partial class DarlingMcpFinOpsTools
 
     /// <summary>
     /// The span storage_growth reads, noted on the <see cref="ReadScope"/> for its slow-read row (#5814): its window is not
-    /// its <c>hours_back</c>, so nothing else can record it. The databases level compares the newest size snapshot with the
-    /// ones nearest 7 and <see cref="StorageGrowthWindowDays"/> days back, whatever <c>hours_back</c> says; the objects and
-    /// indexes levels read the object-growth series over <paramref name="windowDays"/> (30 at the default <c>hours_back</c>).
+    /// <c>hours_back</c>. The databases level compares snapshots nearest 7 and <see cref="StorageGrowthWindowDays"/> days back, the objects and
+    /// indexes levels read <paramref name="windowDays"/>.
     /// </summary>
     internal static void NoteStorageGrowthWindow(string? databaseName, int windowDays, DateTime nowUtc) =>
         ReadScope.NoteWindow(nowUtc.AddDays(-(databaseName == null ? StorageGrowthWindowDays : windowDays)), nowUtc);

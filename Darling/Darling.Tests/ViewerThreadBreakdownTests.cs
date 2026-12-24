@@ -21,7 +21,7 @@ public sealed class ViewerThreadBreakdownTests
 {
     private static PlanNode NodeWithThreads(params (int ThreadId, long Rows)[] threads)
     {
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         foreach (var t in threads)
             node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = t.ThreadId, ActualRows = t.Rows });
         return node;
@@ -52,7 +52,7 @@ public sealed class ViewerThreadBreakdownTests
     [Fact]
     public void Build_skips_idle_threads_when_not_included()
     {
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRowsRead = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRowsRead = 500 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRowsRead = 0 });
@@ -72,7 +72,7 @@ public sealed class ViewerThreadBreakdownTests
     {
         // Rows and Executions list idle threads too: a thread sitting at zero while its
         // siblings work is exactly what someone opens the breakdown to see.
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 500 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 0 });
@@ -87,7 +87,7 @@ public sealed class ViewerThreadBreakdownTests
     [Fact]
     public void Build_header_carries_thread_count_and_no_skew_suffix_when_balanced()
     {
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 5000 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 5000 });
@@ -106,7 +106,7 @@ public sealed class ViewerThreadBreakdownTests
     {
         // 3 workers, total 15,000 rows (>= 3*1000 floor). One worker at 51% share crosses
         // Rule 8's >2-worker threshold (0.50).
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 7650 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 3675 });
@@ -123,7 +123,7 @@ public sealed class ViewerThreadBreakdownTests
     public void Build_does_not_flag_skew_just_under_the_fifty_percent_share_at_three_workers()
     {
         // Same 3 workers, 15,000 rows, max share held to 49% — right below Rule 8's threshold.
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 7350 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 3825 });
@@ -139,7 +139,7 @@ public sealed class ViewerThreadBreakdownTests
     public void Build_uses_the_higher_eighty_percent_threshold_at_two_workers()
     {
         // At DOP 2 a 60/40 split is normal — Rule 8 raises the bar to 0.80 for <=2 workers.
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 6000 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 4000 });
@@ -161,7 +161,7 @@ public sealed class ViewerThreadBreakdownTests
         // The idle-thread test Rule 8 does not make: a worker that returned nothing at all
         // while its siblings did real work reads as skew on sight, even if the busiest
         // worker's own share is under threshold.
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 5000 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 5000 });
@@ -178,7 +178,7 @@ public sealed class ViewerThreadBreakdownTests
     {
         // Below the floor, there are too few rows to distribute for a split to mean anything,
         // even though one worker holds 100% of the (tiny) total.
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualRows = 0 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 900 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 2, ActualRows = 900 });
@@ -193,7 +193,7 @@ public sealed class ViewerThreadBreakdownTests
     [Fact]
     public void Groups_preserve_metric_order_and_skip_empty_metrics()
     {
-        var node = new PlanNode();
+        var node = new PlanNode { Parallel = true };
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 0, ActualLogicalReads = 0, ActualPhysicalReads = 0, ActualScans = 3 });
         node.PerThreadStats.Add(new PerThreadRuntimeInfo { ThreadId = 1, ActualLogicalReads = 10, ActualPhysicalReads = 0, ActualScans = 0 });
 

@@ -23,9 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6073: <c>get_query_store_aborts</c>, the queries whose Query Store runs ended aborted (a client timeout or cancel) or with an
-/// exception, ranked by how many. Store-only and read-only: it reads the collector's <c>query_store_stats</c> snapshots (or
-/// <c>query_store_interval_wide</c> under <c>get_query_store_top</c>'s own gate) and never connects to the monitored server.
+/// #6073: <c>get_query_store_aborts</c>, the queries whose Query Store runs ended aborted or with an exception, ranked by count. Store-only:
+/// it reads <c>query_store_stats</c> (or <c>query_store_interval_wide</c> under <c>get_query_store_top</c>'s gate).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryStoreAbortsTools
@@ -146,10 +145,34 @@ public sealed class DarlingMcpQueryStoreAbortsTools
 
             if (page.Count == 0)
             {
+                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, requestedStart, windowEnd, heldElsewhere: read.Table is not null, cancellationToken, read.Table?.ReadStart);
+
+                /* #12948: a table whose proven history starts after the window reached none of it, so no start is named. */
+                var reachedNothing = read.Table is { } late && late.ReadStart >= windowEnd;
+                if (reachedNothing && watched.IsAllClear)
+                {
+                    /* The runs stored nothing, so there is no row the table could be missing. */
+                    reachedNothing = truncated = false;
+                    effectiveStart = requestedStart;
+                    truncationNote = null;
+                }
+
+                DateTime? effectiveEnd = null;
+                if (!watched.IsAllClear)
+                {
+                    var from = watched.FromUtc ?? windowEnd;
+                    effectiveStart = truncated && effectiveStart > from ? effectiveStart : from;
+                    effectiveEnd = watched.ToUtc < windowEnd ? watched.ToUtc : null;
+                    truncated = true;
+                    truncationNote = truncationNote is null ? watched.Sentence : truncationNote + " " + watched.Sentence;
+                }
+
                 var hints = new
                 {
-                    effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
+                    effective_start = reachedNothing ? null : McpHelpers.FormatEffectiveStart(effectiveStart),
+                    effective_end = effectiveEnd is { } watchedTo ? McpHelpers.FormatEffectiveStart(watchedTo) : null,
                     window_truncated = truncated,
+                    window_state = watched.IsAllClear && truncated ? "partly_watched" : watched.State,
                     truncation_note = truncationNote,
                     history_source = read.Table is null ? "raw" : "interval_table"
                 };
@@ -166,13 +189,15 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                 var anyRuns = await DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync(postgres, resolved.ServerId, requestedStart, windowEnd, databases, read.Table, cancellationToken);
                 if (anyRuns)
                 {
-                    return McpHelpers.StatusForDatabase(
+                    return McpHelpers.WatchedStatus(McpHelpers.StatusForDatabase(
                         "empty",
                         $"No Query Store query on {resolved.DisplayName} had an aborted or exception run {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
                         + (scopeName is null ? "" : $" for {(databases.Names.Count > 1 ? DatabaseFilter.ManyDatabasesDescription : "database '" + scopeName + "'")}")
-                        + ". Other runs were recorded in the window, so this is a measured zero"
-                        + (truncated ? ", over the part of the window the store holds (see effective_start)." : "."),
-                        scopeName, hints);
+                        + ". Other runs were recorded in the window"
+                        + (watched.State == "partly_watched" ? ", so this is a measured zero only over what was watched. " + watched.Sentence
+                            : !watched.IsAllClear ? ". " + watched.Sentence
+                            : ", so this is a measured zero" + (truncated ? ", over the part of the window the store holds (see effective_start)." : ".")),
+                        scopeName, hints));
                 }
 
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
@@ -184,7 +209,7 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                        ?? McpHelpers.StatusForDatabase(
                            "empty",
                            $"No Query Store rows for {resolved.DisplayName} in the {hours_back}-hour window searched"
-                           + (truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
+                           + (!watched.IsAllClear ? ". " + watched.Sentence : truncated ? ", and the store does not hold the whole window (see effective_start)." : ". Query Store may be off for the target databases, or nothing ran."),
                            scopeName, hints), cancellationToken, requestedStart);
             }
 

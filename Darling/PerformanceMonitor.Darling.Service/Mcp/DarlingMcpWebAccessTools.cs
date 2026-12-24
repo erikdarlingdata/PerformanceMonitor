@@ -22,12 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Viewer's web access group administration as MCP tools (#9642): the advanced web access switch, and creating, changing,
-/// rotating and deleting a group. The writes run <see cref="WebAccessGroupAdmin"/>, the code the Viewer runs, on the service's own
-/// store connection (the <c>mcp</c> role holds no grant on these tables or functions, as with <c>set_server_action</c>). A create and
-/// a rotate answer with the new token once: the store keeps only the sealed copy, and no log line or journal row holds the value.
-/// The writes are served as <c>add_servers</c> is, only while <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c> are both on, and
-/// so is the group list: it reads on the store owner connection, which no reader or agent caller may use.
+/// The Viewer's web access group administration as MCP tools (#9642). The writes run <see cref="WebAccessGroupAdmin"/> on the
+/// service's own store connection, because the <c>mcp</c> role holds no grant on these tables. A create or rotate answers with the
+/// new token once: the store keeps only the sealed copy. Served only while <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c>
+/// are both on, and so is the group list: it reads on the store owner connection.
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpWebAccessTools

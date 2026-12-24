@@ -16,14 +16,9 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Server Inventory reads. Lite queries each target LIVE (<c>GetServerPropertiesLiveAsync</c>) — the
-/// headless viewer can't reach targets, so the inventory rows come from the COLLECTED
-/// <c>server_properties</c> table (Darling collects it; <c>PgFactCollector.Config.ServerPropertiesSql</c>
-/// reads it the same way) joined to the <c>servers</c> registry, with the collected metrics
-/// (<see cref="ServerMetricsSql"/>) overlaid per server by the loader. Column parity vs Lite's live query:
-/// the collected table carries edition/version/level/CPU/memory/sockets/cores/HADR/clustered, so those
-/// surface; it does NOT carry sqlserver_start_time / host OS / AG replica role, so those Lite columns are
-/// omitted (nothing stubbed). SQL kept in <c>public const</c> so tests pin it.
+/// FinOps Server Inventory reads. The headless viewer cannot reach targets, so rows come from the collected <c>server_properties</c>
+/// table joined to <c>servers</c>, with <see cref="ServerMetricsSql"/> overlaid per server. The table has no sqlserver_start_time,
+/// host OS or AG replica role, so those Lite columns are omitted. SQL is <c>public const</c> so tests pin it.
 /// </summary>
 public sealed partial class ViewerDataService
 {

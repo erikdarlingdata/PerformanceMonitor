@@ -38,7 +38,10 @@ public sealed class CompareDispersionBesideFamiliesLiveTests
     private const int ServerId = -1045401;
     private const string ServerName = "cd10454-sql-server-target";
 
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+    /* #12070: the comparison with no budget reads three 31-day baselines after scoring. It takes 3 to 4 seconds on an idle 32-core machine
+       and 5.6 seconds with eight copies of this class running at once, and it ran past 30 seconds on a shared CI worker that was
+       also running other test processes. The bound is for a run that hangs, so it sits well above a slow worker. */
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Generous = TimeSpan.FromMinutes(10);
 
     /// <summary>The metrics whose raw series the store holds, and the keys measured in them.</summary>

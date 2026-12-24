@@ -13,11 +13,9 @@ using PerformanceMonitor.Common.Tags;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The fleet-tag write rules for every writer (the viewer and the MCP tools through <see cref="ServerTagStore"/>):
-/// a thin adapter over the shared <see cref="TagTreeRules"/> (#5978), which holds the limits, codes, messages and
-/// walks so Lite and query tags use the same copy. This class maps <see cref="ServerTagRow"/> in and the shared
-/// refusal out to <see cref="ServerTagWriteResult"/>. Each check returns null when the write may proceed, or the
-/// typed refusal to hand back.
+/// The fleet-tag write rules for every writer (the viewer and the MCP tools through <see cref="ServerTagStore"/>): an adapter
+/// over <see cref="TagTreeRules"/> (#5978), which Lite and query tags share. Each check returns null when the write may
+/// proceed, or the typed refusal.
 /// </summary>
 public static class ServerTagRules
 {

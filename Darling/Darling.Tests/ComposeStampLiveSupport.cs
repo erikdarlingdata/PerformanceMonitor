@@ -68,6 +68,8 @@ internal static class ComposeStampLiveSupport
             $"INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ({serverId}, 'srv{serverId}', TRUE) ON CONFLICT (server_id) DO NOTHING;"
             + $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ({serverId}, TIMESTAMP '{At(hourNow.AddHours(-30))}', TIMESTAMP '{At(ClockWithin(hourNow))}')", ct);
 
+    /* #12358: query_store_interval_wide is a native day-partitioned table, so a test UPDATE of its collection_time re-routes the row across UTC midnight
+       at any hour (a TimescaleDB hypertable chunk would refuse it with 23514). The tests that move rows of this table by UPDATE rely on that. */
     internal static Task SeedAsync(NpgsqlConnection connection, DateTime hourNow, CancellationToken ct) => ExecAsync(connection, $@"
 INSERT INTO collect.query_store_interval_wide
 (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,

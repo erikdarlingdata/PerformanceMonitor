@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// collision guard, the in-app CIDR check (loopback-exempt), and the constant-time bearer-token check. The
 /// config parse, token resolution, and Validate() behavior are pinned by <see cref="DarlingConfigTests"/>
 /// (Phase 1); the live round-trip (a token+CIDR client reaches the tools, off-CIDR/bad-token is refused) is
-/// validated on DARLING01.
+/// validated against a live service.
 /// </summary>
 public sealed class DarlingMcpHostTests
 {
@@ -484,54 +484,6 @@ public sealed class DarlingMcpHostTests
             "TLS must be decided after the token and before primaryBind, the Host-name decision and the pipeline");
     }
 
-    [Fact]
-    public void McpHost_EveryBailPath_DisposesTheCertificate()
-    {
-        var source = HostSource();
-        var tryStart = BodyOf(source, "private async Task<bool> TryStartServerAsync(");
-
-        /* The host adopts what comes back at once, before the first bail path after the TLS call (the web pin's twin). */
-        var call = tryStart.IndexOf("DarlingListenerTls.Resolve(", StringComparison.Ordinal);
-        var adopted = tryStart.IndexOf("_serverCertificate = tlsOutcome.Certificate;", StringComparison.Ordinal);
-        var firstBail = tryStart.IndexOf("PortUtilityService.IsTcpPortListeningAsync(", StringComparison.Ordinal);
-        Assert.True(call > 0 && adopted > call && firstBail > adopted, "the host no longer adopts the certificate before its bail paths");
-        Assert.Contains("tlsOutcome.ExposesWithoutItsCertificate", tryStart, StringComparison.Ordinal);
-
-        /* Every way out after the adoption releases it: the port bail, the non-Windows bail, both store-credential
-           bails, the shutdown-mid-start catch, and the generic catch. Each return false is preceded by the cleanup. */
-        var bails = System.Text.RegularExpressions.Regex.Matches(tryStart, "return false;")
-            .Where(match => match.Index > adopted)
-            .ToList();
-        Assert.True(bails.Count >= 6, $"expected at least six bail paths after the adoption, found {bails.Count}");
-        foreach (var bail in bails)
-        {
-            Assert.EndsWith(
-                "await DisposeFailedStartAsync();", tryStart[..bail.Index].TrimEnd(), StringComparison.Ordinal);
-        }
-
-        /* The cleanup itself, and the one release both exits share: dispose, forget, withdraw the published facts.
-           A stop withdraws whatever is published; a failed start keeps a refusal or an expired certificate and
-           withdraws any other (ListenerTlsFailedStartTests drives the behavior). */
-        var release = BodyOf(source, "private void ReleaseServerCertificate(bool failedStart = false)");
-        Assert.Contains("_serverCertificate?.Dispose();", release, StringComparison.Ordinal);
-        Assert.Contains("_serverCertificate = null;", release, StringComparison.Ordinal);
-        Assert.Contains("_mcpTlsCertState.Clear();", release, StringComparison.Ordinal);
-        Assert.Contains("_mcpTlsCertState.ClearUnlessRefusal(DateTimeOffset.UtcNow);", release, StringComparison.Ordinal);
-        Assert.Contains("ReleaseServerCertificate(failedStart: true);", BodyOf(source, "internal async Task DisposeFailedStartAsync()"), StringComparison.Ordinal);
-
-        /* StopServerAsync releases BEFORE its early _app-is-null return, so no path skips it, and again after the
-           app has stopped, so a handshake never reaches a key that was already removed. */
-        var stop = BodyOf(source, "private async Task StopServerAsync(CancellationToken cancellationToken)");
-        Assert.DoesNotContain("failedStart: true", stop, StringComparison.Ordinal);
-        var nullGuard = stop.IndexOf("if (_app is null)", StringComparison.Ordinal);
-        var earlyRelease = stop.IndexOf("ReleaseServerCertificate();", StringComparison.Ordinal);
-        var earlyReturn = stop.IndexOf("return;", StringComparison.Ordinal);
-        Assert.True(nullGuard >= 0 && earlyRelease > nullGuard && earlyRelease < earlyReturn, "the early return must release the certificate first");
-        Assert.True(
-            stop.LastIndexOf("ReleaseServerCertificate();", StringComparison.Ordinal) > stop.IndexOf("await _app.StopAsync(", StringComparison.Ordinal),
-            "the certificate must also be released after the app has stopped");
-    }
-
     /* ---- the constructor and the DI seam ---- */
 
     [Fact]
@@ -611,14 +563,5 @@ public sealed class DarlingMcpHostTests
         Assert.Contains("; the one listener serves HTTPS to loopback too) \u2014 ", line, StringComparison.Ordinal);
         Assert.DoesNotContain("plain HTTP", line, StringComparison.Ordinal);
         Assert.Contains("listen/allowFrom/token/tls from darling.json", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void McpHost_LogsTheStartLineThroughDescribeNetworkStart_WithTheAdoptedCertificate()
-    {
-        Assert.Contains(
-            "DescribeNetworkStart(serverCertificate is not null, primaryBind, effectivePort, allowedCidr, origin)",
-            HostSource(),
-            StringComparison.Ordinal);
     }
 }

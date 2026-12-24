@@ -25,33 +25,14 @@ public sealed partial class PgTargetFactCollector
     internal static readonly string IoFamily = FamilyOfThisFile();
 
     /// <summary>
-    /// The data-file I/O counters of <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+, one-minute cadence) differenced
-    /// over the window, per identity, then summed: reads and their time, writes and their time. <c>$1</c>
-    /// server_id, <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>
-    /// (#8156: a difference whose own interval is longer than the gap policy spans a collector outage and is left
-    /// out, as the coverage witness leaves its seconds out of the observed time). Only <c>object_type = 'relation'</c> — data files; temp relations and
-    /// WAL (PG 18) are different storage paths with different latencies and would blur the one number this fact
-    /// states. Every <c>context</c> (normal, vacuum, bulkread, bulkwrite) and every <c>backend_type</c> is in: the
-    /// operator asks how slow the storage is, not which backend noticed.
-    ///
-    /// <para><b>The differencing is <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s, per identity.</b> <c>pg_stat_io</c>
-    /// is one cumulative row per (backend_type, object_type, context), so the series is partitioned by that
-    /// triple — the shape <c>PgTargetFactCollector.Buffer.cs</c>'s eviction CTE already takes on this table.
-    /// Per-sample <c>LAG</c>, <c>GREATEST(raw, 0)</c> so a rewound counter contributes nothing, the reset detected
-    /// as <c>ROW_NUMBER() OVER series &gt; 1 AND stats_reset IS DISTINCT FROM LAG(stats_reset)</c> (the NULL →
-    /// timestamp first-reset trap that read records; not re-derived here). One <c>stats_reset</c> stamp guards
-    /// both families because <c>pg_stat_io</c> resets as one view.</para>
-    ///
-    /// <para><b>NULL is "not reported", never zero — and here it is the whole write side on Aurora.</b> Aurora
-    /// backends do not write data files, so <c>writes</c> / <c>write_time_ms</c> are NULL on every row there (the
-    /// V69 rung's comment records it); <c>GREATEST(NULL, 0)</c> is NULL, the SUM skips it, and <c>writes_tracked</c>
-    /// separates "no writes" from "no write counter". The checkpointer's <c>reads</c> is NULL for the same reason
-    /// (it performs none) and drops out of the read sum the same way.</para>
-    ///
-    /// <para><b>Timing off is detected on the DATA, not the knob.</b> With <c>track_io_timing = off</c> the engine
-    /// counts every read and stores 0 for its time, so Δreads &gt; 0 with Δread_time_ms = 0 over a whole window is
-    /// the signature; the config fact, when collected, is stamped beside it as corroboration. The knob can be
-    /// changed without a restart, so a window can straddle the flip — the data says what the window measured.</para>
+    /// <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+) data-file counters differenced per identity, then summed. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156: a longer interval spans an
+    /// outage and is left out). Only <c>object_type = 'relation'</c>: temp relations and WAL have other latencies.
+    /// Partitioned per (backend_type, object_type, context) as in <c>PgTargetFactCollector.Buffer.cs</c>, with the reset rule of
+    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. One <c>stats_reset</c> guards both families because <c>pg_stat_io</c> resets as one
+    /// view.
+    /// NULL is "not reported", never zero: Aurora backends write no data files (<c>writes</c> NULL, so <c>writes_tracked</c>), and the
+    /// checkpointer's <c>reads</c> is NULL. Timing off is detected on the data: with <c>track_io_timing = off</c> (can flip mid-window) reads count but their time stays 0.
     /// </summary>
     public const string PgTargetIoLatencySql = @"
 WITH differenced AS (
@@ -108,37 +89,16 @@ SELECT
 FROM sampled";
 
     /// <summary>
-    /// <c>PG_IO_READ_LATENCY_MS</c> / <c>PG_IO_WRITE_LATENCY_MS</c> from <c>pg_io_stats</c> (<c>pg_stat_io</c>, PostgreSQL 16+).
-    /// The pattern copied is <c>PgTargetFactCollector.Write.cs</c> — reset-aware counter differencing, the NULL →
-    /// timestamp first-reset trap recorded in <c>DarlingPgDatabaseReader.PgDatabaseSql</c>, never re-derived.
-    /// <para>/* filled by lane 11 of #3691 (design §3.9). Two facts, each ms PER OPERATION over the window
-    /// (<see cref="Fact.Value"/>), with the trackedness vocabulary of <c>PgTargetScorer.Io.cs</c> stamped so the
-    /// scorer grades exactly the measured shape and the advice can say what the pass could not know. */</para>
-    ///
-    /// <para><b>The three-way trackedness decision, in order.</b> (1) The registry major, off the
-    /// <c>PG_SERVER_MAJOR_VERSION</c> fact emitted first in the pass: below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/>
-    /// there is no <c>pg_stat_io</c> and the read fact is emitted <c>unavailable</c> with
-    /// <see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/> — no store read, because there is nothing to read
-    /// and a window of zero rows would say the same thing less honestly. A registry with NO major (a NULL no
-    /// connect has stamped) is not "old": the read proceeds and the rows decide. (2) The window: fewer than two
-    /// differenced collections, or a counter never reported, and there is no fact — a difference needs two rows,
-    /// and a family whose table this flavour never wrote is structurally absent (the D6 disclosure's job, not a
-    /// fact's). (3) Timing: operations counted with their time summing to exactly 0 is <c>track_io_timing = off</c>
-    /// — <c>unavailable</c> with <see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/>, <see cref="Fact.Value"/>
-    /// = 0 as the placeholder of a fact that makes no claim (never rendered as 0.000 ms — the #3541 A8 lesson; the
-    /// scorer refuses it and the advice reads the flag). Otherwise the quotient is a measurement, graded only when
-    /// the window's operations clear <see cref="PgTargetScorer.IoMinimumOps"/> (below it,
-    /// <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1 and the quotient is stated, not graded).</para>
-    ///
-    /// <para><b>Rates are over OBSERVED time (#3538 A7).</b> <c>ops_per_sec</c> divides by
-    /// <see cref="AnalysisContext.ObservedDurationMs"/>, never the nominal window. The per-op quotient needs no
-    /// divisor at all, which is why it is the value: a 24-hour and a 4-hour read of steady storage say the same
-    /// milliseconds.</para>
-    ///
-    /// <para><b>What the write fact is in v2.</b> Emitted only when the engine reported a write counter at all
-    /// (<c>writes_tracked</c>; on Aurora it is NULL throughout and the fact is absent, not zero) — same flags, same
-    /// quotient, NO grade (<c>PgTargetScorer.Io.cs</c>: no measured write bar exists). It is context for the
-    /// checkpoint story to read later and a number the operator can see today.</para>
+    /// <c>PG_IO_READ_LATENCY_MS</c> and <c>PG_IO_WRITE_LATENCY_MS</c> (PG 16+): ms per operation over the window. In order:
+    /// (1) A registry major below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/> emits the read fact <c>unavailable</c>
+    /// (<see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/>) and reads nothing. A NULL major is not old: the rows decide.
+    /// (2) Too few differenced collections, or a counter never reported, emits no fact.
+    /// (3) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c>
+    /// (<see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/>), with <see cref="Fact.Value"/> = 0 as a placeholder, never rendered
+    /// (#3541).
+    /// Otherwise graded only above <see cref="PgTargetScorer.IoMinimumOps"/>, else <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1.
+    /// <c>ops_per_sec</c> divides by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538). The write fact needs a reported write
+    /// counter (none on Aurora) and is never graded: there is no measured write bar.
     /// </summary>
     private async partial Task CollectIoFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -220,10 +180,8 @@ FROM sampled";
     }
 
     /// <summary>
-    /// One latency fact from a differenced (ops, ms) pair — the trackedness decision (3) above, shared by the read
-    /// and write facts so the two cannot disagree about what "timing off" looks like. Ops &gt; 0 with time exactly
-    /// 0 is the untimed signature; ops = 0 is "no operations" and is stated as such under the floor (a measured
-    /// zero rate, not a latency); anything else is a measured quotient.
+    /// One latency fact from a differenced (ops, ms) pair, shared by read and write so both agree on "timing off": ops &gt; 0 with time 0 is
+    /// untimed, ops = 0 is "no operations" (a zero rate, not a latency), anything else is a measured quotient.
     /// </summary>
     private static Fact LatencyFact(
         AnalysisContext context, string key, long ops, double opMs, int resetCount, int sampleCount, int identityCount,

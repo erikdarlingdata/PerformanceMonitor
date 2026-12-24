@@ -87,7 +87,7 @@ public sealed class ChartDisplayScaleTests
         StaTestThread.Run(() =>
         {
             var chart = new ScottPlot.WPF.WpfPlot();
-            var hover = new ChartHoverHelper(chart, "ms");
+            var hover = new ChartHoverHelper(chart, "ms", displayZone: null);
             var xs = Enumerable.Range(0, 10).Select(i => new DateTime(2026, 10, 1).AddMinutes(i * 10).ToOADate()).ToArray();
             var ys = xs.Select((_, i) => 1000.0 + i * 111).ToArray();
             hover.Add(chart.Plot.Add.Scatter(xs, ys), "Series");

@@ -15,11 +15,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The pure half of the Viewer's time range (#5562): how a <see cref="TimeRangeSpec"/> the shared picker holds becomes
-/// the naive-UTC window every inner tab reads, the whole hours the few integer readers still take, the legacy
-/// preset index old preference files hold, and which collector a tab's chart is fed by (for
-/// the picker's "collected every N minutes" note). Nothing here reads the clock, the zone or a control, so a test pins
-/// each rule without a window (a <c>ViewerServerTab</c> needs the app's resources and cannot be built in a test).
+/// The pure half of the Viewer's time range (#5562): how a <see cref="TimeRangeSpec"/> becomes the naive-UTC window every inner tab
+/// reads, the whole hours the few integer readers take, the legacy preset index in old preference files, and which collector feeds a
+/// tab's chart (for the picker's "collected every N minutes" note). Nothing reads the clock, the zone or a control, so tests pin each
+/// rule without a window (a <c>ViewerServerTab</c> needs the app's resources).
 /// </summary>
 internal static class ViewerTimeRangeWindow
 {
@@ -43,10 +42,9 @@ internal static class ViewerTimeRangeWindow
     }
 
     /// <summary>The clock the duration trends' tier decision measures against (#5725), or null to let the data service read the wall clock.
-    /// A live window ends at the very instant <see cref="Window"/> was given, so that end IS the clock
-    /// (<see cref="DurationTrendRouting.TierClock"/>): a second <c>DateTime.UtcNow</c> read a few milliseconds later let a window starting
-    /// exactly 95 h back fall past the raw boundary and read the hourly tier. A fixed or finished range ends in the past, so its end is never
-    /// the clock and it keeps the wall clock.</summary>
+    /// A live window ends at the instant <see cref="Window"/> was given, so that end is the clock
+    /// (<see cref="DurationTrendRouting.TierClock"/>): a second <c>DateTime.UtcNow</c> a few milliseconds later let a window starting
+    /// exactly 95 h back fall past the raw boundary onto the hourly tier. A fixed or finished range keeps the wall clock.</summary>
     internal static DateTime? TierNowUtc(bool isLive, DateTime endUtc) =>
         isLive ? DurationTrendRouting.TierClock(windowEndIsNow: true, endUtc) : null;
 

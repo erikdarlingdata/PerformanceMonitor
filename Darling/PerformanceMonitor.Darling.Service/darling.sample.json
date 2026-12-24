@@ -7,7 +7,8 @@
   // capturePlans, mcp) and thereafter reads its LIVE operational config from the store. Edits the
   // Viewer makes to the store win over this file across restarts; this file is only re-consulted
   // for a config section that is still empty in the store (and always for the postgres bootstrap +
-  // the SQL-auth secrets, which are never written to the store). If the store is unreachable the
+  // the SQL-auth secrets, which are never written to the store). "servers" is the exception: it is
+  // seeded once and not read again, even when the store has no servers. If the store is unreachable the
   // service falls back to this file — never worse than a file-only config.
   //
   // The Postgres store has TWO modes:
@@ -184,6 +185,20 @@
   // Example: [ "arn:aws:iam::123456789012:role/darling-monitor", "123456789012" ]
   "allowedAwsRoles": [],
 
+  // Azure Monitor (#12299): how the service signs in to read CPU and memory for an Azure Database for PostgreSQL flexible server,
+  // and which Azure subscriptions a server's "azureResourceId" may name. A server's resource id (/subscriptions/{guid}/resourceGroups/{group}/
+  // providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}) is set per server from the web, MCP or "azureResourceId" in "servers"; its server
+  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web or MCP is refused unless
+  // its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id). The desktop viewer
+  // cannot read this list, so it stores an id as typed, and the service reads Azure only for a listed subscription.
+  // "credential": "chain" (default: environment, workload identity, then managed identity), "managedIdentity" (optional "clientId" for a
+  // user-assigned identity) or "servicePrincipal" (needs "tenantId", "clientId" and "secret"). "secret" is an env:NAME or file:/path
+  // reference only: a secret written here is refused at load. The identity needs the Monitoring Reader role on the server. Read at start.
+  "azureMonitor": {
+    "credential": "chain",
+    "allowedAzureSubscriptions": []
+  },
+
   // Capture execution plans (default true). A query_stats plan is stored ONCE per distinct plan in
   // query_plan_dim, and the fact row carries only its content digest (query_plan_digest), so
   // re-collecting the same cached plan every cycle costs a hash rather than another copy of the XML
@@ -268,6 +283,12 @@
     "waitPileupWarningRequests": 10,
     "waitPileupCriticalRequests": 20,
     "waitPileupWindowMinutes": 5,
+    // Report Failure: alert on a report server (SSRS / Power BI Report Server) execution whose status is not rsSuccess, read from the ssrs_execution_log
+    // collector (off by default; switch it on for the server that holds the report server catalog). A failure that ended more than
+    // reportFailureLookbackMinutes ago (1 to 1440) when it is first seen is not announced: keep it above the collector's interval. Default false, 60.
+    // The file seeds a new store only.
+    "reportFailureEnabled": false,
+    "reportFailureLookbackMinutes": 60,
     "cpuThresholdPercent": 80,
     "cpuMode": "total", // "total" (SQL + other processes) or "sql" (SQL process only)
     // Blocking pages on blocked WAIT TIME, not on one event. "blockingCountThreshold" (default 3) pages when
@@ -467,6 +488,11 @@
     // reason, each write journaled (#7414). A mute names one server. Only a digest can
     // cover all servers. Set false to refuse those calls. The claim-based Level 2 and 3 tools are not affected.
     // "allowAgentMuteRules": false,
+
+    // Default off. MCP events (beta, #9259): one event type, investigation_request.opened, so a client that subscribes to MCP events is woken
+    // when an alert opens a new investigation request, where an agent otherwise long-polls wait_for_investigation_requests. Served only to a
+    // caller that is served the investigation tools (see "allowInvestigations"), on the MCP route and behind the MCP token. Restart to apply.
+    // "allowEvents": true,
 
     // Default off. A diagnostic for a slow first byte (#10446): each MCP HTTP request adds one line to darling-mcp-timing_yyyyMMdd.log (UTC date)
     // in the service log folder: arrival time, the offsets in milliseconds to the first response byte and to the end, the HTTP status, the MCP

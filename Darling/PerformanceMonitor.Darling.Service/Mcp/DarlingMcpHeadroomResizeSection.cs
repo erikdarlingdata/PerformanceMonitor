@@ -24,12 +24,10 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and its request, with the query hours
-/// <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads over the projection's window, go through
-/// <see cref="DarlingMcpHeadroomResize.BuildRequest"/> (which places each hour on the projection request's CPU count readings, not the
-/// read's) to the pure <see cref="ResizeEngine"/>: what the newest CPU count change in the
-/// lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section:
-/// nothing the adapter reads is removed by a quiet answer.
+/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and the query hours
+/// <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads go through <see cref="DarlingMcpHeadroomResize.BuildRequest"/> (which places each
+/// hour on the projection request's CPU count readings, not the read's) to the pure <see cref="ResizeEngine"/>: what the newest CPU count change
+/// in the lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section.
 /// </summary>
 internal static class DarlingMcpHeadroomResizeSection
 {
@@ -62,10 +60,9 @@ internal static class DarlingMcpHeadroomResizeSection
 
     /// <summary>
     /// The section for one live projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
-    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
-    /// only the caller's own cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was
-    /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>. <paramref name="guardrailTripped"/> is the #10531
-    /// guardrail's verdict, which makes the CPU answer low confidence, so it makes the section's low confidence too.
+    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all statements) answers <see cref="StateFailed"/>, and only the caller's
+    /// cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was run on.
+    /// <paramref name="guardrailTripped"/> is the #10531 guardrail's verdict, which makes the section low confidence too.
     /// <paramref name="knownEngineKind"/> is the kind the limits read found (#11048), null to read it here.
     /// </summary>
     internal static async Task<ResizeSection> ReadSectionAsync(
@@ -75,6 +72,24 @@ internal static class DarlingMcpHeadroomResizeSection
     {
         ArgumentNullException.ThrowIfNull(projectionRequest);
         ArgumentNullException.ThrowIfNull(projection);
+        var step = await ReadStepAsync(postgres, serverId, serverName, windowEnd, lookbackDays, commandTimeoutSeconds, logger, cancellationToken, knownEngineKind);
+        return Complete(step, projectionRequest, projection, commandTimeoutSeconds, serverId, logger, guardrailTripped);
+    }
+
+    /// <summary>#11404: the first half of <see cref="ReadSectionAsync"/>, the store read, which needs no projection. Its answer is the
+    /// section itself when the engine has no query hours to read or the read failed (<see cref="ResizeStep.Answered"/>), else the read
+    /// <see cref="Complete"/> builds the section from once the projection and the guardrail are in.</summary>
+    internal sealed record ResizeStep(ResizeSection? Answered, PerfCastResizeRead? Read);
+
+    /// <summary>
+    /// The store read of <see cref="ReadSectionAsync"/>, with its own deadline of <paramref name="commandTimeoutSeconds"/> over all statements.
+    /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past it answers <see cref="StateFailed"/>, and
+    /// only the caller's cancellation propagates.
+    /// </summary>
+    internal static async Task<ResizeStep> ReadStepAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
+        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null)
+    {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
         var token = deadline.Token;
@@ -100,24 +115,53 @@ internal static class DarlingMcpHeadroomResizeSection
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
-                return new(Status(StateNotCollected,
-                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server query CPU or executions, so no resize is measured. This is a permanent engine gap, not a collection outage."), null, null);
+                return new(new ResizeSection(Status(StateNotCollected,
+                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server query CPU or executions, so no resize is measured. This is a permanent engine gap, not a collection outage."), null, null), null);
             }
 
             /* The query hours only: the adapter places each hour on the projection request's CPU count readings, so the section runs no
                count read of its own, and no slow count read can fail it. */
             var read = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastResizeReader.ReadQueryHoursAsync(
                 postgres, serverId, DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc), TimeSpan.FromDays(lookbackDays), TimeSpan.FromSeconds(commandTimeoutSeconds), t), token);
-            return Build(projectionRequest, projection, read, guardrailTripped: guardrailTripped);
+            return new(null, read);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger?.LogWarning(ex, "get_headroom_projection: the resize read for server {ServerId} failed; the answer goes without its resize section.", serverId);
-            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
-            return new(Status(StateFailed, timedOut
-                ? string.Create(Inv, $"The resize read timed out after {commandTimeoutSeconds} s, so no resize or cores gap is given. The CPU answer is complete.")
-                : $"The resize read failed ({ex.GetType().Name}), so no resize or cores gap is given. The CPU answer is complete."), null, null);
+            return new(Failed(ex, serverId, commandTimeoutSeconds, logger), null);
         }
+    }
+
+    /// <summary>The second half of <see cref="ReadSectionAsync"/>: <paramref name="step"/>'s answer, or the section built from its read
+    /// (pure, so a failure here is an engine fault, answered <see cref="StateFailed"/> as a failed read is).</summary>
+    internal static ResizeSection Complete(
+        ResizeStep step, CpuProjectionRequest projectionRequest, CpuProjection projection, int commandTimeoutSeconds, int serverId, ILogger? logger,
+        bool guardrailTripped = false)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        ArgumentNullException.ThrowIfNull(projectionRequest);
+        ArgumentNullException.ThrowIfNull(projection);
+        if (step.Answered is { } answered)
+        {
+            return answered;
+        }
+
+        try
+        {
+            return Build(projectionRequest, projection, step.Read!, guardrailTripped: guardrailTripped);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Failed(ex, serverId, commandTimeoutSeconds, logger);
+        }
+    }
+
+    private static ResizeSection Failed(Exception ex, int serverId, int commandTimeoutSeconds, ILogger? logger)
+    {
+        logger?.LogWarning(ex, "get_headroom_projection: the resize read for server {ServerId} failed; the answer goes without its resize section.", serverId);
+        var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
+        return new(Status(StateFailed, timedOut
+            ? string.Create(Inv, $"The resize read timed out after {commandTimeoutSeconds} s, so no resize or cores gap is given. The CPU answer is complete.")
+            : $"The resize read failed ({ex.GetType().Name}), so no resize or cores gap is given. The CPU answer is complete."), null, null);
     }
 
     /// <summary>The section from the live projection, its request and the resize read, pure, cut to <paramref name="maxBytes"/>. A tripped

@@ -10,10 +10,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The one definition of the three statements every hourly row-count ledger runs (#4605, #9357): the batch add, the
-/// recount from raw, and the retention prune. <see cref="QueryStatsHourLedger"/> and <see cref="ProcedureStatsHourLedger"/>
-/// each build theirs here from their own ledger and raw table names, so the two sources cannot drift apart. The state table
-/// is not named by any of the three. The create script is not built here: a shipped rung embeds it, so each ledger keeps
-/// it as a frozen literal.
+/// recount from raw, and the retention prune. <see cref="QueryStatsHourLedger"/> and
+/// <see cref="ProcedureStatsHourLedger"/> build theirs here. The create script stays a frozen literal in each ledger
+/// because a shipped rung embeds it.
 /// </summary>
 internal static class HourLedgerStatements
 {

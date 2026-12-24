@@ -103,7 +103,7 @@ public sealed class SharedUiDetailsTests
         {
             var chart = new ScottPlot.WPF.WpfPlot();
             var data = samples.Select((s, i) => new SystemHealthRecord { EventTime = SampleUtc.AddMinutes(i), SickSpinlockType = s.Type, SpinlockBackoffs = s.Backoffs }).ToList();
-            new SystemHealthChartRenderer(new ChartRenderHelper(), t => t)
+            new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
                 .RenderSickSpinlocksChart(chart, null, data, SampleUtc.AddHours(-1).ToOADate(), SampleUtc.AddHours(1).ToOADate());
             var legend = chart.Plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>().Select(s => s.LegendText).ToList();
             return (legend, chart.Plot.Axes.Left.Label.Text);

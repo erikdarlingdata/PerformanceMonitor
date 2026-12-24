@@ -32,9 +32,6 @@ public sealed class ChartAxisStartSyntheticTests
     private static List<(double Time, double Value)> ThreeHours() =>
         Enumerable.Range(0, 37).Select(i => (DateTime.UtcNow.AddHours(-3).AddMinutes(i * 5).ToOADate(), 10.0 + i % 7)).ToList();
 
-    private static T Private<T>(object target, string name) =>
-        (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
-
     /* Invoke needs every parameter: the optional ones the caller leaves off (UpdateLane's #7624 read arguments) are filled with their defaults. */
     private static void Call(object target, string name, params object?[] args)
     {
@@ -133,6 +130,17 @@ public sealed class ChartAxisStartSyntheticTests
                     {
                         case TabChart.LockWait:
                             chartName = "LockWaitTrendChart";
+                            /* #12948: an unwatched range draws no zero line and says why, and the next watched one draws it again. */
+                            var lockWaits = (ScottPlot.WPF.WpfPlot)tab.FindName(chartName)!;
+                            var lockWaitPanel = (PerformanceMonitor.Ui.ChartPanel)lockWaits.Parent;
+                            tab.RenderLockWaitTrendChart([]);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(lockWaits, "Nothing was watched.");
+                            Assert.Empty(lockWaits.Plot.GetPlottables());
+                            Assert.Equal((true, "Nothing was watched."), (lockWaitPanel.IsEmpty, lockWaitPanel.EmptyText));
+                            tab.RenderLockWaitTrendChart([]);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(lockWaits, null);
+                            Assert.NotEmpty(lockWaits.Plot.GetPlottables());
+                            Assert.False(lockWaitPanel.IsEmpty);
                             tab.RenderLockWaitTrendChart(times.Select(x => new LockWaitTrendPoint(x, "LCK_M_X", 5)).ToList());
                             break;
                         case TabChart.BlockingTrend:
@@ -204,6 +212,20 @@ public sealed class ChartAxisStartSyntheticTests
 
         Assert.True(left <= oldest.ToOADate(), $"axis starts at {DateTime.FromOADate(left):u}, after the oldest point");
         Assert.True(left >= DateTime.UtcNow.AddHours(-24.1).ToOADate());
+    }
+
+    [Fact]
+    public void AnIntervalThatBeganBeforeThePickedStart_IsInsideTheAxis_AndALaterFirstPointLeavesTheAxisAlone()
+    {
+        var picked = new DateTime(2026, 11, 13, 7, 5, 0, DateTimeKind.Utc);
+        var (start, end) = (picked.ToOADate(), picked.AddMinutes(24).ToOADate());
+        var plot = new ScottPlot.Plot();
+
+        plot.Add.Scatter(new[] { picked.AddMinutes(10).ToOADate() }, new[] { 1.0 });
+        Assert.Equal(start, ChartAxisStart.CoverFirstInterval(plot, start, start, end));
+
+        plot.Add.Scatter(new[] { picked.AddMinutes(-5).ToOADate() }, new[] { 1.0 });
+        Assert.InRange(ChartAxisStart.CoverFirstInterval(plot, start, start, end), picked.AddMinutes(-7).ToOADate(), picked.AddMinutes(-5.1).ToOADate());
     }
 
     [Fact]

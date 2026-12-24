@@ -313,21 +313,27 @@ public sealed class RawWindowReadEquivalenceTests : IClassFixture<RawWindowReadE
 
     private static void AssertSameTable(string legacyPath, string newPath, string table)
     {
-        using var duck = new DuckDBConnection($"Data Source={legacyPath}");
-        duck.Open();
+        // The new window is an in-memory database (DuckDbSession.CreateWindowDatabase): connect to it through its path and
+        // attach the legacy file beside it.
+        Assert.True(DuckDbSession.IsWindowDatabase(newPath), "the window build should leave an in-memory window database");
+        Assert.False(File.Exists(newPath), "an in-memory window writes no database file");
+        using var duck = DuckDbSession.Open(newPath);
         using (var attach = duck.CreateCommand())
         {
-            attach.CommandText = $"ATTACH '{newPath.Replace("'", "''")}' AS nw (READ_ONLY)";
+            attach.CommandText = $"ATTACH '{legacyPath.Replace("'", "''")}' AS lg (READ_ONLY)";
             attach.ExecuteNonQuery();
         }
-        var legacyCount = Scalar(duck, $"SELECT count(*) FROM main.{table}");
+        var legacyCount = Scalar(duck, $"SELECT count(*) FROM lg.main.{table}");
         Assert.True(legacyCount > 3, "fixture produced no rows");
-        Assert.Equal(legacyCount, Scalar(duck, $"SELECT count(*) FROM nw.main.{table}"));
-        Assert.Equal(0, Scalar(duck, $"SELECT count(*) FROM (SELECT * FROM main.{table} EXCEPT ALL SELECT * FROM nw.main.{table})"));
-        Assert.Equal(0, Scalar(duck, $"SELECT count(*) FROM (SELECT * FROM nw.main.{table} EXCEPT ALL SELECT * FROM main.{table})"));
-        // column types must match as well (EXCEPT would hide a widening cast)
-        Assert.Equal(0, Scalar(duck, "SELECT count(*) FROM (SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'nw' AND table_name = '" + table + "' " +
-            "EXCEPT SELECT column_name, data_type FROM duckdb_columns() WHERE database_name <> 'nw' AND database_name <> 'system' AND database_name <> 'temp' AND table_name = '" + table + "')"));
+        Assert.Equal(legacyCount, Scalar(duck, $"SELECT count(*) FROM memory.main.{table}"));
+        Assert.Equal(0, Scalar(duck, $"SELECT count(*) FROM (SELECT * FROM lg.main.{table} EXCEPT ALL SELECT * FROM memory.main.{table})"));
+        Assert.Equal(0, Scalar(duck, $"SELECT count(*) FROM (SELECT * FROM memory.main.{table} EXCEPT ALL SELECT * FROM lg.main.{table})"));
+        // column types and their order must match as well (EXCEPT would hide a widening cast)
+        Assert.Equal(
+            Scalar(duck, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lg' AND table_name = '" + table + "'"),
+            Scalar(duck, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'memory' AND table_name = '" + table + "'"));
+        Assert.Equal(0, Scalar(duck, "SELECT count(*) FROM (SELECT column_index, column_name, data_type FROM duckdb_columns() WHERE database_name = 'memory' AND table_name = '" + table + "' " +
+            "EXCEPT SELECT column_index, column_name, data_type FROM duckdb_columns() WHERE database_name = 'lg' AND table_name = '" + table + "')"));
     }
 
     private static readonly Dictionary<string, (string Sql, string Table, bool Qs)> Windows = new()

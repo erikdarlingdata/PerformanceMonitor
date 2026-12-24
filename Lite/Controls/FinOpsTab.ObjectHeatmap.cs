@@ -23,11 +23,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #1138 — the Storage Growth tab's parent → object → index drill. The parent grid (per-database growth)
-/// drills into a database's object-growth heatmap (top-N objects by reserved-MB growth × daily buckets,
-/// colored by absolute reserved MB) plus a companion grid, and an object drills to its per-index detail.
-/// Heatmap shaping is shared via <see cref="FinOpsHeatmapBuilder"/>/<see cref="FinOpsHeatmapRenderer"/> so
-/// Dashboard and Lite render identically.
+/// #1138: the Storage Growth tab's parent, object and index drill. Heatmap shaping is shared via
+/// <see cref="FinOpsHeatmapBuilder"/> and <see cref="FinOpsHeatmapRenderer"/> so Dashboard and Lite render identically.
 /// </summary>
 public partial class FinOpsTab : UserControl
 {

@@ -13,9 +13,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// One read of a ring-buffer session as <see cref="RingBufferXml.PositionColumnsSql"/> returns it (#8146). Every value but
-/// <c>ReadAtUtc</c> is null where the fragment that fills it did not run or found nothing: a gated run has no <c>Total</c>
-/// or <c>Held</c>, a missing session has no <c>Created</c> or <c>Dropped</c>.
+/// One read of a ring-buffer session as <see cref="RingBufferXml.PositionColumnsSql"/> returns it (#8146). Every value
+/// but <c>ReadAtUtc</c> is null where its fragment did not run or found nothing.
 /// </summary>
 public readonly record struct RingBufferObservation(long? Total, long? Held, DateTime? Created, long? Dropped, long? Limit, DateTime ReadAtUtc)
 {
@@ -41,10 +40,10 @@ public readonly record struct RingBufferObservation(long? Total, long? Held, Dat
 }
 
 /// <summary>
-/// #8146: turns one <see cref="RingBufferObservation"/> into the loss measurements a collector run carries and the position it
-/// stages for the next run, on top of <see cref="RingBufferLoss"/>'s arithmetic. The prior lives in collector_state under
-/// <see cref="KeyFor"/>, one key per database on Azure SQL Database, and moves only through
-/// <see cref="CollectorContext.StagedItemState"/>, so a run that fails does not advance it.
+/// #8146: turns one <see cref="RingBufferObservation"/> into the loss measurements a run carries and the position it
+/// stages for the next run, on top of <see cref="RingBufferLoss"/>'s arithmetic. The prior lives in collector_state
+/// under <see cref="KeyFor"/> (one key per database on Azure SQL Database) and moves only through
+/// <see cref="CollectorContext.StagedItemState"/>, so a failed run does not advance it.
 /// </summary>
 public static class RingBufferLossAccounting
 {
@@ -68,10 +67,9 @@ public static class RingBufferLossAccounting
 
     /// <summary>
     /// Compares <paramref name="observation"/> with the staged prior, measures what was lost and stages the next prior.
-    /// Stages its measurements with the item (<see cref="CollectorContext.StagedItemMeasurements"/>), so they reach the run only
-    /// when the host lands the item after its write. Stages no measurement for a run that lost nothing and whose limit is not
-    /// worth a flag, so a clean run's note stays as it was. Called once per database on the per-database path: counts sum
-    /// across the landed databases and the window and limit keep the largest, so the run's note is the whole run's.
+    /// Measurements are staged with the item (<see cref="CollectorContext.StagedItemMeasurements"/>), so they reach the run
+    /// only after the host's write. A run that lost nothing and whose limit is not worth a flag stages none. On the
+    /// per-database path counts sum across landed databases and the window and limit keep the largest.
     /// </summary>
     public static void Apply(CollectorContext context, RingBufferObservation observation, bool truncated)
     {

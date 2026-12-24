@@ -55,14 +55,8 @@ internal static class AlertSeverity
     public static AlertSeverityLevel RouteTierOf(string metricName, AlertContext? context) =>
         context?.RouteSeverity ?? RouteLevelOf(metricName, context?.SeverityOverride);
 
-    /// <param name="overrideLevel">
-    /// When non-null, forces the tier regardless of <paramref name="metricName"/> — for metrics
-    /// graded at runtime (#1136). <c>null</c> uses the per-metric map below.
-    /// </param>
-    /// <returns>
-    /// (HexColor, BadgeText, Emoji) for the metric. Unknown metrics fall back to INFO-blue.
-    /// Email ignores the emoji; webhooks use all three.
-    /// </returns>
+    /// <param name="overrideLevel">Non-null forces the tier for metrics graded at runtime (#1136).</param>
+    /// <returns>(HexColor, BadgeText, Emoji), INFO-blue for unknown metrics. Email ignores the emoji.</returns>
     public static (string HexColor, string BadgeText, string Emoji) ForMetric(
         string metricName,
         AlertSeverityLevel? overrideLevel = null) => overrideLevel switch
@@ -128,6 +122,8 @@ internal static class AlertSeverity
             "Memory Dumps" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #8890: fires with an explicit severity (Critical on 823, 824 and severity 22 or higher); this arm styles a replay. */
             "Severe Error" => ("#DC2626", "CRITICAL", "\U0001F534"),
+            /* #1119: fires as a Warning (the Failed Agent Job grade); this arm styles a replay. */
+            "Report Failure" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Server Unreachable" => ("#DC2626", "CRITICAL", "\U0001F534"),
             "Server Restored" => ("#16A34A", "RESOLVED", "\U0001F7E2"),
             // Availability Group family (#991). "AG Replica Reconnected" fires with severity null on purpose,
@@ -201,12 +197,19 @@ internal static class AlertSeverity
                the next fall-through sweep must not promote them to WARNING. */
             "Store TOAST Slack" => ("#2eaef1", "INFO", "\U0001F535"),
             "Store Checkpointer Pressure" => ("#2eaef1", "INFO", "\U0001F535"),
+            /* #11516: plan content rows that stay in the DEFAULT partition after the create-ahead step, and an expiry the stamp GC holds
+               back, both fire Warning at their one site. The sweep of dangling stamps is a report of a repair already made: INFO. */
+            "Store Plan Content Default Rows" or "Store Plan Content Expiry Held" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "Store Plan Content Dangling Stamps" => ("#2eaef1", "INFO", "\U0001F535"),
             "Version Store (PVS)" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Failover" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Replica Disconnected" => ("#DC2626", "CRITICAL", "\U0001F534"),
             "AG Replica Reconnected" => ("#16A34A", "RESOLVED", "\U0001F7E2"),
             "AG Sync Fell Behind" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Database Suspended" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #12342: the distributed AG link alerts. Each fires with an explicit severity, so these arms style an alert-history replay. */
+            "Distributed AG Link Disconnected" => ("#DC2626", "CRITICAL", "\U0001F534"),
+            "Distributed AG Link Not Healthy" or "Distributed AG Lag" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #5825: a resolution's own name ("CPU Resolved", "Blocking Cleared", "Capture Restored") headlines the
                clear Darling now sends, and a clear reads green like the two recovery edges above, not INFO-blue. */
             _ when IsResolutionTitle(metricName) => ("#16A34A", "RESOLVED", "\U0001F7E2"),

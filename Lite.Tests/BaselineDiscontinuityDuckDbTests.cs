@@ -213,7 +213,7 @@ FROM (VALUES (1, '{CpuUtilizationCollector.Instance.Name}'), (2, '{WaitStatsColl
             var block = doc.RootElement.GetProperty(BaselineDiscontinuities.PayloadKey);
             var one = Assert.Single(block.EnumerateArray());
             Assert.Equal(BaselineDiscontinuities.IdentityReason, one.GetProperty("reason").GetString());
-            Assert.DoesNotContain("Z", one.GetProperty("at").GetString(), StringComparison.Ordinal);
+            Assert.EndsWith("Z", one.GetProperty("at").GetString(), StringComparison.Ordinal);
             Assert.Contains("observed by wait_stats", one.GetProperty("detail").GetString(), StringComparison.Ordinal);
             AssertTrailing(doc.RootElement);
         }

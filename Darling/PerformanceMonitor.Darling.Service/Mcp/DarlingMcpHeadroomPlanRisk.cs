@@ -23,9 +23,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10535: the plan_risk section of <c>get_headroom_projection</c>: the plan risk read (<see cref="DarlingPlanRiskRead.ComputeAsync"/>,
-/// shared with the Viewer's PerfCast tab) under the section's own deadline, shaped and cut to its bytes. Every listed query is a risk,
-/// never a forecast of the plan SQL Server picks.
+/// #10535: the plan_risk section of <c>get_headroom_projection</c>: the plan risk read (<see cref="DarlingPlanRiskRead.ComputeAsync"/>, shared
+/// with the Viewer's PerfCast tab) under the section's own deadline, cut to its bytes. Every listed query is a risk, never a forecast of the
+/// plan SQL Server picks.
 /// </summary>
 internal static class DarlingMcpHeadroomPlanRisk
 {
@@ -53,11 +53,15 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// stall it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlanParse = new();
 
-    /// <summary>Test seam (#11039): runs just before the plan read with the section's token, so a test can hold it.</summary>
+    /// <summary>Test seam (#11039): runs just before the plan read, so a test can hold it. It gets the plan read's token, linked to the
+    /// section's and also cancelled when the line read fails while the plan read runs (#11320).</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlansRead = new();
 
     /// <summary>Test seam (#11039): runs at the start of the spills read with its own token, so a test can hold it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeSpillsRead = new();
+
+    /// <summary>Test seam (#11212): runs just before the semaphore read with that read's token, so a test can hold it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeSemaphoresRead = new();
 
     /// <summary>Test seam (#11039): the spills read's own deadline. Null takes <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/>.</summary>
     internal static readonly AsyncLocal<TimeSpan?> TestOnlySpillsReadDeadline = new();
@@ -72,16 +76,16 @@ internal static class DarlingMcpHeadroomPlanRisk
     internal sealed record PlanRiskSection(object Node, PlanRiskResult? Result);
 
     /// <summary>
-    /// The section for one projection over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>].
-    /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
-    /// answers <see cref="StateFailed"/>, and only the caller's own cancellation propagates. <paramref name="knownEngineKind"/> is the
-    /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
-    /// line names. <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample over the
-    /// same window (#11048), so the ranking does not read the raw CPU rows again. Null ranks over the hours it reads itself.
+    /// One projection's section over <paramref name="lookbackDays"/> ending <paramref name="windowEnd"/>. A PostgreSQL target answers
+    /// <see cref="StateNotCollected"/>, a throw or a run past <paramref name="commandTimeoutSeconds"/> answers
+    /// <see cref="StateFailed"/>, only caller cancellation propagates. Null <paramref name="knownEngineKind"/> reads it here.
+    /// <paramref name="toolName"/> names the caller in warnings. <paramref name="cpuSampleHours"/> (#11048) saves re-reading raw
+    /// CPU rows. <paramref name="lineBesidePlans"/> (#11212) reads semaphores and grant cap beside the plans (three connections).
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
-        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
+        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null, IReadOnlyCollection<DateTime>? cpuSampleHours = null,
+        bool lineBesidePlans = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
@@ -91,6 +95,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         var beforePlansRead = TestOnlyBeforePlansRead.Value;
         var beforeSpillsRead = TestOnlyBeforeSpillsRead.Value;
         var spillsReadDeadline = TestOnlySpillsReadDeadline.Value;
+        var beforeSemaphoresRead = TestOnlyBeforeSemaphoresRead.Value;
         try
         {
             /* #11067: the section stops waiting at its deadline, even on an open the store has not answered. */
@@ -108,7 +113,8 @@ internal static class DarlingMcpHeadroomPlanRisk
                 /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
                 var result = await DarlingPlanRiskRead.ComputeAsync(
                     postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, rollupsOf,
-                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours);
+                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours,
+                    beforeSemaphoresRead: beforeSemaphoresRead, lineBesidePlans: lineBesidePlans);
                 return new PlanRiskSection(Fitted(result, SectionBytes), result);
             }, token);
         }
@@ -118,7 +124,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
             return new(Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The plan risk read timed out after {commandTimeoutSeconds} s, so no plan risks are given. The CPU answer is complete.")
-                : $"The plan risk read failed ({ex.GetType().Name}), so no plan risks are given. The CPU answer is complete."), null);
+                : $"The plan risk read failed ({DarlingPlanRiskRead.FailureName(ex)}), so no plan risks are given. The CPU answer is complete."), null);
         }
     }
 

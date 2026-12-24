@@ -17,39 +17,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's per-USER application settings — the Darling equivalent of Performance Monitor Lite's
-/// <c>App.*</c> statics (persisted to Lite's settings.json). This is the settings model the full
-/// <see cref="SettingsWindow"/> port reads and writes: the MCP server toggle/port, every alert threshold
-/// and toggle, notification options, SMTP (non-secret fields), Teams/Slack (non-secret fields), automated
-/// analysis, the mute-rule default, and the viewer-side display preferences (connection timeout, CSV
-/// separator, timestamp display mode). Every default mirrors Lite's <c>App.*</c> exactly.
-///
-/// <para>
-/// This is deliberately distinct from the two existing viewer stores:
-/// <see cref="ViewerPreferences"/> holds the tiny toolbar-seed defaults (time range + auto-refresh) that the
-/// server tabs consume directly, and <see cref="ViewerSettings"/> reads the SERVICE's darling.json (the
-/// Postgres connection). These are the front-end's own copy of the operator-facing settings.
-/// </para>
-///
-/// <para>
-/// Scope note (persistence adaptation, matching the rest of the Lite→Darling port): in Lite these values
-/// drive Lite's in-process collector and alert engine; in Darling those are the SERVICE's domain
-/// (darling.json). The viewer persists them here faithfully so the Settings window is complete and its
-/// state survives a restart — making the running service honor a change is a separate wiring concern
-/// (the service reads darling.json, not this file). The controls that DO act inside the viewer today —
-/// Manage Mute Rules (writes Postgres), Send Test Email / Send Test Notification (the shared, connection-
-/// independent renderers), the viewer preferences folded in, <see cref="MinimizeToTray"/> (hides the window
-/// to the system tray on minimize), and the in-app alert toasts (the MainWindow polls alert history and
-/// surfaces new rows through the ported tray, honoring the store-backed "Tray notification cooldown") —
-/// work immediately.
-/// </para>
-///
-/// <para>
-/// Secrets (the SMTP password and the Teams/Slack webhook URLs) are NOT stored in this file — like Lite,
-/// they go to Windows Credential Manager via <see cref="ViewerSecretStore"/>. The mutable properties here
-/// are what <see cref="JsonSerializer"/> round-trips; <see cref="Normalize"/> clamps hand-edited or
-/// forward-version values back into range on load.
-/// </para>
+/// The viewer's per-user settings, which <see cref="SettingsWindow"/> reads and writes. Darling counterpart of Lite's
+/// <c>App.*</c> statics, with mirrored defaults.
+/// <para>Most values drive the SERVICE, which reads darling.json, not this file, so a change here does not reach it. Acting
+/// inside the viewer: mute rules, test email / notification, viewer preferences, <see cref="MinimizeToTray"/> and toasts.</para>
+/// <para>Secrets (SMTP password, webhook URLs) go to Windows Credential Manager via <see cref="ViewerSecretStore"/>.
+/// <see cref="Normalize"/> clamps out-of-range values on load.</para>
 /// </summary>
 public sealed class ViewerAppSettings
 {
@@ -74,11 +47,8 @@ public sealed class ViewerAppSettings
     public int ConnectionTimeoutSeconds { get; set; } = 5;
 
     /// <summary>
-    /// How often (seconds) the shell auto-refreshes the fleet Overview and the aggregate tabs — the single
-    /// operator knob over what were two hardcoded cadences (60s aggregate / 30s Overview), mirroring the
-    /// Dashboard's one <c>NocRefreshIntervalSeconds</c>. Both fleet-scope timers run at this interval so an
-    /// operator can dial the store-query load back at 500-server scale. Default 30 (the Dashboard's default and
-    /// the former Overview cadence). Clamped to 10–600.
+    /// Seconds between auto-refreshes of the fleet Overview and the aggregate tabs, mirroring the Dashboard's
+    /// <c>NocRefreshIntervalSeconds</c>. Default 30. Clamped to 10-600.
     /// </summary>
     public int NocRefreshIntervalSeconds { get; set; } = 30;
 
@@ -112,11 +82,9 @@ public sealed class ViewerAppSettings
     internal const double MaxAlertDetailWindowSize = 10000;
 
     /// <summary>
-    /// How far a plan operator's actual row count may diverge from its estimate before the plan viewer
-    /// colors the edge feeding it (#4579), matching PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c>
-    /// setting. The viewer floors this at <see cref="PerformanceMonitor.PlanAnalysis.PlanEdgeColour.MinDivergenceLimit"/>
-    /// when it renders, so a hand-edited value below that has no effect. Mirrors Lite's
-    /// <c>App.AccuracyRatioDivergenceLimit</c>.
+    /// How far a plan operator's actual row count may diverge from its estimate before the plan viewer colors the edge
+    /// feeding it (#4579), as PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c>. Rendering floors it at
+    /// <see cref="PerformanceMonitor.PlanAnalysis.PlanEdgeColour.MinDivergenceLimit"/>. Mirrors Lite's <c>App.AccuracyRatioDivergenceLimit</c>.
     /// </summary>
     public double AccuracyRatioDivergenceLimit { get; set; } = PerformanceMonitor.PlanAnalysis.PlanEdgeColour.DefaultDivergenceLimit;
 
@@ -216,10 +184,8 @@ public sealed class ViewerAppSettings
         CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator == "," ? ";" : ",";
 
     /// <summary>
-    /// Clamps every numeric value back into the range the Settings window accepts and coerces the small
-    /// string enums to a known value, then returns this same instance for chaining. Mirrors the clamps in
-    /// Lite's <c>App.LoadAlertSettings</c> plus the window's save-time validation, so a corrupt, hand-edited,
-    /// or forward-version file can never seed an out-of-range control. Pure and file-I/O-free (unit-testable).
+    /// Clamps every numeric value into the range the Settings window accepts and coerces the string enums to a known value.
+    /// Mirrors Lite's <c>App.LoadAlertSettings</c> clamps plus the window's save-time validation. Pure, no file I/O.
     /// </summary>
     internal ViewerAppSettings Normalize()
     {
@@ -290,11 +256,9 @@ public sealed class ViewerAppSettings
 }
 
 /// <summary>
-/// Loads and saves <see cref="ViewerAppSettings"/> as a JSON file in the viewer's per-user app-data
-/// directory, mirroring <see cref="ViewerPreferencesStore"/> exactly (indented JSON, defaults on a missing
-/// or corrupt file, an injectable path so tests round-trip against a temp file). Default path:
-/// %APPDATA%\PerformanceMonitorDarling\viewer-settings.json — the same Darling-branded per-user folder
-/// <see cref="ViewerPreferencesStore"/> uses, with the file namespaced to the settings.
+/// Loads and saves <see cref="ViewerAppSettings"/> as indented JSON in the viewer's per-user app-data directory, like
+/// <see cref="ViewerPreferencesStore"/> (defaults on a missing or corrupt file, injectable path). Default path:
+/// %APPDATA%\PerformanceMonitorDarling\viewer-settings.json.
 /// </summary>
 public sealed class ViewerAppSettingsStore
 {
@@ -315,11 +279,9 @@ public sealed class ViewerAppSettingsStore
     public string FilePath => _filePath;
 
     /// <summary>
-    /// What the last <see cref="Load"/> on this instance found: <see cref="SettingsFileState.Absent"/> for
-    /// a first run, <see cref="SettingsFileState.Readable"/> for an ordinary one, and
-    /// <see cref="SettingsFileState.Unreadable"/> when defaults were substituted for a file that is still
-    /// on disk. <see cref="MainWindow"/> reads it to raise ONE startup dialog for the last case; every
-    /// other caller can ignore it, because <see cref="ViewerSettingsFile"/> has already logged.
+    /// What the last <see cref="Load"/> found: <see cref="SettingsFileState.Absent"/> for a first run,
+    /// <see cref="SettingsFileState.Readable"/> for an ordinary one, and <see cref="SettingsFileState.Unreadable"/> when defaults
+    /// replaced a file still on disk. <see cref="MainWindow"/> raises ONE startup dialog for the last case.
     /// </summary>
     public SettingsFileState LastLoadState { get; private set; } = SettingsFileState.Absent;
 
@@ -328,10 +290,8 @@ public sealed class ViewerAppSettingsStore
     public string? LastLoadProblem { get; private set; }
 
     /// <summary>
-    /// The settings the last <see cref="Load"/> could not read, by NAME, and empty when there were none
-    /// (#2456). Non-empty means the rest of the file loaded normally and only these reverted to their
-    /// defaults — the distinction <see cref="LastLoadProblem"/> alone cannot make, and the reason the
-    /// startup dialog can now say which settings were lost instead of only where the parse stopped.
+    /// The settings the last <see cref="Load"/> could not read, by NAME (#2456). Non-empty means the rest of the file loaded and
+    /// only these reverted to defaults, which <see cref="LastLoadProblem"/> alone cannot show.
     /// </summary>
     public IReadOnlyList<SettingsMemberProblem> LastLoadUnreadableMembers { get; private set; } =
         Array.Empty<SettingsMemberProblem>();
@@ -346,9 +306,8 @@ public sealed class ViewerAppSettingsStore
     }
 
     /// <summary>
-    /// Reads the settings, returning defaults when the file does not exist yet or cannot be read/parsed.
-    /// Loaded values are normalized into range. A file that is present and unreadable is reported to the
-    /// log and left on <see cref="LastLoadState"/> — it is never treated as a first run (#2434).
+    /// Reads the settings, returning normalized defaults when the file is absent or unreadable. A present but unreadable file is
+    /// logged and left on <see cref="LastLoadState"/>, never treated as a first run (#2434).
     /// </summary>
     public ViewerAppSettings Load()
     {
@@ -360,10 +319,8 @@ public sealed class ViewerAppSettingsStore
     }
 
     /// <summary>
-    /// Writes the settings as indented JSON, creating the app-data directory on first save, and returns
-    /// whether the write happened. False means nothing reached disk — either the write itself failed, or
-    /// the existing file could not be read AND could not be copied aside, in which case it is deliberately
-    /// left exactly as it is rather than replaced with defaults (#2434).
+    /// Writes the settings as indented JSON and returns whether the write happened. False means nothing reached disk: the write
+    /// failed, or the existing file could not be read or copied aside and is left as it is rather than replaced (#2434).
     /// </summary>
     public bool Save(ViewerAppSettings settings)
     {
@@ -374,14 +331,9 @@ public sealed class ViewerAppSettingsStore
 }
 
 /// <summary>
-/// The one <see cref="ViewerAppSettings"/> value the viewer honors at RUNTIME today: the CSV export
-/// separator, read by the grid copy/export handlers (they call <c>DataGridExport.ExportToCsv(..., separator)</c>).
-/// Held as a process-wide value that <see cref="MainWindow"/> seeds from the persisted settings on startup and
-/// re-applies whenever the Settings window closes, so a change takes effect on the next export without a
-/// restart — mirroring how Lite's export reads <c>App.CsvSeparator</c>. The connection timeout is honored at
-/// CONNECT (applied to the store connection string in the <see cref="ViewerDataService"/> constructor) and the
-/// fleet refresh interval drives the shell's aggregate/Overview timers; the remaining persisted settings
-/// (alerts/SMTP/webhooks/MCP/timestamp-display) are the service's or a larger wiring concern.
+/// The one <see cref="ViewerAppSettings"/> value honored at RUNTIME: the CSV export separator, read by the grid copy and export
+/// handlers. <see cref="MainWindow"/> seeds it on startup and re-applies it when the Settings window closes. The connection
+/// timeout applies at CONNECT (<see cref="ViewerDataService"/> constructor) and the fleet refresh interval drives the shell's timers.
 /// </summary>
 public static class ViewerExportSettings
 {
@@ -402,11 +354,9 @@ public static class ViewerExportSettings
 }
 
 /// <summary>
-/// The viewer's secret store for the Settings window: the SMTP password and the Teams/Slack webhook URLs,
-/// kept out of viewer-settings.json and in Windows Credential Manager (DPAPI-encrypted, per-user), exactly
-/// as Lite keeps them. Wraps the shared <see cref="CredentialStore"/> with a Darling-specific prefix so the
-/// viewer's secrets never collide with Lite's or the Dashboard's. Failures are swallowed to null/no-op —
-/// a Settings window must never crash because the credential vault is unavailable.
+/// The viewer's secret store: the SMTP password and Teams/Slack webhook URLs live in Windows Credential Manager (DPAPI, per-user),
+/// not viewer-settings.json. Wraps <see cref="CredentialStore"/> with a Darling prefix so secrets never collide with Lite's or
+/// the Dashboard's. Failures become null or no-op so a missing vault never crashes the Settings window.
 /// </summary>
 public static class ViewerSecretStore
 {

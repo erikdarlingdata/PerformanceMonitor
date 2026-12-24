@@ -12,10 +12,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The version line Help > About shows (#6244). It shows the assembly's informational version, and the commit the build
-/// was made from when the build carries one, so a person checking a deploy can tell which build is running. The wording
-/// lives in <see cref="ProductBuildText"/>, which the web dashboard's footer also calls (#9203), so both show the same
-/// words for the same build.
+/// The version line Help > About shows (#6244): the assembly's informational version, plus the commit the build was
+/// made from when it carries one. The wording lives in <see cref="ProductBuildText"/>, which the web dashboard's footer
+/// also calls (#9203).
 /// </summary>
 public static class AboutVersionText
 {

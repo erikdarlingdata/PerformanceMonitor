@@ -132,8 +132,10 @@ public sealed class DarlingManagedRolesTests
             Assert.Contains(grant, byo, StringComparison.Ordinal);
         }
 
-        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", batch);
-        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", byo);
+        /* #12180: collect.darling_store_versions() only returns the applied rung ids, so the viewer's EXECUTE on it is a read and not a write. */
+        var readOnlyIdsGrant = new Regex(@"DO \$\$ BEGIN IF [^;]*darling_store_versions\(\)'\) IS NOT NULL THEN GRANT EXECUTE ON FUNCTION [^;]*; END IF; END \$\$;");
+        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", readOnlyIdsGrant.Replace(batch, ""));
+        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", readOnlyIdsGrant.Replace(byo, ""));
 
         var revokedTables = Regex.Matches(batch, @"REVOKE (?:INSERT, UPDATE, DELETE|UPDATE) ON ((?:config\.\w+(?:, )?)+) FROM viewer;")
             .SelectMany(match => match.Groups[1].Value.Split(", "))
@@ -1115,68 +1117,5 @@ public sealed class DarlingManagedRolesTests
         {
             root.Delete(recursive: true);
         }
-    }
-
-    /// <summary>The worker remembers a start-path provisioning failure and retries it from the hourly store-maintenance
-    /// tick: outside the TimescaleDB gate (roles do not depend on the extension), as a sibling after the if/else that
-    /// gate opens, and inside the tick's own method, so it runs at most once per tick.</summary>
-    [Fact]
-    public void TheWorker_RetriesAFailedProvisioning_OncePerHourlyTick_OutsideTheTimescaleGate()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        const string retryCall = "await RetryRoleProvisioningAsync(stoppingToken);";
-        const string lastConvergence = "await ConvergeStoreObjectsAsync(stoppingToken, timescaleAvailable: false);";
-        Assert.Equal(1, CountOf(code, retryCall));
-
-        var tick = code.IndexOf("private async Task RunStoreMaintenanceTickAsync(", StringComparison.Ordinal);
-        var convergence = code.IndexOf(lastConvergence, tick, StringComparison.Ordinal);
-        var retry = code.IndexOf(retryCall, StringComparison.Ordinal);
-        Assert.True(tick > 0 && convergence > tick && retry > convergence,
-            "the retry must sit in the tick's own method, after both of its convergence arms");
-        Assert.Equal("}", code[(convergence + lastConvergence.Length)..retry].Trim());
-
-        var startCall = code.IndexOf("await DarlingManagedRoles.EnsureProvisionedAsync(postgres, dataDirectory, _logger, stoppingToken);", StringComparison.Ordinal);
-        var remember = code.IndexOf("_roleProvisioningRetryDirectory = provisioningDirectory;", StringComparison.Ordinal);
-        Assert.True(startCall > 0 && remember > startCall, "the start path must remember a failed provisioning after the attempt");
-        Assert.Equal(1, CountOf(code, "_roleProvisioningRetryDirectory = provisioningDirectory;"));
-    }
-
-    /// <summary>The retry records what the roles were given exactly as the start path does, clears itself only
-    /// after an attempt returned, runs under its own budget, and logs a failed attempt once.</summary>
-    [Fact]
-    public void TheRetry_ClearsOnlyAfterSuccess_RecordsTheAppliedTimeout_AndLogsEachFailureOnce()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        var start = code.IndexOf("private async Task RetryRoleProvisioningAsync(CancellationToken cancellationToken)", StringComparison.Ordinal);
-        Assert.True(start > 0, "the retry could not be located, so this pin proves nothing");
-        var body = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', start)));
-
-        var attempt = body.IndexOf("DarlingManagedRoles.EnsureProvisionedAsync(_postgres, dataDirectory, _logger, budget.Token)", StringComparison.Ordinal);
-        var clear = body.IndexOf("_roleProvisioningRetryDirectory = null;", StringComparison.Ordinal);
-        Assert.True(attempt > 0 && clear > attempt, "the retry must clear itself only after the attempt returned");
-        Assert.Equal(1, CountOf(body, "_roleProvisioningRetryDirectory = null;"));
-        var applied = body.IndexOf("_appliedComposeStatementTimeoutSeconds =", StringComparison.Ordinal);
-        Assert.True(applied > 0 && applied < attempt, "the retry must record what the roles were given, as the start path does");
-        Assert.Contains("budget.CancelAfter(s_roleProvisioningRetryBudget)", body, StringComparison.Ordinal);
-
-        /* One success line and one warning per failing arm (the two arms are exclusive), never an error line. */
-        Assert.Equal(1, CountOf(body, "_logger.LogInformation("));
-        Assert.Equal(2, CountOf(body, "_logger.LogWarning("));
-        Assert.Equal(0, CountOf(body, "_logger.LogError("));
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }

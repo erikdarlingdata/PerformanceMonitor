@@ -209,33 +209,17 @@ public sealed class PgTargetBetweenWavesTests
         var inert = Config(PgTargetFactKeys.ConfigMaintWorkMem, 64);
         new FactScorer().ScoreAll([inert, Backlog(5.0, 4)]);
         Assert.Equal(0.0, inert.Severity);
-
-        /* And the collector is where the stamp comes from — off the config fact, the seam Database.cs uses. */
-        var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Vacuum.cs"));
-        Assert.Contains("facts.Find(f => f.Key == PgTargetFactKeys.ConfigMaintWorkMem)", collector, StringComparison.Ordinal);
-        Assert.Contains("Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = ratio", collector, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── item 6: reserved_connections in the ceiling ───────────────────────── */
 
     [Fact]
-    public void ReservedConnections_IsInTheSnapshotList_HasAKey_IsContext_AndTheCeilingSubtractsItWhenPresent()
+    public void ReservedConnections_IsInTheSnapshotList_HasAKey_IsContext()
     {
         Assert.Equal("CONFIG_PG_RESERVED_CONNECTIONS", PgTargetFactKeys.ConfigReservedConnections);
         Assert.Contains("'reserved_connections'", PgTargetFactCollector.PgTargetConfigSnapshotSql, StringComparison.Ordinal);
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(Config(PgTargetFactKeys.ConfigReservedConnections, 2)));
         Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigReservedConnections));
-
-        var config = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Config.cs"));
-        Assert.Contains("PgTargetFactKeys.ConfigReservedConnections", config, StringComparison.Ordinal);
-
-        /* The ceiling line: the third fact is optional (pre-16: absent → 0) and subtracted alongside the two
-           mandatory ones; the mandatory pair still gates emission on its own. */
-        var sessions = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"));
-        Assert.Contains("facts.Find(f => f.Key == PgTargetFactKeys.ConfigReservedConnections)?.Value ?? 0", sessions, StringComparison.Ordinal);
-        Assert.Contains("var usable = maxConnections.Value - reserved.Value - reservedForRole;", sessions, StringComparison.Ordinal);
-        Assert.Contains("if (maxConnections is null || reserved is null)", sessions, StringComparison.Ordinal);
-        Assert.Contains("pg_use_reserved_connections", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Sessions.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

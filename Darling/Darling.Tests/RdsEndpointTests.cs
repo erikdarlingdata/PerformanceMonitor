@@ -19,6 +19,8 @@ public class RdsEndpointTests
 {
     [Theory]
     [InlineData("alpha.abc123xyz.us-east-1.rds.amazonaws.com", "alpha", "us-east-1", RdsEndpointKind.Instance)]
+    [InlineData("delta.abc123.rds.cn-north-1.amazonaws.com.cn", "delta", "cn-north-1", RdsEndpointKind.Instance)]
+    [InlineData("delta.cluster-abc123.rds.cn-northwest-1.amazonaws.com.cn", "delta", "cn-northwest-1", RdsEndpointKind.ClusterWriter)]
     [InlineData("beta-01.c9ukews.eu-west-2.rds.amazonaws.com", "beta-01", "eu-west-2", RdsEndpointKind.Instance)]
     [InlineData("gamma.cluster-abc123.us-east-2.rds.amazonaws.com", "gamma", "us-east-2", RdsEndpointKind.ClusterWriter)]
     [InlineData("gamma.cluster-ro-abc123.us-east-2.rds.amazonaws.com", "gamma", "us-east-2", RdsEndpointKind.ClusterReader)]
@@ -76,6 +78,7 @@ public class RdsEndpointTests
     [InlineData("the-proxy.proxy-abc123xyz.us-east-1.rds.amazonaws.com", true)]
     [InlineData("reader-ep.endpoint.proxy-abc123xyz.eu-west-2.rds.amazonaws.com", true)]
     [InlineData("p.proxy-abc.cn-north-1.rds.amazonaws.com.cn", true)]
+    [InlineData("p.proxy-abc.rds.cn-north-1.amazonaws.com.cn", true)]
     [InlineData("10.0.0.5, the-proxy.proxy-abc.us-east-1.rds.amazonaws.com", true)]
     [InlineData("alpha.abc123xyz.us-east-1.rds.amazonaws.com", false)]
     [InlineData("gamma.cluster-abc123.us-east-2.rds.amazonaws.com", false)]

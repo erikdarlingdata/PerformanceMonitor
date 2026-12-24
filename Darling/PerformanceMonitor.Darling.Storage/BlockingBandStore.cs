@@ -14,11 +14,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one read of the blocking health band's six tiers (#6927, V228, and the two snapshot wait tiers of #7028, V230) from the store's singleton settings row. It lives in Storage because
-/// every Darling reader of the band needs the same values: the fleet cards and <c>get_fleet_overview</c>, the fleet sweep, the Daily Health
-/// Calendar and <c>get_daily_health</c> in the service, and the Overview tab, the calendar and the fleet grid in the viewer. Values come back
-/// RAW and <see cref="BlockingBandThresholds"/> clamps on read. A store with no row yet bands on today's constants, which is what such a
-/// store would seed.
+/// The one read of the blocking health band's six tiers (#6927, #7028) from the store's singleton settings row, shared by every Darling
+/// reader of the band (fleet cards, <c>get_fleet_overview</c>, the fleet sweep, the Daily Health Calendar, <c>get_daily_health</c>, and the
+/// viewer's Overview tab, calendar and fleet grid). Values come back RAW and <see cref="BlockingBandThresholds"/> clamps on read. A store with
+/// no row yet bands on the seeded constants.
 /// </summary>
 public static class BlockingBandStore
 {

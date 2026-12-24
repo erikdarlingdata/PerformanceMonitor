@@ -71,9 +71,9 @@ public sealed record WideGateDecision(bool UseWide, string? Reason, int? ServerI
 }
 
 /// <summary>
-/// The decision whether Darling's `query_store_interval_wide` may stand in for the raw read of one window. Pure: every
-/// input is a parameter (the clock too), so each clause is unit-tested on its own. The gate only reads the three small
-/// tables; no GROUP BY, DISTINCT, sort or anti-join runs on the store.
+/// Decides whether Darling's `query_store_interval_wide` may stand in for the raw read of one window. Pure: every input is a
+/// parameter (the clock too) so each clause is unit-tested alone. The gate reads only the three small tables, with no GROUP BY,
+/// DISTINCT, sort or anti-join on the store.
 /// </summary>
 public static class QueryStoreWideGate
 {
@@ -84,11 +84,10 @@ public static class QueryStoreWideGate
     public static readonly TimeSpan QueryStoreIntervalLength = TimeSpan.FromMinutes(60);
 
     /// <summary>
-    /// The latest snapshot of an interval lands within 74 minutes of its start (measured worst: 1 h 11 min); 90
-    /// minutes is the margin `applied_through` must clear past the START of the window's LAST interval, i.e. `to - 60
-    /// min + 90 min` = `to + 30 min`. Measuring from `to` instead (to + 90 min) can never pass for a lag-2 read at to
-    /// + 1 h 20 min. The scheduler's due times (`Planner`) use the same lag settings; QueryStoreWideGateTests
-    /// cross-checks them.
+    /// The latest snapshot of an interval lands within 74 minutes of its start, so 90 minutes is the margin `applied_through` must
+    /// clear past the START of the window's LAST interval (`to - 60 min + 90 min` = `to + 30 min`). Measuring from `to` can never
+    /// pass for a lag-2 read at to + 1 h 20 min. The scheduler's due times (`Planner`) use the same lag settings, and
+    /// QueryStoreWideGateTests cross-checks them.
     /// </summary>
     public static readonly TimeSpan AppliedMargin = TimeSpan.FromMinutes(90);
 
@@ -123,16 +122,12 @@ public static class QueryStoreWideGate
         [.. coverage.Where(c => c.AppliedThrough >= fromUtc).Select(c => c.ServerId)];
 
     /// <summary>
-    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin`: 90 minutes past
-    /// the start of the window's last interval (to + 30 min), for a one-hour window and a multi-hour catch-up window alike.
-    /// Lag 3 (read at to + 2 h 20) and lag 2 (to + 1 h 20) pass when Darling is under 1 h 50 / 50 min behind; lag 1
-    /// (read at to + 50 min) passes only when Darling is less than 20 minutes behind, else it falls back to raw.
-    /// Clause order: window_not_hour_aligned, window_too_old, table_missing, then per server (ascending server_id) no_coverage, filled_late,
-    /// applied_behind, pending. The first failure refuses the whole window. Servers checked: every coverage row whose
-    /// `applied_through` reaches the window start (Darling creates a server's coverage row before its first raw COPY, so
-    /// every server that writes raw has one; a removed server with data in the window still counts, and one whose data
-    /// ended before the window does not). No server to check at all refuses as no_coverage: nothing vouches for the
-    /// window. The monitored-server registry is deliberately not read: the export login is denied that table.
+    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin` (to + 30 min).
+    /// Clause order: window_not_hour_aligned, window_too_old, table_missing, then per server (ascending server_id) no_coverage,
+    /// filled_late, applied_behind, pending. The first failure refuses the whole window.
+    /// Servers checked: every coverage row whose `applied_through` reaches the window start (Darling creates it before the first
+    /// raw COPY), so a removed server with data in the window counts. No server to check refuses as no_coverage. The server
+    /// registry is not read: the export login is denied that table.
     /// </summary>
     public static WideGateDecision Evaluate(
         DateTime fromUtc, DateTime toUtc, DateTime nowUtc, bool tablesExist,
@@ -214,16 +209,52 @@ public sealed class QueryStoreSourceReport
     public long? CompareOnlyWide { get; set; }
     public long? CompareDiffRows { get; set; }
 
+    /// <summary>Wall time of the local and store steps of the window build that <c>wide_read_ms</c> and <c>raw_read_ms</c> do not cover, by manifest field name (<see cref="QueryStoreSourcePhases"/>).</summary>
+    public Dictionary<string, double> PhaseMs { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Adds <paramref name="ms"/> to the phase <paramref name="name"/>.</summary>
+    public void AddPhase(string name, double ms) => PhaseMs[name] = PhaseMs.GetValueOrDefault(name) + ms;
+
     /// <summary>The first differing keys (at most 5), as printed to stdout. Never written to the manifest.</summary>
     public List<string> CompareSampleKeys { get; } = [];
 
     /// <summary>The manifest block for this report.</summary>
     public QueryStoreSourceStats ToStats() => new(
         QueryStoreSourceModes.Name(Mode), Source, FallbackReason, FallbackServerId, WideReadMs, RawReadMs,
-        CompareOnlyRaw, CompareOnlyWide, CompareDiffRows, FallbackDetail);
+        CompareOnlyRaw, CompareOnlyWide, CompareDiffRows, FallbackDetail, PhaseMs.Count == 0 ? null : new Dictionary<string, double>(PhaseMs));
+}
+
+/// <summary>
+/// Manifest field names of the window build's phases, on the `query_store_stats` entry next to `wide_read_ms` (the wide stage
+/// load) and `raw_read_ms` (the raw load after a fallback or in compare mode). `window_build_ms` is the whole build and
+/// contains the others, and the remainder is untimed glue.
+/// </summary>
+public static class QueryStoreSourcePhases
+{
+    /// <summary>Opening the store connection, the C-collation check and the DuckDB window file.</summary>
+    public const string WindowOpenMs = "window_open_ms";
+
+    /// <summary>The wide gate: pre-check, tables-exist, coverage and pending reads, and the decision.</summary>
+    public const string WideGateMs = "wide_gate_ms";
+
+    /// <summary>Checking the loaded wide stage in DuckDB.</summary>
+    public const string WideValidateMs = "wide_validate_ms";
+
+    /// <summary>Reading server names from the store for the wide stage.</summary>
+    public const string WideServerNamesMs = "wide_server_names_ms";
+
+    /// <summary>Filling server_name into the wide table in DuckDB.</summary>
+    public const string WideNameMs = "wide_name_ms";
+
+    /// <summary>Comparing the wide and raw rows (compare mode).</summary>
+    public const string CompareMs = "compare_ms";
+
+    /// <summary>The whole window build, from opening the connection to the file being ready.</summary>
+    public const string WindowBuildMs = "window_build_ms";
 }
 
 /// <summary>The `query_store_stats` manifest entry's source fields.</summary>
 public sealed record QueryStoreSourceStats(
     string Mode, string Source, string? FallbackReason, int? FallbackServerId, double? WideReadMs, double? RawReadMs,
-    long? CompareOnlyRaw, long? CompareOnlyWide, long? CompareDiffRows, string? FallbackDetail = null);
+    long? CompareOnlyRaw, long? CompareOnlyWide, long? CompareDiffRows, string? FallbackDetail = null,
+    IReadOnlyDictionary<string, double>? PhaseMs = null);

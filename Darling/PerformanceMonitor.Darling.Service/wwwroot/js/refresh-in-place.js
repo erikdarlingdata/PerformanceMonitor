@@ -27,7 +27,10 @@ export function holdsPage(container, key, isPoll) {
 /** Draw `nodes` into `container` in one step, keeping the reader's scroll position, and remember them as page `key`. */
 export function showPage(container, key, nodes) {
   cancelPending(container);
-  keepScroll(() => mount(container, nodes));
+  keepScroll(() => {
+    mount(container, nodes);
+    balanceNow(container);
+  });
   held.set(container, { key, first: container.firstChild });
 }
 
@@ -213,7 +216,7 @@ const isError = (n) => hasClass(n, "strip") && hasClass(n, "error") && !isRefres
 /** Whether a panel has drawn: no loading strip is left anywhere inside it. A hidden element is skipped: a panel that does not
  *  apply to this server (`hideWhenNotCollected`, the Instance CPU panel on PostgreSQL that is not Aurora) hides itself and leaves
  *  its loading strip behind, and waiting on that strip would hold every poll of the page forever. */
-function settled(n) {
+export function settled(n) {
   if (n.hidden === true) return true;
   if (isLoading(n)) return false;
   return Array.from(n.children || []).every(settled);
@@ -260,30 +263,82 @@ export function refreshGridInPlace(live, staged) {
     const unchanged = () => live.children.length === liveUnits.length && liveUnits.every((u, i) => live.children[i] === u);
     cancels.push(whenSettled(staged, () => { if (unchanged()) keepScroll(() => mount(live, staged)); }));
   } else {
-    staged.forEach((fresh, i) => {
-      cancels.push(whenSettled([fresh], () => swapUnit(live, liveUnits[i], fresh)));
-    });
+    staged.forEach((fresh, i) => cancels.push(refreshUnit(live, liveUnits[i], fresh)));
   }
   return () => {
     cancels.forEach((c) => c());
   };
 }
 
-function swapUnit(live, old, fresh) {
-  if (!Array.from(live.children || []).includes(old)) return;
-  const failed = find(fresh, isError);
-  if (failed && !find(old, isError)) {
-    noteRefreshError(old, failed.textContent, 1);
-    return;
+/** Swap the unit `fresh` (reading off screen) into `live` over `old` once it has drawn. Returns a cancel function: a newer render cancels the
+ *  pass, and a swap still waiting for its frame is dropped with it (#11848). lazy-panels.js uses it for a panel that reads when it comes into view. */
+export function refreshUnit(live, old, fresh) {
+  let job = null;
+  const stop = whenSettled([fresh], () => { job = queueSwap(live, old, fresh); });
+  return () => { stop(); dropSwap(job); };
+}
+
+/* #11848: the panels of one poll answer within a frame of each other, and a swap for each used to run keepScroll, whose forced layout
+   (keepScroll reads offsetHeight) cost one per panel, up to 18 on the Queries tab. A settled panel now queues its swap, and the frame
+   after runs every queued swap inside one keepScroll, so the page lays out once. A swap is dropped from the queue when the pass that
+   queued it is cancelled (a newer render, the reader leaving), so an answer for a superseded pass is never painted. Where there is no
+   requestAnimationFrame the flush runs on a timer instead. */
+const swapQueue = [];
+let flushScheduled = false;
+
+function queueSwap(live, old, fresh) {
+  const job = { live, old, fresh };
+  swapQueue.push(job);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    if (typeof globalThis.requestAnimationFrame === "function") globalThis.requestAnimationFrame(flushSwaps);
+    else setTimeout(flushSwaps, 0);
   }
-  keepScroll(() => {
-    const solo = hasClass(old, SOLO);
-    clear(old);
-    while (fresh.firstChild) old.appendChild(fresh.firstChild);
-    old.className = fresh.className + (solo ? " " + SOLO : "");
-    old.hidden = fresh.hidden;
-    if (old.style && fresh.style) old.style.display = fresh.style.display;
+  return job;
+}
+
+function dropSwap(job) {
+  const i = job ? swapQueue.indexOf(job) : -1;
+  if (i >= 0) swapQueue.splice(i, 1);
+}
+
+function flushSwaps() {
+  flushScheduled = false;
+  const jobs = swapQueue.splice(0);
+  const batch = [];
+  jobs.forEach((job) => {
+    if (!Array.from(job.live.children || []).includes(job.old)) return;
+    const failed = find(job.fresh, isError);
+    if (failed && !find(job.old, isError)) noteRefreshError(job.old, failed.textContent, 1);
+    else batch.push(job);
   });
+  if (batch.length) {
+    keepScroll(() => {
+      batch.forEach((job) => swapUnit(job.old, job.fresh));
+      balanceNow(batch.map((job) => job.old));
+    });
+  }
+}
+
+/** Set the columns of each stat grid under `roots` (one node or a list) now that they are on the page (panels.js balanceTiles), before their first paint.
+ *  Every grid is measured before any is written, so a batch costs one layout (#11848). */
+export function balanceNow(roots) {
+  const grids = [];
+  for (const root of Array.isArray(roots) ? roots : [roots]) {
+    if (typeof root.querySelectorAll !== "function") continue;
+    for (const grid of root.querySelectorAll(".stats")) if (grid.balanceTiles) grids.push(grid);
+  }
+  const columns = grids.map((grid) => grid.balanceTiles.measure());
+  grids.forEach((grid, i) => grid.balanceTiles.apply(columns[i]));
+}
+
+function swapUnit(old, fresh) {
+  const solo = hasClass(old, SOLO);
+  clear(old);
+  while (fresh.firstChild) old.appendChild(fresh.firstChild);
+  old.className = fresh.className + (solo ? " " + SOLO : "");
+  old.hidden = fresh.hidden;
+  if (old.style && fresh.style) old.style.display = fresh.style.display;
 }
 
 /** Run `done` once none of `nodes` has a loading strip left; at once when none has one now. Returns a cancel function. */

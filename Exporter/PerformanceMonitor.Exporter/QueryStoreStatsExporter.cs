@@ -6,13 +6,10 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the `query_store_stats` window table: dedups the raw window in DuckDB (see
-/// <see cref="QueryStoreWindow"/>), drops server_id and the always-null query_text /
-/// query_plan_text columns are already excluded upstream, and COPYs the result to Parquet
-/// ordered by (server_name, interval_start_time_utc). Dedups from the shared run-scoped raw
-/// window (<see cref="QueryStoreRawWindowCache"/>) rather than reading the store itself, so
-/// this export never causes a second raw read when plan_shape/query_text already triggered
-/// the cache's build.
+/// Exports the `query_store_stats` window table: dedups the raw window in DuckDB (see <see cref="QueryStoreWindow"/>), drops
+/// server_id (the always-null query_text / query_plan_text columns are excluded upstream) and COPYs to Parquet ordered by
+/// (server_name, interval_start_time_utc). It dedups from the run-scoped <see cref="QueryStoreRawWindowCache"/>, so it never
+/// causes a second raw read when plan_shape/query_text already built it.
 /// </summary>
 public static class QueryStoreStatsExporter
 {

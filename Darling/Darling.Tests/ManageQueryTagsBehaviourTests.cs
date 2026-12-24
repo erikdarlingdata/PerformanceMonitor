@@ -71,6 +71,15 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Contains("The tag map is current.", r.GetProperty("text").GetString());
     }
 
+    /// <summary>#12912: a cut hand assignment list is said on the page.</summary>
+    [Fact]
+    public void ACutAssignmentList_IsSaidOnThePage()
+    {
+        if (!TryRun("cutList", out var r)) return;
+
+        Assert.Contains("Only the first 2 hand assignments are listed.", r.GetProperty("text").GetString());
+    }
+
     [Fact]
     public void ACreate_PostsTheTrimmedName_AndAnAnswerOf400_KeepsTheFormOpenWithTheServersText()
     {
@@ -148,6 +157,21 @@ public sealed class ManageQueryTagsBehaviourTests
         var text = test.GetProperty("text").GetString();
         Assert.Contains("12 keys examined, 5 matched: 3 would be tagged, 1 held by a hand assignment, 1 held by a higher rule.", text);
         Assert.Contains("would_tag: 0xAA (application = <script>x</script>)", text);
+    }
+
+    /// <summary>#12968: a blank or non-whole priority is refused in the form, on Edit and on New.</summary>
+    [Fact]
+    public void ABlankOrFractionalPriority_IsRefusedInTheForm_AndNothingIsSent()
+    {
+        if (!TryRun("rulePriority", out var r)) return;
+
+        var tries = r.GetProperty("tries").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "", "1.5", "", "1.5" }, tries.Select(t => t.GetProperty("value").GetString()));
+        Assert.All(tries, t =>
+        {
+            Assert.Equal(0, t.GetProperty("calls").GetInt32());
+            Assert.Contains("Priority (lower runs first) must be a whole number", t.GetProperty("text").GetString());
+        });
     }
 
     [Fact]

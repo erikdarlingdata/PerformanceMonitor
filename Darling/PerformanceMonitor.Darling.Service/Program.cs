@@ -92,7 +92,13 @@ if (args.Length > 0 && DarlingCliCommands.IsEncryptPasswordVerb(args[0]))
    explicit config path (else the usual DARLING_CONFIG / next-to-binary resolution). Exit 0 iff all pass. */
 if (args.Length > 0 && DarlingCliCommands.IsValidateConfigVerb(args[0]))
 {
-    var configPath = args.Length > 1 ? args[1] : null;
+    /* #12001: a bare path or --config <path>. */
+    if (!DarlingCliCommands.TryReadValidateConfigPath(args.Skip(1).ToArray(), out var configPath, out var configPathError))
+    {
+        Console.Error.WriteLine(configPathError);
+        return 1;
+    }
+
     return await DarlingCliCommands.ValidateConfigAsync(configPath, Console.Out, Console.Error, CancellationToken.None);
 }
 
@@ -234,15 +240,7 @@ if (args.Length > 0 && DarlingCliCommands.IsHardenFilesVerb(args[0]))
 
     /* #5700: --tls-key-files-only runs just the TLS key-file step, for the install and upgrade scripts (not in the
        help text). The other argument, if any, is the config path. */
-    if (!DarlingCliCommands.TryParseHardenFilesArgs(args.Skip(1).ToArray(), out var configPath, out var tlsKeyFilesOnly, out var hardenFilesUsage))
-    {
-        Console.Error.WriteLine(hardenFilesUsage);
-        return 1;
-    }
-
-    return tlsKeyFilesOnly
-        ? DarlingCliCommands.HardenTlsKeyFilesOnly(configPath, Console.Out, Console.Error)
-        : DarlingCliCommands.HardenFiles(configPath, Console.Out, Console.Error);
+    return DarlingCliCommands.RunHardenFiles(args.Skip(1).ToArray(), Console.Out, Console.Error);
 }
 
 /* CLI verb: --grant-cert-key-access (#7718) - give the service account Read on the private key of a certificate in a
@@ -338,6 +336,13 @@ if (args.Length > 0 && DarlingCliCommands.IsAddServerVerb(args[0]))
     return await DarlingCliCommands.AddServerAsync(
         addServerConfigPath, Console.In, Console.Out, Console.Error, CancellationToken.None, addServerFlags,
         passwordInput: addServerFlags.Any ? Console.OpenStandardInput() : null);
+}
+
+/* CLI verb: --allow-secret-ref <reference> [--config <path>] (#11725) - approve an env:/file: reference a stored server row holds, so the
+   service may resolve it. Reads the store to find the server's row, and writes the host's own file. */
+if (args.Length > 0 && DarlingCliCommands.IsAllowSecretRefVerb(args[0]))
+{
+    return await DarlingCliCommands.AllowSecretRefAsync(args[1..], Console.Out, Console.Error, CancellationToken.None);
 }
 
 /* CLI verb: --edit-server <server name> --set <field>=<value> [--set ...] [--config <path>] (#9693) - change a registered
@@ -566,10 +571,16 @@ var builder = DarlingProcessServices.CreateHostBuilder(args);
 
 /* Windows-service lifetime is a no-op when run from a console, so the same exe
    serves interactive debugging and `sc create` installation (plan HP7/Phase 8). */
-builder.Services.AddWindowsService(options =>
+/* #11703: the lifetime that also stops on SERVICE_CONTROL_PRESHUTDOWN, so the managed store is stopped before Windows
+   sends its console the shutdown event (DarlingWindowsServiceLifetime). Windows only: AddWindowsService does nothing
+   elsewhere, and a console run keeps the host's console lifetime. */
+if (OperatingSystem.IsWindows())
 {
-    options.ServiceName = "PerformanceMonitor Darling";
-});
+    DarlingWindowsServiceLifetime.AddDarlingWindowsService(
+        builder.Services,
+        options => options.ServiceName = "PerformanceMonitor Darling",
+        Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService());
+}
 
 /* #9702: under systemd (a Type=notify unit) this sends READY=1 and STOPPING=1, and replaces the console lifetime's
    "Application started. Press Ctrl+C" lines with systemd's own. It registers nothing when the process is not a systemd

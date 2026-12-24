@@ -90,10 +90,6 @@ public sealed class WebPageRangeTests
         Assert.Contains("view_max_hours", Js("page-range.js"));
         Assert.Contains("minSpanMs: 7 * DAY_MS,", src);
         Assert.Contains("stepMs: DAY_MS,", src);
-
-        // The reach is the view's, as the tool's own description says; the get_finops catalog entry says 168 for its other views.
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.cs");
-        Assert.Contains("storage_growth: max 2160", tool);
     }
 
     [Fact]

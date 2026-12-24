@@ -13,11 +13,10 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// A server's saved password is kept in Windows Credential Manager under <c>PerformanceMonitorLite_</c> plus the server's Id.
-/// Lite's other saved secrets (the pseudonym key, the webhook URLs, the SMTP password) use the same prefix with fixed names,
-/// so a server whose Id spelled one of those names would read, overwrite or delete that secret. Lite makes every server Id with
-/// <c>Guid.NewGuid()</c>, and no fixed name is a GUID, so a saved password is read, saved or deleted only for a server whose
-/// Id is a GUID. A server with any other Id (from a hand-edited or imported <c>servers.json</c>) stays in the list and is
-/// monitored, with no saved password; the first refusal for it is logged once, naming its display name.
+/// Lite's other saved secrets use the same prefix with fixed names, so a server whose Id spelled one of them would read,
+/// overwrite or delete that secret. Server Ids are GUIDs and no fixed name is, so a saved password is read, saved or deleted
+/// only for a GUID Id. A server with another Id (a hand-edited or imported <c>servers.json</c>) stays monitored with no saved
+/// password, and the first refusal for it is logged once.
 /// </summary>
 internal static class ServerCredentialIds
 {
@@ -26,9 +25,9 @@ internal static class ServerCredentialIds
     private static readonly ConcurrentDictionary<string, byte> MissingLogged = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #9730: a SQL Server or service principal server whose saved password is not found under this Windows logon connects with no
-    /// user and fails as <c>Login failed for user ''</c>, which names neither the cause nor the fix. Logs one warning per server
-    /// and process that says so. The text carries no password and no user name.
+    /// #9730: a SQL Server or service principal server whose saved password is not found under this Windows logon connects
+    /// with no user and fails as <c>Login failed for user ''</c>, which names neither the cause nor the fix. Logs one warning
+    /// per server and process saying so, with no password or user name.
     /// </summary>
     internal static void WarnPasswordMissing(string serverId, string? displayName)
     {

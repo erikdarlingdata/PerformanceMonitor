@@ -198,18 +198,17 @@ public sealed class DroppedDatabaseScopeLiveTests
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
         var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
-        /* The collector has run twice and looked at the window, so the empty page takes the "ran, found nothing" branch. The newest run is
-           5 minutes old: a run at 30 minutes sits on the 30-minute offline threshold and ages past it before the read (#7167 then answers
+        /* The collector has run over the whole week and looked at the window, so the empty page takes the "ran, found nothing" branch. The newest
+           run is minutes old: a run at 30 minutes sits on the 30-minute offline threshold and ages past it before the read (#7167 then answers
            unavailable), and this server is meant to be collecting. */
-        foreach (var minutes in new[] { 5, 90 })
-        {
-            await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO collection_log
-    (log_id, server_id, server_name, collector_name, collection_time,
-     duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
-VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
-                CollectionIdGenerator.Next(), serverId, serverName, now.AddMinutes(-minutes));
-        }
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "procedure_stats", now.AddDays(-8), now.AddMinutes(-5), ct);
+
+        /* The row those runs stored: a procedure's first sighting has zero deltas, so it is on record and does not rank. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                           delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,'GoneDb','dbo','usp_Work','0xHGoneDb',0,0,0,0,60)",
+            CollectionIdGenerator.Next(), now.AddMinutes(-90), serverId, serverName);
 
         await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(1), ct, "GoneDb", "LiveDb");
         await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
@@ -281,6 +280,85 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
         using var topOne = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1));
         Assert.Equal(new[] { "LiveDb" }, topOne.RootElement.GetProperty("procedures").EnumerateArray().Select(p => p.GetProperty("database_name").GetString()!).ToArray());
         Assert.Equal(new[] { "GoneDb" }, LeftOut(topOne.RootElement));
+
+        /* #12909: a later page does not name a dropped database an earlier page showed, and offset and top share one limit. */
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(3), ct, "OldDb");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                           delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+              VALUES ($1,$2,$3,$4,'OldDb','dbo','usp_Work','0xHOldDb',50000,100000,50,0,60)",
+            CollectionIdGenerator.Next(), now.AddHours(-2), serverId, serverName);
+        using var later = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1, offset: 2));
+        Assert.Equal("OldDb", Assert.Single(later.RootElement.GetProperty("procedures").EnumerateArray()).GetProperty("database_name").GetString());
+        Assert.Empty(LeftOut(later.RootElement));
+        using var past = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 168, top: 1, offset: McpHelpers.MaxTop));
+        Assert.Equal("offset", past.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+    }
+
+    /// <summary>#12963: rows of a dropped database alone are held rows, so no top read calls their window purged. A row that ranks is returned (with
+    /// a mark, except by get_query_store_top, which does not tell a dropped database apart), and one that does not rank leaves an empty page.</summary>
+    [Theory]
+    [InlineData("query_stats", 900, "queries")]
+    [InlineData("query_stats", 0, "queries")]
+    [InlineData("procedure_stats", 900, "procedures")]
+    [InlineData("procedure_stats", 0, "procedures")]
+    [InlineData("query_store", 900, "queries")]
+    public async Task ATopRead_WhoseOnlyRowsAreADroppedDatabases_DoesNotCallThemPurged(string collector, int executions, string rowsField)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string serverName = "dropped-scope-held";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        foreach (var minutes in new[] { 5, 90 })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,$4,$5,100,'SUCCESS',1)",
+                CollectionIdGenerator.Next(), serverId, serverName, collector, now.AddMinutes(-minutes));
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, collector switch
+        {
+            "query_stats" => @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, query_text,
+                                   delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                               VALUES ($1,$2,$3,$4,'GoneDb','0xQ1','0xP1','0xH1','SELECT 1',$5,$5 * 1000,$5 * 2000,60)",
+            "procedure_stats" => @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_spills, sample_interval_seconds)
+                                   VALUES ($1,$2,$3,$4,'GoneDb','dbo','usp_Work','0xH1',$5,$5 * 1000,$5 * 2000,0,60)",
+            _ => @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text,
+                       execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+                   VALUES ($1,$2,$3,$4,'GoneDb',1,1,'0xQ1','0xP1','SELECT 1',$5,1000,800,$2)",
+        }, CollectionIdGenerator.Next(), now.AddMinutes(-90), serverId, serverName, (long)executions);
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(1), ct, "GoneDb", "LiveDb");
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
+
+        var json = collector switch
+        {
+            "query_stats" => await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+            "procedure_stats" => await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+            _ => await DarlingMcpDataTools.GetQueryStoreTop(dataSource, serverName, hours_back: 24, cancellationToken: ct),
+        };
+
+        using var answer = JsonDocument.Parse(json);
+        if (executions > 0)
+        {
+            var row = Assert.Single(answer.RootElement.GetProperty(rowsField).EnumerateArray());
+            Assert.Equal("GoneDb", row.GetProperty("database_name").GetString());
+            Assert.Equal(collector != "query_store", row.TryGetProperty("database_dropped", out var mark) && mark.GetBoolean());
+            return;
+        }
+
+        Assert.True(answer.RootElement.GetProperty("status").GetString() == "empty", json);
+        Assert.DoesNotContain("no longer holds", answer.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.True(answer.RootElement.GetProperty("hints").GetProperty("effective_start").ValueKind == JsonValueKind.String, json);
     }
 
     /// <summary>
@@ -430,6 +508,58 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
         Assert.Equal(new[] { "LiveDb" }, rows.Select(r => r.DatabaseName).ToArray());
         var asOfRows = await DarlingQueryStoreClutterReader.GetConfigAsync(dataSource, new[] { serverId }, windowTime.AddHours(-1), windowTime.AddHours(3), asOfUtc: windowTime.AddHours(2), cancellationToken: ct);
         Assert.Equal(new[] { "GoneDb", "LiveDb" }, asOfRows.Select(r => r.DatabaseName).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    /// <summary>#5633: with <c>as_of</c>, the fleet median is read over the same window and anchor as the server's own rows: a database
+    /// dropped after the window still counts, and rows collected after <c>as_of</c> do not.</summary>
+    [Fact]
+    public async Task QueryStoreClutter_WithAsOf_ReadsTheFleetMedianOverTheSameAnchoredWindow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string serverName = "dropped-scope-clutter-fleet";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        var windowTime = now.AddHours(-72);
+
+        /* Inside the window: GoneDb, slowest at 90% of its run, with one plan and 3,600 ms of Query Store waits. After as_of: LiveDb,
+           slowest at 10%, and 36,000,000 ms of waits. */
+        foreach (var (at, database, slowestMs, waitMs) in new[] { (windowTime, "GoneDb", 900, 3_600L), (now.AddHours(-1), "LiveDb", 100, 36_000_000L) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, fanout_item_count, slowest_item, slowest_item_ms)
+                  VALUES ($1,$2,$3,$4,$5,1000,'SUCCESS',100,5,$6,$7)",
+                CollectionIdGenerator.Next(), serverId, serverName, DarlingQueryStoreClutterReader.CollectorName, at, database, slowestMs);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+                  VALUES ($1,$2,$3,$4,$5,1,1,'0xQ1','0xP1','SELECT 1',10,1000,800,$2)",
+                CollectionIdGenerator.Next(), at, serverId, serverName, database);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
+                  VALUES ($1,$2,$3,$4,'QDS_LOADDB',10,100,0,1,$5,0,60)",
+                CollectionIdGenerator.Next(), at, serverId, serverName, waitMs);
+        }
+
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(73), ct, "GoneDb", "LiveDb");
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
+
+        var asOf = windowTime.AddHours(2).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var json = await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(dataSource, serverName, 6, 20, true, asOf, null, cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        var median = doc.RootElement.GetProperty("fleet_median");
+        Assert.True(median.ValueKind == JsonValueKind.Object, json);
+        Assert.Equal(1, median.GetProperty("databases_in_read_cost_median").GetInt32());
+        Assert.Equal(90.0, median.GetProperty("slowest_share_pct").GetDouble());
+        Assert.Equal(1, median.GetProperty("databases_in_churn_median").GetInt32());
+        Assert.Equal(216000.0, median.GetProperty("qds_wait_ms_per_hour").GetDouble());
     }
 
     [Fact]

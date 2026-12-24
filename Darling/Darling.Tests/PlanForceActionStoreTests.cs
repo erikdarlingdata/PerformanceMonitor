@@ -392,6 +392,45 @@ public sealed class PlanForceActionStoreTests
         }
     }
 
+    /// <summary>A row written before #4326 holds the read failure's raw exception text. Neither read hands it out.</summary>
+    [Fact]
+    public async Task ALegacyRowsRawExceptionText_IsRedactedByTheStoreReads()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live journal redaction.");
+        Assert.True(_fixture.Established, "The live-postgres fixture did not establish the store.");
+
+        await using var postgres = NpgsqlDataSource.Create(_fixture.ConnectionString!);
+        var store = new PgPlanForceActionStore(postgres);
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+
+        await LiveStoreCleanup.RunAsync(_fixture.ConnectionString!, bodySucceeded: true,
+            (cleanup, cleanupCt) => DeleteRowsAsync(cleanup, cleanupCt));
+
+        var bodySucceeded = false;
+        try
+        {
+            var legacy = "state_unavailable: the forcing and automatic-plan-correction state read failed (NpgsqlException: at host db-primary-02.internal)";
+            var forceId = await store.JournalAsync(Record(now.AddMinutes(-30),
+                action: PgPlanForceActionStore.ActionForce, decision: PgPlanForceActionStore.ActionForce,
+                reasons: "forced", outcome: PgPlanForceActionStore.OutcomeSucceeded,
+                mode: PgPlanForceActionStore.ModeLive) with { Detail = legacy }, ct);
+
+            var recent = Assert.Single(await store.GetRecentActionsAsync(TestServerId, now.AddDays(-1), 50, ct));
+            Assert.DoesNotContain("db-primary-02", recent.Detail!, StringComparison.Ordinal);
+            var pending = Assert.Single(await store.GetPendingReviewsAsync(TestServerId, now, ct), r => r.ActionId == forceId);
+            Assert.DoesNotContain("db-primary-02", pending.Detail!, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(_fixture.ConnectionString!, bodySucceeded,
+                (cleanup, cleanupCt) => DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static PlanForceActionRecord Record(
         DateTime timeUtc,
         string action,

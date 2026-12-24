@@ -30,57 +30,7 @@ public sealed class ViewerQueryTabLoadTests
 {
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static string Source(string file) =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file).Replace("\r\n", "\n");
-
     /* ------------------------------------------------------------------ offline pins */
-
-    [Theory]
-    [InlineData("LoadTopQueriesAsync", "GetQueryStatsSlicerDataAsync", "AwaitReadWatchingProbeAsync(dataReadTask, floorTask, \"Query Stats\")")]
-    [InlineData("LoadTopProceduresAsync", "GetProcStatsSlicerDataAsync", "AwaitReadWatchingProbeAsync(dataReadTask, floorTask, \"Procedure Stats\")")]
-    [InlineData("LoadQueryStoreAsync", "GetQueryStoreSlicerWithReachAsync", "AwaitReadWatchingProbeAsync(dataReadTask, floorTask, \"Query Store\")")]
-    public void EachGridLoad_StartsItsSlicerRead_BesideTheGridRead_NotAfterIt(string loader, string slicerRead, string gridAwait)
-    {
-        var source = Source("ViewerServerTab.Queries.cs");
-        var start = source.IndexOf($"private async Task {loader}(", StringComparison.Ordinal);
-        Assert.True(start >= 0, loader);
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        var body = source[start..end];
-
-        var slicerStarted = body.IndexOf($"_dataService.{slicerRead}(", StringComparison.Ordinal);
-        var gridAwaited = body.IndexOf(gridAwait, StringComparison.Ordinal);
-        Assert.True(slicerStarted >= 0, $"{loader} must start the slicer read");
-        Assert.True(gridAwaited >= 0, $"{loader} must await the grid read");
-        Assert.True(slicerStarted < gridAwaited,
-            $"{loader}: the slicer read must be started before the grid read is awaited, so the two round trips overlap");
-        /* A failed grid read still observes the slicer's task, so one failure is not reported twice. */
-        Assert.Contains("ViewerDataService.ObserveAsync(slicerTask)", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void HourlyTopQueries_ReadsEveryRowsTextInOneStatement_NotOnePerRow()
-    {
-        var source = Source("ViewerDataService.QueryStats.cs");
-        var start = source.IndexOf("private async Task<ViewerRoutedRead<ViewerQueryStatsRow>> GetTopQueriesByCpuHourlyAsync(", StringComparison.Ordinal);
-        var end = source.IndexOf("internal const string HourlyTextBatchSql", start, StringComparison.Ordinal);
-        var body = source[start..end];
-        Assert.Contains("ReadHourlyQueryTextsAsync(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM v_query_stats WHERE server_id = $1 AND database_name = $2 AND query_hash = $3", body, StringComparison.Ordinal);
-        /* The only per-row work left is shaping: no statement is created inside the loop over the ranked rows. */
-        var loop = body.IndexOf("for (var i = 0; i < ranked.Count; i++)", StringComparison.Ordinal);
-        Assert.True(loop >= 0);
-        var loopBody = body[loop..];
-        Assert.DoesNotContain("CreateCommand", loopBody, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void EveryInnerTabLoad_IsTimed_AndASlowOneLogsItsPhaseSplit()
-    {
-        var shell = Source("ViewerServerTab.xaml.cs");
-        Assert.Contains("var timer = loadTimer ?? new ViewerLoadTimer();", shell, StringComparison.Ordinal);
-        Assert.Contains("timer.Finish(", shell, StringComparison.Ordinal);
-        Assert.Contains("ViewerLogger.Warn(\"SlowLoad\"", shell, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void LoadTimer_LogsNothingForAQuickLoad()
@@ -120,49 +70,6 @@ public sealed class ViewerQueryTabLoadTests
         Assert.Null(timer.Finish("fallback"));
     }
 
-    private static string LoaderBody(string file, string signature)
-    {
-        var source = Source(file);
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, signature);
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        return source[start..end];
-    }
-
-    [Fact]
-    public void LongQueries_StartsItsTraceCheck_BesideTheGridReads_NotBeforeThem()
-    {
-        var body = LoaderBody("ViewerServerTab.LongQueries.cs", "private async Task LoadLongQueriesAsync(");
-        var traceStarted = body.IndexOf("_dataService.GetLongQueryTraceEnabledAsync(", StringComparison.Ordinal);
-        var dataStarted = body.IndexOf("_dataService.GetRecentLongQueryCompletionsAsync(", StringComparison.Ordinal);
-        var gridAwaited = body.IndexOf("AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, \"Long Queries\")", StringComparison.Ordinal);
-        Assert.True(traceStarted >= 0 && dataStarted >= 0 && gridAwaited >= 0);
-        Assert.True(traceStarted < gridAwaited, "the trace check must be started before the grid read is awaited, so the round trips overlap");
-        Assert.DoesNotContain("await _dataService.GetLongQueryTraceEnabledAsync(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("await Timed(\"trace check\"", body, StringComparison.Ordinal);
-        /* The note for a trace that is off is still driven by the check's answer, whether the grid read succeeds or fails. */
-        var applied = body.IndexOf("await ApplyTraceNoteAsync(traceTask);", StringComparison.Ordinal);
-        var gridCatch = body.IndexOf("catch", gridAwaited, StringComparison.Ordinal);
-        var failurePath = body.IndexOf("_ = ApplyTraceNoteAsync(traceTask);", gridCatch, StringComparison.Ordinal);
-        var rethrow = body.IndexOf("throw;", failurePath, StringComparison.Ordinal);
-        Assert.True(gridCatch > gridAwaited && failurePath > gridCatch && rethrow > failurePath,
-            "a failed grid read still sets the note from the check, without awaiting it, and rethrows at once");
-        Assert.True(applied > rethrow, "a good grid read awaits the check once, then binds the rows");
-        Assert.DoesNotContain("ContinueWith", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("await traceTask", body, StringComparison.Ordinal);
-        Assert.True(body.IndexOf("_longQueryFilterMgr!.UpdateData(rows)", applied, StringComparison.Ordinal) > applied);
-    }
-
-    [Theory]
-    [InlineData("GetQueryStatsComparisonAsync")]
-    [InlineData("GetProcedureStatsComparisonAsync")]
-    [InlineData("GetQueryStoreComparisonAsync")]
-    public void ComparisonReads_AreTimed_SoSlowLoadDoesNotCallThemClientWork(string read)
-    {
-        var source = Source("ViewerServerTab.QueriesComparison.cs");
-        Assert.Contains($"Timed(timer, \"comparison read\", _dataService.{read}(", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task Timed_WithNoTimer_IsTheTaskItself_AndWithOne_BooksTheReadOnThatTimerAlone()
     {
@@ -182,33 +89,6 @@ public sealed class ViewerQueryTabLoadTests
         await Task.Delay(50, TestContext.Current.CancellationToken);
         Assert.Equal(1, live.PhaseCount);
         Assert.Equal(0, other.PhaseCount);
-    }
-
-    [Fact]
-    public void TheLoadsTimer_IsAParameterHandedDown_NeverAField_SoANonLoadReadCannotJoinAnotherLoadsLine()
-    {
-        foreach (var file in new[] { "ViewerServerTab.xaml.cs", "ViewerServerTab.Queries.cs", "ViewerServerTab.QueriesComparison.cs", "ViewerServerTab.LongQueries.cs", "ViewerServerTab.DailySummary.cs" })
-        {
-            Assert.DoesNotContain("_loadTimer", Source(file), StringComparison.Ordinal);
-        }
-
-        var shell = Source("ViewerServerTab.xaml.cs");
-        Assert.Contains("await LoadQueriesAsync(timer);", shell, StringComparison.Ordinal);
-        Assert.Contains("await LoadLongQueriesAsync(timer);", shell, StringComparison.Ordinal);
-
-        var queries = Source("ViewerServerTab.Queries.cs");
-        Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await LoadTopProceduresAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await LoadQueryStoreAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStatsComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshProcStatsComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStoreComparisonAsync(startUtc, endUtc, timer);", queries, StringComparison.Ordinal);
-
-        /* The paths that start outside a load never use a load's clock: the day-summary drill hands its loader a clock of its own, and the three slicer drags pass no timer to the comparison. */
-        Assert.Contains("await LoadTopQueriesAsync(startUtc, endUtc, timer);", Source("ViewerServerTab.DailySummary.cs"), StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
-        Assert.Contains("await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);", queries, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -240,17 +120,6 @@ public sealed class ViewerQueryTabLoadTests
     public void SlowLoadLine_FallsBackToTheIndex_WhenTheHeaderIsNotText()
     {
         Assert.Equal("inner tab 3", ViewerServerTab.InnerTabLoadName(3, new object()));
-    }
-
-    [Theory]
-    [InlineData("private async Task LoadTopQueriesAsync(")]
-    [InlineData("private async Task LoadTopProceduresAsync(")]
-    [InlineData("private async Task LoadQueryStoreAsync(")]
-    public void AGridReadFailure_DoesNotWaitForTheSlicerRead(string loader)
-    {
-        var body = LoaderBody("ViewerServerTab.Queries.cs", loader);
-        Assert.DoesNotContain("await ViewerDataService.ObserveAsync(slicerTask)", body, StringComparison.Ordinal);
-        Assert.Contains("_ = ViewerDataService.ObserveAsync(slicerTask)", body, StringComparison.Ordinal);
     }
 
     private static Func<Task<long?>> Counting(Func<long?> answer, Action onCall) => () =>

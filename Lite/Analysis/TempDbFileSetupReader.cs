@@ -17,9 +17,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #8883: the two reads behind the TEMPDB_FILE_SETUP fact and its drill-down, so both list the same files: tempdb's files from the
-/// newest <c>database_size_stats</c> collection in the lookback, and the newest visible online scheduler count. Darling's twin is
-/// <c>PgTempDbFileSetupReader</c>. The caller holds <see cref="LatestValueBounds"/> (the lookback start is stamped on the context).
+/// #8883: the two reads behind the TEMPDB_FILE_SETUP fact and its drill-down, so both list the same files: tempdb's files from
+/// the newest <c>database_size_stats</c> collection in the lookback, and the newest visible online scheduler count. Darling's
+/// twin is <c>PgTempDbFileSetupReader</c>.
 /// </summary>
 internal static class TempDbFileSetupReader
 {
@@ -52,7 +52,7 @@ FROM newest";
     internal static async Task<List<TempDbSetupFile>> ReadFilesAsync(DuckDbInitializer duckDb, AnalysisContext context)
     {
         var start = context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name);
-        var plan = await duckDb.PlanArchiveReadAsync("database_size_stats", "collection_time", start, context.CancellationToken);
+        var plan = await duckDb.PlanArchiveReadAsync(FactArchiveSpans.DatabaseSizeStats, start, context.CancellationToken);
         using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -87,7 +87,7 @@ FROM newest";
     {
         /* Its own collector's lookback, not the file read's: a slowed database size collector must not widen this read. */
         var start = context.LatestValueStartFor(CpuSchedulerStatsCollector.Instance.Name);
-        var plan = await duckDb.PlanArchiveReadAsync("cpu_scheduler_stats", "collection_time", start, context.CancellationToken);
+        var plan = await duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuSchedulerStats, start, context.CancellationToken);
         using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);

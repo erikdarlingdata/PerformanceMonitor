@@ -28,6 +28,39 @@ public class RunUploadTests : IDisposable
     }
 
     [Fact]
+    public async Task Each_uploaded_entry_gets_its_wall_time_and_the_hook_runs_after_the_files_and_before_the_manifest()
+    {
+        var (manifest, manifestPath) = WriteRun(_dir, "store_a", "t1", "t2");
+        var fake = new FakeUploader();
+        var keysWhenHookRan = -1;
+
+        await RunUpload.UploadRunAsync(
+            fake, new UploadLayout("p"), Options(_dir), manifest, manifestPath, new StringWriter(), CancellationToken.None, NoDelay,
+            beforeManifest: _ => { keysWhenHookRan = fake.Keys.Count; return Task.CompletedTask; });
+
+        Assert.Equal(2, keysWhenHookRan); // both table files, not the manifest
+        Assert.All(manifest.Tables, t => Assert.True(t.UploadMs >= 0));
+        Assert.EndsWith("_manifests/store_a__run.json", fake.Keys[^1]);
+    }
+
+    [Fact]
+    public async Task A_failed_file_leaves_the_hook_unrun_and_later_entries_without_a_time()
+    {
+        var (manifest, manifestPath) = WriteRun(_dir, "store_a", "t1", "t2");
+        var failingKey = new UploadLayout("p").ParquetKey("store_a", manifest.Tables[1].OutputFile);
+        var fake = new FakeUploader { FailureFor = (key, _) => key == failingKey ? new IOException("boom") : null };
+        var hookRan = false;
+
+        await Assert.ThrowsAsync<IOException>(() => RunUpload.UploadRunAsync(
+            fake, new UploadLayout("p"), Options(_dir), manifest, manifestPath, new StringWriter(), CancellationToken.None, NoDelay,
+            beforeManifest: _ => { hookRan = true; return Task.CompletedTask; }));
+
+        Assert.False(hookRan);
+        Assert.NotNull(manifest.Tables[0].UploadMs);
+        Assert.Null(manifest.Tables[1].UploadMs);
+    }
+
+    [Fact]
     public async Task The_first_failure_stops_the_run_and_no_manifest_is_uploaded()
     {
         var (manifest, manifestPath) = WriteRun(_dir, "store_a", "t1", "t2", "t3");

@@ -11,23 +11,13 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One rendered row in the fleet sidebar: either a group header (<see cref="FleetHeaderRow"/>) or a
-/// server (<see cref="FleetServerRow"/>). Deliberately a plain POCO with no WPF dependency, so
-/// <see cref="FleetView"/>'s tree projection can be asserted from unit tests without a window — the same
-/// reason <see cref="FleetView"/> itself is WPF-free.
-///
-/// <para>Rows are immutable snapshots the projection rebuilds wholesale: expanding or collapsing a header,
-/// assigning a tag, or pinning a favourite re-runs <see cref="FleetView.Rebuild"/> and produces a fresh
-/// list, rather than mutating a row in place. A ~100-row rebuild is trivial, and it keeps these types free
-/// of change notification — the bound list is simply reassigned.</para>
+/// One rendered row in the fleet sidebar: a group header (<see cref="FleetHeaderRow"/>) or a server (<see cref="FleetServerRow"/>).
+/// A plain POCO with no WPF dependency, so <see cref="FleetView"/>'s projection can be asserted without a window.
+/// Rows are immutable snapshots: every projection change rebuilds the list via <see cref="FleetView.Rebuild"/>.
 /// </summary>
 internal abstract class FleetRow
 {
-    /// <summary>
-    /// Indent level for rendering: 0 = a root group header. A server sits one level deeper than the
-    /// header it appears under, and a nested tag one level deeper than its parent. The sidebar multiplies
-    /// this by a fixed step to produce the left margin.
-    /// </summary>
+    /// <summary>Indent level for rendering: 0 is a root group header. A server sits one level below its header, a nested tag one below its parent.</summary>
     public int Depth { get; protected init; }
 
     /// <summary>
@@ -57,10 +47,8 @@ internal enum FleetGroupKind
 }
 
 /// <summary>
-/// Stable identity for a group across rebuilds, so expand/collapse state survives reprojection. A real
-/// tag keys on its id; the two pseudo-groups key on their <see cref="FleetGroupKind"/> alone (their
-/// <see cref="TagId"/> is unused and left zero). Deliberately a value type so it works as a dictionary /
-/// set key.
+/// Stable identity for a group across rebuilds, so expand/collapse state survives reprojection. A real tag keys on its id.
+/// The two pseudo-groups key on <see cref="FleetGroupKind"/> alone (<see cref="TagId"/> is zero). A value type so it works as a dictionary key.
 /// </summary>
 internal readonly record struct FleetGroupKey(FleetGroupKind Kind, int TagId)
 {
@@ -108,9 +96,8 @@ internal readonly record struct FleetGroupKey(FleetGroupKind Kind, int TagId)
 }
 
 /// <summary>
-/// A group header row: a real tag, or the Favorites / Untagged pseudo-group. Clicking it expands or
-/// collapses rather than selecting a server (see <see cref="FleetView.ResolveSelection"/>, which never
-/// returns a header).
+/// A group header row: a real tag, or the Favorites / Untagged pseudo-group. Clicking expands or collapses it
+/// (<see cref="FleetView.ResolveSelection"/> never returns a header).
 /// </summary>
 internal sealed class FleetHeaderRow : FleetRow
 {

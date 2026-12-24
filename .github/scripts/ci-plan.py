@@ -48,7 +48,7 @@ Rules, in order:
      admin merges it, after the train covered it).
   4. A draft runs (#7717): agent pull requests open as drafts and need their first build and test run on CI, not on the
      laptop. The draft flag gates nothing and narrows nothing (#10387, rule 7): a draft plans as a ready pull request does.
-  5. Areas: base other than dev, a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
+  5. Areas: base other than dev or a `release/**` branch (#11283), a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
      Only documentation: docs-only. Otherwise Darling files give the Darling suite, Lite files the Lite suite, and
      each side keeps its cross-reading classes of the other.
   6. Areas classes (#6734): every changed file is documentation or a .cs file under Darling/Darling.Tests or Lite.Tests
@@ -101,8 +101,10 @@ Rules, in order:
      readers join the ready and test-only selections. When the rest of the plan runs a suite in scope but not in full and a
      reader is in that suite, or the reader scan fails, it is rule 5. Kept as rule 5, because they can change what every test
      does: `unknown/` paths (a file list that cannot be trusted), the CI scripts (rule 9), pr.yml, build.yml and fork-ci-result.yml,
-     the restore and build inputs (csproj, props, targets, sln, lock files, global.json, nuget.config, KEEP_FULL, .editorconfig,
+     the restore and build inputs (csproj, props, targets, sln, lock files, global.json, nuget.config, KEEP_FULL,
      the test build project and the quarantine list; a project file under tools/ is a repro with its own job, so not one).
+     #11437: .editorconfig (BUILD_SETTINGS_FILES) is not one of them: only the build reads it, so it plans the build, the Guard classes of
+     both suites and the classes that read it as text, and the rest of the change plans as it would alone.
 
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
@@ -245,9 +247,12 @@ def unknown_paths(rules, files: "list[str]") -> "list[str]":
 # The CI's own workflows: a change to one can change what every pull request runs, so a file no area knows that is one of these
 # keeps rule 5. Any other workflow is checked by actionlint (the `actionlint` output) and by the classes that name it (#9441).
 CI_WORKFLOWS = (".github/workflows/pr.yml", ".github/workflows/build.yml", ".github/workflows/fork-ci-result.yml")
-# Files of the repository that only a build tool or the runner reads, not the product or a test: the compiler settings and the
-# quarantine list (a .csproj and the other restore inputs are handled by ci-select.py's restore_input).
-CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt")
+# Files of the repository that only a build tool or the runner reads, not the product or a test: the quarantine list (a .csproj and
+# the other restore inputs are handled by ci-select.py's restore_input).
+CI_BUILD_FILES = (".github/ci-quarantine.txt",)
+# #11437: the analyzer and formatting settings. Only the build reads them (a rule's severity, a style that fails the build), so a
+# change to one runs the build and the Guard classes of both suites, plus the classes that read it as text, not every class.
+BUILD_SETTINGS_FILES = (".editorconfig",)
 
 
 def keeps_full(f: str) -> bool:
@@ -376,7 +381,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         sel = _CS.map_select(test_map, files, [], catalog["classes"], event="pull_request", base_ref=base,
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
-                             compiled=selection.get("compiled"), **_CS.selection_args(rules))
+                             compiled=selection.get("compiled"), rung=selection.get("rung"), **_CS.selection_args(rules))
         selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
@@ -397,11 +402,29 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
             return None, f"the map selected no class ({age})"
         # #10785: a dev push picks the same classes and plans no leg to run them, so its line says "picks".
         verb = "runs" if event == "pull_request" else "picks"
+        rung = selection.get("rung")
+        # #11437: the change only adds a migration rung, so its three store files select a fixed set of classes, not the map's edges.
+        rung_why = (f" The migration rung rule applied: {', '.join(os.path.basename(f) for f in rung['files'])} add only rung "
+                    f"{', '.join('V%d' % v for v in rung['versions']) or '(no new rung)'}, so they select the "
+                    f"{len(rung['classes'].get('darling', []))} probe, version, ladder and bootstrap classes instead of the map's edges."
+                    if rung else "")
         return picks, (f"{who} {verb} the classes the nightly test map selects, {len(picks['darling'])} Darling "
                        f"and {len(picks['lite'])} Lite, with the Darling Guard classes and the classes of its changed test files "
-                       f"({age}).")
+                       f"({age}).{rung_why}")
     except Exception as exc:  # the map is never a reason for a red run
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
+
+
+def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
+    """Why every area runs whatever the files are (the first two rules of classify), or "" when the files decide. plan() asks it
+    first so a run that settles needs no class scan to answer (#11284)."""
+    # #7819: a dev push with the nightly map goes through the rules below as a ready pull request does (rule 10). Any other event
+    # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
+    if event != "pull_request" and not (event == "push" and selection is not None):
+        return f"a {event} runs every area."
+    if not _CS.dev_line(base):
+        return f"the base branch is '{base}', not dev or a release branch, so every area runs."
+    return ""
 
 
 def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None,
@@ -413,12 +436,9 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
     readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
-    # #7819: a dev push with the nightly map goes through the rules below as a ready pull request does (rule 10). Any other event
-    # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
-    if event != "pull_request" and not (event == "push" and selection is not None):
-        return {**everything, "reason": f"a {event} runs every area."}
-    if base != "dev":
-        return {**everything, "reason": f"the base branch is '{base}', not dev, so every area runs."}
+    settled = _settled_reason(event, base, selection)
+    if settled:
+        return {**everything, "reason": settled}
     if not files:
         return {**everything, "reason": "no changed files were listed, so every area runs."}
     if len(files) >= FILES_API_CAP:
@@ -428,6 +448,32 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
+    # #11437: the compiler settings are read by the build alone. The build runs (any change that is not documentation builds), the
+    # Guard classes of both suites and the classes that read the file as text run, and the rest of the change plans as it would alone.
+    settings = [f for f in files if f in BUILD_SETTINGS_FILES]
+    if settings and not decide_only:
+        cat = catalog if catalog is not None else load_catalog()
+        picks = scripts_only_picks(cat)
+        if picks is None:
+            return {**everything, "reason": f"{settings[0]} is a build setting, but the catalog has no Guard class to run, so every area runs."}
+        try:
+            extra = _readers(cat, settings, selection, readers_of, rules)
+        except Exception as exc:  # a scan that fails is never a reason for a red run
+            return {**everything, "reason": f"the scan for test classes that read {settings[0]} failed ({type(exc).__name__}), so every area runs."}
+        for suite in extra:
+            extra[suite] = picks[suite] + [c for c in extra[suite] if c not in picks[suite]]
+        rest_files = [f for f in files if f not in BUILD_SETTINGS_FILES]
+        if not rest_files:
+            return {"areas": "classes", "darling_scope": "classes" if extra["darling"] else "none",
+                    "lite_scope": "classes" if extra["lite"] else "none",
+                    "darling_classes": extra["darling"], "lite_classes": extra["lite"],
+                    "reason": f"{settings[0]} changed alone: the build, the Guard classes of both suites and the classes that read it (#11437)."}
+        rest = classify(rules, event, base, rest_files, catalog, selection, readers_of)
+        if rest["areas"] == "all":
+            return {**rest, "reason": f"{rest['reason']} {settings[0]} adds the build and the Guard classes."}
+        out = _with_classes(rest, cat, extra)
+        out["reason"] = f"{rest['reason']} {settings[0]} adds the Guard classes of both suites and the classes that read it (#11437)."
+        return out
     # A CI script an area knows (a shard runner in a paths filter) keeps that area's rule. A CI workflow counts even when an area
     # knows it.
     ci = [f for f in files if (f in odd and _is_ci_script(f)) or f in CI_WORKFLOWS]
@@ -591,10 +637,12 @@ def load_weights(path: str) -> "dict[str, float]":
     return {re.split(r"[.+]", name)[-1]: float(v) for name, v in table.items() if isinstance(v, (int, float))}
 
 
-def load_catalog(root: str = ROOT) -> dict:
-    """The test classes of the tree with their traits, and the weight tables."""
-    classes = _CS.scan_classes(root)
-    return {"classes": classes, "files": _file_table(root, classes), "darling_weights": load_weights(DARLING_WEIGHTS),
+def load_catalog(root: str = ROOT, reads: bool = True) -> dict:
+    """The test classes of the tree with their traits, and the weight tables. reads=False (#11284) is the catalog of a plan that
+    runs every class: the class names and their no-tests marks and the weights are all `estimate` reads of it then, so it skips the
+    Reads=Lite and Reads=Darling scan and the file table, which are most of the cost and which only a narrowed plan reads."""
+    classes = _CS.scan_classes(root, reads=reads)
+    return {"classes": classes, "files": _file_table(root, classes) if reads else {}, "darling_weights": load_weights(DARLING_WEIGHTS),
             "lite_weights": load_weights(LITE_WEIGHTS), "listed": _CS.listed_checker(root)}
 
 
@@ -706,7 +754,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         return out
 
     picks_from_map = selection is not None and event in ("pull_request", "push") and not _all_docs(rules, files)
-    if not decide_only:
+    # #11284: a base other than dev or a release branch (a release pull request into main) and a run that is not a pull request settle "every area" from
+    # the event and the base alone, so nothing narrows and the class scan waits for the estimate below.
+    settled = bool(_settled_reason(event, base, selection))
+    if not decide_only and not settled:
         catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
     c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
@@ -744,7 +795,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             out.update(darling_classes="", lite_classes="", test_minutes="0", legs="0", legs_json="[]")
             out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
             return out
-        catalog = catalog if catalog is not None else load_catalog()
+        # A plan that runs every class of both suites reads only the class names, so it skips the Reads scan (#11284). A self-test leg
+        # picks classes by the traits, so it keeps the whole catalog.
+        every_class = c["darling_scope"] == "full" and c["lite_scope"] == "full" and not c.get("self_test")
+        catalog = catalog if catalog is not None else load_catalog(reads=not every_class)
         picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
         d_min, l_min = estimate(catalog, c["darling_scope"], c["lite_scope"], picks)
         total = d_min + l_min
@@ -879,6 +933,14 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         out["shared_diff"] = text
         # #10543: the readers of a shared const or enum the change edits, so map_select narrows that change instead of FULL.
         shared = [f for f in files or [] if f.startswith(_CS.SHARED_PROJECT_DIRS)]
+        # #11437: a change that only adds a migration rung leaves the three store files out of the map walk, and out of the shared const rule.
+        if any(f in _CS.RUNG_FILES for f in files or []):
+            check = _CS.rung_check(root, "HEAD^1", "HEAD", files)
+            if check["ok"]:
+                out["rung"] = {"files": check["files"], "versions": check["versions"], "classes": _CS.rung_classes(root)}
+                shared = [f for f in shared if f not in check["files"]]
+            else:
+                out["rung_reason"] = check["reason"]
         out["compiled"] = _CS.compiled_readers(root, _CS.compiled_names(shared, text), index)
         # The files a changed const is compiled into count as changed for the description rule: a tool's [Description(...)]
         # copies the value and runs no code, so no coverage edge reaches the classes that measure the descriptions.
@@ -907,7 +969,7 @@ def fetch_nightly_map(dest: str) -> "tuple[str, str]":
 
     try:
         listing = gh("run", "list", "--repo", repo, "--workflow", "nightly.yml", "--branch", "dev", "--status", "success",
-                     "--limit", "5", "--json", "databaseId", "--jq", ".[].databaseId")
+                     "--limit", "30", "--json", "databaseId", "--jq", ".[].databaseId")
         ids = listing.stdout.split()
         if not ids:
             return "", f"the nightly run list could not be read: {listing.stderr[:200].strip()}"

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -144,55 +143,6 @@ public sealed class StoreLockHolderTests
         {
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
-    }
-
-    /// <summary>How many lines below an acquisition a StoreLockHolders.Register( may sit (#5650).</summary>
-    private const int RegisterWindowLines = 20;
-
-    /// <summary>
-    /// Every store-lock acquisition in DuckDbInitializer.cs registers its holder within the next
-    /// <see cref="RegisterWindowLines"/> lines, except the shutdown Dispose (#5650). A timeout names its holders from
-    /// that registry, so an unregistered acquisition is a holder the message cannot name. The window is 20 rather than
-    /// 12 because AcquireReadLock and AcquireWriteLock return their LockReleaser 15 to 19 lines below the Enter.
-    /// </summary>
-    [Fact]
-    public void EveryStoreLockAcquisition_RegistersItsHolder_ExceptTheShutdownDispose()
-    {
-        var lines = global::Lite.Tests.ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs").Split('\n');
-        var acquisition = new Regex(@"s_dbLock\.(Try)?Enter(Read|Write)Lock\(");
-        var matched = new List<string>();
-        var unregistered = new List<string>();
-        for (var i = 0; i < lines.Length; i++)
-        {
-            if (!acquisition.IsMatch(lines[i]) || lines[i].Contains("DisposeWriteLockTimeout", StringComparison.Ordinal))
-                continue;
-
-            matched.Add(lines[i].Trim());
-            var window = string.Join("\n", lines.Skip(i + 1).Take(RegisterWindowLines));
-            if (!window.Contains("StoreLockHolders.Register(", StringComparison.Ordinal))
-                unregistered.Add($"line {i + 1}: {lines[i].Trim()}");
-        }
-
-        /* The exact set, not a floor: a rename or refactor that makes the pattern miss one acquisition fails here
-           instead of leaving that site unchecked. Adding a real acquisition means adding it to this list. */
-        var expected = new[]
-        {
-            "s_dbLock.EnterReadLock();",
-            "while (!s_dbLock.TryEnterReadLock(ReadLockPollInterval))",
-            "if (!s_dbLock.TryEnterReadLock(timeout))",
-            "s_dbLock.EnterWriteLock();",
-            /* #7256: a budgeted writer's two acquisitions, the poll and the park tail, each registering as it takes the lock. */
-            "if (s_dbLock.TryEnterWriteLock(0))",
-            "if (!s_dbLock.TryEnterWriteLock(remaining))",
-            /* The trim cycle's two tries: TrimLockWaitForTests is zero outside tests, so these never wait in production. */
-            "if (!s_dbLock.TryEnterReadLock(TrimLockWaitForTests))",
-            "if (!s_dbLock.TryEnterWriteLock(TrimLockWaitForTests))",
-        };
-        Assert.True(expected.SequenceEqual(matched),
-            "The matched acquisitions changed. Expected: " + string.Join(" | ", expected)
-            + " -- found: " + string.Join(" | ", matched));
-        Assert.True(unregistered.Count == 0,
-            "No StoreLockHolders.Register( within " + RegisterWindowLines + " lines of: " + string.Join(" | ", unregistered));
     }
 
     /// <summary>

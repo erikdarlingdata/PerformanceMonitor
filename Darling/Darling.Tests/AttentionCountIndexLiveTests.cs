@@ -43,7 +43,7 @@ public sealed class AttentionCountIndexLiveTests
         return ConnectionString!;
     }
 
-    private sealed record PlanFacts(bool ReadsTheCountIndexOnly, long RowsRemovedByFilter, bool ReadsTheHeapForTheRange);
+    private sealed record PlanFacts(bool ReadsTheCountIndexOnly, long RowsRemovedByFilter, bool ReadsTheHeapForTheRange, string Shape);
 
     /// <summary>A fresh store has the index, and the counts read is an index-only scan that drops no row after a fetch. Red on a store without V293.</summary>
     [Fact]
@@ -60,9 +60,9 @@ public sealed class AttentionCountIndexLiveTests
             var end = await SeedAsync(connection, ct);
 
             var plan = await ReadPlanAsync(connection, end, ct);
-            Assert.True(plan.ReadsTheCountIndexOnly, "the counts read does not use the counter-row index only");
+            Assert.True(plan.ReadsTheCountIndexOnly, "the counts read does not use the counter-row index only. Plan: " + plan.Shape);
             Assert.Equal(0, plan.RowsRemovedByFilter);
-            Assert.False(plan.ReadsTheHeapForTheRange, "the counts read still fetches table rows for the range");
+            Assert.False(plan.ReadsTheHeapForTheRange, "the counts read still fetches table rows for the range. Plan: " + plan.Shape);
 
             await AssertCountsAreTheSeededOnesAsync(connection, end, ct);
             bodySucceeded = true;
@@ -100,10 +100,10 @@ public sealed class AttentionCountIndexLiveTests
             Assert.NotNull(built);
             await RunRungAsync(connection, rung, ct);
             Assert.Equal(built, await IndexOidAsync(connection, ct));
-            await ExecAsync(connection, "VACUUM (ANALYZE) collect.attention_events", ct);
+            await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.attention_events", ct);
 
             var after = await ReadPlanAsync(connection, end, ct);
-            Assert.True(after.ReadsTheCountIndexOnly);
+            Assert.True(after.ReadsTheCountIndexOnly, "after the rung the counts read does not use the counter-row index only. Plan: " + after.Shape);
             Assert.Equal(0, after.RowsRemovedByFilter);
             await AssertCountsAreTheSeededOnesAsync(connection, end, ct);
             bodySucceeded = true;
@@ -170,7 +170,7 @@ CROSS JOIN generate_series(0, 25) AS k(n)";
             await command.ExecuteNonQueryAsync(ct);
         }
 
-        await ExecAsync(connection, "VACUUM (ANALYZE) collect.attention_events", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.attention_events", ct);
         return end;
     }
 
@@ -210,8 +210,13 @@ CROSS JOIN generate_series(0, 25) AS k(n)";
             && idx.GetString()!.Contains(PgMigrations.AttentionCountIndexName, StringComparison.Ordinal));
         var removed = nodes.Where(OnTheTable).Sum(n => n.TryGetProperty("Rows Removed by Filter", out var r) ? r.GetInt64() : 0L);
         var heap = nodes.Any(n => OnTheTable(n) && (Type(n) == "Seq Scan" || Type(n) == "Bitmap Heap Scan" || Type(n) == "Index Scan"));
-        return new PlanFacts(indexOnly, removed, heap);
+        var shape = string.Join("; ", nodes.Select(n => Type(n)
+            + Named(n, "Relation Name", " on ") + Named(n, "Index Name", " using ") + Named(n, "Heap Fetches", " heap fetches ")));
+        return new PlanFacts(indexOnly, removed, heap, shape);
     }
+
+    private static string Named(JsonElement node, string property, string label)
+        => node.TryGetProperty(property, out var value) ? label + value : "";
 
     private static async Task AssertCountsAreTheSeededOnesAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
     {

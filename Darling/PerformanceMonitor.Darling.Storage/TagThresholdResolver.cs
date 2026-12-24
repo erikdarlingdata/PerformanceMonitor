@@ -20,12 +20,10 @@ public sealed record TagOverrideCandidate(long RowId, int TagId, string Key, dou
 public sealed record TagOverrideWinner(int TagId, double Value);
 
 /// <summary>
-/// Which tag override applies to a server (#6926). It is the notification routes' rule, run by the routes' own code: each tag that
-/// holds an override is expanded by <see cref="NotificationRouteScopeExpander"/> exactly as a tag-scoped route is (a tag covers the servers
-/// mapped to it or to any tag below it, a tag that no longer exists is orphaned and covers nothing, and tag tables that could not be read
-/// cover nothing and are not called orphaned). When a server is covered by several tags that hold the same key, the deepest tag wins
-/// (<see cref="NotificationRoute.ScopeTagDepth"/>, the number of ancestors) and a tie goes to the lowest row id, the way the router's
-/// ordering takes the lowest route id after depth. Pure: the service, the MCP view and the tests share this one resolution.
+/// Which tag override applies to a server (#6926), by the notification routes' rule through <see cref="NotificationRouteScopeExpander"/>: a
+/// tag covers the servers mapped to it or any tag below it, a deleted tag is orphaned and covers nothing, and tag tables that could not be read
+/// cover nothing and are not called orphaned. When several tags hold the same key the deepest wins (<see cref="NotificationRoute.ScopeTagDepth"/>)
+/// and a tie goes to the lowest row id, as the router's ordering does. Pure, shared by the service, the MCP view and the tests.
 /// </summary>
 public static class TagThresholdResolver
 {

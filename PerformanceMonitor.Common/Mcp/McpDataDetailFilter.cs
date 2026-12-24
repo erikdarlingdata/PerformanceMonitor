@@ -16,16 +16,13 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The host filter of <c>mcp.dataDetail</c> (#5632): applies <see cref="McpDataDetailMasker"/> to every tool answer
-/// on the listener, the investigation tools included, at the level the host registered as a
-/// <see cref="McpDataDetailSetting"/>. No setting, or <see cref="McpDataDetail.Full"/>, passes every answer through
-/// untouched. It sits beside the statement filter (<see cref="SensitiveStatementOutputFilter"/>), registered just
-/// before it so it reads the statement filter's output as plain JSON; the readers never mask.
+/// The host filter of <c>mcp.dataDetail</c> (#5632): applies <see cref="McpDataDetailMasker"/> to every tool answer, the
+/// investigation tools included, at the registered <see cref="McpDataDetailSetting"/>. No setting or
+/// <see cref="McpDataDetail.Full"/> passes through. Registered just before <see cref="SensitiveStatementOutputFilter"/>
+/// so it reads that filter's output as plain JSON. The readers never mask.
 /// <list type="bullet">
-/// <item>Text blocks, embedded text resources and structured content are masked; a block of any other kind refuses
-/// the whole answer, like the statement filter.</item>
-/// <item>A thrown <see cref="McpException"/> has its message masked as error text and is rethrown with the same type
-/// and error code.</item>
+/// <item>Text blocks, embedded text resources and structured content are masked. Any other block refuses the whole answer.</item>
+/// <item>A thrown <see cref="McpException"/> has its message masked and is rethrown with the same type and error code.</item>
 /// <item>Any failure refuses the whole answer, never passes it through.</item>
 /// </list>
 /// </summary>
@@ -45,7 +42,7 @@ public static class McpDataDetailFilter
             try
             {
                 CallToolResult result = await next(request, cancellationToken).ConfigureAwait(false);
-                return Mask(result, mode, await PseudonymKeySources.KeyForAsync(keySource, mode, cancellationToken).ConfigureAwait(false));
+                return Mask(result, mode, await PseudonymKeySources.KeyForAsync(keySource, mode, cancellationToken).ConfigureAwait(false), request.Params?.Name);
             }
             catch (McpException ex)
             {
@@ -59,7 +56,16 @@ public static class McpDataDetailFilter
 
     /// <summary><paramref name="result"/> masked at <paramref name="mode"/> with the store's pseudonym <paramref name="key"/>
     /// (#6066); null numbers logins and hosts per answer.</summary>
-    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key)
+    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key) => Mask(result, mode, key, null);
+
+    /// <summary>
+    /// <paramref name="result"/> masked at <paramref name="mode"/> for <paramref name="toolName"/> (#11269). Tools in
+    /// <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> already masked their prose
+    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) inside <see cref="InvestigationFieldMasking.SelfMaskedAnswerParts"/>,
+    /// so those keys are kept there: <c>text</c> is a statement key and would be masked twice. Everything else is masked by the
+    /// table, a claim answer's <c>person_requests[].text</c> and every other tool's keys included.
+    /// </summary>
+    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key, string? toolName)
     {
         if (result is null || mode == McpDataDetail.Full) return result!;
 
@@ -68,6 +74,8 @@ public static class McpDataDetailFilter
             // One masker for the whole answer (#5632): every block and the structured content share one set of
             // pseudonyms, so one login reads the same throughout the answer.
             McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key);
+            if (toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
+                masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys, InvestigationFieldMasking.SelfMaskedAnswerParts);
             bool changed = false;
             List<ContentBlock>? content = null;
             if (result.Content is { Count: > 0 } blocks)

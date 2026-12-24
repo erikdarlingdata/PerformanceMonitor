@@ -18,22 +18,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Whether <c>pg_stat_kcache</c> is INSTALLED on this target, from the newest <c>pg_extension_availability</c>
-    /// capture at or before the window's end — the daily collector (#2545), so the lower bound <c>$2</c> is bound
-    /// WIDER than the analysis window (<see cref="KernelAvailabilityLookbackDays"/> before its end): a four-hour
-    /// window holds no availability row most of the day, and "no row in the window" must not read as "absent".
-    /// <c>$1</c> server_id, <c>$2</c> lookback start, <c>$3</c> window end.
-    ///
-    /// <para><b>Per database, so the verdict is "installed anywhere".</b> V89's column names carry the warning:
-    /// <c>installed_version</c> (and therefore <c>state</c>) is a claim about the CONNECTED database — the collector
-    /// runs per database since V91 — while <c>pg_stat_kcache()</c> reports every database's statements from any one
-    /// of them. So the newest capture's rows are counted by state, and the extension is installed for this family's
-    /// purpose when ANY database row says <c>installed</c> or <c>outdated</c>; <c>available</c> (one <c>CREATE
-    /// EXTENSION</c> away) and <c>absent</c> (the server does not offer it — Aurora, which is every PostgreSQL target
-    /// the fleet monitors today) are both "not installed", told apart by the reason flag the fact carries. A NULL
-    /// <c>collection_time</c> is "the availability collector has not run here": unknown, and unknown is not
-    /// absent — the caller then lets the kernel rows speak for themselves (rows exist only if the function exists)
-    /// and says nothing when there are none.</para>
+    /// Whether <c>pg_stat_kcache</c> is installed, from the newest <c>pg_extension_availability</c> capture up to the window end. The
+    /// collector is daily (#2545), so the lookback (<c>$2</c>) exceeds the window: an empty window must not read as "absent".
+    /// <c>pg_stat_kcache()</c> reports every database, so any row saying <c>installed</c> or <c>outdated</c> counts. <c>available</c>
+    /// and <c>absent</c> both mean not installed. A NULL <c>collection_time</c> means never collected: unknown, not absent.
+    /// <c>$1</c> server_id, <c>$3</c> window end.
     /// </summary>
     public const string PgTargetKernelAvailabilitySql = @"
 WITH latest AS (
@@ -57,50 +46,13 @@ LEFT JOIN pg_extension_availability AS a
 GROUP BY l.collection_time";
 
     /// <summary>
-    /// The window's kernel CPU from <c>pg_kernel_stats</c> (<c>pg_stat_kcache</c>, per (database, <c>query_id</c>),
-    /// cumulative), differenced per identity and RATED PER COLLECTION — the unit the <c>pg_cpu_burn_cores</c>
-    /// baseline arm buckets (<c>PgTargetBaselineProvider.Kernel.cs</c>) and the anomaly detector's window read by
-    /// alias (<c>PgTargetAnomalyDetector.CpuBurnWindowSql</c>): one differencing, three readers, none re-derived.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
-    ///
-    /// <para><b>The differencing is <see cref="PgTargetCheckpointSql"/>'s, per IDENTITY.</b> <c>LAG</c> over each
-    /// (database, <c>query_id</c>) series, the reset detected as <c>ROW_NUMBER() OVER identity &gt; 1 AND stats_since
-    /// IS DISTINCT FROM LAG(stats_since)</c> — <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s note on why a
-    /// <c>LAG(stamp) IS NOT NULL</c> guard misses the FIRST reset (NULL → timestamp) applies unchanged — OR the
-    /// counter going backwards (belt to the stamp's brace, the table's own reader's rule). A reset row contributes
-    /// its CURRENT value whole, not <c>GREATEST(raw, 0)</c>'s zero: <c>stats_since</c> is the instant the counters
-    /// restarted from zero, it lies inside the interval when it moved, so the current value IS the CPU burned since —
-    /// <c>DarlingPgKernelStatsReader.PgKernelStatsSql</c> records why the clamp would read a restart as a quiet
-    /// server. The count of resets rides on the fact so the reader knows a floor when one applies.</para>
-    ///
-    /// <para><b>A delta counts only when its predecessor is the IMMEDIATELY preceding collection.</b> The collector
-    /// captures the top 500 statements by CPU (<c>PgKernelStatsCollector</c>), so an identity can fall out of a
-    /// capture and return with history the window never saw; <c>LAG</c> over the identity alone would hand that gap's
-    /// whole CPU to the collection it reappeared in and spike one sample. So every row carries its collection's
-    /// ordinal in the window (<c>DENSE_RANK() OVER (ORDER BY collection_time)</c>, <c>k</c>) and <c>deltas</c> keeps a
-    /// row only when its identity's previous row was the collection immediately before (<c>prev_k = k - 1</c>) — the
-    /// sampled-wait read's "a first in-window sighting contributes nothing" rule, per interval. The ordinal, not a
-    /// join back to a distinct-times CTE: executed on a planted 31-day series the join shape ran past the 60-second
-    /// baseline timeout on fresh, unanalysed rows (a nested loop over two window-function CTEs the planner had no
-    /// statistics for), while the rank is one extra sort over rows the identity window already sorts. A statement that left and returned contributes nothing at
-    /// its return; the sum is a floor, and the window's statements are the tracked population, not all work (the
-    /// advice says so: background processes, untracked and nested statements are outside <c>pg_stat_kcache</c>).</para>
-    ///
-    /// <para><b>Cores busy.</b> Per collection, Σ over identities of <c>Δexec_user + Δexec_system + Δplan_cpu</c> ms
-    /// over the collection's own gap in ms — CPU-seconds burned per wall second, which is CORES BUSY: a rate,
-    /// engine-neutral, and the only CPU figure a target without <c>pg_cpu_utilization</c> has. No core count is
-    /// collected (<c>pg_settings</c> carries none; <c>max_parallel_workers</c> is not cores), so this read yields no
-    /// percentage and the family draws no absolute bar — the grade is <c>ANOMALY_PG_CPU_BURN</c>'s, against this
-    /// server's own hour-of-week routine. Plan CPU is included in the total and stated as its own share: a
-    /// parameter-sensitive or un-prepared workload burns real cores planning, and leaving it out would hide exactly
-    /// the CPU the plan family's advice is about.</para>
-    ///
-    /// <para>The header columns are scalar subqueries over the CTEs (the WAL-volume read's shape) so the read returns
-    /// exactly one row whether or not the window has rows: <c>collection_count = 0</c> is an EMPTY window, told apart
-    /// from a window with rows and no rateable interval (<c>rated_samples = 0</c> — a single collection, or every
-    /// identity new). The top statement by CPU rides along for the advice and the bad-actor hop: the CPU bad actor,
-    /// which is a different ordering from lane 7's exec-time one (a statement that WAITS tops that list; one that
-    /// BURNS tops this).</para>
+    /// Window kernel CPU from <c>pg_kernel_stats</c>, differenced per (database, <c>query_id</c>) and rated per collection. The
+    /// baseline and <c>PgTargetAnomalyDetector.CpuBurnWindowSql</c> read its aliases. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
+    /// window (naive UTC). Reset (<c>stats_since</c> changed or counter went backwards) contributes the current value whole, not 0.
+    /// A delta counts only when the previous row is the preceding collection (<c>prev_k = k - 1</c>): only top statements are kept,
+    /// so a returning one would spike. <c>k</c> is a <c>DENSE_RANK</c> because a join to a distinct-times CTE times out.
+    /// Scalar-subquery headers return one row even for an empty window: <c>collection_count = 0</c> is empty,
+    /// <c>rated_samples = 0</c> is no rateable interval.
     /// </summary>
     public const string PgTargetKernelCpuSql = @"
 WITH ranked AS (
@@ -207,41 +159,10 @@ SELECT
     public const string KernelReasonKcacheAvailableKey = "reason_pg_stat_kcache_available";
 
     /// <summary>
-    /// <c>PG_CPU_BURN_CORES</c> from the window's <c>pg_kernel_stats</c> — the reset-aware differences of
-    /// <c>exec_user_time_ms + exec_system_time_ms + plan_cpu_time_ms</c> (<c>stats_since</c> the reset witness) summed
-    /// across statements per collection, over the collection's own gap: cores busy — and <c>PG_CPU_DECOMPOSITION</c>,
-    /// that CPU time against the wait facts already in the list (burning versus waiting). /* filled by lane 28 of
-    /// #3691 — the marker stays, as v1's did. Two reads in this file, both <c>public const string …Sql</c> so
-    /// <see cref="AllSql"/> reflects them; <c>CommandTimeout = FactCommandTimeoutSeconds</c> on each,
-    /// <c>context.CancellationToken</c> on every store call, <c>$N</c> positional, no bare <c>now()</c>, the
-    /// <c>when (!AnalysisShutdown.IsExpectedAbandon(…))</c> fence around <see cref="ReportCollectionFailure"/>; the
-    /// rate's denominator is the kernel source's OWN rated time with the witness's
-    /// <see cref="AnalysisContext.ObservedDurationMs"/> stated beside it (the wait family's rule), never the nominal
-    /// window. */
-    ///
-    /// <para><b>Availability is READ, never inferred — the honesty arm.</b> <see cref="PgTargetKernelAvailabilitySql"/>
-    /// first. Not installed (the newest capture says <c>absent</c> or only <c>available</c>) ⇒ exactly ONE fact,
-    /// <c>PG_CPU_BURN_CORES</c> in its <c>unavailable</c> shape with the reason flag — value 0, no cores, no
-    /// decomposition, and the detector (which reads the same table and finds no rows) emits no anomaly — so an
-    /// operator on the measured fleet (Aurora does not ship <c>pg_stat_kcache</c>; fifty clusters, no population)
-    /// sees "not measurable here, and why", never a zero read as an idle server. Installed ⇒ the CPU read. Unknown
-    /// (the availability collector has never run here) ⇒ the CPU read decides: rows exist only if the function does;
-    /// no rows is a collector that has not run, which the coverage witness describes, so nothing is emitted. A
-    /// present extension with rows but no rateable interval (one collection) emits nothing either — a coverage
-    /// statement, not zero CPU. The earlier stub said absence was a silent no-fact; the fleet calibration made the
-    /// case for saying so on the face, since silence on every monitored target would read as "the family never ran".</para>
-    ///
-    /// <para><b>The decomposition reads the wait facts already emitted, not the wait tables again.</b> This family
-    /// runs LAST in <c>CollectFactsAsync</c> (the root's emission order — pinned) precisely so it can: the wait
-    /// partial has already chosen the source (Aurora's measured deltas, or stock's sampled estimate — READ-then-
-    /// fallback on the data) and stamped every wait fact with <c>wait_ms</c>, <c>share_of_wait_time</c>,
-    /// <c>wait_source_observed_ms</c> and <c>is_sampled</c>; re-running its SQL here would be a second copy of the
-    /// hardest read in v1 (the three-state interval, the reset rule) that could drift from the first. Both sides are
-    /// normalised to RATES before they are shared — cores busy over the kernel source's rated time, backends waiting
-    /// over the wait source's observed time — because the two sources have their own cadences and a gap in one is
-    /// not a gap in the other. The decomposition is emitted only when both sides are known: a pass with no wait fact
-    /// (no wait source wrote the window, or the window had no waiting) cannot say what share waiting was, and a
-    /// share invented from one side would be the lie the family exists to stop.</para>
+    /// <c>PG_CPU_BURN_CORES</c> and <c>PG_CPU_DECOMPOSITION</c> (kernel CPU against wait facts). The <c>...Sql</c> constants are
+    /// public so <see cref="AllSql"/> reflects them. Not installed emits one <c>unavailable</c> fact, so a zero never reads as idle.
+    /// This family runs LAST in <c>CollectFactsAsync</c> (pinned), so the wait partial's source choice stands: the decomposition
+    /// reads the emitted wait facts, not the wait tables, and compares rates because the two sources have their own cadences.
     /// </summary>
     private async partial Task CollectKernelFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -324,10 +245,8 @@ SELECT
     private readonly record struct KernelAvailability(bool Known, bool Installed, bool Available);
 
     /// <summary>
-    /// Stamps <c>PG_CPU_BURN_CORES</c> from a rated window and, when the pass carries wait facts,
-    /// <c>PG_CPU_DECOMPOSITION</c> beside it. Nothing when the window rated no interval (see the method remarks).
-    /// Internal so the tests execute the cores-busy arithmetic, the shares and the "both sides known" rule on
-    /// arranged rows — the seam <see cref="EmitWaitFacts"/> offers the wait pins.
+    /// Stamps <c>PG_CPU_BURN_CORES</c> from a rated window, and <c>PG_CPU_DECOMPOSITION</c> when the pass carries wait facts.
+    /// Nothing when no interval was rated. Internal so tests run the arithmetic on arranged rows.
     /// </summary>
     internal static void EmitKernelFacts(AnalysisContext context, List<Fact> facts, KernelCpuRow row)
     {
@@ -372,14 +291,12 @@ SELECT
         };
         if (row.TopQueryId is { } topId)
         {
-            burn.Metadata[PgTargetScorer.KernelTopQueryIdKey] = topId;
+            burn.QueryId = topId;
             burn.Metadata[PgTargetScorer.KernelTopQueryShareKey] = cpuMs > 0 ? row.TopQueryCpuMs / cpuMs : 0;
             burn.Metadata["top_query_cpu_ms"] = row.TopQueryCpuMs;
             /* The statement's database travels through the one string seam a server-scoped fact has that the
-               reconciler does not fold on (DatabaseName is the fold key — and this fact is the server's, not the
-               database's); the id itself is a double in Metadata, exact to 2^53, which every queryid is not, so the
-               advice renders it with "0" formatting and the bad-actor hop matches through PgTargetFactKeys.BadActorKey
-               on the same double. */
+               reconciler does not fold on (DatabaseName is the fold key, and this fact is the server's, not the
+               database's). */
             if (row.TopQueryDatabase is { Length: > 0 } db)
                 burn.ObjectName = db;
         }
@@ -439,12 +356,9 @@ SELECT
         });
     }
 
-    /// <summary>The <c>PG_CPU_BURN_CORES</c> fact in its <c>unavailable</c> shape: value 0, <c>unavailable = 1</c> and
-    /// exactly one reason flag — <see cref="KernelReasonKcacheAbsentKey"/> when the server does not offer the
-    /// extension, <see cref="KernelReasonKcacheAvailableKey"/> when it is offered but created in no database the
-    /// collector connected to (a metadata KEY per reason — the numeric-metadata idiom). The scorer grades nothing off
-    /// it; the advice reads the flag and says which. No decomposition is emitted beside it: one side of the split is
-    /// unmeasurable.</summary>
+    /// <summary>The <c>PG_CPU_BURN_CORES</c> fact in its <c>unavailable</c> shape: value 0, <c>unavailable = 1</c> and one reason flag,
+    /// <see cref="KernelReasonKcacheAbsentKey"/> (not offered) or <see cref="KernelReasonKcacheAvailableKey"/> (offered, created in no
+    /// database the collector reached). The scorer grades nothing off it and no decomposition is emitted beside it.</summary>
     private static Fact UnavailableCpuBurn(AnalysisContext context, bool available) =>
         new()
         {

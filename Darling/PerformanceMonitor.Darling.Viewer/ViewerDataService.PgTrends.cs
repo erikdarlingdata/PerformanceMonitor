@@ -17,13 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The four PostgreSQL trend reads the web serves (#6385): <c>get_pg_database_trend</c>,
-/// <c>get_pg_query_duration_trend</c>, <c>get_pg_wait_trend</c> and <c>get_pg_io_trend</c>. Every point comes from
-/// <c>DarlingPgTrendReader</c> in the Storage project, the SAME reader the MCP tools and the web's
-/// <c>/api/read</c> call - no query is copied here. What this file adds is only the two steps the MCP tool wraps
-/// around that reader and the viewer cannot reach (the tool lives in the service): pick the subject the tool picks
-/// when none is named (the busiest database / statement / wait event / I/O pair of the window), and size the bucket
-/// the way the web's chart does (<see cref="TrendBudget.Chart"/>, one series, auto width).
+/// The four PostgreSQL trend reads the web serves (#6385): <c>get_pg_database_trend</c>, <c>get_pg_query_duration_trend</c>,
+/// <c>get_pg_wait_trend</c> and <c>get_pg_io_trend</c>. Every point comes from <c>DarlingPgTrendReader</c> in the Storage project, the
+/// reader the MCP tools and the web's <c>/api/read</c> call. This file adds the two steps the MCP tool wraps around it: picking the
+/// subject when none is named (the busiest database, statement, wait event or I/O pair of the window), and sizing the bucket as the
+/// web's chart does (<see cref="TrendBudget.Chart"/>, one series, auto width).
 /// </summary>
 public sealed partial class ViewerDataService
 {

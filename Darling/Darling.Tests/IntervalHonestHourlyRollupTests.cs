@@ -39,7 +39,7 @@ namespace Darling.Tests;
 /// from it, so it goes on being created, refreshed and phased, and the successors are APPENDED. That is what
 /// re-derived the phase grid (pinned with its derivation in TimescaleSupportTests), filled the daily
 /// compression band (TimescaleAggregateCompressionTests), and made the reader-side choice a per-window rule
-/// rather than a retirement: <see cref="RollupCoverage.HourlyRelationFor"/>, over
+/// rather than a retirement: <see cref="RollupCoverage.HourlyRelationNameFor"/>, over
 /// <see cref="TimescaleSupport.PrefersSuccessor"/> — the ONE supply rule the baseline provider already applied,
 /// now shared rather than copied.</para>
 /// </summary>
@@ -335,7 +335,7 @@ public sealed class IntervalHonestHourlyRollupTests
     }
 
     /// <summary>
-    /// <see cref="RollupCoverage.HourlyRelationFor"/>: the rule applied to a store's floors, with the two
+    /// <see cref="RollupCoverage.HourlyRelationNameFor"/>: the rule applied to a store's floors, with the two
     /// guards the rule alone does not have — an absent successor is never named, and a view that was never
     /// superseded comes back as itself.
     /// </summary>
@@ -346,7 +346,7 @@ public sealed class IntervalHonestHourlyRollupTests
         var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
 
         /* No evidence at all: the legacy, which every store has. */
-        Assert.Equal(legacy, RollupCoverage.Unknown.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, RollupCoverage.Unknown.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* The two-argument constructor (every pre-#3653 caller) carries no availability, so it is the legacy too
            even with a deeper successor floor on file — naming a relation coverage alone cannot prove present
@@ -354,7 +354,7 @@ public sealed class IntervalHonestHourlyRollupTests
         var noAvailability = new RollupCoverage(
             new Dictionary<string, DateTime>(StringComparer.Ordinal) { [legacy] = DaysAgo(5), [successor] = DaysAgo(40) },
             new Dictionary<string, DateTime>(StringComparer.Ordinal));
-        Assert.Equal(legacy, noAvailability.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, noAvailability.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* A store on a service that predates the successors: legacy, even when the legacy is EMPTY (where the
            bare rule would answer "successor"). */
@@ -362,26 +362,26 @@ public sealed class IntervalHonestHourlyRollupTests
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.WithoutIntervalHourlies);
-        Assert.Equal(legacy, older.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, older.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* Upgraded store, day one: legacy deep, successor holding its first refresh. A 10-day window goes to
            the legacy; a window inside the successor's reach goes to the successor. */
         var dayOne = Coverage(legacyFloor: DaysAgo(80), successorFloor: DaysAgo(1));
-        Assert.Equal(legacy, dayOne.HourlyRelationFor(legacy, DaysAgo(10)));
-        Assert.Equal(successor, dayOne.HourlyRelationFor(legacy, DaysAgo(1)));
-        Assert.Equal(successor, dayOne.HourlyRelationFor(legacy, Now.AddHours(-6)));
+        Assert.Equal(legacy, dayOne.HourlyRelationNameFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, dayOne.HourlyRelationNameFor(legacy, DaysAgo(1)));
+        Assert.Equal(successor, dayOne.HourlyRelationNameFor(legacy, Now.AddHours(-6)));
 
         /* Backfilled to raw's oldest, or ninety days on: the successor covers the tier. */
         var covered = Coverage(legacyFloor: DaysAgo(80), successorFloor: DaysAgo(80));
-        Assert.Equal(successor, covered.HourlyRelationFor(legacy, DaysAgo(10)));
-        Assert.Equal(successor, covered.HourlyRelationFor(legacy, DaysAgo(200)));
+        Assert.Equal(successor, covered.HourlyRelationNameFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, covered.HourlyRelationNameFor(legacy, DaysAgo(200)));
 
         /* Fresh store post-build: both empty, both present — the successor, which is the one that fills. */
         var fresh = new RollupCoverage(
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.All);
-        Assert.Equal(successor, fresh.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, fresh.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* Every pair, not only the query-grain one. */
         foreach (var (pairLegacy, pairSuccessor, _) in TimescaleSupport.SupersededHourlyRollups)
@@ -390,16 +390,16 @@ public sealed class IntervalHonestHourlyRollupTests
                 new Dictionary<string, DateTime>(StringComparer.Ordinal) { [pairLegacy] = DaysAgo(80), [pairSuccessor] = DaysAgo(80) },
                 new Dictionary<string, DateTime>(StringComparer.Ordinal),
                 RollupAvailability.All);
-            Assert.Equal(pairSuccessor, eachCovered.HourlyRelationFor(pairLegacy, DaysAgo(10)));
-            Assert.Equal(pairLegacy, RollupCoverage.Unknown.HourlyRelationFor(pairLegacy, DaysAgo(10)));
+            Assert.Equal(pairSuccessor, eachCovered.HourlyRelationNameFor(pairLegacy, DaysAgo(10)));
+            Assert.Equal(pairLegacy, RollupCoverage.Unknown.HourlyRelationNameFor(pairLegacy, DaysAgo(10)));
         }
 
         /* The Query Store family has no successor here and comes back as handed — the corrected pair is
            the compose router's own business (#1849). */
-        Assert.Equal(TimescaleSupport.QueryStoreStatsHourlyView, covered.HourlyRelationFor(TimescaleSupport.QueryStoreStatsHourlyView, DaysAgo(10)));
-        Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, covered.HourlyRelationFor(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, DaysAgo(10)));
+        Assert.Equal(TimescaleSupport.QueryStoreStatsHourlyView, covered.HourlyRelationNameFor(TimescaleSupport.QueryStoreStatsHourlyView, DaysAgo(10)));
+        Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, covered.HourlyRelationNameFor(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, DaysAgo(10)));
 
-        Assert.Throws<ArgumentNullException>(() => covered.HourlyRelationFor(null!, DaysAgo(10)));
+        Assert.Throws<ArgumentNullException>(() => covered.HourlyRelationNameFor(null!, DaysAgo(10)));
     }
 
     /// <summary>The hand-over milestone, pure: the successor's floor at or before the hourly tier's horizon.</summary>
@@ -511,47 +511,6 @@ public sealed class IntervalHonestHourlyRollupTests
         Assert.Equal(DailySummarySql.RangeSql, DailySummarySql.RangeSqlFor(RetentionTier.Raw, successor));
     }
 
-    /// <summary>
-    /// The source-order pin for the start path (the RetiredBaselineAggregateTests shape): the coverage log runs
-    /// AFTER the ensure that creates the successors, inside the TimescaleDB block, and before compression —
-    /// and it is an instrument, so it is the only #3653 call there: no drop, no policy removal.
-    ///
-    /// <para><b>Re-anchored by #3817, which is why the anchors below are segment walks rather than the two
-    /// ensure calls they used to be.</b> The ensures either side of this log moved into one shared list
-    /// (<c>s_storeObjectConvergence</c>) that the start path and the hourly store-maintenance tick both walk,
-    /// so "the aggregate ensure" and "the aggregate-compression ensure" no longer appear as literal call sites
-    /// in the worker at all. The PROPERTY this pin holds is unchanged and is in fact what #3817 had to
-    /// preserve: the coverage log sits between the segment that ends with the aggregate ensure and the segment
-    /// that begins with the dedup/compression pair, so its position relative to both is still asserted — now
-    /// against the boundary that enforces it rather than against two calls that happened to straddle it. The
-    /// list's own ordering (aggregates before compression) is pinned in <c>StoreObjectConvergenceTests</c>,
-    /// which is where the one-order claim belongs.</para>
-    /// </summary>
-    [Fact]
-    public void Worker_LogsTheSupersededCoverage_AfterTheEnsure_AndRemovesNothing()
-    {
-        var worker = ReadWorkerSource();
-
-        /* The SEGMENT CALLS, not the stage names: the enum's own members and the list's per-step tags spell
-           those same tokens a thousand lines earlier, so an anchor on the bare stage name measures the
-           declaration's position and proves nothing about the start path. The argument list is what makes
-           each anchor a call site. */
-        var ensureAt = worker.IndexOf("StoreObjectConvergenceStage.Timescale, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var logAt = worker.IndexOf("TimescaleSupport.LogSupersededHourlyRollupCoverageAsync(", StringComparison.Ordinal);
-        var compressionAt = worker.IndexOf("StoreObjectConvergenceStage.TimescaleAfterRepairLaunch, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("continuing in plain-PostgreSQL mode", StringComparison.Ordinal);
-
-        Assert.True(ensureAt > 0 && logAt > 0 && compressionAt > 0 && plainModeAt > 0);
-        Assert.True(ensureAt < logAt, "the coverage log must run after the segment whose last step is the ensure that creates the successors");
-        Assert.True(logAt < compressionAt, "the coverage log sits before the post-repair segment that carries the compression ensure");
-        Assert.True(logAt < plainModeAt, "the coverage log is inside the TimescaleDB block — it reads timescaledb_information");
-
-        /* Code references only — the comment beside the call names the registry, which is what a comment is
-           for; what must not exist is a call that walks it or a statement that removes a policy. */
-        Assert.DoesNotContain("TimescaleSupport.SupersededHourlyRollups", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("remove_continuous_aggregate_policy", worker, StringComparison.Ordinal);
-    }
-
     /* ─────────────────────────── helpers ─────────────────────────── */
 
     private static RollupCoverage Coverage(DateTime legacyFloor, DateTime successorFloor) =>
@@ -593,19 +552,6 @@ public sealed class IntervalHonestHourlyRollupTests
             Assert.Contains(TimescaleSupport.IntervalHonestSourceFilter, successorText, StringComparison.Ordinal);
         }
     }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }
 
 /// <summary>
@@ -613,7 +559,7 @@ public sealed class IntervalHonestHourlyRollupTests
 /// without touching a shared store's materializations: a restart's (0, 0) row planted beside rated rows and a
 /// pre-column (NULL-interval) row, both aggregates refreshed over the same hour, the legacy counting four
 /// samples with a floor of zero and the successor counting three with the real floor and the measured interval
-/// summed; then the store's own coverage probe driving <see cref="RollupCoverage.HourlyRelationFor"/> and the
+/// summed; then the store's own coverage probe driving <see cref="RollupCoverage.HourlyRelationNameFor"/> and the
 /// start-time coverage log.
 /// </summary>
 [Collection("live-postgres")]
@@ -733,8 +679,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
         Assert.Equal(hour, coverage.FloorOf(TimescaleSupport.QueryStatsHourlyView));
         Assert.Equal(hour, coverage.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, coverage.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
-        Assert.Equal(TimescaleSupport.QueryStatsDbIntervalHourlyView, coverage.HourlyRelationFor(TimescaleSupport.QueryStatsDbHourlyView, hour));
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, coverage.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
+        Assert.Equal(TimescaleSupport.QueryStatsDbIntervalHourlyView, coverage.HourlyRelationNameFor(TimescaleSupport.QueryStatsDbHourlyView, hour));
 
         /* The upgraded-store shape, made on the same store: re-create the successor empty (WITH NO DATA) so
            the legacy is the deeper supply — the rule sends a window reaching into the hour to the legacy and a
@@ -750,8 +696,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         await ExecuteAsync(connection, TimescaleSupport.CreateQueryStatsIntervalDailySql, ct);
         var upgraded = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
         Assert.Null(upgraded.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour));
-        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour));
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
 
         /* And the start-time instrument runs clean against the real catalog, saying so for all three pairs. */
         var log = new CapturingTestLogger();

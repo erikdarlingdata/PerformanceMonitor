@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -29,19 +26,14 @@ namespace Darling.Tests;
 /// next cycle to decide whether it can read only the current rollover file (the measured 5.0x saving) or
 /// must re-read the whole set because the trace rolled.
 ///
-/// <para>The cross-store pin is the point of this file. Lite and Darling run the SAME collector definition
-/// against two different stores, so the definition's state contract only holds if BOTH stores keep the same
-/// key AND both runners actually load and persist it. A drift on either side would not fail a build or a
-/// query — the affected SKU would simply read nothing back, bind NULL forever, and pay the fallback on
-/// every cycle on every server, which looks exactly like "the fix did not help" rather than like a bug.
-/// Lite's DDL and both runners' wiring live in projects this one cannot all reference, so they are pinned
-/// at source, the idiom this suite already uses for cross-artifact contracts.</para>
+/// <para>Lite and Darling run the SAME collector definition against two different stores, so the definition's state
+/// contract only holds if BOTH stores keep the same key and both runners load and persist it: a host that reads nothing
+/// back binds NULL forever and pays the fallback on every cycle. <c>CollectorStateStoreTests</c> in Lite.Tests runs
+/// Lite's runner twice, and <c>PgTargetSlruMissTests</c> runs Darling's twice.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class CollectorStateContractTests
 {
-    private const string RepoRootNotFound = "repo root not found -- the source pin cannot run";
-
     [Fact]
     public void V44_CreatesCollectorState_InCollect_KeyedPerServerCollectorAndKey()
     {
@@ -64,32 +56,6 @@ public sealed class CollectorStateContractTests
 
         /* Nothing outside the collector runner reads it, so it gets no v_* passthrough. */
         Assert.DoesNotContain("v_collector_state", string.Join(",", PgSchemaGenerator.AllPassthroughViews), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void BothStoresDeclareTheSameStateContract()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var liteSchema = File.ReadAllText(Path.Combine(root!, "Lite", "Database", "Schema.cs"));
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collector_state (", liteSchema, StringComparison.Ordinal);
-        Assert.Contains("PRIMARY KEY (server_id, collector_name, state_key)", liteSchema, StringComparison.Ordinal);
-
-        /* Same five columns in both stores, so the shared definition's key means the same thing on either.
-           Types differ by store dialect (VARCHAR/TIMESTAMP vs text/timestamp) and are pinned per store
-           above; what must not drift is the column set and the key. */
-        foreach (var column in new[] { "server_id", "collector_name", "state_key", "state_value", "updated_at" })
-        {
-            Assert.Contains(column, liteSchema, StringComparison.Ordinal);
-        }
-
-        /* Lite creates it unconditionally on every startup (GetAllTableStatements is CREATE IF NOT EXISTS),
-           which is what makes an upgraded Lite store get the table with no migration; Darling needs the
-           versioned migration because its store is created once. Both paths must exist or one SKU silently
-           has no state. */
-        Assert.Contains("yield return CreateCollectorStateTable;", liteSchema, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -148,117 +114,17 @@ public sealed class CollectorStateContractTests
 
            THIRTEEN since #8865. database_protection remembers the newest CHECKDB seen per database (checkdb:<database>) and the error log
            archive markers: a replica's CHECKDB leaves no trace in the database, only a line in that instance's own error log, and an
-           archive read once is never read again, so what it found must outlive the cycle. Change-only, no host code. */
+           archive read once is never read again, so what it found must outlive the cycle. Change-only, no host code.
+
+           FOURTEEN since #12302. pg_slru_stats keeps the last sample it stored for each cache and the service run that stored it, so a cache is stored only when it changed
+           (a MAX() over the table cannot say what was last stored once rows are skipped). Change-only, generic wiring, no host code. */
         Assert.Equal(
-            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "system_health_events", "wait_stats" },
+            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_slru_stats", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "system_health_events", "wait_stats" },
             CollectorCatalog.All
                 .Where(c => c.StateKeys.Count > 0)
                 .Select(c => c.Name)
                 .OrderBy(n => n, StringComparer.Ordinal)
                 .ToArray());
-    }
-
-    /// <summary>
-    /// Both hosts load state by <c>(server_id, collector_name)</c> and NOT by the declared key, which is
-    /// what lets a definition whose keys are discovered per cycle declare a PREFIX and still get them all.
-    ///
-    /// <para><b>Why this needs its own pin.</b> <c>pg_index_bloat</c> runs per DATABASE, so its rotation
-    /// cursors are keyed <c>rotate: || database_name</c> and the database set is not knowable at
-    /// declaration time — it declares the prefix, and the load returns every key stored under the
-    /// collector's name. Filtering the load down to the declared keys looks like an obvious tightening and
-    /// would return NOTHING for that collector: no cursor would ever load, rotation would stop, and the
-    /// collector would go straight back to re-measuring its largest index forever while every other row
-    /// claimed to be deferred. Nothing would fail, nothing would log, and #3153 would be reopened by a
-    /// change that looked like hygiene.</para>
-    ///
-    /// <para>Read out of both hosts' source, like <see cref="BothRunnersLoadAndPersistTheState"/> and for
-    /// the same reason: the seam is invisible to every behavioural test in this repo.</para>
-    /// </summary>
-    [Fact]
-    public void TheStateLoadIsByCollectorName_NotByDeclaredKey()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var hosts = new[]
-        {
-            Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.cs"),
-            Path.Combine(root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"),
-        };
-
-        foreach (var host in hosts)
-        {
-            var source = RepoFile.ReadRepoFile(host);
-            var name = Path.GetFileName(host);
-
-            var load = Regex.Match(
-                source,
-                @"SELECT state_key, state_value FROM collector_state WHERE (?<predicate>[^""]*)");
-
-            Assert.True(load.Success, $"{name} no longer reads collector_state with a recognisable SELECT");
-
-            var predicate = load.Groups["predicate"].Value;
-
-            Assert.Contains("server_id = $1", predicate, StringComparison.Ordinal);
-            Assert.Contains("collector_name = $2", predicate, StringComparison.Ordinal);
-            Assert.DoesNotContain(
-                "state_key",
-                predicate,
-                StringComparison.Ordinal);
-        }
-
-        /* No definition declares a PREFIX today. pg_index_bloat was the one that did, and #3234 removed
-           its rotation cursor: the statistics estimate covers every index in one statement, so there is no
-           position to resume from. Pinned as statelessness rather than deleted, because re-introducing a
-           cursor here silently re-opens the prune question this whole class exists to force. */
-        Assert.Empty(PgIndexBloatCollector.Instance.StateKeys);
-    }
-
-    [Fact]
-    public void BothRunnersLoadAndPersistTheState()
-    {
-        /* This wiring is INVISIBLE to every behavioural test in this repo. Drop the save call and every
-           definition test, every schema test and every round-trip test still passes — the collector keeps
-           collecting, it just never records a path, so it binds NULL forever and re-reads the whole
-           rollover set on every cycle on every server. That is the exact cost #1962 exists to remove, and
-           it would come back silently. The runners need a live SQL Server and a live store to exercise, so
-           the wiring is pinned at source in BOTH hosts, together, because a fix applied to one host and not
-           the other is the drift this product keeps paying for. */
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var hosts = new[]
-        {
-            Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"),
-            Path.Combine(root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"),
-        };
-
-        foreach (var host in hosts)
-        {
-            var source = RepoFile.ReadRepoFile(host);
-            var name = Path.GetFileName(host);
-
-            /* Loaded only for the collectors that declare keys — the other 37 must not pay a query. */
-            Assert.True(
-                source.Contains("definition.StateKeys.Count == 0", StringComparison.Ordinal),
-                $"{name} must gate the state read on the definition's declared keys");
-            Assert.True(
-                source.Contains("GetCollectorStateAsync(", StringComparison.Ordinal),
-                $"{name} must load collector state before building the query");
-
-            /* Handed to the definition, with the shared empty for the no-keys case. */
-            Assert.True(
-                source.Contains("State = collectorState ?? CollectorContext.NoState", StringComparison.Ordinal),
-                $"{name} must pass the loaded state to the definition");
-
-            /* Persisted after the cycle, from what the definition observed. */
-            Assert.True(
-                source.Contains("context.PendingState.Count > 0", StringComparison.Ordinal),
-                $"{name} must persist only when the definition recorded something");
-            Assert.True(
-                source.Contains("SaveCollectorStateAsync(", StringComparison.Ordinal),
-                $"{name} must persist the observed state after the cycle");
-        }
     }
 
     /// <summary>
@@ -338,66 +204,6 @@ public sealed class CollectorStateContractTests
            under definition.Name and the prune must delete under that same name. Read it off the definition
            rather than retyping it; a literal that drifted would delete nothing and report success. */
         Assert.Empty(PgPerDatabaseCollectorState.PrunableKeys);
-    }
-
-    /// <summary>
-    /// The PostgreSQL prune is WIRED, and wired after the per-database loop with the list that loop
-    /// enumerated.
-    ///
-    /// <para>Invisible to everything else: delete the call and every prune assertion still passes, because
-    /// they drive the prune directly — the cursors would simply accumulate in production, which is the
-    /// shape this whole item was. Source-pinned for the same reason
-    /// <see cref="BothRunnersLoadAndPersistTheState"/> is.</para>
-    ///
-    /// <para><b>Darling only, and that is the decision rather than an omission.</b> The query_store prune
-    /// is pinned in both hosts because both SKUs run query_store. Lite registers no PostgreSQL collector at
-    /// all — its <c>RunsPerDatabase</c> loop enumerates Azure databases — so a PostgreSQL prune there would
-    /// be unreachable code on a SKU that cannot hold the rows. The assertion below records that by
-    /// checking Lite does NOT carry it, so if Lite ever gains PostgreSQL targets this fails and the
-    /// decision gets remade instead of inherited.</para>
-    /// </summary>
-    [Fact]
-    public void TheDarlingHostPrunesPostgresPerDatabaseState_AndLiteDeliberatelyDoesNot()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var darling = RepoFile.ReadRepoFile(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        Assert.Contains("PrunePgPerDatabaseStateAsync(", darling, StringComparison.Ordinal);
-
-        /* Called with the list the sweep enumerated, not a re-read: the enumeration is what makes it
-           authoritative, and a second read could disagree with what the loop actually swept. */
-        Assert.Contains(
-            "await PrunePgPerDatabaseStateAsync(server.ServerId, definition.Name, databases, cancellationToken);",
-            darling,
-            StringComparison.Ordinal);
-
-        /* Gated on the REGISTRY, so a second per-database PostgreSQL collector needs no host edit — and so
-           the prune cannot run for the 40 collectors that never wrote the prefix. */
-        Assert.Contains("PgPerDatabaseCollectorState.PrunableKeys", darling, StringComparison.Ordinal);
-
-        /* BOTH empty-list guards, pinned at source because they are deliberately redundant and redundancy
-           is invisible to a behavioural test: with the statement's `array_length($4, 1) > 0` in place,
-           deleting the caller's check changes no observable outcome, so nothing would have failed. That is
-           the redundancy working — and it is also how one of the two layers gets removed as dead code by
-           someone who measured that removing it broke nothing. The property they jointly protect is that an
-           empty enumeration, which is how a login that cannot read pg_database presents, never deletes a
-           cursor; AnEmptyEnumerationRemovesNothing exercises the statement arm directly. */
-        Assert.Contains("enumeratedDatabases.Count == 0", darling, StringComparison.Ordinal);
-        Assert.Contains("array_length($4, 1) > 0", darling, StringComparison.Ordinal);
-
-        var lite = File.ReadAllText(Path.Combine(
-            root!, "Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-
-        Assert.DoesNotContain("PrunePgPerDatabaseStateAsync", lite, StringComparison.Ordinal);
-
-        /* The premise that makes Lite's exclusion correct, asserted rather than assumed. */
-        Assert.DoesNotContain(
-            CollectorCatalog.All.Where(c => c.TargetEngine == CollectorTargetEngine.PostgreSql),
-            definition => File.ReadAllText(Path.Combine(root!, "Lite", "Services", "RemoteCollectorService.cs"))
-                .Contains($"{definition.GetType().Name}.Instance", StringComparison.Ordinal));
     }
 
     /* ---------------- gated: live store round-trip ---------------- */
@@ -536,25 +342,5 @@ public sealed class CollectorStateContractTests
         using var delete = new NpgsqlCommand("DELETE FROM collect.collector_state WHERE server_id = $1", connection);
         delete.Parameters.AddWithValue(TestServerId);
         await delete.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>
-    /// Walks up from the test output directory to the repo root — the directory holding
-    /// <c>PerformanceMonitor.sln</c>.
-    /// </summary>
-    private static string? FindRepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
     }
 }

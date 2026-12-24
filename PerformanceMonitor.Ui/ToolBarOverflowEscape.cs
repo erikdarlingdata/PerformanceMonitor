@@ -15,10 +15,9 @@ using System.Windows.Input;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Closes a toolbar's "..." overflow on Escape however it was opened. A mouse click on the overflow toggle opens the popup without
-/// moving keyboard focus into it, so the key goes to whatever had focus before the click and the toolbar never hears it. While the
-/// overflow is open this watches the toolbar's window for Escape, closes the overflow and marks the key handled, so the key does
-/// not also act on the window. Set by the shared toolbar style, so both apps' server toolbars get it.
+/// Closes a toolbar's "..." overflow on Escape however it was opened. A mouse click on the overflow toggle opens the popup
+/// without moving keyboard focus into it, so the toolbar never hears the key. While the overflow is open this watches the
+/// window for Escape, closes the overflow and marks the key handled. Set by the shared toolbar style.
 /// </summary>
 public static class ToolBarOverflowEscape
 {
@@ -99,9 +98,9 @@ public static class ToolBarOverflowEscape
     }
 
     /// <summary>
-    /// True when the key came from inside something open within the overflow: a combo whose list is down, or any other popup. That
-    /// control takes the Escape for itself, and the overflow stays until the next one. The walk goes from the key's source up to the
-    /// overflow's own popup, through the visual tree and, where a popup's content has no visual parent, its logical parent.
+    /// True when the key came from inside something open within the overflow, such as a combo whose list is down or another
+    /// popup. That control takes the Escape, and the overflow stays. The walk goes up the visual tree to the overflow's own
+    /// popup, using the logical parent where a popup's content has no visual parent.
     /// </summary>
     private static bool InsideANestedPopup(DependencyObject? source, Popup overflowPopup)
     {

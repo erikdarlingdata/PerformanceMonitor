@@ -477,6 +477,162 @@ public sealed class DarlingInstallDirectoryReportTests
     }
 
     /// <summary>
+    /// A rollback backup whose size walk ends on an error says its size could not be read, and names the
+    /// error type and the directory the walk stopped at (#11675). A floor of zero with no reason gives an
+    /// operator nothing to size a cleanup against. The set here has every backup unreadable below a folder,
+    /// so nothing was counted at all, and the line must not say "at least 0".
+    /// </summary>
+    [Fact]
+    public void Report_RollbackBackupsWhoseWalkEndsOnAnError_SayTheSizeCouldNotBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("darling-installdir-rollbackerror-");
+        var locks = new List<UnreadableFolder>();
+        try
+        {
+            PlantProductLayout(root.FullName);
+
+            string? firstLocked = null;
+            for (var i = 0; i <= DarlingRollbackBackups.DefaultRetained; i++)
+            {
+                var locked = Path.Combine(root.FullName, FieldDirectoryPrefix + $"20260819-{i:000000}", "bin");
+                Directory.CreateDirectory(locked);
+                var held = UnreadableFolder.TryCreate(locked);
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                locks.Add(held!);
+                firstLocked ??= locked;
+            }
+
+            var log = new CapturingLogger();
+            DarlingInstallDirectoryReport.Report(root.FullName, log);
+            var lines = log.ToString();
+
+            var rollbackLine = SingleLineContaining(lines, "deploy rollback backups in the install directory");
+            Assert.Contains("could not be read", rollbackLine, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnauthorizedAccessException), rollbackLine, StringComparison.Ordinal);
+            Assert.Contains(firstLocked!, rollbackLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("at least 0", rollbackLine, StringComparison.Ordinal);
+
+            /* Report-only: every backup is still there. */
+            Assert.Equal(DarlingRollbackBackups.DefaultRetained + 1, Directory.GetDirectories(root.FullName, FieldDirectoryPrefix + "*").Length);
+        }
+        finally
+        {
+            foreach (var held in locks)
+            {
+                held.Dispose();
+            }
+
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>
+    /// The same for a directory outside the product's layout: its own line and the summary both say the size
+    /// could not be read, and the line names the error type and the folder the walk stopped at (#11675).
+    /// Readable bytes counted before the walk stopped are not presented as the size.
+    /// </summary>
+    [Fact]
+    public void Report_AnUnknownDirectoryWhoseWalkEndsOnAnError_SaysItsSizeCouldNotBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("darling-installdir-unknownerror-");
+        try
+        {
+            PlantProductLayout(root.FullName);
+            var stray = PlantDirectory(root.FullName, "unexplained-snapshot", "readable.bin", 4096);
+            var lockedFolder = Path.Combine(stray, "private");
+            Directory.CreateDirectory(lockedFolder);
+
+            var log = new CapturingLogger();
+            using (var held = UnreadableFolder.TryCreate(lockedFolder))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                DarlingInstallDirectoryReport.Report(root.FullName, log);
+            }
+
+            var lines = log.ToString();
+
+            var directoryLine = SingleLineContaining(lines, "Directory not part of the product's layout: " + stray);
+            Assert.Contains("could not be read", directoryLine, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnauthorizedAccessException), directoryLine, StringComparison.Ordinal);
+            Assert.Contains(lockedFolder, directoryLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("size probe did not finish", directoryLine, StringComparison.Ordinal);
+
+            var summaryLine = SingleLineContaining(lines, "are not part of the product's layout, and are holding");
+            Assert.Contains("could not be read", summaryLine, StringComparison.Ordinal);
+
+            Assert.True(Directory.Exists(stray));
+            Assert.True(Directory.Exists(lockedFolder));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>
+    /// A spent budget over a readable set of more than 512 files keeps the "at least" wording and carries no
+    /// error wording: the budget is checked every 512 files, so a smaller directory would never consult it,
+    /// and an error is not what ended this walk (#11675).
+    /// </summary>
+    [Fact]
+    public void Report_WhenOnlyTheBudgetRanOut_SaysAtLeastAndNamesNoError()
+    {
+        var root = Directory.CreateTempSubdirectory("darling-installdir-budgetonly-");
+        try
+        {
+            PlantProductLayout(root.FullName);
+            var big = PlantManyFiles(root.FullName, "unexplained-and-enormous");
+            for (var i = 0; i <= DarlingRollbackBackups.DefaultRetained; i++)
+            {
+                PlantManyFiles(root.FullName, FieldDirectoryPrefix + $"20260819-{i:000000}");
+            }
+
+            var log = new CapturingLogger();
+            DarlingInstallDirectoryReport.Report(root.FullName, log, TimeSpan.Zero);
+            var lines = log.ToString();
+
+            Assert.Contains("at least", SingleLineContaining(lines, "Directory not part of the product's layout: " + big), StringComparison.Ordinal);
+            Assert.Contains("holding at least ", SingleLineContaining(lines, "deploy rollback backups in the install directory"), StringComparison.Ordinal);
+            Assert.DoesNotContain("could not be read", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("Exception", lines, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>A readable set inside the budget is measured as before: no "at least", no error wording.</summary>
+    [Fact]
+    public void Report_AReadableSetInsideTheBudget_IsMeasuredWithNoQualifier()
+    {
+        var root = Directory.CreateTempSubdirectory("darling-installdir-readable-");
+        try
+        {
+            PlantProductLayout(root.FullName);
+            var big = PlantManyFiles(root.FullName, "unexplained-and-enormous");
+            for (var i = 0; i <= DarlingRollbackBackups.DefaultRetained; i++)
+            {
+                PlantManyFiles(root.FullName, FieldDirectoryPrefix + $"20260819-{i:000000}");
+            }
+
+            var log = new CapturingLogger();
+            DarlingInstallDirectoryReport.Report(root.FullName, log);
+            var lines = log.ToString();
+
+            Assert.Contains("Directory not part of the product's layout: " + big, lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("at least", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("could not be read", lines, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>
     /// An empty directory is reported rather than excused. It cannot be a satellite-resource directory (the
     /// product ships files in those), and naming something harmless is the safe direction for a report that
     /// never deletes.
@@ -534,6 +690,19 @@ public sealed class DarlingInstallDirectoryReportTests
         File.WriteAllText(Path.Combine(root, "pg-runtime.zip"), "zip");
 
         return planted;
+    }
+
+    /// <summary>A directory of 600 small files, past the 512 between the size walk's deadline checks.</summary>
+    private static string PlantManyFiles(string root, string name)
+    {
+        var directory = Path.Combine(root, name);
+        Directory.CreateDirectory(directory);
+        for (var i = 0; i < 600; i++)
+        {
+            File.WriteAllText(Path.Combine(directory, $"f{i}.bin"), "x");
+        }
+
+        return directory;
     }
 
     private static string PlantDirectory(string root, string name, string relativeFile, int bytes)

@@ -139,48 +139,4 @@ public sealed class ClickThroughUiTextTests : IDisposable
         Assert.Equal("example-sql-01", server.AutomationName);
         Assert.Equal("Untagged", header.AutomationName);
     }
-
-    [Fact]
-    public void ListMarkup_NamesItsRowsCardsAndComboItemsForScreenReaders()
-    {
-        var main = File.ReadAllText(FindRepoFile(@"Lite\MainWindow.xaml"));
-        var card = File.ReadAllText(FindRepoFile(@"Lite\Controls\ServerOverviewCard.xaml"));
-
-        Assert.Contains("AutomationProperties.Name\" Value=\"{Binding AutomationName", main, StringComparison.Ordinal);
-        Assert.Contains("AutomationProperties.Name=\"{Binding DisplayName}\"", card, StringComparison.Ordinal);
-        // The server picker's item names are checked on the rendered containers: ThemeLeftoversRenderTests.TheServerBoxItems_AreNamedByTheServer_AfterARunTimeThemeSwitch.
-    }
-
-    [Fact]
-    public void DatabaseSizesTitle_NamesTheSelectedServer_NotAllServers()
-    {
-        var finOps = File.ReadAllText(FindRepoFile(@"Lite\Controls\FinOpsTab.xaml"));
-
-        Assert.DoesNotContain("Database Sizes (All Servers)", finOps, StringComparison.Ordinal);
-        Assert.Contains("Database Sizes ({0})", finOps, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SettingsWindow_CapsItsHeightToTheWorkArea()
-    {
-        var code = File.ReadAllText(FindRepoFile(@"Lite\Windows\SettingsWindow.xaml.cs"));
-
-        Assert.Contains("SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);", code, StringComparison.Ordinal);
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

@@ -385,6 +385,8 @@ public sealed class FleetTagReadCacheTests
         var run = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
         await using var client = await McpClient.CreateAsync(
             new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream()),
+            /* #8134: a discover probe that times out on a busy machine leaves this stream session refusing initialize. */
+            new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan },
             cancellationToken: cancellationToken);
         try
         {

@@ -15,17 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Spinlock statistics from sys.dm_os_spinlock_stats — the cumulative per-spinlock collision/spin
-/// counters that expose low-level internal contention (the Dashboard-parity port of
-/// install/33_collect_spinlock_stats.sql). A cumulative-counter DMV like wait_stats, so it mirrors
-/// <see cref="WaitStatsCollector"/>: single DMV, delta-based between snapshots. collisions, spins,
-/// sleep_time, and backoffs are the cumulative counters that get deltas; spins_per_collision is a
-/// point-in-time ratio the DMV computes (type <c>real</c>) and is passed through without a delta,
-/// matching the Dashboard table. The proc's server_start_time reset marker is intentionally
-/// dropped — the shared <see cref="CollectorContext.Deltas"/> calculator detects a counter reset
-/// itself (a value drop yields a 0 delta). Available on SQL Server, Azure SQL Database, and Azure
-/// SQL Managed Instance (verified against MS Learn), so <see cref="AppliesTo"/> is unconditionally
-/// true, matching wait_stats.
+/// Spinlock statistics from sys.dm_os_spinlock_stats (ported from install/33_collect_spinlock_stats.sql): cumulative per-spinlock
+/// counters, delta-based between snapshots like <see cref="WaitStatsCollector"/>. collisions, spins, sleep_time and backoffs get
+/// deltas. spins_per_collision is a point-in-time <c>real</c> ratio passed through. The proc's server_start_time reset marker is
+/// dropped because <see cref="CollectorContext.Deltas"/> detects a counter reset itself (a value drop yields a 0 delta). Available
+/// on SQL Server, Azure SQL Database and Managed Instance, so <see cref="AppliesTo"/> is true.
 /// </summary>
 public sealed class SpinlockStatsCollector : CollectorDefinitionBase<SpinlockStatsCollector.Row>
 {

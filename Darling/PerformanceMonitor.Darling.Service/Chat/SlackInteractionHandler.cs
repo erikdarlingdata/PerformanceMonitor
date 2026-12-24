@@ -35,10 +35,9 @@ public sealed record SlackProposalFacts(Guid ProposalId, Guid RequestId, string 
 public sealed record SlackChangeFacts(long CalledId, string? Kind, int? ServerId, bool CanTryUndo);
 
 /// <summary>
-/// #7658: the commands a press runs, behind one seam. The product binds them to the store, the proposal press, the agent change undo and the
-/// feedback store on the owner connection; a test stands a recorder in. Every grant is checked by the command that writes, in its own
-/// transaction: the proposal press checks the approver, the undo and the note and verdict commands take the person's grant from
-/// <see cref="HasGrantAsync"/> at the confirming press.
+/// #7658: the commands a press runs, behind one seam so a test stands a recorder in. Every grant is checked by the command that
+/// writes, in its own transaction: the proposal press checks the approver, and the undo, note and verdict commands take the
+/// person's grant from <see cref="HasGrantAsync"/> at the confirming press.
 /// </summary>
 public interface ISlackPressCommands
 {
@@ -78,17 +77,13 @@ public interface ISlackPressCommands
 }
 
 /// <summary>
-/// #7658: the buttons. One press reaches here after the listener's filters (the workspace, the app, the user's workspace, the channel). The
-/// handler then checks the card: the press names a message by channel and ts, and the service acts only on a card it posted and stored, whose
-/// kind and record match the button. The presser is <c>user.id</c> in <c>user.team_id</c>, mapped to a person through the people directory; a
-/// person nobody mapped, or a disabled one, is refused. Every press is answered where only the presser sees it, through the payload's
-/// <c>response_url</c>: the facts and a Confirm button on a first press, the outcome on a confirming press, and every refusal. A decision
-/// edits the card in place: the buttons go, and the card says how it ended and who decided; the card row is marked decided whether or not
-/// the edit succeeded, and a later press on a decided card is refused with who decided it and when. A press on a stored card writes a
-/// journal row with the person (or the unmapped identity) and the identity used, a press on a decided card included; a press refused before
-/// its card is found (another workspace, a Confirm value that cannot be read, a message this store did not post) is answered and leaves no
-/// journal row. A press whose record is no longer pending changes nothing and says so. A command that throws is answered in fixed words,
-/// never with the exception's text, and the log carries the exception with the request and the card.
+/// #7658: the buttons, after the listener's filters. It acts only on a card it posted and stored (by channel and
+/// ts) whose kind and record match the button. The presser (<c>user.id</c> in <c>user.team_id</c>) must map to
+/// an enabled person in the directory, else is refused. Answers go only to the presser (<c>response_url</c>).
+/// A decision edits the card and marks the row decided even if the edit fails, and later presses get who and
+/// when. Presses on stored cards are journaled, presses refused before a card is found leave no row. A record
+/// not still pending changes nothing and says so. A throwing command is answered in fixed words, never the
+/// exception text, which goes to the log.
 /// </summary>
 public sealed class SlackInteractionHandler : ISlackEventHandlers
 {
@@ -98,10 +93,9 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
     private readonly ILogger _logger;
     private readonly McpDataDetail _dataDetail;
     private readonly Func<string> _baseUrl;
-    private readonly Func<DateTime> _utcNow;
 
     public SlackInteractionHandler(ISlackCardStore cards, ISlackPressCommands commands, ISlackCardApi api, ILogger logger, McpDataDetail dataDetail,
-        Func<string>? baseUrl = null, Func<DateTime>? utcNow = null)
+        Func<string>? baseUrl = null)
     {
         _cards = cards ?? throw new ArgumentNullException(nameof(cards));
         _commands = commands ?? throw new ArgumentNullException(nameof(commands));
@@ -109,7 +103,6 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _dataDetail = dataDetail;
         _baseUrl = baseUrl ?? (static () => "");
-        _utcNow = utcNow ?? (static () => DateTime.UtcNow);
     }
 
     /// <summary>The refusal a press from another workspace gets. The listener drops such a press first; this is the handler's own check.</summary>
@@ -339,6 +332,14 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
             return;
         }
 
+        /* The grant is checked before either press does anything (#11727): the first press connects with the remediation login and returns the undo statement, so it needs the grant too. */
+        if (!await _commands.HasGrantAsync(c.Person.PersonId, PersonCapabilities.Undo, change.ServerId, ct))
+        {
+            await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, "no_grant", PersonCapabilities.Undo, ct);
+            await RespondAsync(c.Press, "You do not hold the undo grant for this server, so nothing was done.", ct);
+            return;
+        }
+
         if (c.Press.ActionId == SlackCardActions.UndoFirst)
         {
             var step = await _commands.UndoAsync(calledId, c.Login, confirm: false, null, ct);
@@ -357,14 +358,6 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
                 await RespondAsync(c.Press, step.Message, ct);
             }
 
-            return;
-        }
-
-        /* The confirming press: the grant is checked here, once, before the undo runs. */
-        if (!await _commands.HasGrantAsync(c.Person.PersonId, PersonCapabilities.Undo, change.ServerId, ct))
-        {
-            await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, "no_grant", PersonCapabilities.Undo, ct);
-            await RespondAsync(c.Press, "You do not hold the undo grant for this server, so nothing was done.", ct);
             return;
         }
 

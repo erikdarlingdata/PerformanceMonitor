@@ -11,33 +11,12 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The PostgreSQL server log is timestamped in a zone that is not UTC, so the deadlock reports in it cannot
-/// be stored (#2993).
-///
-/// <para><b>Log events throw it too, not only deadlocks.</b> <see cref="PgLogEntryAssembler"/> is the one
-/// throw site, and both <see cref="PgDeadlockLogParser"/> (pg_deadlocks) and <see cref="PgLogEventClassifier"/>
-/// (pg_log_events) read through it, so the message names the log rather than either reader's rows. It said
-/// "deadlock reports" and "NOT 'no deadlocks were detected'" until 2026-09-23, when DARLING01 showed that
-/// sentence on a pg_log_events row.</para>
-///
-/// <para><b>Why this refuses rather than converting.</b> The log prefix carries the zone as an
-/// ABBREVIATION, and abbreviations are ambiguous: <c>CST</c> is US Central, China Standard and Cuba
-/// Standard — three offsets and two hemispheres of daylight saving. There is no correct conversion to make
-/// from one, which is presumably why <see cref="PgDeadlockLogParser"/> captured the zone and never read
-/// it. What the token DOES answer exactly is whether the offset is zero, and that is the only question
-/// asked of it here: <c>occurred_at</c> is a naive UTC column, as every other collection on the server is.
-/// </para>
-///
-/// <para><b>And why it is not simply skipped.</b> The parser tolerates everything else a block can be wrong
-/// about, because the <c>pg_read_file</c> transport re-reads an overlapping window and a report cut at its
-/// edge is whole on the next pass. This is different in both directions: it does not clear itself, and the
-/// block PARSES — the
-/// timestamp is well formed, the graph is intact, and the only thing wrong with the row is the moment it
-/// claims. Stored, it puts every deadlock in the wrong trend bucket and misaligns it against every
-/// UTC-keyed collection beside it, with nothing erroring anywhere. Dropped silently, it reads as a server
-/// with no deadlocks. Thrown, the runner records the store's non-fatal degradation status with a message
-/// naming <c>log_timezone</c> — a setting an operator can change, and on a managed fleet a parameter-group
-/// change.</para>
+/// The PostgreSQL server log is stamped in a non-UTC zone, so its events cannot be stored (#2993).
+/// <see cref="PgLogEntryAssembler"/> is the one throw site, read by <see cref="PgDeadlockLogParser"/> and
+/// <see cref="PgLogEventClassifier"/>.
+/// <para>The prefix gives only an abbreviation (<c>CST</c> is three zones), so only "is the offset zero" is answerable, and
+/// <c>occurred_at</c> is naive UTC. Storing the row would mis-bucket it silently and dropping it would read as no deadlocks,
+/// so the runner records a non-fatal degradation status naming <c>log_timezone</c>.</para>
 /// </summary>
 public sealed class PgLogTimezoneUnsupportedException : Exception
 {

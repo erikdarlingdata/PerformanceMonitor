@@ -241,9 +241,13 @@ public partial class SettingsWindow : Window
 
         if (result != MessageBoxResult.Yes) return;
 
-        foreach (var server in servers)
+        try
         {
-            _scheduleManager.RemoveServerOverride(server.Id);
+            _scheduleManager.RemoveServerOverrides(servers.Select(s => s.Id));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not save the collector schedules: {ex.Message}", "Apply Default to All", MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
         LoadServerScheduleSummary();
@@ -379,25 +383,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// #2433: one read of settings.json, ten writers mutating the SAME document, one write, and therefore
-    /// one truthful answer about whether anything reached disk.
-    ///
-    /// <para>Each of the ten used to open, parse and rewrite the whole document itself — ten read/parse/write
-    /// cycles for one click of Save — and each swallowed its own write failure into the log. Seven of them
-    /// returned <c>void</c> and so could not report anything by construction; the three that returned
-    /// something returned whether the BOXES validated, which is a different question from whether the save
-    /// happened. So "Settings saved." was shown whether or not a byte was written, and a partial save —
-    /// SMTP written, alerts not — was a reachable state that no single sentence could describe.</para>
-    ///
-    /// <para>Folding them into one write removes that state rather than describing it, which is why this
-    /// shape was chosen over giving each writer a bool. The writers no longer read or write anything: they
-    /// mutate the document they are handed, and the question "did this Save work?" now has exactly one
-    /// answer for the button to report.</para>
-    ///
-    /// <para>The read is <see cref="App.SettingsRootForWrite"/>, which throws only when settings.json could
-    /// not be parsed AND could not be copied aside (#2425). That throw used to land in ten separate catches
-    /// that each logged and let the toast claim success; it is the narrow residue #2433 was filed for, and
-    /// it now stops the save and says so.</para>
+    /// One read of settings.json, ten writers mutating the same document, one write (#2433), so "did this Save work?" has one
+    /// answer. The read is <see cref="App.SettingsRootForWrite"/>, which throws only when settings.json could not be parsed and
+    /// could not be copied aside (#2425): that stops the save and says so.
     /// </summary>
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
@@ -564,9 +552,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Validates the DuckDB memory limit box and writes it to the shared document. An entry outside the range is
-    /// rejected with a message that states the range and the stored value is left as it was; returns false for
-    /// that so the save report says the page was written with an objection.
+    /// Validates the DuckDB memory limit box and writes it to the shared document. An entry outside the range is rejected with
+    /// a message that states the range and leaves the stored value; returns false so the save report notes the objection.
     /// </summary>
     private bool SaveDuckDbMemoryLimit(JsonNode root)
     {
@@ -590,9 +577,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the MCP keys on the shared document (#2433). <c>Valid</c> means the port survived
-    /// validation and the bind probe — NOT that a write happened, which is
-    /// <see cref="SaveButton_Click"/>'s single question now and no longer this method's to guess at.
+    /// Mutates the MCP keys on the shared document (#2433). <c>Valid</c> means the port survived validation and the bind
+    /// probe, not that a write happened (<see cref="SaveButton_Click"/> reports that).
     /// </summary>
     private async Task<(bool Changed, bool Valid)> SaveMcpSettingsAsync(JsonNode root)
     {
@@ -813,10 +799,8 @@ public partial class SettingsWindow : Window
     private bool _isLoadingTheme;
     private readonly string _originalTheme = ThemeManager.CurrentTheme;
     /// <summary>
-    /// Whether this window's Save actually reached settings.json. Read by
-    /// <c>OnClosing</c> to decide whether to revert the live theme preview, so it tracks the write rather
-    /// than the click (#2433) — a theme that was previewed but never persisted must not survive the window
-    /// that failed to save it.
+    /// Whether Save reached settings.json. <c>OnClosing</c> reads it to revert the live theme preview (#2433), so a theme
+    /// previewed but never persisted does not survive.
     /// </summary>
     private bool _saved;
     public bool McpSettingsChanged { get; private set; }
@@ -882,25 +866,11 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// #2413: <c>check_for_updates_on_startup</c> has gated
-    /// <c>MainWindow.CheckForUpdatesOnStartupAsync</c> for as long as the key has existed and defaults
-    /// to on, so out of the box Lite calls github.com five seconds after every launch. The key was
-    /// drawn in no window and shipped in no sample file, which left refusing it to a hand edit nobody
-    /// could discover -- and left a user who WANTS update notifications no way to confirm they are on.
-    /// The switch is the whole change; the default is deliberately untouched.
-    ///
-    /// <para>Wired through its own <see cref="App.WriteSetting"/> call rather than through
-    /// <c>SaveAlertSettings</c>, even though the checkbox sits beside Minimize to tray, which is. This
-    /// is application behavior, not alerting: it must not gray out with the "Enable notifications"
-    /// master switch in <c>UpdateAlertControlStates</c>, and Restore Defaults has no business stomping
-    /// it. The single-value pattern the Dashboard Defaults knobs use is the one that fits, and it
-    /// keeps this out of the scope of the <c>LiteSaveAlertSettings_PersistsEveryStaticItAssigns</c>
-    /// drift guard, which is correct -- that guard's subject is the alert block.</para>
-    ///
-    /// <para>AboutWindow's check stays unconditional on purpose. Opening About IS asking, so the setting
-    /// that governs the unsolicited call has no claim on the one the user requested. The tooltip says so,
-    /// and says it as "the sidebar's About button" rather than the "Help &gt; About" the title-bar and tray
-    /// strings claim, because Lite has no Help menu -- About is a sidebar button beside Settings.</para>
+    /// #2413: gates <c>MainWindow.CheckForUpdatesOnStartupAsync</c> and defaults to on. Written through its own
+    /// <see cref="App.WriteSetting"/> call, not <c>SaveAlertSettings</c>: it is application behavior, so it must not gray out
+    /// with the "Enable notifications" switch, Restore Defaults must not reset it, and it is no alert setting:
+    /// the alert Save neither sets nor writes it. AboutWindow's check stays unconditional because
+    /// opening About is asking. Lite has no Help menu, so the tooltip says "the sidebar's About button".
     /// </summary>
     private void LoadCheckForUpdates()
     {
@@ -998,7 +968,7 @@ public partial class SettingsWindow : Window
         QueryStoreBackfillCheckBox.IsChecked = App.QueryStoreBackfillEnabled;
         AnalysisNotificationsCheckBox.IsChecked = App.AnalysisNotificationsEnabled;
         AnalysisIntervalBox.Text = App.AnalysisIntervalMinutes.ToString();
-        AnalysisNotifySeverityBox.Text = App.AnalysisNotifySeverity.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        AnalysisNotifySeverityBox.Text = SettingsNumberText.Format(App.AnalysisNotifySeverity);
         AnalysisNotifyCooldownBox.Text = App.AnalysisNotifyCooldownMinutes.ToString();
         /* #3712: checked = digest (the shipped default), unchecked = page. */
         AnalysisUncorroboratedDigestCheckBox.IsChecked = App.AnalysisUncorroboratedRoute == FindingRoute.Digest;
@@ -1006,9 +976,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the alert keys on the shared document (#2433). The bool still means what it always meant —
-    /// whether every box validated — but it is no longer the only thing the caller has to go on: the write
-    /// itself now reports separately, so a save that threw can no longer come back as <c>true</c>.
+    /// Mutates the alert keys on the shared document (#2433). The bool means whether every box validated. The write reports
+    /// separately.
     /// </summary>
     private bool SaveAlertSettings(JsonNode root)
     {
@@ -1034,6 +1003,30 @@ public partial class SettingsWindow : Window
         return true;
     }
 
+    /// <summary>Reads a whole-number box. A value that is not a number from <paramref name="min"/> to <paramref name="max"/> adds one error
+    /// naming the box, so Save stops instead of changing the value (#12944).</summary>
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, long min, long max, string label, SettingsValidationErrors errors, out long value, bool zeroIsOff = false)
+    {
+        if (long.TryParse(box.Text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value)
+            && value >= min && value <= max)
+            return true;
+
+        var range = max == int.MaxValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"of {min} or more")
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"from {min} to {max}");
+        errors.Add($"{label} must be a whole number {range}{(zeroIsOff ? " (0 = off)" : "")}.", box);
+        return false;
+    }
+
+    private static bool WholeNumberBox(
+        System.Windows.Controls.TextBox box, int min, int max, string label, SettingsValidationErrors errors, out int value, bool zeroIsOff = false)
+    {
+        var ok = WholeNumberBox(box, (long)min, max, label, errors, out long parsed, zeroIsOff);
+        value = ok ? (int)parsed : 0;
+        return ok;
+    }
+
     /// <summary>Applies the alert and analysis controls to <see cref="App"/> and <paramref name="root"/>, adding each
     /// value it refuses to <paramref name="validationErrors"/> with the control it came from (a refused value keeps
     /// its stored one).</summary>
@@ -1043,32 +1036,28 @@ public partial class SettingsWindow : Window
         App.AlertsEnabled = AlertsEnabledCheckBox.IsChecked == true;
         App.NotifyConnectionChanges = NotifyConnectionCheckBox.IsChecked == true;
         App.NotifyConnectionDownAtStartup = NotifyConnectionDownAtStartupCheckBox.IsChecked == true;
-        if (int.TryParse(ConnectionRefireMinutesBox.Text, out var refire))
-            App.ConnectionRefireMinutes = Math.Clamp(refire, 0, 1440);
+        if (WholeNumberBox(ConnectionRefireMinutesBox, 0, 1440, "Re-alert while a problem lasts every (min)", validationErrors, out var refireValue, zeroIsOff: true))
+            App.ConnectionRefireMinutes = refireValue;
         App.NotifyAgHealth = NotifyAgHealthCheckBox.IsChecked == true;
-        /* Clamped to the same ranges App clamps on load and Darling clamps on read, so the stored value and
-           the effective value can never disagree. An unparseable box keeps the current setting rather than
-           silently zeroing the lag trigger, which would DISABLE it. */
-        if (int.TryParse(AgLagAlertSecondsBox.Text, out var agLag))
-            App.AgLagAlertSeconds = Math.Clamp(agLag, 0, 86400);
-        if (long.TryParse(AgRedoQueueAlertKbBox.Text, out var agRedo))
-            App.AgRedoQueueAlertKb = Math.Clamp(agRedo, 0L, 1073741824L);
-        if (int.TryParse(AgDisconnectRefireMinutesBox.Text, out var agRefire))
-            App.AgDisconnectRefireMinutes = Math.Clamp(agRefire, 0, 1440);
+        if (WholeNumberBox(AgLagAlertSecondsBox, 0, 86400, "Alert when a secondary is behind by (sec)", validationErrors, out var aglagValue, zeroIsOff: true))
+            App.AgLagAlertSeconds = aglagValue;
+        if (WholeNumberBox(AgRedoQueueAlertKbBox, 0L, 1073741824L, "Redo queue reaches (KB)", validationErrors, out var redoValue, zeroIsOff: true))
+            App.AgRedoQueueAlertKb = redoValue;
+        if (WholeNumberBox(AgDisconnectRefireMinutesBox, 0, 1440, "Re-alert while a replica is still disconnected every (min)", validationErrors, out var agreValue, zeroIsOff: true))
+            App.AgDisconnectRefireMinutes = agreValue;
         App.AlertCpuEnabled = AlertCpuCheckBox.IsChecked == true;
-        if (int.TryParse(AlertCpuThresholdBox.Text, out var cpu) && cpu > 0 && cpu <= 100)
-            App.AlertCpuThreshold = cpu;
+        if (WholeNumberBox(AlertCpuThresholdBox, 1, 100, "CPU above (%)", validationErrors, out var cpuValue))
+            App.AlertCpuThreshold = cpuValue;
         App.AlertCpuMode = AlertCpuModeBox.SelectedIndex == 1 ? CpuAlertMode.SqlOnly : CpuAlertMode.Total;
         App.AlertBlockingEnabled = AlertBlockingCheckBox.IsChecked == true;
-        if (int.TryParse(AlertBlockingThresholdBox.Text, out var blocking) && blocking > 0)
-            App.AlertBlockingThreshold = blocking;
-        /* #1839: >= 0, not > 0 like its siblings — 0 is this setting's OFF value, so rejecting it would
-           make the gate impossible to turn back off once enabled. */
-        if (int.TryParse(AlertBlockingWaitSecondsBox.Text, out var blockingWait) && blockingWait >= 0)
-            App.AlertBlockingWaitSecondsThreshold = blockingWait;
+        if (WholeNumberBox(AlertBlockingThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Blocking events", validationErrors, out var blkValue))
+            App.AlertBlockingThreshold = blkValue;
+        /* #1839: 0 is this setting's OFF value, so the range starts at 0. */
+        if (WholeNumberBox(AlertBlockingWaitSecondsBox, 0, int.MaxValue, "Long blocking wait (seconds)", validationErrors, out var bwaitValue, zeroIsOff: true))
+            App.AlertBlockingWaitSecondsThreshold = bwaitValue;
         App.AlertDeadlockEnabled = AlertDeadlockCheckBox.IsChecked == true;
-        if (int.TryParse(AlertDeadlockThresholdBox.Text, out var deadlock) && deadlock > 0)
-            App.AlertDeadlockThreshold = deadlock;
+        if (WholeNumberBox(AlertDeadlockThresholdBox, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "Deadlocks", validationErrors, out var dlValue))
+            App.AlertDeadlockThreshold = dlValue;
         App.AlertPoisonWaitEnabled = AlertPoisonWaitCheckBox.IsChecked == true;
         App.AlertRunnableQueueEnabled = AlertRunnableQueueCheckBox.IsChecked == true;
         /* #5641: the pair is checked together (RunnableQueueBarsInput): the engine's ClampBars rules, refused with a
@@ -1113,10 +1102,10 @@ public partial class SettingsWindow : Window
             validationErrors.AddRange(multipleErrors, AlertClientTimeoutsWarningMultipleBox);
         }
         App.AlertLongRunningQueryEnabled = AlertLongRunningQueryCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLongRunningQueryThresholdBox.Text, out var lrq) && lrq > 0)
-            App.AlertLongRunningQueryThresholdMinutes = lrq;
-        if (int.TryParse(AlertLongRunningQueryMaxResultsBox.Text, out var lrqMax) && lrqMax >= 1 && lrqMax <= int.MaxValue)
-            App.AlertLongRunningQueryMaxResults = lrqMax;
+        if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", validationErrors, out var lrqValue))
+            App.AlertLongRunningQueryThresholdMinutes = lrqValue;
+        if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", validationErrors, out var lrqmaxValue))
+            App.AlertLongRunningQueryMaxResults = lrqmaxValue;
         App.AlertLongRunningQueryExcludeSpServerDiagnostics = LrqExcludeSpServerDiagnosticsCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeWaitFor = LrqExcludeWaitForCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeBackups = LrqExcludeBackupsCheckBox.IsChecked == true;
@@ -1131,11 +1120,11 @@ public partial class SettingsWindow : Window
         App.AlertExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text);
         App.AlertExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList();
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
-        if (int.TryParse(AlertTempDbSpaceThresholdBox.Text, out var tempDb) && tempDb > 0 && tempDb <= 100)
-            App.AlertTempDbSpaceThresholdPercent = tempDb;
+        if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
+            App.AlertTempDbSpaceThresholdPercent = tdbValue;
         App.AlertTempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true;
-        if (int.TryParse(AlertTempDbLogSpaceThresholdBox.Text, out var tempDbLog) && tempDbLog > 0 && tempDbLog <= 100)
-            App.AlertTempDbLogSpaceThresholdPercent = tempDbLog;
+        if (WholeNumberBox(AlertTempDbLogSpaceThresholdBox, 1, 100, "tempdb log used over (%)", validationErrors, out var tdblogValue))
+            App.AlertTempDbLogSpaceThresholdPercent = tdblogValue;
         App.AlertTempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true;
         App.AlertInstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true;
         App.AlertMemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true;
@@ -1166,30 +1155,30 @@ public partial class SettingsWindow : Window
             validationErrors.AddRange(pileupWindowErrors, AlertWaitPileupWindowBox);
         }
         App.AlertLowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct >= 0 && lowDiskPct <= 100)
-            App.AlertLowDiskThresholdPercent = lowDiskPct;
-        if (int.TryParse(AlertLowDiskThresholdGbBox.Text, out var lowDiskGb) && lowDiskGb >= 0)
-            App.AlertLowDiskThresholdGb = lowDiskGb;
+        if (WholeNumberBox(AlertLowDiskThresholdPercentBox, 0, 100, "Volume free space under (%)", validationErrors, out var ldpValue))
+            App.AlertLowDiskThresholdPercent = ldpValue;
+        if (WholeNumberBox(AlertLowDiskThresholdGbBox, 0, int.MaxValue, "Volume free space under (GB)", validationErrors, out var ldgValue))
+            App.AlertLowDiskThresholdGb = ldgValue;
         App.AlertPvsEnabled = AlertPvsCheckBox.IsChecked == true;
-        if (int.TryParse(AlertPvsThresholdPercentBox.Text, out var pvsPct) && pvsPct >= 0 && pvsPct <= 100)
-            App.AlertPvsThresholdPercent = pvsPct;
-        if (int.TryParse(AlertPvsFloorGbBox.Text, out var pvsFloor) && pvsFloor >= 0)
-            App.AlertPvsFloorGb = pvsFloor;
+        if (WholeNumberBox(AlertPvsThresholdPercentBox, 0, 100, "Version store (PVS) over (% of database)", validationErrors, out var pvspValue))
+            App.AlertPvsThresholdPercent = pvspValue;
+        if (WholeNumberBox(AlertPvsFloorGbBox, 0, int.MaxValue, "Version store (PVS) at least (GB)", validationErrors, out var pvsfValue))
+            App.AlertPvsFloorGb = pvsfValue;
         App.AlertFileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true;
-        if (int.TryParse(AlertFileGrowthRiseMbBox.Text, out var growthRise) && growthRise >= 0)
-            App.AlertFileGrowthRiseMb = growthRise;
-        if (int.TryParse(AlertFileGrowthVolumePercentBox.Text, out var growthPct) && growthPct >= 0 && growthPct <= 100)
-            App.AlertFileGrowthVolumePercent = growthPct;
-        if (int.TryParse(AlertFileGrowthLookbackMinutesBox.Text, out var growthLookback) && growthLookback >= 5 && growthLookback <= 1440)
-            App.AlertFileGrowthLookbackMinutes = growthLookback;
+        if (WholeNumberBox(AlertFileGrowthRiseMbBox, 0, int.MaxValue, "Database file growing over (MB/hr)", validationErrors, out var riseValue, zeroIsOff: true))
+            App.AlertFileGrowthRiseMb = riseValue;
+        if (WholeNumberBox(AlertFileGrowthVolumePercentBox, 0, 100, "Database file over (% of its volume)", validationErrors, out var vpctValue, zeroIsOff: true))
+            App.AlertFileGrowthVolumePercent = vpctValue;
+        if (WholeNumberBox(AlertFileGrowthLookbackMinutesBox, 5, 1440, "Database file growth averaged over (min)", validationErrors, out var lookValue))
+            App.AlertFileGrowthLookbackMinutes = lookValue;
         App.AlertLongRunningJobEnabled = AlertLongRunningJobCheckBox.IsChecked == true;
-        if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult >= 2 && jobMult <= 20)
-            App.AlertLongRunningJobMultiplier = jobMult;
-        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var jobMaxMinutes) && jobMaxMinutes >= 0 && jobMaxMinutes <= 10080)
+        if (WholeNumberBox(AlertLongRunningJobMultiplierBox, 2, 20, "Agent jobs running over (x historical average)", validationErrors, out var multValue))
+            App.AlertLongRunningJobMultiplier = multValue;
+        if (WholeNumberBox(AlertLongRunningJobMaxMinutesBox, 0, 10080, "The Long-Running Job limit (minutes)", validationErrors, out var jobMaxMinutes, zeroIsOff: true))
             App.AlertLongRunningJobMaxMinutes = jobMaxMinutes;
         App.AlertFailedJobEnabled = AlertFailedJobCheckBox.IsChecked == true;
-        if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback >= 1 && failedJobLookback <= 1440)
-            App.AlertFailedJobLookbackMinutes = failedJobLookback;
+        if (WholeNumberBox(AlertFailedJobLookbackBox, 1, 1440, "Agent job failed in the last (minutes)", validationErrors, out var jobfValue))
+            App.AlertFailedJobLookbackMinutes = jobfValue;
         App.AlertDatabaseStateEnabled = AlertDatabaseStateCheckBox.IsChecked == true;
         /* #5881: the value saved is held in a local, not read back from App.AlertCooldownMinutes at the root write below:
            another thread can rewrite that process-wide static between the parse and the write, and the file then carries
@@ -1561,9 +1550,7 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the SMTP keys on the shared document (#2433). Still <c>void</c>, and now honestly so: it
-    /// no longer performs a write, so there is no longer a failure for it to be unable to report. That is
-    /// the difference between removing the partial-save state and describing it.
+    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself.
     /// </summary>
     private bool SaveSmtpSettings(JsonNode root)
     {
@@ -1674,10 +1661,9 @@ public partial class SettingsWindow : Window
             SmtpSslCheckBox.IsChecked == true, SmtpUsernameBox.Text?.Trim(), SmtpPasswordIsSet());
 
     /// <summary>
-    /// Non-blocking confirm shown at Save and Send Test when SSL is off and a login is set, so the username
-    /// and password would go to the mail server unencrypted. Yes proceeds; No cancels the action.
-    /// <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright: an internal relay on
-    /// port 25 is a real setup.
+    /// Confirm shown at Save and Send Test when SSL is off and a login is set, so the credentials would go to the mail server
+    /// unencrypted. Yes proceeds, No cancels. <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright:
+    /// an internal relay on port 25 is a real setup.
     /// </summary>
     private bool ConfirmCleartextSmtp(string action)
     {
@@ -1878,12 +1864,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Persists the webhook settings. Returns false when the generic channel is enabled with a headers JSON
-    /// or body template that cannot produce a valid request — the values are still saved (so the operator
-    /// doesn't lose their typing), but they're told, because a broken template silently drops every alert.
-    /// Follows <see cref="SaveAlertSettings"/>'s bool contract: the caller suppresses the "Settings saved" toast.
-    /// Mutates the shared document rather than rewriting settings.json itself (#2433), so the bool is about
-    /// the configuration and nothing else.
+    /// Persists the webhook settings. Returns false when the generic channel is enabled with a headers JSON or body template
+    /// that cannot produce a valid request. The values are still saved so the operator keeps their typing. The caller suppresses
+    /// the "Settings saved" toast on false, as for <see cref="SaveAlertSettings"/>. Mutates the shared document (#2433).
     /// </summary>
     private bool SaveWebhookSettings(JsonNode root)
     {
@@ -2137,10 +2120,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Non-blocking confirm shown when an http:// generic-webhook URL carries headers — the Authorization
-    /// token would go on the wire in cleartext (#1506). Yes proceeds; No cancels the action. <paramref
-    /// name="action"/> is the verb ("Save" / "Send"). Not blocked outright: a plaintext POST to a trusted LAN
-    /// listener is a legitimate setup.
+    /// Confirm shown when an http:// generic-webhook URL carries headers, so the Authorization token would go out in cleartext
+    /// (#1506). Yes proceeds, No cancels. <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright:
+    /// a plaintext POST to a trusted LAN listener is legitimate.
     /// </summary>
     private bool ConfirmCleartextWebhook(string action)
     {
@@ -2152,10 +2134,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Tests the generic webhook with the values currently in the boxes (not the saved ones), like the
-    /// Teams/Slack test buttons. A malformed headers JSON or body template comes back as the error message
-    /// rather than an exception, so the operator fixes it here instead of discovering it when a real alert
-    /// silently fails to deliver.
+    /// Tests the generic webhook with the values in the boxes, not the saved ones. A malformed headers JSON or body template
+    /// comes back as the error message rather than an exception.
     /// </summary>
     private async void TestGenericButton_Click(object sender, RoutedEventArgs e)
     {

@@ -15,10 +15,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// What the web download of the investigation cases shares across requests (#6236): at most ONE export runs at a time in the
-/// process, from the moment its work file exists until the file is gone, so the disk it holds is one file, and a second
-/// request answers busy instead of waiting. It also names the folder the work file lives in (the service's own data folder)
-/// and carries the route's test seams.
+/// What the web download of the investigation cases shares across requests (#6236): at most one export runs at a time in the process, from
+/// when its work file exists until it is gone, and a second request answers busy instead of waiting. It also names the folder the work file
+/// lives in (the service's own data folder) and carries the route's test seams.
 /// </summary>
 public sealed class InvestigationExportGate(string folder)
 {

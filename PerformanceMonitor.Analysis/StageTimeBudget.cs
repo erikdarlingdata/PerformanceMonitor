@@ -16,9 +16,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #9879: what one pass left out because a stage's time budget ended: the anomaly detectors that had not finished, and
-/// the findings whose drill-down had not. Both lists are in the order the pass runs them. A drill-down entry is the root
-/// fact key of its finding, once per finding.
+/// #9879: what one pass left out because a stage's time budget ended: the anomaly detectors that had not finished, and the
+/// findings whose drill-down had not, in the order the pass runs them. A drill-down entry is the root fact key of its finding,
+/// once per finding.
 /// </summary>
 public sealed record StageTimeCuts(
     IReadOnlyList<string> Detectors, TimeSpan? DetectorBudget,
@@ -28,14 +28,19 @@ public sealed record StageTimeCuts(
     public static readonly StageTimeCuts None = new([], null, [], null);
 
     /// <summary>
-    /// The root fact key of each finding whose before and after compare the pass left out because the compare's time
-    /// budget ended. The finding itself is in the reply and states the change. Empty when the compare finished and when
-    /// the pass ran none.
+    /// The root fact key of each finding whose before and after compare was left out because the compare's budget ended. The
+    /// finding itself is in the reply. Empty when the compare finished or the pass ran none.
     /// </summary>
     public IReadOnlyList<string> Compares { get; init; } = [];
 
     /// <summary>The length of the compare's budget, for the reply's note. Null with no budget.</summary>
     public TimeSpan? CompareBudget { get; init; }
+
+    /// <summary>
+    /// #11356: the pass's record of when each detector started, so a <c>detectors_left_out</c> entry says whether the detector
+    /// had started. Null when the pass kept none, and then the entries carry no <c>started</c>.
+    /// </summary>
+    public ReadTimeline? Timeline { get; init; }
 
     /// <summary>
     /// The reads no stage owns that the pass left out because its end instant fired before they finished, by the names
@@ -59,14 +64,10 @@ public sealed record StageTimeCuts(
 }
 
 /// <summary>
-/// #9879: the time an on-demand <c>analyze_server</c> pass gives the stages the family budget
-/// (<see cref="FamilyTimeBudget"/>) does not reach, and what the reply says when one is cut. Each is counted from the
-/// start of the pass, so each is an instant and the reads ahead of a stage come out of it. The anomaly detectors run
-/// beside the family reads and end with them. The configuration change compare runs after both and ends 0.75 seconds
-/// later. The drill-downs run after the compare and end 0.75 seconds after it, so the stated budgets of one pass add up
-/// to <see cref="OnDemandDrillDowns"/>. The reads no stage owns (the opening reads, the configuration snapshots, the
-/// prior weeks' findings and the mute rules) end at <see cref="OnDemandPassEnd"/>, the last instant of the pass. The
-/// scheduled pass has none of them.
+/// #9879: the time an on-demand <c>analyze_server</c> pass gives the stages outside <see cref="FamilyTimeBudget"/>, as instants
+/// from the pass start. The detectors end with the family reads. The compare ends a step after them, drill-downs a step after
+/// the compare (<see cref="OnDemandDrillDowns"/>). Reads no stage owns end at <see cref="OnDemandPassEnd"/>. The scheduled pass
+/// has none of these.
 /// </summary>
 public static class StageTimeBudget
 {
@@ -77,10 +78,9 @@ public static class StageTimeBudget
     public static readonly TimeSpan OnDemandDrillDowns = TimeSpan.FromSeconds(4.5);
 
     /// <summary>
-    /// The time an on-demand pass has, from its start, before it stops the before and after compare of a configuration
-    /// change. The compare is two whole fact collections and runs ahead of the drill-downs, so its instant is earlier
-    /// than <see cref="OnDemandDrillDowns"/>: a compare that runs to its end of time still leaves every finding its
-    /// drill-down time.
+    /// The time an on-demand pass has, from its start, before it stops the before and after compare of a configuration change. The
+    /// compare is two whole fact collections and runs ahead of the drill-downs, so its instant is earlier than
+    /// <see cref="OnDemandDrillDowns"/> and a compare that runs to its end still leaves every finding its drill-down time.
     /// </summary>
     public static readonly TimeSpan OnDemandConfigCompare = TimeSpan.FromSeconds(3.75);
 
@@ -91,9 +91,8 @@ public static class StageTimeBudget
     public static readonly TimeSpan OnDemandReplyTail = TimeSpan.FromSeconds(0.25);
 
     /// <summary>
-    /// The last instant of an on-demand pass, from its start: when every read no stage owns stops. Each of them is one
-    /// short read the pass makes between its stages, so it sits after every stage's instant and no read the pass waits for
-    /// runs past it.
+    /// The last instant of an on-demand pass: when every read no stage owns stops. Each is one short read between stages, so it sits
+    /// after every stage's instant and no read the pass waits for runs past it.
     /// </summary>
     public static readonly TimeSpan OnDemandPassEnd = OnDemandDrillDowns + OnDemandReplyTail;
 
@@ -115,9 +114,9 @@ public static class StageTimeBudget
     public const string MuteFilter = "mute_filter";
 
     /// <summary>
-    /// #10446: the read of the forcing and automatic-plan-correction state behind each force-plan target. The tool makes it
-    /// after the pass's drill-downs, to say whether a plan can be forced now, and it stops at the pass's last instant. A
-    /// reply without it says so in each target's <c>state_note</c>, and the findings are the pass's whole answer.
+    /// #10446: the read of the forcing and automatic-plan-correction state behind each force-plan target, made after the
+    /// drill-downs to say whether a plan can be forced now. It stops at the pass's last instant. A reply without it says so in each
+    /// target's <c>state_note</c>.
     /// </summary>
     public const string ForcePlanState = "force_plan_state";
 
@@ -136,11 +135,9 @@ public static class StageTimeBudget
     public const string Reason = FamilyTimeBudget.Reason;
 
     /// <summary>
-    /// What a reply says about the store when the pass left anything out for time, in any of its budgeted stages: a
-    /// family, an anomaly detector, a configuration change's compare, a drill-down or a read no stage owns
-    /// (<see cref="AnalysisContext.LeftOutForTime"/>). Such a pass stores no
-    /// findings, so the stored latest batch is the last pass that left nothing out. Said once per reply, after the
-    /// sentences that name what was left out.
+    /// What a reply says about the store when the pass left anything out for time in any budgeted stage
+    /// (<see cref="AnalysisContext.LeftOutForTime"/>). Such a pass stores no findings, so the stored latest batch is the last pass
+    /// that left nothing out. Said once per reply, after the sentences that name what was left out.
     /// </summary>
     public const string NotStored =
         "This pass's findings were not stored, because it left something out for time: get_analysis_findings shows the last whole pass, not this one.";
@@ -185,17 +182,15 @@ public static class StageTimeBudget
             MuteFilter =>
                 $"This call ended before it could read the mute rules: it gives that read {seconds} s from its start, and a finding cannot be shown without knowing whether it is muted. No finding is in this answer and that is not an all-clear. The same call again often finishes, and the scheduled pass has no time limit.",
             ForcePlanState =>
-                $"The forcing and automatic-plan-correction state read was left out for time: this call stops it {seconds} s from its start, so each force-plan target's state_note says the state was not read and eligible rests only on the finding's own evidence. The findings in this answer are whole.",
+                $"The forcing and automatic-plan-correction state read was left out for time: this call stops it {seconds} s from its start, so each force-plan target's state_note says what was not read and eligible can miss a blocker. The findings in this answer are whole.",
             _ => null
         };
     }
 
     /// <summary>
-    /// <paramref name="payload"/> itself when the pass cut none of the stages, so such a reply keeps its bytes. Otherwise
-    /// the payload as a <see cref="JsonObject"/> with <c>detectors_left_out</c>, <c>compares_left_out</c> and then
-    /// <c>drill_downs_left_out</c> appended last, each only when it has an entry: one per detector in detector order, one
-    /// per finding whose compare was left out, and one per root fact key in finding order with the number of findings it
-    /// stands for. <c>reads_left_out</c> follows them, one entry per read no stage owns that the pass left out.
+    /// <paramref name="payload"/> itself when nothing was cut, so the reply keeps its bytes. Otherwise a <see cref="JsonObject"/>
+    /// with <c>detectors_left_out</c>, <c>compares_left_out</c>, <c>drill_downs_left_out</c> (one per root fact key, with its
+    /// finding count) then <c>reads_left_out</c> appended last, each only when it has entries.
     /// </summary>
     public static object Attach(object payload, StageTimeCuts cuts, JsonSerializerOptions options)
     {
@@ -208,12 +203,20 @@ public static class StageTimeBudget
         if (cuts.Detectors.Count > 0)
         {
             var seconds = Math.Round((cuts.DetectorBudget ?? OnDemandDetectors).TotalSeconds, 1);
-            reply["detectors_left_out"] = new JsonArray(cuts.Detectors.Select(detector => (JsonNode)new JsonObject
+            reply["detectors_left_out"] = new JsonArray(cuts.Detectors.Select(detector =>
             {
-                ["detector"] = detector,
-                ["reason"] = Reason,
-                ["budget_seconds"] = seconds,
-                ["read_it_with"] = $"the same call again, or {LastWholePass}"
+                var entry = new JsonObject
+                {
+                    ["detector"] = detector,
+                    ["reason"] = Reason,
+                    ["budget_seconds"] = seconds,
+                    ["read_it_with"] = $"the same call again, or {LastWholePass}"
+                };
+
+                /* #11356: false is a detector that never started, true one the deadline stopped part way. */
+                if (cuts.Timeline?.WasStarted(ReadTimeline.DetectorStage, detector) is { } started)
+                    entry["started"] = started;
+                return (JsonNode)entry;
             }).ToArray());
         }
 

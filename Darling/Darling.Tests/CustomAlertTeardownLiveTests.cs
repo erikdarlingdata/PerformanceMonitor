@@ -101,6 +101,30 @@ public sealed class CustomAlertTeardownLiveTests
     }
 
     [Fact]
+    public async Task Delete_WhenTheFiringServersCannotBeRead_StillDeletesTheRule()
+    {
+        var baseConnectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+
+        var created = Assert.IsType<CustomAlertRuleResult.Ok>(
+            await rules.CreateAsync("car_unreadable", null, SampleDefinition, true, "test", ct));
+        var ruleId = created.Rule!.Id;
+
+        /* Only the firing-servers read joins the server registry's name, so it alone fails. */
+        await using (var breakRead = dataSource.CreateCommand("ALTER TABLE config_monitored_servers RENAME COLUMN name TO name_moved"))
+        {
+            await breakRead.ExecuteNonQueryAsync(ct);
+        }
+
+        Assert.IsType<CustomAlertRuleResult.Ok>(
+            await CustomAlertEvaluator.ResolveAndDeleteRuleAsync(dataSource, ruleId, logger: null, ct));
+        Assert.IsNotType<CustomAlertRuleResult.Ok>(await rules.GetAsync(ruleId, ct));
+    }
+
+    [Fact]
     public async Task Delete_FiringRule_WritesRecoveryRow_ThenCascadesStateAway()
     {
         var connectionString = RequireLivePostgres();
@@ -126,6 +150,18 @@ public sealed class CustomAlertTeardownLiveTests
 
             // A recovery row was written for the firing subject BEFORE the cascade removed its state.
             Assert.Equal(1, await CountAlertLogAsync(dataSource, ruleName + " Resolved", serverId, ct));
+            /* This writer does not scrub, so the message is exactly the server name, the rule name and a fixed reason:
+               anything collected from a server that joins it would reach stored alert text unfiltered (#5360). */
+            await using (var stored = dataSource.CreateCommand(
+                "SELECT server_name, detail_text FROM config_alert_log WHERE server_id = $1 AND metric_name = $2"))
+            {
+                stored.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                stored.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ruleName + " Resolved" });
+                await using var reader = await stored.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.Equal($"{reader.GetString(0)}: {ruleName} resolved because {CustomAlertTeardown.ReasonDeleted}", reader.GetString(1));
+            }
+
             // State is gone (FK cascade) and so is the rule.
             Assert.Empty(await state.ListForRuleAsync(ruleId, ct));
             Assert.IsType<CustomAlertRuleResult.NotFound>(await rules.GetAsync(ruleId, ct));

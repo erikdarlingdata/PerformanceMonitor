@@ -11,16 +11,10 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The single profile-or-self credential-resolution indirection point for connection-string
-/// consumers. Owns a <see cref="CredentialService"/> and an optional <see cref="IProfileLookup"/>
-/// and wraps the static fail-closed atomic-tuple resolution on <see cref="ServerConnection"/> so the
-/// ~24 call sites move from <c>server.GetConnectionString(credentialService)</c> (the removed instance
-/// overload) to <c>resolver.GetConnectionString(server)</c>.
-///
-/// Coupling is acyclic: the resolver depends only on <see cref="CredentialService"/> +
-/// <see cref="IProfileLookup"/>; it never references <see cref="ProfileManager"/> concretely.
-/// A null <see cref="IProfileLookup"/> means "no profiles" — every server resolves to its own inline
-/// auth, i.e. today's behavior.
+/// The single credential-resolution point for connection-string consumers: wraps the static fail-closed atomic-tuple
+/// resolution on <see cref="ServerConnection"/>. Depends only on <see cref="CredentialService"/> and
+/// <see cref="IProfileLookup"/>, never <see cref="ProfileManager"/>. A null lookup means no profiles, so every server
+/// uses its own inline auth.
 /// </summary>
 public sealed class CredentialResolver
 {
@@ -82,9 +76,8 @@ public sealed class CredentialResolver
     }
 
     /// <summary>
-    /// Resolves a connection string targeting a NAMED database rather than the server's configured default
-    /// or utility database (#2407). Azure SQL Database has no cross-database execution, so a proc that reads
-    /// a database has to be run from inside it — the Utility DB indirection cannot apply there.
+    /// Resolves a connection string for a NAMED database (#2407). Azure SQL Database has no cross-database execution,
+    /// so a proc that reads a database must run inside it.
     /// </summary>
     public string GetConnectionStringForDatabase(ServerConnection server, string databaseName)
     {

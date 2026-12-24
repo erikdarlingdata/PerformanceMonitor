@@ -18,10 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// PostgreSQL store reads backing <c>find_hotspots</c> and <c>analyze_window</c> (#10353, Part 1(e) of #10346).
-/// Zero schema migrations: reads existing <c>v_tempdb_stats</c>, <c>v_database_size_stats</c>, <c>v_perfmon_stats</c>,
-/// <c>v_query_snapshots</c>, and <c>default_trace_events</c> (through <see cref="DarlingDefaultTraceReader"/> for
-/// server-local to UTC conversion).
+/// PostgreSQL store reads backing <c>find_hotspots</c> and <c>analyze_window</c> (#10353, #10346).
+/// Reads existing views only, with no schema migration.
 /// </summary>
 internal static class DarlingHotspotReader
 {
@@ -160,12 +158,9 @@ internal static class DarlingHotspotReader
 
     /// <summary>
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
-    /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
-    /// <para>#10373 item 3: the 20,000-row cap cuts the quietest snapshots, not the newest. Snapshots come heaviest first
-    /// (sum of tempdb use across the snapshot's sessions, then sum of transaction log use, then newest), and sessions
-    /// inside a snapshot by tempdb use, so a peak late in a long window survives the cut and a snapshot that straddles the
-    /// cut loses its lightest sessions. The payload only groups and takes maxima, so row order does not change its
-    /// counts, and its own <c>Take(cap)</c> drops the same tail.</para>
+    /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Omits <c>tran_start_time</c> (ServerLocal).
+    /// <para>#10373: the 20,000-row cap cuts the quietest snapshots, not the newest. Snapshots come heaviest first
+    /// (tempdb use, then log use, then newest), so a late peak survives the cut. Row order does not change the payload's counts.</para>
     /// </summary>
     public static readonly string CollapsedQuerySnapshotsSql = $"""
         WITH ranked AS (
@@ -281,9 +276,8 @@ internal static class DarlingHotspotReader
     }
 
     /// <summary>
-    /// Answers where retention starts relative to <paramref name="windowStartUtc"/> (#10373 item 4): the window start itself
-    /// when the table holds a row at or before it, the real earliest time when retention begins after it, null when the
-    /// server has no rows.
+    /// Where retention starts relative to <paramref name="windowStartUtc"/> (#10373): the window start when the table holds a row
+    /// at or before it, else the real earliest time, or null when the server has no rows.
     /// </summary>
     public static async Task<DateTime?> GetEarliestTimeAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime windowStartUtc, CancellationToken cancellationToken = default)

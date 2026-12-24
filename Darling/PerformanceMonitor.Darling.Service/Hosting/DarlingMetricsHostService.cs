@@ -28,11 +28,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// #9013: the opt-in Prometheus port. It reads its own <c>metrics</c> block (file-only, a change needs a restart), runs a slim
-/// Kestrel app on its own port and serves <c>GET /metrics</c> from an in-memory snapshot that one background refresh rebuilds at
-/// most once a minute, so a scrape never reads the store. A bad block turns off only the port, with one Critical line, and
-/// collection, web and MCP keep running. No failure here stops the service start. The store login is resolved on the first
-/// refresh, not at start: the worker may still be provisioning it.
+/// #9013: the opt-in Prometheus port. It reads its own file-only <c>metrics</c> block (a change needs a restart) and serves
+/// <c>GET /metrics</c> from a slim Kestrel app, from an in-memory snapshot that one background refresh rebuilds at most once a
+/// minute, so a scrape never reads the store. A bad block turns off only the port, with one Critical line. No failure here stops
+/// the service start. The store login is resolved on the first refresh because the worker may still be provisioning it.
 /// </summary>
 internal sealed class DarlingMetricsHostService : IHostedService, IAsyncDisposable
 {
@@ -241,11 +240,10 @@ internal sealed class DarlingMetricsHostService : IHostedService, IAsyncDisposab
 
     /// <summary>
     /// #9013: one <c>GET /metrics</c>, gated in the MCP host's order (#5288): an address outside <c>metrics.allowFrom</c> is a 403
-    /// whatever token it sends, then a missing or wrong bearer token is a 401, both with an empty body; only then the scrape. The
-    /// address is the TCP peer: forwarded headers are never read, and loopback is always admitted, as on web and MCP. An empty
-    /// <c>allowFrom</c> means no address filter, so the list is not asked at all (an empty list admits nobody). A presented bearer token
-    /// goes through <paramref name="tokenThrottle"/> first, as on MCP: a source held after repeated wrong tokens gets 429 with
-    /// <c>Retry-After</c> and nothing is compared.
+    /// whatever token it sends, then a missing or wrong bearer token is a 401 (both with an empty body), then the scrape. The address
+    /// is the TCP peer, forwarded headers are never read, and loopback is always admitted. An empty <c>allowFrom</c> means no address
+    /// filter (an empty list admits nobody). A presented token goes through <paramref name="tokenThrottle"/> first: a held source
+    /// gets 429 with <c>Retry-After</c> and nothing is compared.
     /// </summary>
     internal static async Task Answer(
         HttpContext context, MetricsCheck check, DarlingMetricsSnapshotCache cache, DarlingHttpRefusalLog refusals,
@@ -331,9 +329,9 @@ internal sealed class DarlingMetricsHostService : IHostedService, IAsyncDisposab
     }
 
     /// <summary>
-    /// #9013: the store data source, built at most once, on the first refresh that needs it. A login that is not there yet (the
-    /// worker has not provisioned it, or a managed credential is not stored) gives null, which fails that refresh; the next
-    /// refresh, a minute later, tries again. Null before a start that read an enabled block.
+    /// #9013: the store data source, built at most once, on the first refresh that needs it. A login that is not there yet (not
+    /// provisioned, or a managed credential not stored) gives null, which fails that refresh and is retried a minute later. Null
+    /// before a start that read an enabled block.
     /// </summary>
     internal async Task<NpgsqlDataSource?> StoreDataSourceAsync(CancellationToken ct)
     {
@@ -438,10 +436,9 @@ internal sealed class DarlingMetricsHostService : IHostedService, IAsyncDisposab
     }
 
     /// <summary>
-    /// #9013, #9326: the warning for a bind off loopback. <paramref name="plainHttp"/> is true when no certificate is served, which
-    /// puts the token in the Authorization header on the network unencrypted whatever <c>metrics.allowFrom</c> holds;
-    /// <paramref name="noAllowFrom"/> is true when <c>metrics.allowFrom</c> is empty, which leaves the token as the only guard.
-    /// Called only when at least one is true.
+    /// #9013, #9326: the warning for a bind off loopback. <paramref name="plainHttp"/> is true when no certificate is served, so the
+    /// token crosses the network unencrypted whatever <c>metrics.allowFrom</c> holds. <paramref name="noAllowFrom"/> is true when
+    /// <c>metrics.allowFrom</c> is empty, which leaves the token as the only guard. Called only when at least one is true.
     /// </summary>
     internal static string BindWarning(IPAddress address, bool plainHttp, bool noAllowFrom)
     {

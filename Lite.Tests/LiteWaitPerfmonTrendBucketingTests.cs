@@ -244,9 +244,8 @@ public sealed class LiteTrendBucketingLiveTests : IClassFixture<SharedDuckDbFixt
         Assert.Equal(new long?[] { 300, 300, 300 }, points.Select(p => p.SampleIntervalSeconds).ToArray());
     }
 
-    /// <summary>The real guard for the 12-17x bug (#2234): <see cref="Lite.Tests.PerfmonIntervalAggregationTests"/>
-    /// pins the inner <c>MAX(sample_interval_seconds)</c> in source text, but no test before this one seeded
-    /// more than one instance row per collection — so a regression that turned that inner MAX into a SUM would
+    /// <summary>The guard for the 12-17x bug (#2234): the inner <c>MAX(sample_interval_seconds)</c> only shows with
+    /// more than one instance row per collection, and a regression that turned it into a SUM would
     /// pass every other test in this file. Transactions/sec-shaped: 12 instance rows (the production median) on
     /// the counter's ONE collection, each carrying the same delta and interval. A single-collection bucket's
     /// DeltaValue/SampleIntervalSeconds must equal that one collection's already-correctly-aggregated values —

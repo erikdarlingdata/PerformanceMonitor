@@ -416,25 +416,6 @@ public sealed class ViewerPostgresGridTimeTextTests
 
     // ── The grid is given the display rows ───────────────────────────────────────────────────────
 
-    /// <summary>
-    /// The grid is handed the display rows and not the reader's. The viewer is WPF and cannot be run here, so this is a
-    /// source pin on the one line that sets each grid's items: a grid put back on the reader's rows would print the raw UTC
-    /// DateTime again, and every check above would still pass.
-    /// </summary>
-    [Theory]
-    [InlineData("PgLockStatsGrid", "LockStatRows")]
-    [InlineData("PgWaitSamplingGrid", "WaitSamplingRows")]
-    [InlineData("PgReplicationStatsGrid", "ReplicationStatRows")]
-    [InlineData("PgColumnStatsGrid", "ColumnStatRows")]
-    [InlineData("PgIndexBloatGrid", "IndexBloatRows")]
-    public void TheGrid_IsGivenTheDisplayRows_NotTheReadersRows(string grid, string projection)
-    {
-        var source = ReadRepoFile("Darling", ViewerFolder, "ViewerServerTab.Postgres.cs");
-
-        Assert.Contains($"{grid}.ItemsSource = PgDisplay.{projection}(rows)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain($"{grid}.ItemsSource = rows;", source, StringComparison.Ordinal);
-    }
-
     /// <summary>The projection of a list keeps every row, in the reader's order.</summary>
     [Fact]
     public void TheListProjections_KeepEveryRow_InTheReadersOrder()

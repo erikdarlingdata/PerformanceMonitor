@@ -15,9 +15,8 @@ public static partial class McpToolGuideTopics
     public const string CpuTimeExtremesAndAttributionName = "cpu_time_extremes_and_attribution";
 
     /// <summary>
-    /// get_top_queries_by_cpu and get_top_procedures_by_cpu carried this identical sentence: min/max_cpu_ms
-    /// and min/max_elapsed_ms are lifetime extremes rather than windowed, and cpu_attribution's ratio is
-    /// omitted, never invented, when its inputs are missing.
+    /// Shared by get_top_queries_by_cpu and get_top_procedures_by_cpu: min/max_cpu_ms and min/max_elapsed_ms are lifetime
+    /// extremes, and cpu_attribution's ratio is omitted when its inputs are missing.
     /// </summary>
     public const string CpuTimeExtremesAndAttribution =
         "min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes for the plan's time in cache (same " +

@@ -19,11 +19,10 @@ namespace PerformanceMonitor.Collectors;
 public sealed record StatHeader(long Rows, long RowsSampled, float? PersistedSamplePercent);
 
 /// <summary>
-/// One statistics object on one table. <see cref="StatColumns"/> is the key column list as the catalog reports it, so a column name
-/// containing a comma stays one name. <see cref="ClusteredKeyColumns"/> are the clustering key columns SQL Server appends to the
-/// density vector of a nonclustered statistic. <see cref="StatsDate"/> is <c>STATS_DATE</c> exactly as the server returns it, in the
-/// server's local time: the value the next run compares with, so a time zone or daylight saving change never re-reads anything.
-/// <see cref="StatsDateUtc"/> is the same instant converted to UTC on the server at read time, the value shown to callers.
+/// One statistics object on one table. <see cref="StatColumns"/> is the key column list as the catalog reports it, so a column
+/// name containing a comma stays one name. <see cref="StatsDate"/> is <c>STATS_DATE</c> as the server returns it, in server local
+/// time: the value the next run compares with, so a time zone or daylight saving change never re-reads anything.
+/// <see cref="StatsDateUtc"/> is the same instant in UTC, for callers.
 /// </summary>
 public sealed record StatCandidate(
     int ObjectId,
@@ -88,9 +87,9 @@ public static class ColumnStatsModel
     public const long LowSelectivityRowsPerValue = 100_000;
 
     /// <summary>
-    /// Density row i describes the first i+1 key columns. Rows past the key columns describe the key plus clustering key columns
-    /// (SQL Server appends them to nonclustered statistics), skipping any already in the key. Names come from the catalog lists, never
-    /// from splitting text, and a row with no name left is dropped.
+    /// Density row i describes the first i+1 key columns. Rows past the key columns add the clustering key columns SQL Server
+    /// appends to nonclustered statistics, skipping any already in the key. Names come from the catalog lists. A row with no name
+    /// left is dropped.
     /// </summary>
     public static IReadOnlyList<StatPrefix> MapDensityRows(StatCandidate stat, IReadOnlyList<double> allDensityInOrder)
     {
@@ -179,10 +178,9 @@ public static class ColumnStatsModel
     }
 
     /// <summary>
-    /// The date check, and then the names: a rename (sp_rename of the table, the statistic or a column, ALTER SCHEMA ... TRANSFER) keeps
-    /// <c>STATS_DATE</c>, so a statistic whose stored schema, table or statistic name differs, or whose stored longest prefix is not the
-    /// leading part of the columns the statistic now has (with the clustering key columns), is read again. Names compare exactly, so a
-    /// change of case is a rename too. A stored prefix shorter than the column list is not a change: DBCC can return fewer rows.
+    /// A rename (sp_rename, ALTER SCHEMA ... TRANSFER) keeps <c>STATS_DATE</c>, so a statistic whose stored names differ, or whose
+    /// stored longest prefix is not the leading part of its current columns, is read again. Names compare exactly. A stored prefix
+    /// shorter than the column list is not a change: DBCC can return fewer rows.
     /// </summary>
     public static StatChange Decide(StatCandidate current, StoredStatistic? stored)
     {

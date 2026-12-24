@@ -16,13 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 internal static class LogTextSanitizer
 {
     /// <summary>
-    /// Makes attacker-supplied text safe to put in a log line: control characters become '.', and the
-    /// result is truncated.
-    ///
-    /// <para>CR and LF are the ones that matter. A log file is a text file and a reader — human or
-    /// otherwise — splits it on newlines, so a Host header carrying <c>\r\n</c> could forge whole log
-    /// entries. Truncation bounds the other half of the problem: a megabyte header should not become a
-    /// megabyte of log.</para>
+    /// Makes attacker-supplied text safe for a log line: control characters become '.', and the result is truncated.
+    /// CR and LF matter: a Host header carrying <c>\r\n</c> could forge log entries. Truncation bounds a megabyte header.
     /// </summary>
     internal static string Sanitize(string? value, int maxLength)
     {

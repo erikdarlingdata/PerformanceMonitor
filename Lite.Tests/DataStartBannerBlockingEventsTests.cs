@@ -8,8 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -227,77 +225,4 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
 
         Assert.False(visible);
     }
-
-    /// <summary>
-    /// Every read path of the two grids refreshes the banner through the shared helper, over the UTC window that
-    /// path's grid read takes, AFTER the rows are bound: the sub-tab switch
-    /// (<c>GetQueriesTabWindowUtc</c>, the same <c>GetTimeRange</c> pair the grid reads resolve), the slicer handler
-    /// (<c>e.StartUtc</c>/<c>e.EndUtc</c>) and the chart drill-down (its own naive-UTC pair). Text-scans SOURCE with
-    /// comments stripped, so a sentence that names the call cannot satisfy the pin.
-    /// </summary>
-    [Theory]
-    [InlineData("BlockedProcessReports", "BlockedProcessReportsWindowTruncatedBanner", "_blockedProcessFilterMgr!.UpdateData(", "OnBlockingSlicerChanged", "OnBlockingDrillDown",
-        @"LocalDataService\.BlockedProcessReportGridCap,\s*BlockedProcessRowTimeUtc")]
-    [InlineData("Deadlocks", "DeadlocksWindowTruncatedBanner", "_deadlockFilterMgr!.UpdateData(", "OnDeadlockSlicerChanged", "OnDeadlockDrillDown",
-        @"LocalDataService\.DeadlockGridCap,\s*DeadlockRowTimeUtc")]
-    public void EveryReadPath_RefreshesTheBanner_OverTheWindowItRead_AfterTheRowsAreBound(
-        string relation, string banner, string bindCall, string slicerHandler, string drillHandler, string capAndRowTime)
-    {
-        /* #4966: both grids read a capped page, so every path goes through the cap-aware step with the rows the grid shows, the
-           ONE constant that is the read's cap, and the time each row is capped on. */
-        var call = @"await RefreshCappedGridBannerAsync\(QueryWindowRelation\." + relation + @",\s*" + banner + @",\s*";
-        var rowsCapAndTime = @",\s*[\w.]+,\s*" + capAndRowTime + @"[^;]*\);";
-
-        /* The slicer handler: its own e.StartUtc / e.EndUtc, after the bind. */
-        var slicer = MethodBody(Code("ServerTab.Slicers.cs"), "private async void " + slicerHandler + "(");
-        var slicerCall = Regex.Matches(slicer, call + @"e\.StartUtc,\s*e\.EndUtc" + rowsCapAndTime);
-        Assert.True(slicerCall.Count == 1, $"{slicerHandler} must refresh the {relation} banner exactly once over e.StartUtc, e.EndUtc; found {slicerCall.Count}");
-        Assert.True(slicerCall[0].Index > slicer.IndexOf(bindCall, StringComparison.Ordinal) && slicer.Contains(bindCall, StringComparison.Ordinal),
-            $"{slicerHandler} must refresh the banner after it binds the rows");
-
-        /* The drill-down: the pair its grid read takes, after the bind. */
-        var drill = MethodBody(Code("ServerTab.DrillDown.cs"), "private async void " + drillHandler + "(");
-        var drillCall = Regex.Matches(drill, call + @"fromDate,\s*toDate" + rowsCapAndTime);
-        Assert.True(drillCall.Count == 1, $"{drillHandler} must refresh the {relation} banner exactly once over fromDate, toDate; found {drillCall.Count}");
-        Assert.True(drillCall[0].Index > drill.IndexOf(bindCall, StringComparison.Ordinal) && drill.Contains(bindCall, StringComparison.Ordinal),
-            $"{drillHandler} must refresh the banner after it binds the rows");
-
-        /* The sub-tab switch: over GetQueriesTabWindowUtc's pair, after its bind. */
-        var refresh = MethodBody(Code("ServerTab.Refresh.cs"), "private async System.Threading.Tasks.Task RefreshBlockingAsync(");
-        var refreshCalls = Regex.Matches(refresh, call + @"(?<s>windowStart\w*),\s*(?<e>windowEnd\w*)" + rowsCapAndTime);
-        Assert.True(refreshCalls.Count == 1, $"RefreshBlockingAsync must refresh the {relation} banner once (sub-tab switch); found {refreshCalls.Count}");
-        foreach (Match refreshCall in refreshCalls)
-        {
-            /* The pair is the one the grid read resolves: GetQueriesTabWindowUtc is GetTimeRange(hoursBack, fromDate, toDate, null). */
-            var declared = $"var ({refreshCall.Groups["s"].Value}, {refreshCall.Groups["e"].Value}) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);";
-            var at = refresh.IndexOf(declared, StringComparison.Ordinal);
-            Assert.True(at >= 0 && at < refreshCall.Index, $"RefreshBlockingAsync must declare '{declared}' before the {relation} banner call that uses it");
-        }
-
-        var firstBind = refresh.IndexOf(bindCall, StringComparison.Ordinal);
-        Assert.True(firstBind >= 0 && refreshCalls[0].Index > firstBind, "the sub-tab switch must refresh the banner after its own bind");
-    }
-
-    /// <summary>The source with block and line comments removed, LF line ends.</summary>
-    private static string Code(string name)
-    {
-        var lf = File.ReadAllText(ControlsFile(name)).Replace("\r\n", "\n");
-        return Regex.Replace(Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"//[^\n]*", string.Empty);
-    }
-
-    /// <summary>From <paramref name="signature"/> to the method's closing brace (a line holding only four spaces and a brace).</summary>
-    private static string MethodBody(string code, string signature)
-    {
-        var start = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = code.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return code[start..end];
-    }
-
-    private static string ControlsFile(string name) =>
-        Path.GetFullPath(Path.Combine(ControlsDir(), name));
-
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

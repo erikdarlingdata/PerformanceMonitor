@@ -8,13 +8,12 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Darling.Tests;
 using DuckDB.NET.Data;
 using Lite.Tests;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -27,11 +26,11 @@ namespace PerformanceMonitorLite.Tests;
 /// samples sat 24 to 28 hours back between 03:45 and 04:00 UTC. The read found none, so HasCpuSample was false
 /// and the CPU and VM right-sizing rules gave no advice: six FinOpsTests failed every day in that quarter hour.
 /// The seeder takes a clock, so this class places the samples as a run at 03:50 would, without waiting for the
-/// real clock to get there. The source pin below keeps the window this class checks equal to the read's.</para>
+/// real clock to get there. The read test below keeps the window this class checks equal to the read's.</para>
 /// </summary>
 public sealed class FinOpsCpuSampleWindowTests : IClassFixture<SharedDuckDbFixture>
 {
-    /// <summary>The hours <c>GetUtilizationEfficiencyAsync</c> reads back from now. Pinned to its source below.</summary>
+    /// <summary>The hours <c>GetUtilizationEfficiencyAsync</c> reads back from now. Checked against the read below.</summary>
     private const int UtilizationWindowHours = 24;
 
     /// <summary>Every FinOps scenario that seeds cpu_utilization_stats. A new one goes here too.</summary>
@@ -113,47 +112,51 @@ WHERE server_id = $1";
         }
     }
 
-    /// <summary>
-    /// The read's CPU window is the last <see cref="UtilizationWindowHours"/> hours from now: the cutoff, the
-    /// parameter that carries it, and the cpu_stats filter that uses it.
-    /// </summary>
+    /// <summary>The read counts the samples of the last <see cref="UtilizationWindowHours"/> hours and no older one.</summary>
     [Fact]
-    public void UtilizationReadCpuWindowIsTheLast24Hours()
+    public async Task UtilizationRead_CountsOnlyTheCpuSamplesInsideItsWindow()
     {
-        const string Signature = "Task<UtilizationEfficiencyRow?> GetUtilizationEfficiencyAsync(";
-
-        var source = ParitySource.ReadFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        var at = stripped.IndexOf(Signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, "GetUtilizationEfficiencyAsync was not found.");
-        Assert.Equal(-1, stripped.IndexOf(Signature, at + 1, StringComparison.Ordinal));
-
-        var open = stripped.IndexOf('{', at);
-        var body = CSharpSourceWalker.BraceBalanced(stripped, open);
-        var code = Regex.Replace(body, @"\s+", " ");
-
-        Assert.Contains($"var cutoff = DateTime.UtcNow.AddHours(-{UtilizationWindowHours});", code);
-        Assert.Contains(
-            "command.Parameters.Add(new DuckDBParameter { Value = serverId }); " +
-            "command.Parameters.Add(new DuckDBParameter { Value = cutoff });",
-            code);
-
-        /* The SQL is a string literal, blanked in the stripped copy: read it from the same span of the source. */
-        var rawBody = source.Substring(open, body.Length);
-        var cte = rawBody.IndexOf("cpu_stats AS (", StringComparison.Ordinal);
-        Assert.True(cte >= 0, "The cpu_stats CTE was not found.");
-
-        var depth = 0;
-        var end = rawBody.IndexOf('(', cte);
-        for (; end < rawBody.Length; end++)
+        var now = DateTime.UtcNow;
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
         {
-            if (rawBody[end] == '(') depth++;
-            else if (rawBody[end] == ')' && --depth == 0) break;
+            await connection.OpenAsync();
+
+            using (var memory = connection.CreateCommand())
+            {
+                memory.CommandText = @"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb,
+     target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+VALUES (-1, $1, $2, 'WindowSrv', 8192, 4000, 4000, 3000, 2000)";
+                memory.Parameters.Add(new DuckDBParameter { Value = now.AddHours(-1) });
+                memory.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
+                await memory.ExecuteNonQueryAsync();
+            }
+
+            foreach (var (id, at, cpu) in new[]
+            {
+                (-2L, now.AddHours(-(UtilizationWindowHours - 1)), 40),
+                (-3L, now.AddHours(-(UtilizationWindowHours + 1)), 90),
+            })
+            {
+                using var sample = connection.CreateCommand();
+                sample.CommandText = @"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, 'WindowSrv', $2, $4, 0)";
+                sample.Parameters.Add(new DuckDBParameter { Value = id });
+                sample.Parameters.Add(new DuckDBParameter { Value = at });
+                sample.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
+                sample.Parameters.Add(new DuckDBParameter { Value = cpu });
+                await sample.ExecuteNonQueryAsync();
+            }
         }
 
-        var cpuStats = Regex.Replace(rawBody[cte..end], @"\s+", " ");
-        Assert.Contains("FROM v_cpu_utilization_stats", cpuStats);
-        Assert.Contains("collection_time >= $2", cpuStats);
+        var row = await new LocalDataService(_duckDb).GetUtilizationEfficiencyAsync(TestDataSeeder.TestServerId);
+
+        Assert.NotNull(row);
+        Assert.Equal(1L, row!.CpuSamples);
+        Assert.Equal(40, row.MaxCpuPct);
     }
 }

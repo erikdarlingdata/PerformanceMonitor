@@ -247,6 +247,17 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Empty(run.GetProperty("zeroBacklogNotes").EnumerateArray());
     }
 
+    /// <summary>#13005: the page prints the read's interval_note, also over a section with no rows.</summary>
+    [Fact]
+    public void TheQueryStoreCard_PrintsTheIntervalNote_WithAndWithoutRows()
+    {
+        var run = Run();
+        foreach (var name in new[] { "intervalNotes", "emptyIntervalNotes" })
+        {
+            Assert.Contains("the read's own sentence", run.GetProperty(name).EnumerateArray().Select(n => n.GetString()));
+        }
+    }
+
     [Fact]
     public void TheAvailabilityGroupCard_SaysAsReportedByTheDisplayName_AndFallsBackToTheKey()
     {
@@ -281,6 +292,18 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Contains("select 1", tagged[0].GetProperty("text").GetString());
         Assert.Equal("untagged", run.GetProperty("gridUntaggedAsk").GetProperty("tag").GetString());
         Assert.Equal(1, run.GetProperty("gridUntagged").GetArrayLength());
+    }
+
+    /// <summary>#12912: an ok tag list that carries a message is data, so the page reads the usage and the grid filter offers the tags.</summary>
+    [Fact]
+    public void AnOkTagListThatCarriesAMessage_DrawsTheSections_AndTheGridFilterOffersItsTags()
+    {
+        var run = Run();
+        var page = run.GetProperty("cutList");
+        Assert.Equal(1, page.GetProperty("byTagReads").GetInt32());
+        Assert.Equal(0, page.GetProperty("noTagsStrips").GetInt32());
+        Assert.True(page.GetProperty("panels").GetInt32() > 0);
+        Assert.Contains("Prod / Web", run.GetProperty("tagOptions").EnumerateArray().Select(o => o.GetString()));
     }
 
     [Fact]
@@ -339,5 +362,80 @@ public sealed class QueryTagUsageBehaviourTests
         var rows = Rows(Run().GetProperty("smallFigureRows"));
         var tag = Assert.Single(rows, r => r[0] == "T");
         Assert.Equal(new[] { "T", "0.04", "1,234.6", "7" }, tag);
+    }
+
+    /// <summary>
+    /// #12363: a read that holds <c>pg_active_sessions</c> draws it as its own table under a "PostgreSQL" heading, the unit in the column
+    /// header, the note under the heading and the untagged row, after the SQL Server sections. A SQL Server only read draws no PostgreSQL
+    /// section, and a PostgreSQL only read draws none of the six SQL Server "the read sent no section" lines.
+    /// </summary>
+    [Fact]
+    public void ThePostgresSection_IsItsOwnTableWithItsUnit_AndASqlServerOnlyReadHasNone()
+    {
+        var run = Run();
+        var mixed = run.GetProperty("pgMixed");
+        var sections = mixed.GetProperty("sections").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Equal(new[] { "plan_cache", "deadlocks", "pg_active_sessions" }, sections);
+        Assert.Contains("PostgreSQL", mixed.GetProperty("headings").EnumerateArray().Select(h => h.GetString()!.Split(' ')[0]));
+        Assert.Equal(new[] { "Tag", "Sampled active sessions", "Of which waiting" }, mixed.GetProperty("pgHeads").EnumerateArray().Select(h => h.GetString()).ToArray());
+        Assert.Equal("Counts of session samples in the window, not CPU or time.", Assert.Single(mixed.GetProperty("pgMuted").EnumerateArray()).GetString());
+        var rows = Rows(mixed.GetProperty("pgRows"));
+        Assert.Contains(new[] { "Prod / Web", "30", "4" }, rows, new RowComparer());
+        Assert.Contains(new[] { "untagged", "12", "1" }, rows, new RowComparer());
+        Assert.Contains(new[] { "Total", "42", "5" }, rows, new RowComparer());
+
+        var sqlOnly = run.GetProperty("pgSqlOnly");
+        Assert.DoesNotContain("pg_active_sessions", sqlOnly.GetProperty("sections").EnumerateArray().Select(x => x.GetString()));
+        Assert.DoesNotContain(sqlOnly.GetProperty("headings").EnumerateArray(), h => h.GetString()!.StartsWith("PostgreSQL", StringComparison.Ordinal));
+        Assert.Equal(6, sqlOnly.GetProperty("sections").GetArrayLength());
+
+        Assert.Equal(new[] { "pg_active_sessions" }, run.GetProperty("pgOnly").GetProperty("sections").EnumerateArray().Select(x => x.GetString()).ToArray());
+    }
+
+    /// <summary>
+    /// #12363: an empty PostgreSQL section says the read's own sentence and an unavailable one says its message once, neither with a table of
+    /// zeros. A fleet read draws one table per server that has rows and the sentence for one that has none.
+    /// </summary>
+    [Fact]
+    public void ThePostgresSection_SaysItsOwnSentence_WhenEmptyOrUnavailable()
+    {
+        var run = Run();
+        var empty = run.GetProperty("pgEmpty");
+        Assert.Equal(0, empty.GetProperty("pgTables").GetInt32());
+        Assert.Equal("No active session samples in the window.", Assert.Single(empty.GetProperty("pgStrips").EnumerateArray()).GetString());
+        var unavailable = run.GetProperty("pgUnavailable");
+        Assert.Equal(0, unavailable.GetProperty("pgTables").GetInt32());
+        Assert.Equal("The session samples table is not there yet.", Assert.Single(unavailable.GetProperty("pgMuted").EnumerateArray(), m => m.GetString()!.StartsWith("The session", StringComparison.Ordinal)).GetString());
+        var fleet = run.GetProperty("pgFleet");
+        Assert.Equal(1, fleet.GetProperty("pgTables").GetInt32());
+        Assert.Contains("No rows in the window for this server.", fleet.GetProperty("pgText").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Fleet total", fleet.GetProperty("pgText").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12948: a section whose range was not watched to its end is its sentence, never "None in" and never a table of zeros.</summary>
+    [Fact]
+    public void AnUnwatchedDeadlockSection_IsItsSentenceAlone()
+    {
+        const string failed = "did not run in this range";
+        const string partly = "Only this morning was watched";
+        var cards = Run().GetProperty("unwatched").EnumerateArray().ToList();
+        Assert.All(cards, card => Assert.Equal(0, card.GetProperty("tables").GetInt32()));
+        var text = cards.Select(card => card.GetProperty("text").GetString()!).ToList();
+        Assert.Contains(failed, text[0], StringComparison.Ordinal);
+        Assert.Contains(partly, text[1], StringComparison.Ordinal);
+        Assert.All(text.Take(2), t => Assert.DoesNotContain("None in", t, StringComparison.Ordinal));
+        Assert.Contains(failed, text[2], StringComparison.Ordinal);
+        Assert.Contains(partly, text[2], StringComparison.Ordinal);
+        Assert.Contains("None in", text[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("Fleet total", text[2], StringComparison.Ordinal);
+        Assert.Contains("(1 of 2 servers measured)", Run().GetProperty("unwatchedTotal").GetString(), StringComparison.Ordinal);
+        Assert.Contains(failed, Run().GetProperty("unwatchedPg").GetString(), StringComparison.Ordinal);
+    }
+
+    private sealed class RowComparer : System.Collections.Generic.IEqualityComparer<string[]>
+    {
+        public bool Equals(string[]? x, string[]? y) => x is not null && y is not null && x.SequenceEqual(y);
+
+        public int GetHashCode(string[] obj) => obj.Length;
     }
 }

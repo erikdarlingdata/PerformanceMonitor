@@ -14,10 +14,9 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// How deadlock/blocking alerts are delivered (#1141). <see cref="Summary"/> is the default — one
-/// batched notification per alert cycle listing all incidents. <see cref="PerEvent"/> sends one
-/// notification per distinct incident so downstream automation (e.g. a Logic App) can open/track one
-/// ticket per incident and count recurrences via the #1140 dedup fingerprint.
+/// How deadlock/blocking alerts are delivered (#1141). <see cref="Summary"/> is one batched notification per alert
+/// cycle. <see cref="PerEvent"/> sends one per distinct incident so downstream automation can track one ticket per
+/// incident and count recurrences via the #1140 dedup fingerprint.
 /// </summary>
 public enum AlertNotificationMode
 {
@@ -26,10 +25,8 @@ public enum AlertNotificationMode
 }
 
 /// <summary>
-/// #1236: resolves the effective alert delivery mode for a single server. A per-server override wins;
-/// a null override inherits the global <see cref="AlertNotificationMode"/> default. Centralized here so
-/// Lite and Dashboard apply identical precedence (e.g. Per-event for one noisy prod box while the global
-/// default stays Summary everywhere else).
+/// #1236: resolves the effective alert delivery mode for one server. A per-server override wins, and null inherits the
+/// global <see cref="AlertNotificationMode"/>. Shared so Lite and Dashboard apply the same precedence.
 /// </summary>
 public static class AlertDeliveryModeResolver
 {
@@ -38,36 +35,30 @@ public static class AlertDeliveryModeResolver
 }
 
 /// <summary>
-/// Splits a built alert <see cref="AlertContext"/> into per-incident messages for #1141 Per-event mode.
-/// Each distinct incident (already grouped + fingerprinted by #1140) becomes one message carrying that
-/// single incident; when the incident count exceeds the per-cycle cap, the overflow incidents are
-/// batched into a final "+N more" message so no fingerprint is ever dropped (the requester's "don't
-/// silently truncate"). Recurrence handling is left to the existing edge-triggered alert gating + the
-/// consumer's fingerprint dedup — this helper only shapes delivery.
+/// Splits an <see cref="AlertContext"/> into per-incident messages for #1141 Per-event mode. When the incident count
+/// exceeds the per-cycle cap, the overflow is batched into one final "+N more" message so no fingerprint is dropped.
+/// Recurrence handling stays with the edge-triggered alert gating and the consumer's fingerprint dedup.
 /// </summary>
 public static class PerEventNotification
 {
     /// <summary>
-    /// #8246: whether a delivery is split into one message per incident: Per-event mode, and a context that carries
-    /// incidents. The one rule for both apps' deliverers, so a family that gains incidents pages per incident in both or in
-    /// neither.
+    /// #8246: whether a delivery splits into one message per incident: Per-event mode and a context that carries
+    /// incidents. Shared by both apps' deliverers so a family that gains incidents pages per incident in both.
     /// </summary>
     public static bool Splits(AlertNotificationMode mode, [NotNullWhen(true)] AlertContext? context) =>
         mode == AlertNotificationMode.PerEvent && context?.Incidents is { Count: > 0 };
 
-    /// <summary>One per-event notification to send: the single-incident (or overflow) context plus the
-    /// "current value" string the caller passes to its alert sender. <see cref="NumericValue"/> carries
-    /// the same value as a number: the history row's numeric for an alert with no measurement of its own (#1830: the
-    /// overflow message's text, "+N more incidents this cycle", or "+1 more incident this cycle" for one, is not parseable,
-    /// and a store falling back to text-parsing it silently recorded 0). An alert that measures something (a free
-    /// percent, a duration) keeps that measurement on every per-event row (#8246), because the engine reads the newest
-    /// open row's value back as the level it last announced.</summary>
+    /// <summary>One per-event notification to send: the single-incident (or overflow) context plus the "current value"
+    /// string for the caller's alert sender. <see cref="NumericValue"/> is the same value as a number, for an alert with no
+    /// measurement of its own: the overflow text ("+N more incidents this cycle") is not parseable, and a store that
+    /// text-parsed it recorded 0 (#1830). An alert that measures something keeps that measurement on every per-event row
+    /// (#8246), because the engine reads the newest open row's value back as the level it last announced.</summary>
     public sealed record Message(AlertContext Context, string CurrentValue, bool IsOverflow, double? NumericValue = null);
 
     /// <summary>
-    /// Produces one message per incident (capped at <paramref name="maxPerCycle"/>), with a trailing
-    /// overflow message carrying any remaining incidents. Returns an empty list when the source has no
-    /// incidents — the caller then falls back to a single Summary send. Never mutates <paramref name="source"/>.
+    /// Produces one message per incident (capped at <paramref name="maxPerCycle"/>) plus a trailing overflow message for
+    /// the rest. Returns an empty list when the source has no incidents, and the caller falls back to one Summary send.
+    /// Never mutates <paramref name="source"/>.
     /// </summary>
     public static List<Message> Split(AlertContext source, int maxPerCycle)
     {

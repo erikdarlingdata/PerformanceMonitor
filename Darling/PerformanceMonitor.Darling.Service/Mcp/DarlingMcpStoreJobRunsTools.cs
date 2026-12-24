@@ -21,10 +21,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_job_runs</c> (#9440): each run of a TimescaleDB background job on the monitoring store, read live from TimescaleDB's own
-/// history (<see cref="DarlingStoreJobRunsReader"/>). <c>get_store_metrics</c> keeps each job's totals and last run, which cannot line a slow
-/// store read up with a compression, retention or refresh run that overlapped it. This can. Darling-only, like the other <c>get_store_*</c>
-/// reads: it reads the store, and Lite has no store.
+/// <c>get_store_job_runs</c> (#9440): each run of a TimescaleDB background job on the monitoring store, read live from TimescaleDB's
+/// own history (<see cref="DarlingStoreJobRunsReader"/>). <c>get_store_metrics</c> keeps only totals and the last run, which cannot
+/// line a slow store read up with an overlapping job run. Darling-only: Lite has no store.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreJobRunsTools
@@ -245,5 +244,5 @@ public sealed class DarlingMcpStoreJobRunsTools
 
     /// <summary>Naive UTC with no trailing Z, like every other timestamp on an MCP payload here.</summary>
     private static string? Iso(DateTime? value) =>
-        value is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Unspecified).ToString("O", CultureInfo.InvariantCulture) : null;
+        McpHelpers.FormatUtcInstant(value);
 }

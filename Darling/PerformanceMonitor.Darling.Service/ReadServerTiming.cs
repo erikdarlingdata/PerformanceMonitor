@@ -1,0 +1,96 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+
+namespace PerformanceMonitor.Darling.Service;
+
+/// <summary>
+/// #11848: the spans of one <c>/api/read/*</c> request as a <c>Server-Timing</c> header. In order: <c>admit</c> (slot wait, only
+/// through admission), <c>cache</c> (hit or miss, cacheable routes only), <c>store</c> (the read, only when this request ran
+/// it), <c>sweep</c> (statement filter) and <c>total</c> (to response start), each <c>name;dur=ms</c>.
+/// <para>Durations and the hit or miss word only: no SQL, server name, route or argument.</para>
+/// </summary>
+internal sealed class ReadServerTiming
+{
+    private readonly long _startedAt = Stopwatch.GetTimestamp();
+    private double? _admitMs;
+    private double? _cacheMs;
+    private bool _cacheHit;
+    private double? _storeMs;
+    private double? _sweepMs;
+
+    /// <summary>Starts timing a request and writes the header when <paramref name="response"/> is about to start.</summary>
+    public static ReadServerTiming Attach(HttpResponse response)
+    {
+        var timings = new ReadServerTiming();
+        response.OnStarting(static state =>
+        {
+            var (target, owner) = ((HttpResponse, ReadServerTiming))state;
+            target.Headers["Server-Timing"] = owner.Format();
+            return Task.CompletedTask;
+        }, (response, timings));
+        return timings;
+    }
+
+    /// <summary>Starts a span. Pass the result to <see cref="Since"/> when it ends.</summary>
+    public static long Begin() => Stopwatch.GetTimestamp();
+
+    /// <summary>Milliseconds since <paramref name="start"/> (a <see cref="Begin"/> value).</summary>
+    public static double Since(long start) => Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+
+    public void NoteAdmit(double ms) => _admitMs = ms;
+
+    public void NoteCache(double ms, bool hit)
+    {
+        _cacheMs = ms;
+        _cacheHit = hit;
+    }
+
+    public void NoteStore(double ms) => _storeMs = ms;
+
+    public void NoteSweep(double ms) => _sweepMs = (_sweepMs ?? 0) + ms;
+
+    /// <summary>The header value, with <c>total</c> read now.</summary>
+    public string Format()
+    {
+        var sb = new StringBuilder();
+        Append(sb, "admit", null, _admitMs);
+        Append(sb, "cache", _cacheMs is null ? null : _cacheHit ? "hit" : "miss", _cacheMs);
+        Append(sb, "store", null, _storeMs);
+        Append(sb, "sweep", null, _sweepMs);
+        Append(sb, "total", null, Since(_startedAt));
+        return sb.ToString();
+    }
+
+    private static void Append(StringBuilder sb, string name, string? desc, double? ms)
+    {
+        if (ms is not { } value)
+        {
+            return;
+        }
+
+        if (sb.Length > 0)
+        {
+            sb.Append(", ");
+        }
+
+        sb.Append(name);
+        if (desc is not null)
+        {
+            sb.Append(";desc=\"").Append(desc).Append('"');
+        }
+
+        sb.Append(";dur=").Append(value.ToString("0.0", CultureInfo.InvariantCulture));
+    }
+}

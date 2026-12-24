@@ -19,38 +19,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Configuration Changes tab's three change histories (Dashboard's <c>ConfigChangesContent</c> ported to
-/// the viewer): server-config, database-config and trace-flag DRIFT over time. The Dashboard reads
-/// pre-materialized <c>report.*_configuration_changes</c> / <c>report.trace_flag_changes</c> views (LAG-diff
-/// over a persisted config history); Darling has no such views, so the change history is computed in C# by
-/// diffing the store's APPEND-ONLY config SNAPSHOTS (<c>v_server_config</c> / <c>v_database_config</c> /
-/// <c>v_trace_flags</c>, every setting written every capture, keyed by <c>capture_time</c>). The pure diff +
-/// the change/snapshot records + the derived columns live ONCE in
-/// <see cref="PerformanceMonitor.Common.ConfigChangeDiff"/> (shared by the headless MCP host and Lite — no
-/// hand-mirrored twin); this class owns only the viewer-side reads and the display-row wrappers that add
-/// Darling's timezone rendering.
-///
-/// <para>
-/// WINDOWING — the read is upper-bounded at the window end (<c>capture_time &lt;= $2</c>) and BOTH window edges
-/// are applied to the computed <c>change_time</c> in <see cref="ConfigChangeDiff"/> (NOT to the snapshot read).
-/// This deliberately keeps the snapshot immediately BEFORE the window as the diff baseline, so a change landing
-/// on the first in-window snapshot is still detected — mirroring the Dashboard, whose <c>report.*_changes</c>
-/// views LAG over the full history and then filter <c>change_time &gt;= @from AND change_time &lt;= @to</c>.
-/// Strictly lower-bounding the snapshot read would drop that baseline and under-report the left-edge change.
-/// </para>
-///
-/// <para>
-/// COLLECTION-CADENCE + SHAPE CAVEATS (surfaced honestly, never silently dropped): the config collectors run ON
-/// CONNECT only (<c>FrequencyMinutes = 0</c>), so change granularity equals the service's connect/restart
-/// cadence, and a fresh / stably-connected server may hold a single snapshot — then there is no change yet (the
-/// diff needs &gt;= 2 snapshots). The change grids emit ONLY collected values; the Dashboard enrichment columns
-/// Darling does not collect are OMITTED (not fabricated): server-config <c>description</c> (the setting's
-/// human blurb) and database-config <c>setting_type</c> (the store is WIDE — <c>setting_name</c> is the literal
-/// column name). <c>requires_restart</c> is NOT one of the gaps: it is derivable from collected columns
-/// (<c>is_dynamic = false AND value_configured != value_in_use</c>, the Dashboard view's own definition), so it
-/// is kept as a derived column. The per-row change narrative is DERIVED from the values (allowed), matching
-/// the Dashboard view's wording.
-/// </para>
+/// The Configuration Changes tab's server-config, database-config and trace-flag histories. Darling has no
+/// <c>report.*_configuration_changes</c> views, so changes are diffed in C# from the append-only snapshots
+/// (<see cref="PerformanceMonitor.Common.ConfigChangeDiff"/>, shared with MCP and Lite).
+/// <para>The read is bounded only above (<c>capture_time &lt;= $2</c>) so the snapshot before the window stays as the diff
+/// baseline. Both window edges apply to the computed <c>change_time</c>.</para>
+/// <para>Config collectors run on connect only, so change granularity is the connect cadence, and one snapshot shows no change.
+/// Server-config <c>description</c> and database-config <c>setting_type</c> are not collected. <c>requires_restart</c> is
+/// <c>is_dynamic = false AND value_configured != value_in_use</c>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -183,14 +159,10 @@ public sealed partial class ViewerDataService
     /* ─────────────────────────── data-start probes (#4966): where each change history's snapshots start ─────────────────────────── */
 
     /// <summary>
-    /// Where this server's <c>server_config</c> coverage starts for the window (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first
-    /// snapshot in the window if that is earlier. The three change grids are DIFFS of the snapshots their collector writes,
-    /// so a change's own time is a snapshot's capture time and can never come before the table's coverage: the caller names
-    /// the earlier of this and the earliest change shown (<see cref="ViewerEventDataStart.Of"/>), and the diff keeps no row
-    /// cap (every snapshot up to the window's end is read), so no cap rule applies. Null when the window holds no snapshot
-    /// and no logged run of the collector, when it lies wholly before the coverage, and for a window of 90 minutes or less
-    /// (<see cref="DataWindowFloor.GetForServerAsync"/> starts no query for one).
+    /// Where <c>server_config</c> coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>. A change cannot
+    /// precede it. The caller shows the earlier of this and the earliest change (<see cref="ViewerEventDataStart.Of"/>). No row cap
+    /// applies since every snapshot is read. Null when the window has neither a snapshot nor a logged run, lies before coverage, or is 90
+    /// minutes or less.
     /// </summary>
     public Task<DateTime?> GetServerConfigChangesDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("server_config"), serverId, startUtc, endUtc,

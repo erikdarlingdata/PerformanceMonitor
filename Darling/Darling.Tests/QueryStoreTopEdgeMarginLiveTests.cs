@@ -304,12 +304,6 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
         await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
     }
 
-    private static async Task<string?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        return (string?)await command.ExecuteScalarAsync(ct);
-    }
-
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);

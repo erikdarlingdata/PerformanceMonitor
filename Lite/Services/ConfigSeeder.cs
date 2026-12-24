@@ -12,19 +12,14 @@ using System.IO;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Seeds the per-user config directory (%LOCALAPPDATA%\PerformanceMonitorLite-Data\config) from the config
-/// files bundled next to the exe, on first run. Without this a fresh install / nightly extract starts
-/// with an empty config dir, so the per-user ignored_wait_types.json never exists and wait-stat
-/// filtering silently becomes a no-op — every benign wait (SOS_WORK_DISPATCHER, DISPATCHER_QUEUE_SEMAPHORE,
-/// CLR_AUTO_EVENT, ...) then floods collection and the wait stats tab (#1240).
+/// Seeds the per-user config directory (%LOCALAPPDATA%\PerformanceMonitorLite-Data\config) from the bundled config
+/// files on first run. Without it ignored_wait_types.json never exists and benign waits flood collection (#1240).
 /// </summary>
 public static class ConfigSeeder
 {
     /// <summary>
-    /// Copies each named file from <paramref name="bundledDir"/> into <paramref name="userDir"/> when
-    /// the destination does not already exist. Existing (user-edited) files are never overwritten.
-    /// Per-file failures are swallowed so a locked/unreadable bundle file can't fault startup. Returns
-    /// the number of files actually seeded.
+    /// Copies each named file from <paramref name="bundledDir"/> into <paramref name="userDir"/> when the destination
+    /// is missing. Per-file failures are swallowed so a locked bundle file cannot fault startup. Returns the count seeded.
     /// </summary>
     public static int SeedMissing(string bundledDir, string userDir, IEnumerable<string> fileNames)
     {

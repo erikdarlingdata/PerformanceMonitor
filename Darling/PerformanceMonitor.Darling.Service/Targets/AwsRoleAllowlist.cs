@@ -15,16 +15,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Which AWS roles the service may assume for an Amazon RDS or Aurora target (#5452). The list comes from darling.json:
-/// the top-level <c>allowedAwsRoles</c> setting plus the <c>awsRoleArn</c> of every <c>servers[]</c> entry. A role
-/// saved from the web, MCP, the desktop viewer or <c>--add-server</c> runs only if it is on the list. An entry is
-/// either a full role ARN, matched exactly (ordinal, case-sensitive), or an AWS account id, which allows every role
-/// in that account. A bare 12-digit id is an account in the <c>aws</c> partition; an account in another partition is
-/// written with it, as <c>aws-cn:123456789012</c> or <c>aws-us-gov:123456789012</c>. <see cref="Empty"/> allows none.
-///
-/// <para>darling.json is read once at start, so an edit to the list applies on the next restart.
-/// <see cref="Current"/> is set once, where the worker builds the collector runner, the same way as
-/// <see cref="DarlingPasswordKey.Current"/>. Tests pass a list to the overloads and never set it.</para>
+/// Which AWS roles the service may assume for an Amazon RDS or Aurora target (#5452): the top-level <c>allowedAwsRoles</c>
+/// in darling.json plus every <c>servers[]</c> entry's <c>awsRoleArn</c>. A role saved from any surface runs only if listed.
+/// An entry is a full role ARN (ordinal, case-sensitive) or a 12-digit account id that allows every role in it. A bare id is
+/// in the <c>aws</c> partition, others are written <c>aws-cn:id</c> or <c>aws-us-gov:id</c>. <see cref="Empty"/> allows none.
+/// <para>darling.json is read once at start, so edits apply on restart. <see cref="Current"/> is set once, where the worker builds
+/// the collector runner, like <see cref="DarlingPasswordKey.Current"/>. Tests pass a list to the overloads and never set it.</para>
 /// </summary>
 public sealed class AwsRoleAllowlist
 {

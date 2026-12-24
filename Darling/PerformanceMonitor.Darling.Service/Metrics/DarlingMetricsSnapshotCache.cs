@@ -14,15 +14,11 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Metrics;
 
 /// <summary>
-/// #9013: the one snapshot every /metrics scrape reads. A scrape never reads the store: it returns what is cached and,
-/// when that is <see cref="RefreshAge"/> old (or there is none yet), starts ONE background refresh and returns at once.
-///
-/// <para><b>Single flight.</b> The in-flight task is claimed with <see cref="Interlocked.CompareExchange{T}"/>, so
-/// any number of concurrent scrapes start at most one refresh, and a refresh that hangs holds the slot until its
-/// token (<c>stopping</c> or <see cref="RefreshTimeout"/>) ends it: a hung store never piles up refreshes.</para>
-///
-/// <para><b>State.</b> The snapshot and the last refresh's outcome live in one immutable record behind a volatile
-/// field. Only the refresh that holds the slot writes it, so a scrape always sees a consistent pair.</para>
+/// #9013: the one snapshot every /metrics scrape reads. A scrape never reads the store: it returns the cache and, when that is
+/// <see cref="RefreshAge"/> old or missing, starts one background refresh.
+/// <para>The in-flight task is claimed with <see cref="Interlocked.CompareExchange{T}"/>, so concurrent scrapes start at most one refresh, and
+/// a hung refresh holds the slot until its token (<c>stopping</c> or <see cref="RefreshTimeout"/>) ends it. The snapshot and the last outcome
+/// are one immutable record behind a volatile field, written only by the refresh holding the slot.</para>
 /// </summary>
 internal sealed class DarlingMetricsSnapshotCache
 {

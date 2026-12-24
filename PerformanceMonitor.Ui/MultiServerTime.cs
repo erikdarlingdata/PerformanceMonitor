@@ -11,11 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// The clock a grid that lists several servers reads its times on (#6137). "Server time" means each row's own
-    /// server's wall clock, which is a different zone on every row of a mixed list: the cells carry no zone, so a
-    /// 20:27 row from a UTC server looked later than a 13:26 row from a server at UTC-4 that actually ran later. A list
-    /// of several servers therefore reads on one clock for every row: the viewer's own (Local) when Server time is
-    /// chosen, and UTC or Local as chosen. A list of one server keeps its server's clock. Pure, so a test names the mode.
+    /// The clock a grid that lists several servers reads its times on (#6137). Each row's server wall clock is a different
+    /// zone and the cells carry no zone, so a mixed list reads every row on one clock: the viewer's own (Local) when Server
+    /// time is chosen, else UTC or Local as chosen. A list of one server keeps its server's clock.
     /// </summary>
     public static class MultiServerTime
     {
@@ -44,10 +42,8 @@ namespace PerformanceMonitor.Ui
             => mixedServers && chosen == TimeDisplayMode.ServerTime ? TimeDisplayMode.LocalTime : chosen;
 
         /// <summary>
-        /// The zone a view of several servers reads on and reads typed text in, for the mode chosen: UTC in UTC mode, and this
-        /// machine's zone (<paramref name="machine"/>) in Local mode and in Server mode, which has no one server clock to apply
-        /// (<see cref="EffectiveMode"/>). The one place that rule becomes a zone, so a mixed list's rows, its picker and its notes
-        /// agree. The machine's zone is an argument so a test names it.
+        /// The zone a view of several servers reads on and reads typed text in: UTC in UTC mode, else
+        /// <paramref name="machine"/> (Local mode, and Server mode, which has no one server clock: <see cref="EffectiveMode"/>).
         /// </summary>
         public static System.TimeZoneInfo MixedZone(TimeDisplayMode chosen, System.TimeZoneInfo machine)
             => EffectiveMode(chosen, mixedServers: true) == TimeDisplayMode.UTC ? System.TimeZoneInfo.Utc : machine;

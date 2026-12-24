@@ -38,4 +38,11 @@ internal static class StatementFilterProseJudge
             return verdict;
         return Judge.Value(WebUtility.HtmlDecode(text));
     }
+
+    /// <summary>A budget on this judge whose own clock never moves (#12724), for a host whose answers a test compares.</summary>
+    internal static SensitiveStatements.JudgeBudget PatientBudget() =>
+        new(
+            SensitiveStatements.ReadBudget,
+            judge: static text => string.IsNullOrEmpty(text) ? SensitiveStatements.Verdict.Clean : Judge.Value(text),
+            clock: static () => TimeSpan.Zero);
 }

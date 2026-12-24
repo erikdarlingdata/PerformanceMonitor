@@ -9,11 +9,10 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Which write Dismiss All on the Alert History tab sends (#7160). The window write dismisses every undismissed alert
-/// in the time window and server, with no column predicate and no row cap. That is exactly what the grid shows only
-/// while no column filter narrows it and the read stayed under its row cap. Otherwise the confirmation counts rows the
-/// write would go beyond, and there is no undismiss, so Dismiss All dismisses the exact rows on screen instead.
-/// Pure and in the shared project so the Lite tab and the Viewer tab ask the same question.
+/// Which write Dismiss All on the Alert History tab sends (#7160). The window write dismisses every undismissed alert in
+/// the time window and server, with no column predicate and no row cap. That matches the grid only while no column filter
+/// narrows it and the read stayed under its row cap. Otherwise Dismiss All dismisses the exact rows on screen, because
+/// there is no undismiss. Pure and shared so the Lite tab and the Viewer tab ask the same question.
 /// </summary>
 public static class AlertDismissScope
 {

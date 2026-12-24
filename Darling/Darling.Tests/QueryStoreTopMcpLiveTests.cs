@@ -206,14 +206,14 @@ public sealed class QueryStoreTopMcpLiveTests
 
     /// <summary>
     /// #8570: a read that names its databases takes the interval table at any window length, and the gate is asked with no
-    /// literal end, so a bounded end before <c>applied_through</c> takes the table too; a read over every database under
-    /// <see cref="DarlingDataReader.QueryStoreTopMinWindow"/> stays on raw. The day-2 interval of query 4 is collected three
+    /// literal end, so a bounded end before <c>applied_through</c> takes the table too; so does a read over every database under
+    /// <see cref="DarlingDataReader.QueryStoreTopMinWindow"/> that starts before raw's retention, on this store with no raw chunk floor (#12998). The day-2 interval of query 4 is collected three
     /// times (5, 12 and 20 executions) and the windows below end between its first and second collection. Raw places the
     /// window by the interval's start and reads every snapshot up to the collection ceiling, so each tier gives the newest, 20,
     /// and each table page equals raw's.
     /// </summary>
     [Fact]
-    public async Task ANamedReadOfAnyLength_AndABoundedEnd_ReadTheTable_AndEqualRaw_WhileAShortReadOfEveryDatabaseReadsRaw()
+    public async Task ANamedReadOfAnyLength_AndABoundedEnd_ReadTheTable_AndEqualRaw_AsDoesAnOldShortReadOfEveryDatabase()
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8570 MCP top routing live test.");
@@ -246,7 +246,8 @@ public sealed class QueryStoreTopMcpLiveTests
         Assert.Equal((await RawTopKeysAsync(connection, shortStart, boundedEnd, null, null, ct, qsB)).OrderBy(k => k).ToList(), KeysOf(named.Rows));
 
         var everyShort = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, ServerId, shortStart, boundedEnd, TestTop, all, null, null, ct);
-        Assert.True(everyShort.Table is null, "a short read of every database must read raw");
+        Assert.True(everyShort.Table is not null, "a short read of every database that starts before raw's retention must read the interval table");
+        Assert.Equal((await RawTopKeysAsync(connection, shortStart, boundedEnd, null, null, ct)).OrderBy(k => k).ToList(), KeysOf(everyShort.Rows));
         Assert.Equal(20, everyShort.Rows.Single(r => r.DatabaseName == "qsB" && r.QueryId == 4).TotalExecutions);
 
         var everyBounded = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, ServerId, WindowStart, boundedEnd, TestTop, all, null, null, ct);
@@ -270,8 +271,12 @@ public sealed class QueryStoreTopMcpLiveTests
         Assert.True(abortsNamed.Table is not null, "a short aborts read that names its database must read the interval table, as its probe does");
         var failed = abortsNamed.Rows.Single(r => r.QueryId == 2);
         Assert.Equal((4L, 1L), (failed.AbortedRuns, failed.ExceptionRuns));
+        /* A pending batch sends the read of every database to raw, so the two pages come from the two tiers. */
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at) VALUES (@server_id, @cutoff, 'qsA', @cutoff)",
+            WindowStart, ct);
         var abortsEvery = await DarlingQueryStoreAbortsReader.ReadAsync(postgres, ServerId, abortsStart, abortsEnd, TestTop, all, ct);
-        Assert.True(abortsEvery.Table is null, "a short aborts read of every database must read raw");
+        Assert.True(abortsEvery.Table is null, "an aborts read with a pending batch must read raw");
         Assert.Equal(abortsEvery.Rows.Where(r => r.DatabaseName == "qsB").ToList(), abortsNamed.Rows);
     }
 
@@ -326,6 +331,173 @@ public sealed class QueryStoreTopMcpLiveTests
 
         /* With the clamp restored: equal again, over the shrunken span raw and the table can both still answer. */
         await AssertRawEqualsTableAsync(connection, WindowStart, clampedStart, null, null, ct);
+    }
+
+    /// <summary>
+    /// #1907 / #12489: two snapshots of one interval stored with the SAME <c>collection_time</c> are what the raw read's
+    /// <c>ORDER BY collection_time DESC, execution_count DESC</c> tie-break resolves, to the one carrying the larger count. Without
+    /// it the survivor is whichever row the engine emits first. Two identities, the lower count written first for one and last for
+    /// the other, so a read that keeps either the first or the last row written fails one of them.
+    /// </summary>
+    [Fact]
+    public async Task TheRawRead_KeepsTheHigherExecutionCountSnapshot_WhenTwoSnapshotsShareACollectionTime()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #1907 tie-break live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        var interval = WindowStart.AddDays(1).AddHours(2);
+        var collectedAt = interval.AddMinutes(10);
+        await SeedTieSnapshotAsync(runner, queryId: 71, executionCount: 10, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 71, executionCount: 40, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 72, executionCount: 40, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 72, executionCount: 10, interval, collectedAt, ct);
+
+        Assert.Equal(4, await ScalarLongAsync(connection, "SELECT COUNT(*) FROM collect.query_store_stats", ct));
+        Assert.Equal(1, await ScalarLongAsync(connection, "SELECT COUNT(DISTINCT collection_time) FROM collect.query_store_stats", ct));
+
+        var keys = await RawTopKeysAsync(connection, WindowStart, WindowEnd, null, null, ct);
+
+        Assert.Equal(
+            new List<(string, long, long, string, string?, long)> { ("qsTie", 71, 711, "Regular", null, 40), ("qsTie", 72, 721, "Regular", null, 40) },
+            keys.OrderBy(k => k.QueryId).ToList());
+    }
+
+    /// <summary>
+    /// #12547: the interval-table read ranks, keeps <c>TopFill.FinalCandidates(top)</c> candidates, then drops WAITFOR
+    /// statements and cuts to <c>top</c>. More WAITFOR groups than the first round's <c>TopFill.FirstCandidates(top)</c>, all
+    /// ranking above the real work, still leave a full page of real groups.
+    /// </summary>
+    [Fact]
+    public async Task TheTableRead_FillsThePage_WhenMoreWaitforGroupsThanTheFirstCandidateLimitOutrankTheRealOnes()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12547 candidate limit live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        const int top = 3;
+        var waitfors = TopFill.FirstCandidates(top) + 2;
+        Assert.True(waitfors + top <= TopFill.FinalCandidates(top), "the premise: every real group fits inside the final candidate limit");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        /* An interval long before the window: without history older than the purge margin the gate answers from raw. */
+        await SeedRankedGroupAsync(runner, 999, "SELECT 999", durationUs: 100, WindowStart.AddDays(-45), ct);
+
+        var interval = WindowStart.AddDays(1).AddHours(2);
+        for (var i = 0; i < waitfors; i++)
+        {
+            await SeedRankedGroupAsync(runner, 100 + i, "WAITFOR DELAY '00:01:00'", durationUs: 4_000_000 - i, interval, ct);
+        }
+
+        var real = Enumerable.Range(1, top).Select(i => (long)i).ToList();
+        foreach (var queryId in real)
+        {
+            await SeedRankedGroupAsync(runner, queryId, "SELECT " + queryId.ToString(System.Globalization.CultureInfo.InvariantCulture), durationUs: 4_000 - queryId, interval, ct);
+        }
+
+        await ForceFilledSinceAsync(connection, WindowStart.AddDays(-1), ct);
+        await RegisterServerAsync(connection, ct);
+
+        var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(
+            postgres, ServerId, WindowStart, WindowEnd, top, DatabaseFilter.All, null, null, ct);
+
+        Assert.True(read.Table is not null, "the window must be answered by the interval table, not by the raw read");
+        Assert.Equal(real, read.Rows.Select(r => r.QueryId).ToList());
+    }
+
+    private static async Task SeedRankedGroupAsync(
+        DarlingCollectorRunner runner, long queryId, string queryText, long durationUs, DateTime interval, CancellationToken ct)
+    {
+        var collectedAt = interval.AddMinutes(10);
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsiw-grid-host",
+            CollectionTime = collectedAt,
+            Deltas = new CollectorDeltaCalculator(),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "qsiw-grid", Host = "qsiw-grid-host" },
+            ConnectionString = "Server=qsiw-grid-host",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+            StorageName = "qsiw-grid-host",
+            ServerId = ServerId,
+            EngineEdition = 3,
+        };
+
+        var row = new QueryStoreCollector.Row
+        {
+            DatabaseName = "qsFill",
+            QueryId = queryId,
+            PlanId = queryId * 10 + 1,
+            ExecutionTypeDesc = "Regular",
+            FirstExecutionTime = interval,
+            LastExecutionTime = interval.AddMinutes(9),
+            QueryHash = "0x" + queryId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryPlanHash = "0x" + (queryId * 10 + 1).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryText = queryText,
+            ExecutionCount = 100,
+            AvgCpuTimeUs = 100,
+            AvgDurationUs = durationUs,
+            IsForcedPlan = false,
+            ForceFailureCount = 0,
+            RuntimeStatsIntervalId = queryId,
+            IntervalStartTimeUtc = interval,
+        };
+
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, collectedAt, context, ct);
+    }
+
+    private static async Task SeedTieSnapshotAsync(
+        DarlingCollectorRunner runner, long queryId, long executionCount, DateTime interval, DateTime collectedAt, CancellationToken ct)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsiw-grid-host",
+            CollectionTime = collectedAt,
+            Deltas = new CollectorDeltaCalculator(),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "qsiw-grid", Host = "qsiw-grid-host" },
+            ConnectionString = "Server=qsiw-grid-host",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+            StorageName = "qsiw-grid-host",
+            ServerId = ServerId,
+            EngineEdition = 3,
+        };
+
+        var row = new QueryStoreCollector.Row
+        {
+            DatabaseName = "qsTie",
+            QueryId = queryId,
+            PlanId = queryId * 10 + 1,
+            ExecutionTypeDesc = "Regular",
+            FirstExecutionTime = interval,
+            LastExecutionTime = interval.AddMinutes(9),
+            QueryHash = "0x" + queryId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryPlanHash = "0x" + (queryId * 10 + 1).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            ExecutionCount = executionCount,
+            AvgCpuTimeUs = 100,
+            AvgDurationUs = 200,
+            IsForcedPlan = false,
+            ForceFailureCount = 0,
+            RuntimeStatsIntervalId = 700,
+            IntervalStartTimeUtc = interval,
+        };
+
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, collectedAt, context, ct);
     }
 
     private const string ChunkFloorSql = @"

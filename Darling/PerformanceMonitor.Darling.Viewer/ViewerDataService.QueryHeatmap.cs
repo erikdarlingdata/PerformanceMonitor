@@ -61,56 +61,25 @@ public sealed partial class ViewerDataService
     };
 
     /// <summary>
-    /// The per-execution metric expression Lite's <c>GetMetricColumn</c> uses — byte-identical, and all
-    /// native Postgres (the <c>/ 1000.0</c> µs→ms scaling, <c>NULLIF(delta_execution_count, 0)</c>
-    /// per-execution average, <c>CAST(… AS DOUBLE PRECISION)</c>), defined once in <see cref="QueryHeatmapHourly.MetricExpressions"/>
-    /// (#9993), which the hourly build also reads. Internal constants only (no user
-    /// input), so string-composed into the heatmap SQL is injection-safe.
+    /// The per-execution metric expression Lite's <c>GetMetricColumn</c> uses, defined once in <see cref="QueryHeatmapHourly.MetricExpressions"/> (#9993),
+    /// which the hourly build also reads. Internal constants only, so composing it into the heatmap SQL is injection-safe.
     /// </summary>
     internal static string HeatmapMetricExpr(HeatmapMetric metric) => QueryHeatmapHourly.MetricExpressions[Enum.IsDefined(metric) ? (int)metric : 0];
 
     /// <summary>
-    /// Builds the Query-Heatmap SQL for one metric — Lite's <c>GetQueryHeatmapAsync</c> query ported
-    /// from DuckDB to Postgres. Two dialect rewrites the task called out (the rest is verbatim):
-    ///   (1) DuckDB <c>time_bucket(INTERVAL '5 minutes', collection_time)</c> → Postgres
-    ///       <c>date_bin(INTERVAL '5 minutes', collection_time, TIMESTAMP '1970-01-01 00:00:00')</c>.
-    ///       date_bin needs an explicit origin; the Unix epoch aligns 5-minute bins to :00/:05/:10…,
-    ///       matching time_bucket's default epoch alignment (both stride evenly into the hour).
-    ///   (2) DuckDB <c>ARG_MAX(query_hash, delta_execution_count)</c> (the hottest query per cell) has
-    ///       no Postgres equivalent, so the most-executed row of a group is a <c>MAX</c> over a byte
-    ///       array the row builds: <c>int8send(delta_execution_count)</c> first (big-endian, and the
-    ///       <c>delta_execution_count &gt; 0</c> filter keeps it positive, so the bytes order as the
-    ///       count does), then the row's hash, inline text and text digest, which ride along and
-    ///       come back out of the largest array. Among rows tied on the count, the later bytes decide,
-    ///       and PostgreSQL sorts a NULL element above any value, so a NULL-hash row that ties a named
-    ///       hash wins the cell. The answer is one of the tied rows, which is all ARG_MAX promised.
-    /// The magnitude CASE, the <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters,
-    /// and the $1/$2/$3 placeholders are Lite's verbatim.
-    ///
-    /// <para>#9993: the read has two aggregates and no window function. The chart draws the whole
-    /// window with no cap, so a long range on a busy server is millions of rows, and a row number
-    /// per cell walks all of them three times after sorting them by cell, hash and execution count.
-    /// <c>per_hash</c> groups the rows by cell and <c>query_hash</c> (a NULL hash is one group, #7881)
-    /// and keeps each group's most-executed row. <c>cells</c> groups those by cell: the group count
-    /// is the cell's distinct queries, and the largest array is the cell's most-executed row. A group
-    /// needs its rows together and in no order within it, so the planner is free to hash it or to
-    /// sort each chunk on the group key alone. <c>max(anyarray)</c> is in every supported PostgreSQL
-    /// version (see <see cref="ByteaMaxSql"/>), keeps one value per group and has a combine step, so
-    /// each chunk is aggregated on its own and the chunks' results are merged. The hash is grouped
-    /// under the <c>C</c> collation, so a sort of it compares bytes whatever locale the database
-    /// has. Two hashes are equal only when their bytes are, in either collation, so the groups are
-    /// the same. The MCP reader's raw statement (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>)
-    /// is these same two aggregates, with the bin width and the cap bound and the cells ordered
-    /// newest first so a capped read keeps the newest bins. Only the reader's rollup statement for bins of an
-    /// hour or more ranks the rows of a cell with a row number.</para>
-    ///
-    /// <para>#4233: the 120-character preview is resolved for the top row of each cell only, not
-    /// every row in the window. <c>base</c> reads <c>query_stats</c> directly rather than
-    /// <c>v_query_stats</c> (#1767's payload-resolving view), so no row pays for the
-    /// <c>query_text_dim</c> join. The inline <c>query_text</c> (populated only on pre-#1767 rows,
-    /// NULL on the rest) is cut to the preview width as it enters the array, and the digest rides
-    /// beside it, so <c>LEFT(COALESCE(query_text, (SELECT … FROM query_text_dim …)), 120)</c>, the
-    /// same resolution <c>v_query_stats</c> performs, runs once per cell.</para>
+    /// Query-Heatmap SQL for one metric, ported from Lite's <c>GetQueryHeatmapAsync</c>. The magnitude CASE, the
+    /// <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters and $1/$2/$3 are Lite's verbatim.
+    /// <para><c>date_bin</c> with a Unix-epoch origin aligns bins like DuckDB <c>time_bucket</c>. No <c>ARG_MAX</c> in Postgres: the
+    /// most-executed row is a <c>MAX</c> over bytes of <c>int8send(delta_execution_count)</c> (big-endian, positive, so bytes order
+    /// as counts), hash, text and digest. Ties fall to the later bytes, and a NULL hash sorts above any named one, so it wins.</para>
+    /// <para>#9993: two aggregates, no window function, since the chart draws the whole window uncapped. <c>per_hash</c> groups by
+    /// cell and <c>query_hash</c> (NULL is one group, #7881) and <c>cells</c> by cell. <c>max(anyarray)</c>
+    /// (<see cref="ByteaMaxSql"/>) has a combine step, so chunks aggregate separately. The hash groups under <c>C</c> collation so
+    /// sorts compare bytes. The MCP raw statement (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>) is the same two
+    /// aggregates, newest first. Only its rollup statement (bins of an hour or more) uses a row number.</para>
+    /// <para>#4233: only each cell's top row gets the 120-character preview. <c>base</c> reads <c>query_stats</c>, not
+    /// <c>v_query_stats</c> (#1767), so no row pays for the <c>query_text_dim</c> join. Inline <c>query_text</c> (pre-#1767 rows)
+    /// is cut to preview width entering the array, so the <c>COALESCE</c> dim lookup runs once per cell.</para>
     /// </summary>
     public static string BuildQueryHeatmapSql(HeatmapMetric metric)
     {
@@ -189,14 +158,10 @@ public sealed partial class ViewerDataService
     private const int HeatmapBucketCount = 7;
 
     /// <summary>
-    /// Where this server's query_stats coverage starts for the window (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's edge, or its first row in the window if
-    /// that is earlier. The heatmap's cells come from the raw table and from the hourly cell table built from it (#9993), which holds no hour raw does not, so the
-    /// probe is the raw table's; a rollup route added to the read must move the probe to that rollup's floor
-    /// (<see cref="DataWindowFloor.Source.TryForRollup"/>). The chart draws one column per 5-minute bin that holds a row, in order,
-    /// so a stretch with no row has no column and the chart cannot tell a server that did not exist yet from a quiet one: the
-    /// caller names the earlier of this and the first bin it draws (<see cref="ViewerEventDataStart.Of"/>), never a time later
-    /// than a column on screen. Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
+    /// Where this server's query_stats coverage starts for the window (#4966). Cells come from raw and the hourly cell table built
+    /// from it (#9993), which holds no hour raw lacks, so the probe is raw's. A rollup route added to the read must move the probe
+    /// to its floor (<see cref="DataWindowFloor.Source.TryForRollup"/>). The caller names the earlier of this and the first drawn
+    /// bin (<see cref="ViewerEventDataStart.Of"/>). Null when the window has no row and no logged run, or lies before coverage.
     /// </summary>
     public Task<DateTime?> GetQueryHeatmapDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("query_stats"), serverId, startUtc, endUtc,
@@ -232,12 +197,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The Query Heatmap grid for one metric over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]:
-    /// query counts per (5-minute bin × log-magnitude bucket), with the hottest query per cell for hover.
-    /// The cells come from the hourly cell table for the whole hours it holds and from the PG rewrite
-    /// (<see cref="BuildQueryHeatmapSql"/>) for the rest (<see cref="ReadQueryHeatmapCellsAsync"/>); the grid assembly (distinct
-    /// time axis, clamp into the 7 buckets, empty <see cref="HeatmapResult"/> on no rows) is Lite's
-    /// post-processing verbatim.
+    /// The Query Heatmap grid for one metric over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]: query counts per (5-minute bin x log-magnitude
+    /// bucket), with the hottest query per cell for hover. Cells come from the hourly cell table for the whole hours it holds and from
+    /// <see cref="BuildQueryHeatmapSql"/> for the rest (<see cref="ReadQueryHeatmapCellsAsync"/>). Grid assembly is Lite's post-processing verbatim.
     /// </summary>
     public async Task<HeatmapResult> GetQueryHeatmapAsync(
         int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -298,9 +260,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #9993: the heatmap cells of <c>(startUtc, endUtc]</c> from the hourly cell table for the hours it holds whole, and from raw for the others.
-    /// The plan, the table read and each raw range run on one repeatable-read transaction, so a build or a late row between them cannot change what
-    /// the plan answered. A store below V325, or a window with too few whole hours in the table, plans nothing and the one raw statement runs over
-    /// the whole window. Cells of different hours never share a 5-minute bin, so the table's cells and each raw range's are concatenated, never summed.
+    /// The plan, the table read and each raw range run on one repeatable-read transaction so a build or a late row between them cannot change the plan.
+    /// A store below V325, or a window with too few whole hours in the table, runs the one raw statement over the whole window.
+    /// Cells of different hours never share a 5-minute bin, so the cells are concatenated, never summed.
     /// </summary>
     private async Task ReadHeatmapMixedAsync(
         List<HeatmapCell> cells, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, string? database,

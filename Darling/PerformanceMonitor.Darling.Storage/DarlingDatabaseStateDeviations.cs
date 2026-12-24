@@ -21,21 +21,15 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one copy of the database-state deviation read (#7647). It moved here from <c>DarlingAlertReadAdapter</c> so the Database State alert, the
-/// fleet roll-up (<c>get_fleet_overview</c> and the Fleet page) and the Viewer's server card all run the same statement, and so carry the same
-/// two-sample rule, expected states and <c>(ignore)</c> setting. The adapter's <c>DatabaseStateDeviationsSql</c> and
-/// <c>DatabaseStateDeviationsSinceSql</c> are these two.
+/// The one copy of the database-state deviation read (#7647), shared by the Database State alert, the fleet roll-up and the Viewer's server
+/// card so they carry the same two-sample rule, expected states and <c>(ignore)</c> setting.
 /// </summary>
 public static class DarlingDatabaseStateDeviations
 {
     /// <summary>
-    /// The databases whose state deviates from their expected state in BOTH of the two most recent
-    /// collections (a two-sample rule that absorbs restart transients — RECOVERY_PENDING / RECOVERING — and
-    /// a standby secondary's per-restore RESTORING flicker), plus databases with no baseline yet whose
-    /// effective state is critical in both samples (a pending critical first observation). Uses the
-    /// effective state (STANDBY for a log-shipping secondary, else state_desc). Skips the "(ignore)"
-    /// sentinel; each row carries current + expected (expected is empty for a pending row). Lite's DuckDB
-    /// read ported to Postgres. $1 server_id.
+    /// The databases whose state deviates from their expected state in BOTH of the two most recent collections (absorbing restart
+    /// transients and a standby secondary's RESTORING flicker), plus databases with no baseline whose effective state is critical in both.
+    /// Skips the "(ignore)" sentinel. Uses the effective state (STANDBY for a log-shipping secondary). $1 server_id.
     /// </summary>
     public const string Sql = $@"
 WITH newest AS (
@@ -57,12 +51,8 @@ previous AS (
 ),{Tail}";
 
     /// <summary>
-    /// #7017: <see cref="Sql"/> bounded below by <c>collection_time</c> $2. The floor is the PREVIOUS
-    /// collection's time (the alert reader's newest-row floor), one collection back from the newest, never the newest itself: the
-    /// two-sample rule reads the newest collection AND the one before it, so a floor at the newest row would hide the row that
-    /// holds the previous state and turn every deviation into "no deviation". With the floor at the previous collection both
-    /// samples stay visible whether or not a new collection arrived since the last read: a new one makes the old newest the
-    /// previous, which is above the floor, and none leaves the same pair. Same rows, same order.
+    /// #7017: <see cref="Sql"/> bounded below by <c>collection_time</c> $2. The floor is the PREVIOUS collection's time, never the newest:
+    /// the two-sample rule needs both rows, and a floor at the newest would turn every deviation into "no deviation".
     /// </summary>
     public const string SinceSql = $@"
 WITH newest AS (
@@ -84,11 +74,9 @@ previous AS (
 ),{Tail}";
 
     /// <summary>
-    /// The deviation rows and the final select the two reads above share. #7017: the read now ALWAYS returns at least one row
-    /// (a row whose <c>database_name</c> is NULL when nothing deviates), carrying the previous and newest collection times, because
-    /// the floor for the next read comes from those times and a tick with no deviation, the usual one, would otherwise leave it
-    /// nothing to take a floor from. A deviation row never has a NULL name (the join on the name drops those), so the reader treats
-    /// a NULL name as "no deviation" and skips it.
+    /// The deviation rows and final select the two reads share. #7017: the read ALWAYS returns at least one row (a NULL
+    /// <c>database_name</c> when nothing deviates) carrying the previous and newest collection times, which the next read's floor comes
+    /// from. The reader skips a NULL name as "no deviation".
     /// </summary>
     private const string Tail = $@"
 dev AS (
@@ -121,9 +109,9 @@ ORDER BY d.database_name";
     public static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// Reads one server's deviations for the fleet card (#7647), through the SAME statement the Database State alert runs (<see cref="SinceSql"/>), so the
-    /// two-sample rule, the expected states and the <c>(ignore)</c> setting carry over. A server with no snapshot inside <see cref="Freshness"/> comes back
-    /// <see cref="DatabaseStateRead.Collected"/> false: not collected, never healthy and never zero.
+    /// Reads one server's deviations for the fleet card (#7647) through <see cref="SinceSql"/>, the Database State alert's statement.
+    /// A server with no snapshot inside <see cref="Freshness"/> comes back <see cref="DatabaseStateRead.Collected"/> false: never healthy
+    /// and never zero.
     /// </summary>
     public static async Task<DatabaseStateRead> ReadAsync(
         NpgsqlConnection connection, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -164,14 +152,67 @@ ORDER BY d.database_name";
         return new DatabaseStateRead(collected, deviations, collected ? newest : null);
     }
 
+    /// <summary>
+    /// #11968: <see cref="SinceSql"/> for every id in $1, one lateral probe per id, so each server's read is the statement and the index read it was and
+    /// its rows are the same rows, each led by the server id. A server always has at least one row (the NULL-name row carrying the times). $2 the floor.
+    /// </summary>
+    public static readonly string FleetSinceSql =
+        "SELECT s.server_id, x.database_name, x.eff, x.expected_state, x.last_alerted_state, x.previous_collection_time, x.newest_collection_time "
+        + "FROM unnest($1::int[]) AS s(server_id) CROSS JOIN LATERAL (" + SinceSql.Replace("$1", "s.server_id") + ") AS x ORDER BY s.server_id, x.database_name";
+
+    /// <summary>
+    /// #11968: <see cref="ReadAsync"/> for every id in <paramref name="serverIds"/> in one statement, an answer per id equal to the per-server one, so a server with
+    /// no snapshot is <see cref="DatabaseStateRead.Collected"/> false here too.
+    /// </summary>
+    public static async Task<Dictionary<int, DatabaseStateRead>> ReadFleetAsync(
+        NpgsqlConnection connection, IReadOnlyList<int> serverIds, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var ids = serverIds.Distinct().ToArray();
+        var found = ids.ToDictionary(id => id, _ => (Deviations: new List<DatabaseStateDeviation>(), Collected: false, Newest: (DateTime?)null));
+        if (ids.Length == 0)
+        {
+            return new Dictionary<int, DatabaseStateRead>();
+        }
+
+        using var command = new NpgsqlCommand(FleetSinceSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Timestamp,
+            Value = DateTime.SpecifyKind(nowUtc - Freshness, DateTimeKind.Unspecified)
+        });
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            var row = found[serverId];
+            if (!reader.IsDBNull(5) && !reader.IsDBNull(6))
+            {
+                row.Collected = true;
+                row.Newest = DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Utc);
+            }
+
+            if (!reader.IsDBNull(1))
+            {
+                row.Deviations.Add(new DatabaseStateDeviation(
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    reader.IsDBNull(3) ? string.Empty : reader.GetString(3)));
+            }
+
+            found[serverId] = row;
+        }
+
+        return found.ToDictionary(p => p.Key, p => new DatabaseStateRead(p.Value.Collected, p.Value.Deviations, p.Value.Collected ? p.Value.Newest : null));
+    }
+
     /// <summary>Which of the deviations the alert grades Critical (<see cref="DatabaseStateTokens.SeverityFor"/>), in the order the read returned them.</summary>
     public static IReadOnlyList<DatabaseStateDeviation> Critical(IReadOnlyList<DatabaseStateDeviation> deviations) =>
         deviations.Where(d => DatabaseStateTokens.SeverityFor(d.State) == AlertSeverityLevel.Critical).ToList();
 
     /// <summary>
-    /// The Needs attention reason clause for the database-state tile, said the same on the web, the Viewer and the MCP tool. A Critical state bands the
-    /// server, so it leads and says so ("Database state critical (Sales RECOVERY_PENDING, Orders SUSPECT and 2 more)"). Any other deviation reads
-    /// "Database state deviates (Archive OFFLINE)". At most <see cref="NamesShown"/> databases are named, then "and N more".
+    /// The Needs attention reason clause for the database-state tile. A Critical state bands the server, so it leads. At most
+    /// <see cref="NamesShown"/> databases are named, then "and N more".
     /// </summary>
     public static string Reason(IReadOnlyList<DatabaseStateDeviation> deviations)
     {

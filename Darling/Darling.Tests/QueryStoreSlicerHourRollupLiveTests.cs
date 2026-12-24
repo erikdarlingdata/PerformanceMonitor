@@ -149,6 +149,56 @@ FROM (VALUES ('rollA', 910005), ('rollB', 910006)) AS r(database_name, interval_
         }
     }
 
+    /// <summary>The raw rows of the twin hour: query 9105 in both databases.</summary>
+    private const string TwinRawRowsSql = @"
+INSERT INTO collect.query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
+     replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT r.id, CAST(@twin AS timestamp) + interval '70 minutes', @server_id, 'qs-12644', r.database_name, 9105, 9105, 'Regular',
+       CAST(@twin AS timestamp) + interval '10 minutes', 1, 3000, 2000, 100, 10, 5, NULL, r.id, CAST(@twin AS timestamp)
+FROM (VALUES ('rollA', 12644001::bigint), ('rollB', 12644002::bigint)) AS r(database_name, id);";
+
+    /// <summary>#12644: query_id starts at 1 in each database, so the same id in two databases is two queries on every slicer route.</summary>
+    [Fact]
+    public async Task TheSameQueryIdInTwoDatabases_CountsAsTwoQueries_OnEverySlicerRoute()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #12644 slicer count live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAndTickAsync(ct);
+        await using var direct = await DirectAsync(store, ct);
+        Assert.Equal(2, await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, TwinRawRowsSql, ct, ("server_id", ServerId), ("twin", TwinHour)));
+
+        var (_, start, end) = Windows[0];
+        long Twin(List<TimeSliceBucket> buckets) => Assert.Single(buckets, b => b.BucketTime == TwinHour).SessionCount;
+
+        var perHour = Twin(await store.Viewer.GetQueryStoreSlicerDataAsync(ServerId, start, end, null, ct));
+        var perQuery = Twin(await store.Viewer.GetQueryStoreSlicerDataAsync(ServerId, start, end, new[] { "rollA", "rollB" }, ct));
+        var raw = Twin(await store.Viewer.ReadQueryStatsSlicerAsync(ViewerDataService.QueryStoreSlicerSql, ServerId, TwinHour, TwinHour.AddHours(1), null, ct));
+
+        var table = new List<long>();
+        foreach (var sql in new[] { ViewerDataService.QueryStoreSlicerTableSql, ViewerDataService.QueryStoreSlicerRollupSql })
+        {
+            await using var command = new NpgsqlCommand(sql, direct);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 60 });
+            if (sql == ViewerDataService.QueryStoreSlicerRollupSql)
+            {
+                /* The twin day as the run read from the hourly rows. */
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(TwinHour.Date, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(TwinHour.Date.AddDays(1), DateTimeKind.Unspecified) });
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            table.Add(Twin(await ViewerDataService.ReadSlicerBucketsAsync(reader, ct)));
+        }
+
+        Assert.Equal("2,2,2,2,2", string.Join(",", perHour, perQuery, raw, table[0], table[1]));
+    }
+
     [Fact]
     public async Task ADayWhosePerHourRowsAreNotItsBuilds_IsReadFromThePerQueryRows_AndTheNextTickFillsIt()
     {
@@ -251,10 +301,10 @@ SELECT COUNT(*) FROM
     (SELECT hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum
      FROM collect.query_store_slicer_hour_rollup WHERE server_id = @server_id
      EXCEPT
-     SELECT hour_utc, COUNT(DISTINCT query_id), SUM(cpu_wsum), SUM(duration_wsum), SUM(logical_reads_wsum), SUM(logical_writes_wsum), SUM(physical_reads_wsum)
+     SELECT hour_utc, COUNT(DISTINCT (database_name, query_id)) FILTER (WHERE query_id IS NOT NULL), SUM(cpu_wsum), SUM(duration_wsum), SUM(logical_reads_wsum), SUM(logical_writes_wsum), SUM(physical_reads_wsum)
      FROM collect.query_store_slicer_hourly WHERE server_id = @server_id GROUP BY hour_utc)
     UNION ALL
-    (SELECT hour_utc, COUNT(DISTINCT query_id), SUM(cpu_wsum), SUM(duration_wsum), SUM(logical_reads_wsum), SUM(logical_writes_wsum), SUM(physical_reads_wsum)
+    (SELECT hour_utc, COUNT(DISTINCT (database_name, query_id)) FILTER (WHERE query_id IS NOT NULL), SUM(cpu_wsum), SUM(duration_wsum), SUM(logical_reads_wsum), SUM(logical_writes_wsum), SUM(physical_reads_wsum)
      FROM collect.query_store_slicer_hourly WHERE server_id = @server_id GROUP BY hour_utc
      EXCEPT
      SELECT hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum

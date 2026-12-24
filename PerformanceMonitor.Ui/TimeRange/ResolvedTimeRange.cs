@@ -14,8 +14,7 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// A <see cref="TimeRangeSpec"/> pinned to a now and a display zone (#5562): the naive-UTC start and end a tab
-/// reads, whether the end slides with now, and the one-line label the picker shows. Immutable; a live range is
-/// re-resolved (<see cref="TimeRangeSpec.TryResolve"/>) on each refresh.
+/// reads, whether the end slides with now, and the picker's one-line label. Immutable.
 /// </summary>
 public sealed class ResolvedTimeRange
 {
@@ -108,10 +107,9 @@ public sealed class ResolvedTimeRange
 
     /// <summary>
     /// A moment as a person reads it (#10559): the display zone's wall time in <paramref name="culture"/>'s short date and
-    /// short time (long time when <paramref name="includeSeconds"/> and the seconds are not zero), the year only when this
-    /// range touches a year other than now's, and the UTC offset after a wall time that happens twice. The years compared
-    /// are those of the calendar the text is written in (Persian under fa-IR, whose year turns at Nowruz), and a bound that
-    /// calendar cannot write counts as another year.
+    /// short time (long time when <paramref name="includeSeconds"/> and the seconds are not zero). The year shows only when this
+    /// range touches a year other than now's, compared in the culture's calendar (Persian under fa-IR). A wall time that
+    /// happens twice gets its UTC offset.
     /// </summary>
     internal string DisplayBound(DateTime utc, bool includeSeconds, CultureInfo culture)
     {
@@ -145,11 +143,10 @@ internal static class TimeRangeFormat
     }
 
     /// <summary>
-    /// A wall time in the culture's short date and short time, or its long time when asked and the seconds are not zero. The
-    /// year is left out (<see cref="MonthDayPattern"/>) unless <paramref name="showYear"/>, so the text stays as short as the
-    /// toolbars at the 900 px minimum need. A wall time outside the range the culture's calendar supports (Um Al Qura runs
-    /// 1900-04-30 to 2077-11-16) and a pattern .NET cannot format (a custom OS pattern with an unclosed quote) are written in
-    /// the fixed form (<see cref="Wall"/>) rather than throwing out of the picker's refresh.
+    /// A wall time in the culture's short date and time, or its long time when asked and the seconds are not zero. The year is
+    /// left out (<see cref="MonthDayPattern"/>) unless <paramref name="showYear"/>, to fit the toolbars at the 900 px minimum.
+    /// A wall time the culture's calendar cannot hold (Um Al Qura runs 1900-04-30 to 2077-11-16) or a pattern .NET cannot format
+    /// (a custom OS pattern with an unclosed quote) is written in the fixed form (<see cref="Wall"/>), not thrown.
     /// </summary>
     internal static string Display(DateTime wall, bool showYear, bool includeSeconds, CultureInfo culture)
     {
@@ -179,11 +176,9 @@ internal static class TimeRangeFormat
         => wall >= calendar.MinSupportedDateTime && wall <= calendar.MaxSupportedDateTime;
 
     /// <summary>
-    /// A short date pattern without its year and the separator beside it: "M/d" from "M/d/yyyy", "dd.MM" from "dd.MM.yyyy",
-    /// "MM-dd" from "yyyy-MM-dd", "d 'de' MMMM" from "d 'de' MMMM 'de' yyyy". Quoted text ('...', "...") and an escaped
-    /// character (\x) are literals, so a d, M or y inside them is never taken for a field. A year after the last day or month
-    /// field goes with everything after that field, a year before the first one with everything before it. The pattern as
-    /// given when the year sits between the day and the month, or when no day or no month field would be left.
+    /// A short date pattern without its year and the separator beside it: "M/d" from "M/d/yyyy", "dd.MM" from "dd.MM.yyyy".
+    /// Quoted text and an escaped character (\x) are literals. A year between the day and the month, or a pattern left
+    /// with no day or no month field, returns the pattern as given.
     /// </summary>
     internal static string MonthDayPattern(string shortDatePattern)
     {

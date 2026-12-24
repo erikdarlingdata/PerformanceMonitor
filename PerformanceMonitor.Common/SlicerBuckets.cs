@@ -11,12 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The width of a time-range strip's buckets, chosen from the window the strip shows. The strip plots one point per bucket at the bucket's
-/// start, so hourly buckets over a one-hour window are one or two points, and the line ends at the last whole hour while the grid below holds
-/// rows up to the window's end. A window of up to two hours takes the bucket its collectors fill, a minute; a longer window keeps the hourly
-/// strip. The read that groups the rows and the strip that fills and draws them both take the width from here, over the same window, so they
-/// agree on every bucket's stamp. Both widths divide a day, so a grid from any midnight (the SQL origin is one, and so is the tick epoch) lands
-/// on the same bucket starts.
+/// The width of a time-range strip's buckets, chosen from the window it shows: a minute up to two hours,
+/// otherwise an hour. The read that groups the rows and the strip that draws them take the width from here,
+/// so their bucket stamps agree. Both widths divide a day, so a grid from any midnight lands on the same starts.
 /// </summary>
 public static class SlicerBuckets
 {

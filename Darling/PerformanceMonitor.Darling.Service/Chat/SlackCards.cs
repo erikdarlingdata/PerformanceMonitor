@@ -24,9 +24,9 @@ public static class SlackCardKinds
 }
 
 /// <summary>
-/// #7658: the <c>action_id</c> of every button the bot posts. The number names the step of a two-step action: <c>_1</c> is the press on the
-/// card, which answers the presser alone with the facts or the statement and a Confirm button; <c>_2</c> is that Confirm. A refusal, a verdict
-/// and a note decision take one press.
+/// #7658: the <c>action_id</c> of every button the bot posts. <c>_1</c> is the press on the card, which answers the presser
+/// alone with the facts or statement and a Confirm button, and <c>_2</c> is that Confirm. A refusal, a verdict and a note
+/// decision take one press.
 /// </summary>
 public static class SlackCardActions
 {
@@ -73,9 +73,9 @@ public static class SlackCardActions
 public sealed record SlackCardFacts(string Kind, string RecordId);
 
 /// <summary>
-/// #7658: the value of a Confirm button. The Confirm sits on an ephemeral answer, whose own channel and ts are not a card the service posted,
-/// so the value names the card the first press came from: the record's id, the card's channel and ts, and for an undo the hash of the statement
-/// the person was shown, so the confirming press runs only what was shown. <c>|</c> separates the parts; none of them holds one.
+/// #7658: the value of a Confirm button. The Confirm sits on an ephemeral answer whose own channel and ts are not the card, so
+/// the value names the card the first press came from: the record's id, its channel and ts, and for an undo the hash of the
+/// statement shown, so the confirming press runs only what was shown. <c>|</c> separates the parts and none holds one.
 /// </summary>
 public sealed record SlackConfirmValue(string RecordId, string Channel, string MessageTs, string? StatementHash)
 {

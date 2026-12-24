@@ -45,9 +45,8 @@ public interface IDataGridFilterManager
 }
 
 /// <summary>
-/// Manages column filter state, unfiltered data capture, and filter application
-/// for a single DataGrid. Eliminates per-grid boilerplate code. Preserves the user's
-/// sort order across refresh/filter cycles. Shared by Lite and Dashboard.
+/// Manages column filter state, unfiltered data capture and filter application for a single DataGrid, preserving the user's
+/// sort order across refresh and filter cycles. Shared by Lite and Dashboard.
 /// </summary>
 public class DataGridFilterManager<T> : IDataGridFilterManager
 {
@@ -96,9 +95,8 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     }
 
     /// <summary>
-    /// #8187: filters that hide every row the grid has say so, with a link that clears them, instead of leaving a bare header row
-    /// whose only hint is the funnel icon. A filter kept from an earlier session (#5565) applies on the first refresh, so this is what
-    /// a server whose rows no longer match it shows.
+    /// #8187: filters that hide every row say so, with a link that clears them, instead of a bare header row. A filter kept from
+    /// an earlier session (#5565) applies on the first refresh, so this is what a server whose rows do not match it shows.
     /// </summary>
     private void ShowFilteredOutState(bool allHidden) => EmptyState.ShowFilteredOut(_dataGrid, allHidden, ClearAllFilters);
 
@@ -120,12 +118,10 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     }
 
     /// <summary>
-    /// #2306: drops every filter and restores the unfiltered data (sort preserved, funnel icons dimmed).
-    /// The caller that matters is a SERVER SWITCH on a cross-server surface: a DatabaseName filter set
-    /// against server A silently zeroes server B's grid while count indicators — computed from the
-    /// unfiltered list — stay full, and Refresh cannot clear it because <see cref="UpdateData"/>
-    /// deliberately re-applies active filters. That re-apply is correct for refresh-on-the-same-server
-    /// and is untouched; only an explicit context change goes through here.
+    /// #2306: drops every filter and restores the unfiltered data (sort preserved, funnel icons dimmed). It exists for a SERVER
+    /// SWITCH on a cross-server surface: a DatabaseName filter set against server A would zero server B's grid while count
+    /// indicators, computed from the unfiltered list, stay full, and Refresh cannot clear it because <see cref="UpdateData"/>
+    /// re-applies active filters on the same server. Only an explicit context change goes through here.
     /// </summary>
     public void ClearFilters()
     {
@@ -171,9 +167,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     }
 
     /// <summary>
-    /// #5565: on the first refresh under a server scope (and again after <see cref="ClearFilters"/> changed the
-    /// context), brings back the filters stored for this server's grid. A stored filter whose column the grid no
-    /// longer has is ignored; a filter already set this session wins over a stored one on the same column.
+    /// #5565: on the first refresh under a server scope (and again after <see cref="ClearFilters"/> changed the context), brings
+    /// back the filters stored for this server's grid. A stored filter whose column the grid lacks is ignored, and a filter
+    /// already set this session wins over a stored one on the same column.
     /// </summary>
     private void LoadStoredFilters()
     {
@@ -234,9 +230,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     }
 
     /// <summary>
-    /// #5565: the values the column's popup lists. Null when the column gets none: it is excluded by name (query,
-    /// plan, XML, prose, display strings), is not a text property of the row type, sorts by another member than it
-    /// shows (a time shown as text), has a value over the length limit, or there are no rows yet.
+    /// #5565: the values the column's popup lists. Null when the column gets none: it is excluded by name (query, plan, XML,
+    /// prose, display strings), is not a text property of the row type, sorts by another member than it shows (a time shown as
+    /// text), has a value over the length limit, or there are no rows yet.
     /// </summary>
     public ColumnValueCatalog? GetValueCatalog(string columnName)
     {
@@ -292,9 +288,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     private readonly Dictionary<string, System.Reflection.PropertyInfo?[]> _columnProperties = new();
 
     /// <summary>
-    /// The values the grid's bound columns show for <paramref name="row"/>, or null when no column is bound. A refresh hands the grid new
-    /// row objects, so the row the user selected is found again by what it shows: the new row with the same value in every bound column is
-    /// the same row to the person reading it. Dotted paths are followed; a path the row type does not have reads as null.
+    /// The values the grid's bound columns show for <paramref name="row"/>, or null when no column is bound. A refresh hands the
+    /// grid new row objects, so the selected row is found again by what it shows: the new row with the same value in every bound
+    /// column. Dotted paths are followed and a path the row type lacks reads as null.
     /// </summary>
     private object?[]? RowKey(T row)
     {

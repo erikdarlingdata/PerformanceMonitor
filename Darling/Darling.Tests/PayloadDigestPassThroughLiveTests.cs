@@ -251,7 +251,7 @@ public sealed class PayloadDigestPassThroughLiveTests
 
         foreach (var digest in planDigests)
         {
-            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
+            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1), routed AS (DELETE FROM plan_content WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
             dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
             await dim.ExecuteNonQueryAsync(ct);
         }
@@ -281,7 +281,7 @@ public sealed class PayloadDigestPassThroughLiveTests
             Assert.Empty(absent);
             Assert.Equal(planXml, await ResolvedPlanAsync(connection, serverId, "0xA", ct));
             Assert.Equal(planXml, await ResolvedPlanAsync(connection, serverId, "0xB", ct));
-            Assert.Equal(1L, await ScalarAsync(connection, "SELECT count(*) FROM query_plan_dim WHERE digest = $1", ct, digest));
+            Assert.Equal(1L, await ScalarAsync(connection, "SELECT count(*) FROM plan_content WHERE digest = $1", ct, digest));
             Assert.Equal(2L, await ScalarAsync(
                 connection, "SELECT count(*) FROM query_stats WHERE server_id = $1 AND query_plan_digest = $2", ct, serverId, digest));
 

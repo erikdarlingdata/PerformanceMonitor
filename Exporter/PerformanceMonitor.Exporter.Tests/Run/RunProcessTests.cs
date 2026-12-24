@@ -114,22 +114,46 @@ public class RunProcessTests
     [Fact]
     public async Task R19_reports_the_lowest_free_memory_seen_not_the_last_one()
     {
+        // Read 1 is the start check, read 2 the dip above the floor and read 3 the recovery. The child holds on until read 3 has happened,
+        // so the sampler always sees a reading after the dip, however late a slow host runs its ticks (a fixed child sleep counted on a
+        // number of 50 ms polls fitting in it, and failed when too few landed). Code that reports the last reading gets 5000, not 200.
         using var r = new RunRoot();
+        var release = Path.Combine(r.Root, "release");
         var calls = 0;
-        var memory = new FakeHostMemory(() => ++calls switch { 1 => 4000, 2 => 200, _ => 5000 });   // start, one dip above the floor, then recovery
+        var memory = new FakeHostMemory(() =>
+        {
+            var n = ++calls;
+            if (n == 3) File.WriteAllText(release, "go");
+            return n switch { 1 => 4000, 2 => 200, _ => 5000 };
+        });
         var result = await Runner(new MemoryGuardSettings { MinFreeMb = 50 }, memory, new ChildRunnerTiming(TimeSpan.FromMilliseconds(50), 1))
-            .RunAsync(Call(r, "--tc-sleep-ms", "1200"), CancellationToken.None);
+            .RunAsync(Call(r, "--tc-wait-file", release), CancellationToken.None);
         Assert.False(result.Aborted);
-        Assert.True(calls > 3);
+        Assert.True(calls >= 3, $"{calls} free-memory reads");
         Assert.Equal(200, result.MinFreeMb);
     }
 
     [Fact]
     public async Task R19_reports_the_peak_private_memory_of_a_child_that_allocates()
     {
+        // The child writes the ready file once its 200 MB is touched and then waits for the release file. The memory fake sees the ready file
+        // on one periodic read and releases the child on the next, so at least one child sample lands between the allocation and the exit
+        // on any host speed (a fixed sleep needed a poll to land inside it).
         using var r = new RunRoot();
-        var result = await Runner(new MemoryGuardSettings { MinFreeMb = 1 }, new FakeHostMemory(50000))
-            .RunAsync(Call(r, "--tc-alloc-mb", "200", "--tc-sleep-ms", "1500"), CancellationToken.None);
+        var ready = Path.Combine(r.Root, "ready");
+        var release = Path.Combine(r.Root, "release");
+        var sawReady = false;
+        var memory = new FakeHostMemory(() =>
+        {
+            if (File.Exists(ready))
+            {
+                if (sawReady) File.WriteAllText(release, "go");
+                sawReady = true;
+            }
+            return 50000;
+        });
+        var result = await Runner(new MemoryGuardSettings { MinFreeMb = 1 }, memory)
+            .RunAsync(Call(r, "--tc-alloc-mb", "200", "--tc-ready-file", ready, "--tc-wait-file", release), CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.True(result.PeakPrivateMb >= 150, $"peak {result.PeakPrivateMb} MB");
     }

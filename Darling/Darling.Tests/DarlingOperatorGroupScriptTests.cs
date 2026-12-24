@@ -694,7 +694,7 @@ public sealed class DarlingOperatorGroupScriptTests
 
     /// <summary>Runs the script's own <c>if ($PurgeData) { ... }</c> block with the stand-ins and a temp folder as the store, so
     /// the choice between a plain uninstall, a purge and a purge that was not confirmed is the shipped one.</summary>
-    private static List<string> RunPurgeBlock(bool purgeData, bool confirmPurge)
+    private static List<string> RunPurgeBlock(bool purgeData, bool confirmPurge, string leftoverState = "none")
     {
         const string scriptName = "uninstall-darling.ps1";
         var script = Script(scriptName);
@@ -712,13 +712,16 @@ public sealed class DarlingOperatorGroupScriptTests
                 $"$ConfirmPurge = ${(confirmPurge ? "true" : "false")}",
                 "$MsiUninstall = $true",
                 $"$dataRoot = '{folder}'",
+                // #12009: the purge first checks the store is not in use, from the leftover-store step answer and the store pid file.
+                $"$leftoverState = '{leftoverState}'",
+                $"$operatorDataDirectory = '{Path.Combine(folder, "pg")}'",
+                ExtractFunction(script, "Get-DarlingLivePostmasterId", scriptName),
                 $"$operatorGroupName = '{OperatorGroupStandIn}'",
                 ExtractFunction(script, "Get-DarlingNativeText", scriptName),
                 ExtractFunction(script, "Test-DarlingPurgeConfirmed", scriptName),
                 ExtractFunction(script, "Remove-DarlingOperatorGroup", scriptName),
                 block,
-                "if ($PurgeData) { Invoke-PurgeBlock }",
-                "$script:log"));
+                "try { if ($PurgeData) { Invoke-PurgeBlock } } finally { $script:log }"));
         }
         finally
         {
@@ -750,6 +753,20 @@ public sealed class DarlingOperatorGroupScriptTests
 
         Assert.Contains("Store, credentials, and logs deleted.", lines);
         Assert.Contains($"NET localgroup {OperatorGroupStandIn} /delete", lines);
+    }
+
+    /// <summary>#12009: a purge whose store is still in use by a PostgreSQL that could not be stopped says so and exits before it
+    /// deletes anything or removes the group.</summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void APurgeWhileTheStoreIsStillInUseDeletesNothing()
+    {
+        var lines = RunPurgeBlock(purgeData: true, confirmPurge: true, leftoverState: "remaining");
+
+        Assert.Contains(lines, line => line.Contains("nothing was deleted", StringComparison.Ordinal));
+        Assert.DoesNotContain("Store, credentials, and logs deleted.", lines);
+        Assert.DoesNotContain(lines, line => line.StartsWith("NET ", StringComparison.Ordinal));
     }
 
     /// <summary>A purge that was not confirmed leaves the store, so it leaves the group too.</summary>

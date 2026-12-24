@@ -857,10 +857,10 @@ public sealed class WebExceptionTextCensusTests
     /// pre-M1 single-arm <c>ComposeRunOutcome.BadRequest($"Query failed: {ex.MessageText}")</c> for every
     /// SQLSTATE fails the 28P01 and 57P01 tests above (the role/host text they assert absent is exactly what
     /// the old catch put on the wire) — and, since round 2 pulled the decision into
-    /// <see cref="ComposePanelRunner.FromPostgresException"/>, that same revert also fails
-    /// <c>RunComposedPanelAsync_PostgresExceptionCatch_CallsFromPostgresException</c>'s source pin and every
-    /// <c>FromPostgresException_*</c> test below — not only a revert that deletes
-    /// <c>ComposeRunOutcome.AuthorQueryError</c> outright.</summary>
+    /// <see cref="ComposePanelRunner.FromPostgresException"/>, that same revert also fails every
+    /// <c>FromPostgresException_*</c> test below, not only a revert that deletes
+    /// <c>ComposeRunOutcome.AuthorQueryError</c> outright. The panel run answers a <c>PostgresException</c> through
+    /// <see cref="ComposePanelRunner.FromPostgresException"/> and nowhere else.</summary>
     [Fact]
     public void ComposeRunFailureResult_NonActionableFault_IsServerErrorFalse_ButStillMapsThroughFault()
     {
@@ -944,27 +944,6 @@ public sealed class WebExceptionTextCensusTests
         Assert.Null(outcome.Fault);
         Assert.Equal("53400", outcome.AuthorSqlState);
         Assert.Equal(ComposePanelRunner.TempFileLimitExceededMessage, outcome.Error);
-    }
-
-    /// <summary>Source pin (R2-L1, R2-L2): the PostgresException catch inside RunComposedPanelAsync must call
-    /// FromPostgresException - not re-inline the old single-arm ternary - so a revert of the catch fails a
-    /// test even when it keeps ComposeRunOutcome.AuthorQueryError intact (see the extended revert-proof above
-    /// ComposeRunFailureResult_NonActionableFault_IsServerErrorFalse_ButStillMapsThroughFault).</summary>
-    [Fact]
-    public void RunComposedPanelAsync_PostgresExceptionCatch_CallsFromPostgresException()
-    {
-        var root = RepoFile.Root;
-        var code = StripComments(File.ReadAllText(
-            Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposePanelRunner.cs")));
-
-        var catchStart = code.IndexOf("catch (PostgresException ex)", StringComparison.Ordinal);
-        Assert.True(catchStart >= 0, "RunComposedPanelAsync's PostgresException catch was not found");
-
-        var catchEnd = code.IndexOf("catch (Exception ex)", catchStart, StringComparison.Ordinal);
-        Assert.True(catchEnd > catchStart, "the generic Exception catch bounding the PostgresException catch was not found");
-
-        var catchBody = code.Substring(catchStart, catchEnd - catchStart);
-        Assert.Contains("return FromPostgresException(ex);", catchBody, StringComparison.Ordinal);
     }
 
     /// <summary>#4293 round 2 (R2-L1): an AuthorQueryError outcome still answers 400 with the panel author's

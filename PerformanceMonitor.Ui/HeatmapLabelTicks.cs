@@ -11,10 +11,9 @@ using System;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8220: the labels of a heatmap axis whose cells are numbered 0..count-1 and named by <c>labelOf</c> (a time bucket, a duration range).
-    /// It labels every cell when the labels fit and every n-th cell when they do not, with n taken from the axis length at the moment of
-    /// each render, so a resize or a longer range thins the labels instead of packing them against each other. A fixed count of
-    /// labels per axis ("about 12") touched at the app's minimum window.
+    /// #8220: the labels of a heatmap axis whose cells are numbered 0..count-1 and named by <c>labelOf</c>. Every cell is
+    /// labelled when the labels fit, else every n-th cell, with n taken from the axis length at each render, so a resize
+    /// or a longer range thins the labels. A fixed label count touched at the app's minimum window.
     /// </summary>
     public sealed class HeatmapLabelTicks : ScottPlot.ITickGenerator
     {

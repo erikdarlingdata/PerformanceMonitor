@@ -146,6 +146,42 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             AssertTruncatedAt(root, floor, end.AddHours(-168));
         });
 
+    /// <summary>
+    /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
+    /// MCP tool keeps the newest whole events, newest first, and says so. event_count still counts every event in the window, shown counts the
+    /// events the reply holds, and the note gives the as_of that reaches the events left off. Lite's twin is in
+    /// <c>McpWindowNoticeSystemHealthToolTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task MemoryConditions_WeekOfEvents_IsHeldToTheResponseBudget_11243_AgainstDevPostgres() =>
+        await RunHealthAsync("budget", async (c, ds, end) =>
+        {
+            await SeedHealthServerAsync(c, "budget", end.AddDays(-30), end.AddDays(-8), end);
+            const int seeded = 150;
+            for (var i = 0; i < seeded; i++)
+                await SeedHealthEventAsync(c, "budget", HealthTool.MemoryConditions, end.AddMinutes(-30 * (i + 1)));
+
+            var text = await CallHealthAsync(HealthTool.MemoryConditions, ds, "budget", 168, end, limit: 200);
+            var root = WindowFloorLiveHarness.Parse(text);
+
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) <= 32_768);
+            Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+            Assert.Equal(seeded, root.GetProperty("event_count").GetInt32());
+            var events = root.GetProperty("events");
+            Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
+            /* #11943: the XE timestamp is UTC, and the reply ends it in Z. */
+            Assert.EndsWith("Z", events[0].GetProperty("event_time").GetString()!, StringComparison.Ordinal);
+            var first = DateTime.Parse(events[0].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+            Assert.InRange((first - end.AddMinutes(-30)).TotalSeconds, -1, 1);
+            Assert.Equal(events.GetArrayLength(), root.GetProperty("shown").GetInt32());
+            var note = root.GetProperty("budget_note").GetString()!;
+            Assert.Contains("hours_back", note, StringComparison.Ordinal);
+            Assert.Contains("limit", note, StringComparison.Ordinal);
+            var oldestKept = DateTime.Parse(events[events.GetArrayLength() - 1].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+            Assert.Contains("as_of", note, StringComparison.Ordinal);
+            Assert.Contains(oldestKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), note, StringComparison.Ordinal);
+        });
+
     /* #7466: the broker tool shows what the SHRINK gate filtered out. The counts come from the tool's own JSON on its real path,
        on the data reply and on the empty reply, and events_in_window is the raw number of stored broker events (a row that fails
        to shred still counts) on both. */
@@ -297,7 +333,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             Assert.Equal(McpHelpers.FormatEffectiveStart(added), cut.GetProperty("hints").GetProperty("effective_start").GetString());
             var message = cut.GetProperty("message").GetString()!;
             Assert.StartsWith($"No {eventType} events were captured for {HealthName("rung2-" + tool)} in the 168 hours ending at {end:yyyy-MM-dd HH:mm} UTC. This server has captured them before", message, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("nothing happened in this window", message, StringComparison.Ordinal);
         });
 
@@ -314,7 +350,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
 
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingReadMessage, cut.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", cut.GetProperty("message").GetString());
         });
 
     /* #6441, the Lite twin is McpWindowNoticeSystemHealthToolTests.ATruncatedRingBuffer_OnTheNewestRun_IsNotCalledQuiet: the same
@@ -566,13 +602,12 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, $6)",
 
             var root = WindowFloorLiveHarness.Parse(await CallHealthAsync(tool, ds, "rbstale-" + tool, 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var message = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-            var start = hints.TryGetProperty("effective_start", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            Assert.Contains(McpHelpers.CutWindowClaim(start), message, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", message);
         });
 
     /* #6650: events of the tool's type WERE read in the window and its gate dropped them. The truncation answer must say
@@ -621,7 +656,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, 'ring_buffer_truncated=1 ring_buff
         var scenario = "efread-" + tool + "-" + (note ?? "none").Replace(' ', '_').Replace('=', '-') + "-" + status;
         await RunHealthAsync(scenario, async (c, ds, end) =>
         {
-            await SeedHealthServerAsync(c, scenario, end.AddDays(-30), null, end);
+            await SeedHealthServerAsync(c, scenario, end.AddDays(-30), end.AddDays(-8), end.AddMinutes(-30));
             var name = HealthName(scenario);
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)

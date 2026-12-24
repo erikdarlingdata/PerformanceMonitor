@@ -33,10 +33,9 @@ public partial class RemoteCollectorService
     internal Func<ServerConnection, string, CancellationToken, Task<IAlwaysOnXeDatabase>>? AlwaysOnXeDatabaseForTests { get; set; }
 
     /// <summary>
-    /// A test replaces each connection the always-on sessions' ensure would open to one Azure SQL Database, below
-    /// <see cref="AlwaysOnXeDatabaseForTests"/> (which wins when both are set): the server, the database, and the connection
-    /// string the open would use, so a test sees whether each statement goes over a connection with read-only intent (#4961).
-    /// Null in production.
+    /// A test replaces each connection the always-on sessions' ensure would open to one Azure SQL Database (the server, database and
+    /// connection string), to see whether each statement uses read-only intent (#4961).
+    /// <see cref="AlwaysOnXeDatabaseForTests"/> wins when both are set. Null in production.
     /// </summary>
     internal Func<ServerConnection, string, string, CancellationToken, Task<IAlwaysOnXeDatabase>>? AlwaysOnXeConnectionForTests { get; set; }
 
@@ -112,11 +111,9 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// One database's pass of the Azure ensure for the deadlock or blocked-process session (#4961): the shared session when it
-    /// is usable, the install's own when it is not, and back to the shared one once it is usable again. The decisions are
-    /// <see cref="AlwaysOnXeAzureEnsure"/>'s, the same for both products; this opens the connection, keeps the choice and
-    /// logs what the pass did. A failure leaves the choice as it was and reaches the shared driver's per-database catch,
-    /// except a create that a read-only database refuses (error 3906): that is told once, in the one message that says why and
-    /// what to change and without the caps sentence, and held for an hour. As in Darling, the database counts as ensured.
+    /// is usable, the install's own when it is not, and back once the shared one is usable again. The decisions are
+    /// <see cref="AlwaysOnXeAzureEnsure"/>'s. A failure leaves the choice as it was, except a create a read-only database
+    /// refuses (error 3906): that is told once and held for an hour.
     /// </summary>
     private async Task EnsureAlwaysOnXeSessionInDatabaseAsync(
         ServerConnection server,
@@ -208,12 +205,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The connection to one Azure SQL Database for the always-on sessions' ensure, and for a removed server's drop of the
-    /// install's own sessions. A registration with read-only intent gets a database that opens a second connection, without
-    /// the intent, when a create or a drop needs one (#4961); one without the intent gets its own connection alone. A test
-    /// replaces the whole database (<see cref="AlwaysOnXeDatabaseForTests"/>, no wrapper) or each connection
-    /// (<see cref="AlwaysOnXeConnectionForTests"/>). <paramref name="connectionOpened"/> hands the caller the connection to
-    /// dispose; the caller also disposes the returned database when it is <see cref="IDisposable"/>.
+    /// The connection to one Azure SQL Database for the always-on sessions' ensure and for a removed server's drop of the install's
+    /// own sessions. A registration with read-only intent gets a database that opens a second connection without the intent
+    /// when a create or drop needs one (#4961). <paramref name="connectionOpened"/> hands the caller the connection to dispose.
     /// </summary>
     private async Task<IAlwaysOnXeDatabase> OpenAlwaysOnXeDatabaseAsync(
         ServerConnection server, string databaseName, Action<SqlConnection> connectionOpened, CancellationToken cancellationToken)

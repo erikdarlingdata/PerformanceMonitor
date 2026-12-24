@@ -16,10 +16,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Maps a <see cref="HealthSeverity"/> to the viewer's frozen severity palette — the same four colours the
-/// Overview cards and fleet ranking use. Exists so pre-banded models can live in
-/// <c>PerformanceMonitor.Common</c> (which cannot reference WPF) while the view layer still paints them: the
-/// model carries the VERDICT, the converter carries the colour.
+/// Maps a <see cref="HealthSeverity"/> to the viewer's frozen severity palette, the four colours the Overview cards and fleet
+/// ranking use. It lets pre-banded models live in <c>PerformanceMonitor.Common</c> (no WPF reference): the model carries the
+/// VERDICT and the converter the colour.
 /// </summary>
 public sealed class SeverityBrushConverter : IValueConverter
 {

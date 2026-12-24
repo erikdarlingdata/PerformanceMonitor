@@ -1,0 +1,825 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
+
+namespace PerformanceMonitor.Alerting;
+
+public sealed partial class AlertEngine
+{
+    /// <summary>
+    /// Consecutive breaching blocking snapshots needed before a total blocked wait at or above
+    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> is an incident, unless one snapshot clears
+    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> times the bar (#3653 A5). Counted per collection, not per sweep.
+    ///
+    /// <para><c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so a snapshot more than
+    /// <see cref="BlockingWaitEpisodeGapFactor"/> cadences after the last counted one restarts a partial streak. An open
+    /// incident holds until a fresh snapshot under the bar or a stale one resolves it.</para>
+    /// </summary>
+    public const int BlockingWaitBreachSamples = 3;
+
+    /// <summary>
+    /// Consecutive clearing blocking observations required to resolve an open Blocking Wait Time incident (#3653 A5). A clear
+    /// is a fresh snapshot under the bar or a stale one (the #1812 rule, see <see cref="CurrentBlockingWaitResult"/>). A stale
+    /// clear has no collection time to key on, so it is observed per sweep.
+    /// </summary>
+    public const int BlockingWaitClearSamples = 1;
+
+    /// <summary>
+    /// The single-snapshot arm's multiplier (#3653 A5): one fresh snapshot at or above this many times
+    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> fires immediately. It still goes through the gate with a
+    /// bar of one sample, so one Cleared follows one page.
+    /// </summary>
+    public const int BlockingWaitSingleSnapshotMultiplier = 3;
+
+    /// <summary>
+    /// How many collector cadences may separate two breaching snapshots before the second is a new episode (#3653 A5, see
+    /// <see cref="BlockingWaitBreachSamples"/>). 1.5 sits between a skipped quiet cycle (2.0 x) and a slow collector (about 1.2 x).
+    /// </summary>
+    public const double BlockingWaitEpisodeGapFactor = 1.5;
+
+    /// <summary>
+    /// The (server, metric) key the Blocking Wait Time gate's state is persisted under (see <see cref="CpuPersistenceMetric"/>).
+    /// A new metric name is a new row in the existing table (V118), so it needs no rung.
+    /// </summary>
+    public const string BlockingWaitPersistenceMetric = OpenEngineAlerts.BlockingWaitTimeMetric;
+
+    /// <summary>
+    /// Row budget for the #3495 fire-time active-session probe. Bounded because the probe runs inside a paging alert's fire
+    /// branch. The read orders by elapsed DESC, so maintenance shapes sort to the front.
+    /// </summary>
+    public const int ActiveMaintenanceProbeMaxRows = 50;
+
+    /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
+
+    private async Task CheckBlockingAsync(
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
+        IReadOnlyList<string> excludedDatabases, CancellationToken ct)
+    {
+        /* #7295: without the saved count watermark the gate would run from 0 and page counts a page already carried. Read again next sweep. */
+        if (!_countWatermarksSeeded.ContainsKey(key))
+        {
+            return;
+        }
+
+        List<BlockedProcessAlertRow>? blockingRows = null;
+        int effectiveBlockingCount = 0;
+        long worstBlockingWaitMs = 0;
+        IReadOnlyList<BlockedProcessAlertRow> blockingEvents = Array.Empty<BlockedProcessAlertRow>();
+
+        if (_settings.BlockingEnabled)
+        {
+            var readClock = Stopwatch.StartNew();
+            try
+            {
+                /* ONE fetch serves the rolling count, the excluded-database recount (:118-133),
+                   and the fired alert's context (:172) — see class remarks adaptation (1). */
+                blockingRows = await _readAdapter.GetRecentBlockedProcessReportsAsync(key, hoursBack: RollingCountWindowHours, ct);
+
+                /* #5644 W1/W2: the value is the number of blocking WAITS, not blocked-process reports.
+                   SQL Server reports a still-blocked session every threshold seconds, so a one-minute wait
+                   is about eleven report rows; counting rows alerted on one wait eleven times over. One
+                   event is one blocked session, blocker and wait start, with its longest wait time.
+                   BlockingWaitRows is the one place that set is built, and the card's "Blocking chain (xN)"
+                   groups are drawn from the SAME list, so the value is the sum of the chain counts. It also
+                   carries Lite's overview semantics (LocalDataService.Overview.cs:74-77): the XE
+                   blocked-process-report waits when there are any, else the DMV-snapshot waits (AWS RDS /
+                   unset blocked-process threshold), and the excluded-database filter (:118-127), whose rows
+                   with no database always pass. The XE-or-DMV choice is made on the rows BEFORE the excluded
+                   filter, as before: XE reports that sit only in excluded databases count zero and
+                   do not fall back to DMV waits. The old shape counted every row, then recounted outside
+                   the excluded set only once the raw count reached the threshold; filtering before counting
+                   keeps that fire decision and gives a watermark that tracks the filtered count throughout. */
+                var blockingWaits = AlertContextBuilders.BlockingWaitRows(blockingRows, excludedDatabases);
+                effectiveBlockingCount = blockingWaits.Count;
+                blockingEvents = blockingWaits;
+                /* #7083: the page rule needs the longest wait among these events (BlockingPageRule). */
+                worstBlockingWaitMs = blockingWaits.Count == 0 ? 0 : blockingWaits.Max(w => w.WaitTimeMs);
+                _checkFailures.Succeeded((key, "blocking"));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                /* :129-132 shape — log and skip this check for the sweep (class remarks
+                   adaptation (2)): never run the gate on a fabricated zero count. */
+                LogCheckFailure(key, "blocking", ex, "Failed to check blocking for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(key, "blocking", readClock.ElapsedMilliseconds);
+                return;
+            }
+        }
+
+        /* Edge-trigger the rolling 1-hour count (#1091) — :135-150. */
+        int blockingWatermark = _lastAlertedBlockingCount.TryGetValue(key, out var labc) ? labc : 0; /* :138 */
+        bool blockingCooldownElapsed = CooldownElapsed(_lastBlockingAlert, key, now, alertCooldown); /* :139 */
+        int blockingThreshold = Threshold(AlertThresholdKey.BlockingCountThreshold, key);
+        int blockingWaitBarSeconds = Threshold(AlertThresholdKey.BlockingWaitSecondsThreshold, key);
+        bool wasBlockingActiveBefore = _activeBlockingAlert.TryGetValue(key, out var wasBlockingBefore) && wasBlockingBefore;
+        int blockingLongWaitMark = _pagedBlockingLongWait.TryGetValue(key, out var pagedMark) ? pagedMark : 0;
+        int blockingCountWaitMark = _pagedBlockingCountWait.TryGetValue(key, out var pagedCountMark) ? pagedCountMark : 0;
+        /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on an unpaged event at the wait bar. */
+        var blockingDecision = _settings.BlockingEnabled
+            ? BlockingPageRule.Evaluate(effectiveBlockingCount, blockingThreshold, worstBlockingWaitMs, blockingWaitBarSeconds,
+                blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore,
+                BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds), blockingLongWaitMark,
+                BlockingPageRule.NewestCountWaitStamp(blockingEvents), blockingCountWaitMark)
+            : new BlockingPageRule.Decision(false, false, 0, 0, 0);                    /* :140-142 */
+        _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
+        if (blockingDecision.Watermark != blockingWatermark)                        /* :147 — persist on change (#1145) */
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, blockingDecision.Watermark); /* :149 */
+        }
+
+        _pagedBlockingLongWait[key] = blockingDecision.LongWaitMark;
+        if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingDecision.LongWaitMark);
+        }
+
+        _pagedBlockingCountWait[key] = blockingDecision.CountWaitMark;
+        if (blockingDecision.CountWaitMark != blockingCountWaitMark)
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingCountWaitMetric, blockingDecision.CountWaitMark);
+        }
+
+        bool wasBlockingActive = _activeBlockingAlert.TryGetValue(key, out var wasBlocking) && wasBlocking; /* :152 */
+        _activeBlockingAlert[key] = blockingDecision.Active;                        /* :153 */
+
+        /* #2216: observe THIS sweep's fingerprints, whether or not an alert is delivered. Outside the Fire
+           branch deliberately — see ObserveOccurrencesAsync: counting only at delivery time lets an event
+           that ages out during a cooldown mask an arrival, and the total undercounts by exactly the number
+           of events the window retired while nobody was looking. Skipped when the gate is disabled or the
+           fetch failed (blockingRows null), because there is no observation to make. */
+        var blockingOccurrences = default(OccurrenceTotals);
+        if (blockingRows is not null)
+        {
+            blockingOccurrences = await ObserveOccurrencesAsync(
+                key, BlockingWatermarkMetric,
+                AlertContextBuilders.BlockingIncidents(fingerprintServer, blockingRows, excludedDatabases),
+                now);
+        }
+
+        if (blockingDecision.Fire)                                                  /* :155 */
+        {
+            var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWatermarkMetric }; /* :157 */
+            muteCtx.Events = AlertContextBuilders.BlockingMuteEvents(blockingRows, excludedDatabases);
+            var mute = JudgeMute(muteCtx);                                  /* :158 */
+            _lastBlockingAlert[key] = now;                                          /* :159 */
+
+            /* :172-173 — Lite's BuildBlockingContextAsync refetches the same rows; the engine
+               reuses this sweep's fetch (identical query/window). */
+            var blockingContext = AlertContextBuilders.BuildBlockingContext(
+                fingerprintServer, blockingRows, excludedDatabases, blockingOccurrences.Decorate);
+            blockingContext = AlertSampleAge.Stamp(blockingContext, "blocked process", AlertSampleAge.Newest(blockingRows!.Select(r => r.EventTime)), now);
+            var detailText = AlertContextBuilders.ContextToDetailText(blockingContext);
+
+            /* :175-183 — SendDetectedAlertAsync's #1141/#1236 delivery-mode fan-out is an
+               IAlertDeliverer concern; the engine emits one outcome. ShortMessage = the toast body
+               of :167. Numerics carried explicitly (#1830): the count text happens to parse today,
+               but the stored value must not depend on parse luck. */
+            var delivery = await FireAsync(new AlertOutcome(
+                key, serverName, BlockingWatermarkMetric,
+                effectiveBlockingCount.ToString(),
+                blockingThreshold.ToString(),
+                blockingContext, detailText,
+                NumericCurrentValue: effectiveBlockingCount, NumericThresholdValue: blockingThreshold,
+                Muted: mute.Muted, Hold: mute.Hold, Severity: blockingContext?.SeverityOverride,
+                ShortMessage: $"{effectiveBlockingCount} blocking {(effectiveBlockingCount == 1 ? "session" : "sessions")}"), ct);
+            AfterFire(BlockingWatermarkMetric, _lastBlockingAlert, key, now, alertCooldown, delivery);
+
+            /* #4752: the gate advanced the watermark to this count, and it was saved, BEFORE delivery. A fire
+               whose every channel failed would leave the retry sweep seeing no new blocking, and the alert
+               would stay lost until the count rose. Put the watermark back to its decayed pre-fire value (the
+               gate's own rule: a watermark above the current count drops to it) and save that, so the retry
+               sees the count above the watermark and fires again. */
+            if (EveryChannelFailed(delivery))
+            {
+                var unannouncedWatermark = Math.Min(blockingWatermark, effectiveBlockingCount);
+                _lastAlertedBlockingCount[key] = unannouncedWatermark;
+                await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, unannouncedWatermark);
+                _pagedBlockingLongWait[key] = blockingLongWaitMark;
+                if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+                {
+                    await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingLongWaitMark);
+                }
+
+                _pagedBlockingCountWait[key] = blockingCountWaitMark;
+                if (blockingDecision.CountWaitMark != blockingCountWaitMark)
+                {
+                    await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingCountWaitMetric, blockingCountWaitMark);
+                }
+            }
+        }
+        else if (!blockingDecision.Active && wasBlockingActive)                     /* :185 */
+        {
+            /* #2216: the incident is over, so its per-fingerprint counters are too — the next incident's
+               total should start from 1 with a start time that says so. When this sweep OBSERVED (rows
+               fetched), the observation above already recorded that: an empty window yields an empty state
+               set, which the replace-the-set contract writes as a delete. Rows are null only when the gate
+               is DISABLED — a fetch failure returns before reaching here — and turning the alert off should
+               still drop the counters rather than leave them for the staleness horizon. */
+            if (blockingRows is null)
+            {
+                await ClearOccurrencesAsync(key, BlockingWatermarkMetric);
+            }
+
+            if (!suppressed && _settings.BlockingEnabled)                           /* :187 */
+            {
+                await NotifyResolutionAsync(new AlertResolution(
+                    key, serverName, BlockingWatermarkMetric,
+                    OpenEngineAlerts.BlockingClearedTitle,                                            /* :190 */
+                    BlockingPageRule.ClearedMessage(serverName, blockingThreshold, blockingWaitBarSeconds)), ct);  /* :191, #7083 */
+            }
+        }
+        else if (_settings.BlockingEnabled && blockingRows is not null
+            && BlockingPageRule.IsHeldBack(effectiveBlockingCount, blockingThreshold, worstBlockingWaitMs, blockingWaitBarSeconds,
+                wasBlockingActive, suppressed))
+        {
+            /* #7083 part 2: the count reached the bar and nothing pages (every wait under the 15 s floor, none at the one-event
+               bar, no Blocking Detected incident open). Record one held row for the digest per cooldown, and only when the window holds a
+               wait newer than the last held row's (one burst is one row, not one per cooldown for the hour it stays in the window). It stamps
+               _lastBlockingHold, never _lastBlockingAlert, and records no escalation tier, so a real page right after goes out at once.
+               A mute rule still wins: a muted server gets no digest line. */
+            var holdMute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWatermarkMetric });
+            if (!holdMute.Muted
+                && BlockingPageRule.TryHold(_lastBlockingHold, _lastBlockingHoldObservation, key, now, alertCooldown,
+                    BlockingPageRule.NewestWaitStart(blockingEvents), effectiveBlockingCount, blockingThreshold,
+                    worstBlockingWaitMs, blockingWaitBarSeconds, wasBlockingActive, suppressed))
+            {
+                var holdContext = AlertContextBuilders.BuildBlockingContext(
+                    fingerprintServer, blockingRows, excludedDatabases, blockingOccurrences.Decorate);
+                holdContext = AlertSampleAge.Stamp(holdContext, "blocked process", AlertSampleAge.Newest(blockingRows.Select(r => r.EventTime)), now);
+                var chain = BlockingPageRule.LongestChain(blockingEvents.Select(e => (e.BlockedSpid, e.BlockingSpid)));
+                var holdReason = BlockingPageRule.HoldReason(effectiveBlockingCount, worstBlockingWaitMs, chain);
+                await FireAsync(new AlertOutcome(
+                    key, serverName, "Blocking Detected",
+                    effectiveBlockingCount.ToString(),
+                    blockingThreshold.ToString(),
+                    holdContext, AlertContextBuilders.ContextToDetailText(holdContext),
+                    NumericCurrentValue: effectiveBlockingCount, NumericThresholdValue: blockingThreshold,
+                    Muted: false, Hold: new AlertHold(holdReason), Severity: holdContext?.SeverityOverride,
+                    ShortMessage: holdReason), ct);
+            }
+        }
+
+        /* #1839 — the second, independent blocking gate, evaluated here so it can reuse THIS sweep's
+           blocked-process rows for its content instead of refetching them. Deliberately downstream of
+           the count gate's fetch-failure `return` above: when the store can't answer for blocked
+           processes it can't answer for blocking snapshots either, and firing a wait alert with no
+           incident content is worse than skipping the sweep (state untouched, same as every other
+           check's failure shape). */
+        await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, ct);
+    }
+
+    /* ---------------- blocking wait time (#1839) ---------------- */
+
+    /// <summary>
+    /// The total-blocked-wait gate: level-triggered on the sum of <c>wait_time_ms</c> in the latest blocking snapshot, with its
+    /// own metric name, mute rules, history and cooldown, since a count cannot tell an hour's block from a second's. It sits
+    /// under <see cref="IAlertEngineSettings.BlockingEnabled"/>, and at threshold 0 the adapter read never happens. #3653 A5:
+    /// one snapshot at the multiplier fires at once, lower must hold (<see cref="BlockingWaitBreachSamples"/>).
+    /// </summary>
+    private async Task CheckBlockingWaitAsync(
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
+        List<BlockedProcessAlertRow>? blockingRows, IReadOnlyList<string> excludedDatabases, CancellationToken ct)
+    {
+        int thresholdSeconds = Threshold(AlertThresholdKey.BlockingWaitSecondsThreshold, key);
+        bool enabled = _settings.BlockingEnabled && thresholdSeconds > 0;
+
+        if (!enabled)
+        {
+            /* Not an observation (the CPU arm's rule): switching blocking alerts off, or zeroing this
+               threshold, is not the blocking clearing. The gate is left exactly as it stands — an open
+               incident stays open and un-announced, a partial streak keeps its count — and re-enabling
+               resumes from there. The pre-gate arm reached the same silence through its `!suppressed &&
+               enabled` guard on the resolve, but forgot the incident while doing so; the persisted record
+               does not. */
+            return;
+        }
+
+        /* #7295: without the saved blocking wait persistence record this check would run from an empty record and page or stay quiet on a streak the
+           last life already counted. Skipped until the seed has read it; the next sweep reads again. */
+        if (!IsSeeded(key, BlockingWaitSeedStep))
+        {
+            return;
+        }
+
+        CurrentBlockingWaitResult? current;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            current = await _readAdapter.GetCurrentBlockingWaitAsync(key, ct);
+            _checkFailures.Succeeded((key, "blocking wait time"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            /* Log and skip for the sweep — state untouched, so a transient store error neither
+               fires nor resolves (the same adaptation (2) shape as the count gate). */
+            LogCheckFailure(key, "blocking wait time", ex, "Failed to check blocking wait time for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "blocking wait time", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        if (current is null)
+        {
+            /* NO-DATA FREEZES THE GATE — never a breach, never a clear (#3653 A5, the tempdb arm's rule). A
+               store with no blocking snapshot for this server at all is the shipped state of a server that
+               has never blocked, and for one with an open incident it means the rows went away (a retention
+               pass, a reset store) — an absence of evidence either way. The pre-gate arm read null as "not
+               above" and would have announced a Cleared off it; resolving on absent evidence fabricates a
+               recovery exactly as firing on it would fabricate an alert. Distinct from a STALE snapshot,
+               which is evidence and is handled below. */
+            return;
+        }
+
+        long thresholdMs = (long)thresholdSeconds * 1000L;
+
+        /* THE TWO KINDS OF CLEAR, and why a stale snapshot is one of them here when a missing tempdb row is
+           not (#1812's rule, kept through the gate). dmv_blocking_snapshot writes rows only while something
+           is blocked, so "the latest snapshot" after the blocking ends never advances again — it just ages.
+           A snapshot older than three cycles is therefore the collector's only way of saying the blocking is
+           over, and holding a level-triggered incident open on it would re-page every cooldown about
+           blocking that ended an hour ago (the failure CurrentBlockingWaitResult names). A stale clear has no
+           collection instant of its own — the stale row's is the breach already counted — so it is observed
+           with a null instant, i.e. per sweep, and with BlockingWaitClearSamples = 1 the first stale sweep
+           resolves: the same instant the arm resolved at before the gate. The resolve message keeps the
+           threshold rather than quoting the stale total, which is not a current number. Observed only for a
+           subject the gate has actually counted (a partial streak or an open incident): a server whose only
+           snapshot is a week-old one it never breached on has nothing to clear, and observing it anyway
+           would write one "0 breaches, 1 clear" row per such server for no reader. */
+        if (!current.SnapshotIsFresh)
+        {
+            if (!_blockingWaitPersistence.TryGetValue(key, out var stalePrior)
+                || (!stalePrior.State.Firing && stalePrior.State.ConsecutiveBreaches == 0))
+            {
+                return;
+            }
+
+            var (staleOutcome, _) = await ObservePersistenceAsync(
+                _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, sampleUtc: null, breaching: false,
+                BlockingWaitBreachSamples, BlockingWaitClearSamples);
+
+            if (staleOutcome == PersistenceOutcome.Resolve && !suppressed)
+            {
+                await NotifyResolutionAsync(new AlertResolution(
+                    key, serverName, BlockingWaitPersistenceMetric,
+                    OpenEngineAlerts.BlockingWaitClearedTitle,
+                    $"{serverName}: Total blocked wait back under {thresholdSeconds}s"), ct);
+            }
+
+            return;
+        }
+
+        bool breaching = current.TotalWaitMs >= thresholdMs;
+        bool singleSnapshot = breaching && current.TotalWaitMs >= thresholdMs * BlockingWaitSingleSnapshotMultiplier;
+
+        /* CONSECUTIVE MEANS ADJACENT. A breaching snapshot that lands more than BlockingWaitEpisodeGapFactor
+           cadences after the last one this gate counted had at least one quiet collection between them — a
+           cycle in which the collector found nothing to write — so it starts a NEW episode and the partial
+           streak restarts at this sample. Only a streak that has not fired is restarted: an OPEN incident
+           holds across a short gap exactly as the level-triggered arm always held it (its clears are a fresh
+           sub-bar snapshot or a stale one, above), so a sustained event with one quiet minute inside it is
+           still one incident. Reset in place rather than through the gate because the gate has no "start
+           over" primitive and adding one for a rule only this collector's row shape needs would be the
+           general mechanism bending to one arm. The record's LastObservedSampleUtc is kept so the freshness
+           rule below still sees THIS snapshot as new. A host that supplies no cadence never restarts, and
+           the streak degrades to "breaching snapshots inside the freshness window" — stated, not silent. */
+        if (breaching
+            && current.CadenceMinutes is int cadenceMinutes && cadenceMinutes > 0
+            && _blockingWaitPersistence.TryGetValue(key, out var priorRecord)
+            && !priorRecord.State.Firing
+            && priorRecord.State.ConsecutiveBreaches > 0
+            && priorRecord.LastObservedSampleUtc is DateTime lastCounted
+            && current.SnapshotTime - lastCounted > TimeSpan.FromMinutes(cadenceMinutes * BlockingWaitEpisodeGapFactor))
+        {
+            _blockingWaitPersistence[key] = new AlertPersistenceRecord(PersistenceState.Initial, priorRecord.LastObservedSampleUtc);
+        }
+
+        /* THE DISJUNCTION, through one gate: the bar handed to the gate is ONE sample when this snapshot alone
+           is at or above the single-snapshot multiple and BlockingWaitBreachSamples otherwise. A one-sample bar
+           fires on the first fresh breaching observation and opens the incident on the same record the
+           consecutive arm would have opened it on, so the clear that follows is the same clear — the
+           "still RECORDS the observation" half of the ruling. The gate caps the running breach count at the
+           bar it was handed, so a 3× fire leaves ConsecutiveBreaches at 1 in the persisted row; the count is
+           the gate's working memory and nothing renders it, and the Firing bit is what a restart reads. */
+        var (outcome, incidentOpen) = await ObservePersistenceAsync(
+            _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, current.SnapshotTime, breaching,
+            singleSnapshot ? 1 : BlockingWaitBreachSamples, BlockingWaitClearSamples);
+
+        if (incidentOpen && breaching)
+        {
+            if (!suppressed && CooldownElapsed(_lastBlockingWaitAlert, key, now, alertCooldown))
+            {
+                var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWaitPersistenceMetric };
+                muteCtx.Events = AlertContextBuilders.BlockingMuteEvents(blockingRows, excludedDatabases);
+                var mute = JudgeMute(muteCtx);
+                _lastBlockingWaitAlert[key] = now;                                  /* stamped even when muted */
+
+                /* Same incident content the count gate ships, built from the rows this sweep already
+                   fetched — an operator who gets this alert gets today's Blocking Detected detail. The gate
+                   item is PREPENDED so the first thing a reader of the card or of get_alert_history's
+                   context_json sees is which arm admitted this delivery and the numbers it was judged on;
+                   the blocked-process rows may be absent (a DMV-only episode has no report), and the item
+                   exists regardless, so the context is never null on a fire from this arm. */
+                var blockingContext = AlertContextBuilders.BuildBlockingContext(fingerprintServer, blockingRows, excludedDatabases)
+                    ?? new AlertContext();
+                blockingContext.Details.Insert(0, AlertContextBuilders.BuildBlockingWaitGateItem(
+                    current, thresholdSeconds, singleSnapshot ? BlockingWaitFiredBySingleSnapshot : BlockingWaitFiredByConsecutive));
+                AlertSampleAge.Stamp(blockingContext, "blocking wait", current.SnapshotTime, now);
+                var detailText = AlertContextBuilders.ContextToDetailText(blockingContext);
+
+                /* REAL numerics (#1830): the display text is prose ("745s across 3 blocked sessions"),
+                   which no history-store parser could turn back into a number — the value has to travel
+                   as a number or every history row lands at 0, which is the defect #1830 just fixed. */
+                double totalWaitSeconds = current.TotalWaitSeconds;
+                var delivery = await FireAsync(new AlertOutcome(
+                    key, serverName, BlockingWaitPersistenceMetric,
+                    $"{totalWaitSeconds:F0}s across {current.BlockedSessionCount} blocked {(current.BlockedSessionCount == 1 ? "session" : "sessions")}",
+                    $"{thresholdSeconds}s",
+                    blockingContext, detailText,
+                    NumericCurrentValue: totalWaitSeconds, NumericThresholdValue: thresholdSeconds,
+                    Muted: mute.Muted, Hold: mute.Hold, Severity: blockingContext.SeverityOverride,
+                    ShortMessage: $"{totalWaitSeconds:F0}s total blocked wait across {current.BlockedSessionCount} {(current.BlockedSessionCount == 1 ? "session" : "sessions")} (threshold: {thresholdSeconds}s)"), ct);
+                AfterFire(BlockingWaitPersistenceMetric, _lastBlockingWaitAlert, key, now, alertCooldown, delivery);
+            }
+        }
+        else if (outcome == PersistenceOutcome.Resolve)
+        {
+            /* The falling edge, from the gate: produced exactly once, on the first fresh snapshot under the
+               bar while an incident is open (BlockingWaitClearSamples). Still gated on !suppressed, exactly
+               as before; `enabled` is true here by construction (the disabled arm returned above). */
+            if (!suppressed)
+            {
+                await NotifyResolutionAsync(new AlertResolution(
+                    key, serverName, BlockingWaitPersistenceMetric,
+                    OpenEngineAlerts.BlockingWaitClearedTitle,
+                    $"{serverName}: Total blocked wait back under {thresholdSeconds}s"), ct);
+            }
+        }
+    }
+
+    /* ---------------- deadlocks (Lite AlertEngine.cs:196-271) ---------------- */
+
+    private async Task CheckDeadlocksAsync(
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
+        IReadOnlyList<string> excludedDatabases, CancellationToken ct)
+    {
+        /* #7295: same skip as CheckBlockingAsync. */
+        if (!_countWatermarksSeeded.ContainsKey(key))
+        {
+            return;
+        }
+
+        List<DeadlockAlertRow>? deadlockRows = null;
+        int deadlockThreshold = Threshold(AlertThresholdKey.DeadlockCountThreshold, key);
+        int effectiveDeadlockCount = 0;
+
+        if (_settings.DeadlockEnabled)
+        {
+            var readClock = Stopwatch.StartNew();
+            try
+            {
+                /* ONE fetch serves the rolling count, the excluded-database recount (:198-211),
+                   and the fired alert's context (:249) — class remarks adaptation (1). */
+                deadlockRows = await _readAdapter.GetRecentDeadlocksAsync(key, hoursBack: RollingCountWindowHours, ct);
+
+                /* #7086: a deadlock whose VICTIM is the monitor's own session (its collectors connect as the Darling or
+                   Lite application name) is stored and shown but is not the operator's to act on. It leaves the
+                   count, the rollup, the occurrence tally and the card. A deadlock where a user session was the
+                   victim stays in, even with a monitor session in the graph: the monitor cost the operator work. */
+                deadlockRows = deadlockRows
+                    .Where(r => !r.IsMonitorVictim)
+                    .ToList();
+                effectiveDeadlockCount = deadlockRows.Count;
+
+                /* :198-205 — recount excluding deadlocks whose processes ALL ran in excluded
+                   databases (graph-XML parse via the shared IsDeadlockExcluded). */
+                if (excludedDatabases.Count > 0
+                    && effectiveDeadlockCount >= deadlockThreshold)
+                {
+                    effectiveDeadlockCount = deadlockRows
+                        .Count(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases));
+                }
+                _checkFailures.Succeeded((key, "deadlocks"));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                /* :207-210 shape — log and skip (class remarks adaptation (2)). */
+                LogCheckFailure(key, "deadlocks", ex, "Failed to check deadlocks for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(key, "deadlocks", readClock.ElapsedMilliseconds);
+                return;
+            }
+        }
+
+        /* #6005: the daily rollup of per-graph signatures, written on every sweep that read the window (not only a fire), so
+           the counts the agent gate and the digest read are the day's. A failure is the sink's own to absorb. */
+        /* #12630: the count takes every row. The rollup, the incidents and the card take the newest, which kept their graph. */
+        var deadlockGraphRows = deadlockRows?.Where(r => !r.GraphDropped).ToList();
+
+        if (deadlockGraphRows is not null && _deadlockRollup is not null)
+        {
+            try
+            {
+                var counted = excludedDatabases.Count == 0
+                    ? deadlockGraphRows
+                    : deadlockGraphRows.Where(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases)).ToList();
+                await _deadlockRollup.RecordAsync(key, counted, now, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("The deadlock rollup failed for {Server}: {Message}", serverName, ex.Message);
+            }
+        }
+
+        /* Edge-trigger the rolling 1-hour count (#1091) — :213-227. */
+        int deadlockWatermark = _lastAlertedDeadlockCount.TryGetValue(key, out var ladc) ? ladc : 0; /* :216 */
+        /* #5715: graded BEFORE the gate (GradeDeadlockFire is pure) and that one value is the fire's tier, so the
+           escalation test and the card cannot disagree. A Warning incident now graded Critical is a fire past the
+           cooldown. The gate's own new-event test stays: a Critical rate is a higher count than the Warning's, so
+           the watermark the Warning fire left is below it. */
+        var deadlockTier = GradeDeadlockFire(effectiveDeadlockCount, _settings.DeadlockRateThresholds);
+        var deadlockEscalation = _settings.DeadlockEnabled && _deadlockEscalation.IsEscalation(key, deadlockTier);
+        bool deadlockCooldownElapsed = EscalationOpensGate(DeadlockWatermarkMetric, key, deadlockEscalation, _lastDeadlockAlert, now, alertCooldown); /* :217 */
+        var deadlockDecision = _settings.DeadlockEnabled
+            ? RollingCountAlertGate.Evaluate(effectiveDeadlockCount, deadlockThreshold, deadlockWatermark, deadlockCooldownElapsed, suppressed)
+            : new RollingCountAlertGate.Decision(false, false, 0);                  /* :218-220 */
+        /* #7086: one page per episode. A watermark above zero means this episode already took its page (the gate
+           moves it only on a fire and resets it to zero when the count falls below the threshold, the "Cleared"
+           below), so a further count increase inside the episode is not a page. A tier escalation still is. The
+           watermark follows the count so the rise is consumed. */
+        if (deadlockDecision.Fire && deadlockWatermark > 0 && !deadlockEscalation)
+        {
+            deadlockDecision = deadlockDecision with { Fire = false, Watermark = effectiveDeadlockCount };
+        }
+        _lastAlertedDeadlockCount[key] = deadlockDecision.Watermark;                /* :221 */
+        if (deadlockDecision.Watermark != deadlockWatermark)                        /* :224 — persist on change (#1145) */
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, DeadlockWatermarkMetric, deadlockDecision.Watermark); /* :226 */
+        }
+
+        bool wasDeadlockActive = _activeDeadlockAlert.TryGetValue(key, out var wasDeadlock) && wasDeadlock; /* :229 */
+        _activeDeadlockAlert[key] = deadlockDecision.Active;                        /* :230 */
+        if (!deadlockDecision.Active)
+        {
+            /* #5715: the window emptied (or the alert was switched off): the incident is over, announced or not. */
+            _deadlockEscalation.Close(key);
+        }
+
+        /* #2216: observe every sweep — see the blocking twin above for why this cannot sit inside Fire. */
+        var deadlockOccurrences = default(OccurrenceTotals);
+        if (deadlockRows is not null)
+        {
+            deadlockOccurrences = await ObserveOccurrencesAsync(
+                key, DeadlockWatermarkMetric,
+                AlertContextBuilders.DeadlockIncidents(fingerprintServer, deadlockGraphRows!, excludedDatabases),
+                now);
+        }
+
+        if (deadlockDecision.Fire)                                                  /* :232 */
+        {
+            var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = DeadlockWatermarkMetric }; /* :234 */
+            muteCtx.Events = AlertContextBuilders.DeadlockMuteEvents(deadlockGraphRows, excludedDatabases);
+            var mute = JudgeMute(muteCtx);                                  /* :235 */
+            _lastDeadlockAlert[key] = now;                                          /* :236 */
+            var priorDeadlockTier = _deadlockEscalation.Highest(key);
+            _deadlockEscalation.Record(key, deadlockTier);
+
+            /* :249-250 — context from this sweep's fetch. */
+            var deadlockContext = AlertContextBuilders.BuildDeadlockContext(
+                fingerprintServer, deadlockGraphRows, excludedDatabases, deadlockOccurrences.Decorate);
+
+            /* #3653 (A8e): GRADE the fire the gate already decided on. Until now this alert carried no tier,
+               so every row rendered by NAME — red for one deadlock and red for a hundred — while the fleet
+               card beside it banded the same hour Healthy / Warning / Critical on the measured rate tiers
+               (#3368: 5/hr is the 99.94th percentile of 14,448 measured server-hours; 20/hr sits inside the
+               empty interval between the routine mode's ceiling of 15 and the smallest storm's 90). One
+               instrument, both surfaces: the same classifier, the same window the count was taken over
+               (RollingCountWindowHours — one hour, so count and rate are one number here and the band's
+               one-hour minimum window is met by construction), the same store-tunable pair. The COUNT knob
+               still decides WHETHER it fires; the rate tiers decide only how it is coloured, so an operator
+               with a count threshold of 1 keeps every fire and a run of 25 in an hour finally reads as the
+               storm it is. Warning is the floor rather than the band's Healthy: a fire the operator asked
+               for is never rendered as nothing. The tier rides on the context (the #3635 row projection the
+               grids and get_alert_history read) AND on the outcome (Lite's deliverer does not fold the
+               outcome's severity into the context; Darling's does — setting both makes the two SKUs agree
+               by construction, the Poison Wait precedent). */
+            deadlockContext ??= new AlertContext();
+            deadlockContext.SeverityOverride = deadlockTier;
+            deadlockContext.EscalationBypassesCooldown = deadlockEscalation;
+            AlertSampleAge.Stamp(deadlockContext, "deadlock", AlertSampleAge.Newest(deadlockRows!.Select(r => r.NewestSampleUtc)), now);
+            var detailText = AlertContextBuilders.ContextToDetailText(deadlockContext);
+
+            /* :252-260 — ShortMessage = the toast body of :244. Numerics carried explicitly (#1830):
+               the count text happens to parse today, but the stored value must not depend on parse luck. */
+            var delivery = await FireAsync(new AlertOutcome(
+                key, serverName, DeadlockWatermarkMetric,
+                effectiveDeadlockCount.ToString(),
+                deadlockThreshold.ToString(),
+                deadlockContext, detailText,
+                NumericCurrentValue: effectiveDeadlockCount, NumericThresholdValue: deadlockThreshold,
+                Muted: mute.Muted, Hold: mute.Hold, Severity: deadlockContext.SeverityOverride,
+                ShortMessage: $"{effectiveDeadlockCount} {(effectiveDeadlockCount == 1 ? "deadlock" : "deadlocks")} in the last hour"), ct);
+            AfterFire(DeadlockWatermarkMetric, _lastDeadlockAlert, key, now, alertCooldown, delivery);
+
+            /* #4752: the blocking twin above explains it — the watermark moved to this count, and was saved,
+               before delivery, so a fire whose every channel failed goes back to the decayed pre-fire value
+               and the retry sweep fires again at the same count. */
+            if (EveryChannelFailed(delivery))
+            {
+                /* #5715: the tier goes back with the watermark, so the retry is still the escalation. */
+                _deadlockEscalation.Restore(key, priorDeadlockTier);
+                var unannouncedWatermark = Math.Min(deadlockWatermark, effectiveDeadlockCount);
+                _lastAlertedDeadlockCount[key] = unannouncedWatermark;
+                await _stateStore.SaveEdgeTriggerWatermarkAsync(key, DeadlockWatermarkMetric, unannouncedWatermark);
+            }
+        }
+        else if (!deadlockDecision.Active && wasDeadlockActive)                     /* :262 */
+        {
+            /* #2216: the falling edge — see the blocking twin above for why this is only the disabled-gate
+               case; an observed empty window already cleared itself. */
+            if (deadlockRows is null)
+            {
+                await ClearOccurrencesAsync(key, DeadlockWatermarkMetric);
+            }
+
+            if (!suppressed && _settings.DeadlockEnabled)                           /* :264 */
+            {
+                await NotifyResolutionAsync(new AlertResolution(
+                    key, serverName, DeadlockWatermarkMetric,
+                    EscalationSeed.DeadlocksClearedTitle,                                            /* :267 */
+                    $"{serverName}: No deadlocks in the last hour"), ct);           /* :268 */
+            }
+        }
+    }
+
+    /* ---------------- poison waits (Lite AlertEngine.cs:273-339; reshaped by #3539 A4) ---------------- */
+
+    /// <summary>
+    /// The SQL Server Poison Wait alert (#3539 A4): collector deltas summed over <see cref="PoisonWaitEvaluator.WindowMinutes"/>
+    /// per poison wait type. One alert per server, severity and mute key the worst type's.
+    ///
+    /// <para>A standing alert clears when the window holds a poison-type row and none is over the bar, so up to a window late.
+    /// An empty read means the collector is not delivering, so the alert holds (#3282).</para>
+    /// </summary>
+    private async Task CheckPoisonWaitsAsync(
+        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.PoisonWaitEnabled)                                           /* :274 */
+        {
+            return;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var accumulated = await _readAdapter.GetPoisonWaitAccumulationAsync(key, PoisonWaitEvaluator.WindowMinutes, ct);
+            readClock.Restart();
+
+            var findings = PoisonWaitEvaluator.EvaluateSqlServer(accumulated);
+
+            if (findings.Count > 0)
+            {
+                _activePoisonWaitAlert[key] = true;                                 /* :282 */
+
+                /* The read adapter's window can hand back the SAME newest row across multiple sweeps when
+                   the collector lags the cooldown — see the field's own doc comment. Only a collection_time
+                   newer than the one last fired on counts as a fresh observation; a cooldown-elapsed re-ask
+                   against an unrefreshed window must wait for the NEXT collector row rather than re-fire on
+                   a sum it already reported. Taken over the FIRING types only, as before: a quiet type's
+                   newer row is not a new observation of the type that is over the bar. */
+                var newestCollectionTime = findings.Max(f => f.NewestCollectionTime);
+                bool hasFreshCollection = !_lastPoisonWaitCollectionTime.TryGetValue(key, out var lastCollectionTime)
+                    || newestCollectionTime > lastCollectionTime;
+
+                /* #5715: the worst finding's tier (findings[0], worst-first from the evaluator) is read before the gate and is
+                   the fire's tier. A Warning incident now graded Critical is delivered past the cooldown; the fresh-collection
+                   guard still applies, so the escalation rests on a reading newer than the one the Warning went out on. */
+                var worst = findings[0];                                            /* :285 — worst-first from the evaluator */
+                var escalation = _poisonWaitEscalation.IsEscalation(key, worst.Severity);
+
+                if (!suppressed && hasFreshCollection && EscalationOpensGate("Poison Wait", key, escalation, _lastPoisonWaitAlert, now, alertCooldown)) /* :283 */
+                {
+                    var allWaitNames = string.Join(", ", findings.ConvertAll(f => f.CurrentValueClause)); /* :286 */
+
+                    /* :288-293 — mute keys on the worst (highest severity, then most accumulated wait)
+                       firing wait type; same documented limitation as Lite. */
+                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Poison Wait", WaitType = worst.WaitType };
+                    muteCtx.Events = findings.ConvertAll(f => new AlertMuteEvent(WaitType: f.WaitType)); /* #12626 */
+                    var mute = JudgeMute(muteCtx);
+                    _lastPoisonWaitAlert[key] = now;                                /* :294 */
+                    _lastPoisonWaitCollectionTime[key] = newestCollectionTime;
+                    var priorTier = _poisonWaitEscalation.Highest(key);
+                    _poisonWaitEscalation.Record(key, worst.Severity);
+
+                    /* One detail item per firing type, no incidents — the shape IncidentDeliveryFilter
+                       documents for this metric (metric-level cooldown fallback). The severity rides on the
+                       context's override as well as the outcome, because the channel builders read the
+                       context (the #1136 low-disk grading path) while Darling's deliverer folds the outcome's
+                       in only when the context has none (#2090); setting both makes the two agree by
+                       construction on both SKUs. */
+                    /* #4223: the worst-graded wait type as structured data, the same value the mute
+                       context above already keys on — an alert-notebook reader can branch on it without
+                       parsing the detail heading or the prose. */
+                    var poisonContext = new AlertContext { SeverityOverride = worst.Severity, WaitType = worst.WaitType, EscalationBypassesCooldown = escalation };
+                    AlertSampleAge.Stamp(poisonContext, "wait stats", newestCollectionTime, now);
+                    foreach (var finding in findings)
+                    {
+                        poisonContext.Details.Add(new AlertDetailItem
+                        {
+                            Heading = finding.WaitType,
+                            Fields = new()
+                            {
+                                ("Accumulated wait", string.Create(CultureInfo.InvariantCulture,
+                                    $"{finding.AccumulatedSeconds:N0} s over the last {PoisonWaitEvaluator.WindowMinutes} min")),
+                                ("Avg tasks stuck", string.Create(CultureInfo.InvariantCulture, $"{finding.AvgWaiters:N2}")),
+                                ("Waits completed", string.Create(CultureInfo.InvariantCulture, $"{finding.AccumulatedWaits:N0}")),
+                                ("Severity", finding.Severity == AlertSeverityLevel.Critical ? "CRITICAL" : "WARNING"),
+                                ("Remedy", PoisonWaitEvaluator.SqlServerRemedyFor(finding.WaitType)),
+                            }
+                        });
+                    }
+                    var detailText = AlertContextBuilders.ContextToDetailText(poisonContext);   /* :308 */
+
+                    /* :310-320. ShortMessage = the toast body of :302. Numerics are the worst type's
+                       accumulated milliseconds against the bar it crossed, also in milliseconds — the unit
+                       the history formatter already renders this metric in, and the PostgreSQL twin's
+                       exact numeric pair. */
+                    var delivery = await FireAsync(new AlertOutcome(
+                        key, serverName, "Poison Wait",
+                        allWaitNames,
+                        worst.ThresholdValue,
+                        poisonContext, detailText,
+                        NumericCurrentValue: worst.AccumulatedWaitMs,
+                        NumericThresholdValue: worst.NumericThresholdValue,
+                        Muted: mute.Muted, Hold: mute.Hold, Severity: worst.Severity,
+                        ShortMessage: worst.ShortMessage), ct);
+                    AfterFire("Poison Wait", _lastPoisonWaitAlert, key, now, alertCooldown, delivery);
+
+                    /* #4752: the newest-collection marker was written before delivery too, and the retry
+                       sweep would see the same collection as already reported. A fire nobody received
+                       forgets it, so the retry counts the window as fresh. */
+                    if (EveryChannelFailed(delivery))
+                    {
+                        _lastPoisonWaitCollectionTime.TryRemove(key, out _);
+                        _poisonWaitEscalation.Restore(key, priorTier);
+                    }
+                    readClock.Restart();
+                }
+            }
+            else if (accumulated.Count > 0                                          /* observed AND quiet — see the doc comment */
+                && _activePoisonWaitAlert.TryGetValue(key, out var wasPoisonWait) && wasPoisonWait) /* :323 */
+            {
+                _activePoisonWaitAlert[key] = false;                                /* :325 */
+                _poisonWaitEscalation.Close(key);                                   /* #5715 */
+                if (!suppressed)                                                    /* :326 */
+                {
+                    await NotifyResolutionAsync(new AlertResolution(
+                        key, serverName, "Poison Wait",
+                        EscalationSeed.PoisonWaitsClearedTitle,                                     /* :329 */
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: Poison wait accumulated over the last {PoisonWaitEvaluator.WindowMinutes} minutes back below threshold")), ct); /* :330 */
+                    readClock.Restart();
+                }
+            }
+            _checkFailures.Succeeded((key, "poison waits"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "poison waits", ex, "Failed to check poison waits for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message); /* :337 */
+            _readFailures?.RecordReadFailure(key, "poison waits", readClock.ElapsedMilliseconds);
+        }
+    }
+}

@@ -4,9 +4,8 @@ using System.Text;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Small pure helpers used by <see cref="DimensionTableExporter"/>: hex formatting of a
-/// digest, decompressing the gzip fallback column, and splitting a set of digests into
-/// batches for the `WHERE digest = ANY(@digests)` lookup.
+/// Small pure helpers used by <see cref="DimensionTableExporter"/>: digest hex formatting, gzip fallback decompression, and
+/// digest batching.
 /// </summary>
 public static class DimensionContent
 {
@@ -14,10 +13,7 @@ public static class DimensionContent
     public static string ToHexDigest(byte[] digest) => Convert.ToHexStringLower(digest);
 
     /// <summary>
-    /// Resolves a plan_dim row's content: the XML column if present, else gunzip of the gz
-    /// column (standard gzip of the UTF-8 XML text), else null if both are missing (the
-    /// dimension row itself was never fetched, or both columns are NULL, which should not
-    /// happen for a row that exists but is treated as missing content either way).
+    /// Resolves a plan_dim row's content: the XML column if present, else gunzip of the gz column, else null when both are missing.
     /// </summary>
     public static string? ResolvePlanXml(string? xml, byte[]? gzipped)
     {
@@ -45,9 +41,8 @@ public static class DimensionContent
     }
 
     /// <summary>
-    /// Splits a sequence of digests into batches of at most <paramref name="batchSize"/>,
-    /// preserving order, for the digest content lookup query (kept small so the store never
-    /// gets a query with an unbounded IN/ANY list).
+    /// Splits digests into batches of at most <paramref name="batchSize"/>, preserving order, so the content lookup never gets an
+    /// unbounded IN/ANY list.
     /// </summary>
     public static IEnumerable<List<byte[]>> Batch(IEnumerable<byte[]> digests, int batchSize)
     {

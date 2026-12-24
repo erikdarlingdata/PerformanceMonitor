@@ -19,24 +19,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The PostgreSQL-target coverage witness (#3538 A2, #3542): how much of the window the collector actually
-    /// observed, from the <c>pg_database_stats</c> collection series. <see cref="PgFactCollector.CoverageSql"/>
-    /// with ONE substitution — the table — and the same five-column shape, so both engines finish through the
-    /// same <see cref="PgFactCollector.BuildCoverage"/>. The rules the parameters make concrete are that
-    /// query's, argued there and in <see cref="WindowCoverage"/>: <c>$1..$3</c> server and window;
-    /// <c>$4</c> = window start minus one gap policy, so the first in-window row can find its predecessor;
-    /// <c>$5</c> = <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, bound rather than inlined so the
-    /// witness and the calculator that produced the deltas cannot disagree about where "observed" ends.
-    ///
-    /// <para><b>Why this table (D3).</b> The SQL Server witness is <c>v_wait_stats</c> because that is the one
-    /// series every SQL Server target writes every minute. Its PostgreSQL equivalent is <c>pg_database_stats</c>:
-    /// one-minute cadence, every flavour (Aurora writer and reader, RDS, self-hosted, replica), no extension
-    /// required — where <c>pg_wait_stats</c> is Aurora-only and <c>pg_wait_sampling</c> is hourly and needs an
-    /// extension. The same table answers the 24-hour data-span gate (<see cref="DarlingAnalysisService.PgTargetDataSpanSql"/>),
-    /// mirroring how <c>wait_stats</c> answers both gates on the SQL Server side.</para>
-    ///
-    /// <para><c>DISTINCT collection_time</c> because a collection writes one row PER DATABASE; the interval
-    /// belongs to the collection, not to each of its rows.</para>
+    /// Coverage witness for a PostgreSQL target (#3538, #3542): the shape of <see cref="PgFactCollector.CoverageSql"/> over
+    /// <c>pg_database_stats</c>, so both engines finish through <see cref="PgFactCollector.BuildCoverage"/>.
+    /// <c>$4</c> is window start minus one gap policy. <c>$5</c> is <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>,
+    /// bound so the witness and the delta calculator agree on where "observed" ends.
+    /// <c>DISTINCT collection_time</c> because a collection writes one row per database.
     /// </summary>
     public const string PgTargetCoverageSql = @"
 WITH samples AS (
@@ -70,19 +57,9 @@ FROM intervals
 WHERE collection_time >= $2";
 
     /// <summary>
-    /// Step 0 of every PostgreSQL-target pass: stamps <see cref="AnalysisContext.Coverage"/> from
-    /// <see cref="PgTargetCoverageSql"/> and, when the window was only partly observed, emits the
-    /// <see cref="WindowCoverage.FactKey"/> context fact beside the facts it qualifies.
-    ///
-    /// <para>This is the seam #3605 and the design doc could not name, and without it the whole engine is
-    /// inert for PostgreSQL: the service's empty-window branch reads <c>ObservedDurationMs &lt;= 0</c> as "the
-    /// collector observed none of the window" and returns <c>unavailable</c>, so a collector that never stamps
-    /// coverage makes EVERY pass report a dead collector — on a target whose collectors are running fine.</para>
-    ///
-    /// <para>Like its SQL Server twin it carries no catch: this is the canary series, and a store that cannot
-    /// answer it should fail the pass loudly (the service's catch classifies and logs it) rather than degrade
-    /// into "unobserved", which would report a dead collector for a store that merely timed out. A zero-length
-    /// or reversed window skips the read and stamps unobserved.</para>
+    /// Step 0 of every PostgreSQL-target pass: stamps <see cref="AnalysisContext.Coverage"/> from <see cref="PgTargetCoverageSql"/>
+    /// and emits <see cref="WindowCoverage.FactKey"/> when the window was only partly observed (#3605).
+    /// No catch: a store that cannot answer should fail the pass loudly, not read as a dead collector.
     /// </summary>
     private async partial Task CollectObservedCoverageAsync(AnalysisContext context, List<Fact> facts)
     {

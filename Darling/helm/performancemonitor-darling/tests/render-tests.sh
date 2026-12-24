@@ -26,6 +26,13 @@ render --set replicas=3
 assert_eq "$(dq '.spec.replicas')" "1" "replicas with --set replicas=3"
 assert_eq "$(dq '.spec.strategy.type')" '"Recreate"' "strategy with --set replicas=3"
 
+# The service start history is kept by host name, so a new pod keeps the old one's (#12637).
+t host_name_is_the_same_for_every_pod
+render
+assert_eq "$(dq '.spec.template.spec.hostname')" "\"${DEPLOY}\"" "host name"
+render --set fullnameOverride=darling.prod
+assert_eq "$(doc Deployment darling.prod | yq '.spec.template.spec.hostname')" "darling-prod" "host name of a name with a dot"
+
 t no_root_anywhere
 render
 assert_eq "$(dq '[.spec.template.spec.containers[], .spec.template.spec.initContainers[]] | map(select(.securityContext.allowPrivilegeEscalation != false)) | length')" "0" "allowPrivilegeEscalation"
@@ -217,7 +224,7 @@ t bundled_default
 render
 assert_eq "$(ssq '.spec.replicas')" "1" "store replicas"
 assert_eq "$(ssq '.spec.serviceName')" "\"${SS}-headless\"" "store serviceName"
-assert_eq "$(ssq '.spec.template.spec.containers[0].image')" '"timescale/timescaledb:2.32.1-pg17"' "store image"
+assert_eq "$(ssq '.spec.template.spec.containers[0].image')" '"timescale/timescaledb:2.32.3-pg17"' "store image"
 assert_eq "$(ssq '.spec.template.spec.containers[0].env[] | select(.name == "PGDATA") | .value')" '"/var/lib/postgresql/data/pgdata"' "PGDATA"
 assert_eq "$(ssq '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "data") | .mountPath')" '"/var/lib/postgresql/data"' "data mount"
 assert_eq "$(ssq '.spec.template.spec.containers[0].env[] | select(.name == "POSTGRES_USER") | .value')" '"darling"' "POSTGRES_USER"
@@ -228,7 +235,7 @@ assert_eq "$(ssq '.spec.template.spec.volumes[] | select(.name == "store-passwor
 assert_eq "$(ssq '.spec.template.spec.containers[0].readinessProbe.exec.command | join(" ")')" '"pg_isready -U darling -d darling"' "store readiness"
 assert_eq "$(ssq '.spec.template.spec.containers[0].resources')" '{"limits":{"memory":"4Gi"},"requests":{"memory":"2Gi"}}' "store resources"
 assert_eq "$(ssq '.spec.volumeClaimTemplates[0].spec.resources.requests.storage')" '"10Gi"' "store pvc size"
-# 70:70 is the postgres user of the store image: docker run --rm --entrypoint id timescale/timescaledb:2.32.1-pg17 postgres
+# 70:70 is the postgres user of the store image: docker run --rm --entrypoint id timescale/timescaledb:2.32.3-pg17 postgres
 assert_eq "$(ssq '.spec.template.spec.securityContext')" \
   '{"runAsNonRoot":true,"runAsUser":70,"runAsGroup":70,"fsGroup":70,"fsGroupChangePolicy":"OnRootMismatch","seccompProfile":{"type":"RuntimeDefault"}}' "store pod securityContext"
 assert_eq "$(ssq '.spec.template.spec.containers[0].securityContext')" \

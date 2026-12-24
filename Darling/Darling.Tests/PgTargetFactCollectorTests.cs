@@ -87,6 +87,9 @@ public sealed class PgTargetFactCollectorTests
            because "how many minutes of the window did the collector actually observe" is a question only the log
            answers. Not a v_ view, not a SQL Server table by another name; nothing else is admitted. */
         tables.Add("collection_log");
+        /* #12299: the registry read asks whether an Azure resource id is stored, which only config_monitored_servers holds. Read for that one
+           flag and never for display. */
+        tables.Add("config_monitored_servers");
         /* #7567: the top-statements read leaves out the service's own statements, which only pg_statement_text can
            name (the marker comment is in the stored text, and pg_statement_stats keeps none). A real store table, read
            only for that anti-join and never for display: the text itself stays the drill-down's. */
@@ -132,11 +135,13 @@ public sealed class PgTargetFactCollectorTests
         {
             var scanSql = Regex.Replace(sql, @"--[^\n]*", " ");
             scanSql = Regex.Replace(scanSql, @"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b", " ", RegexOptions.IgnoreCase);
-            var ctes = Regex.Matches(scanSql, @"(?:WITH|,)\s*(\w+)\s+AS\s*\(", RegexOptions.Singleline)
+            // #12233: a CTE may be declared AS MATERIALIZED or AS NOT MATERIALIZED.
+            var ctes = Regex.Matches(scanSql, @"(?:WITH|,)\s*(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(", RegexOptions.Singleline)
                 .Select(m => m.Groups[1].Value)
                 .ToHashSet(StringComparer.Ordinal);
 
-            foreach (Match m in Regex.Matches(scanSql, @"\b(?:FROM|JOIN)\s+(\w+)", RegexOptions.IgnoreCase))
+            // #12188: skip the LATERAL keyword and a function call after it, which is not a table. The \b stops a cut-short name from matching.
+            foreach (Match m in Regex.Matches(scanSql, @"\b(?:FROM|JOIN)\s+(?:LATERAL\s+)?(\w+)\b(?!\s*\()", RegexOptions.IgnoreCase))
             {
                 var target = m.Groups[1].Value;
                 Assert.True(

@@ -301,13 +301,13 @@ public sealed class BaselineDiscontinuityTests
     /* ---------------------------------------------------------------- the wire and the sentence -------- */
 
     [Fact]
-    public void ToPayload_SpellsTheThreeKeys_AndTheInstantInTheStoresFrame()
+    public void ToPayload_SpellsTheThreeKeys_AndTheInstantAsUtcWithTheZ()
     {
         var items = new[] { new BaselineDiscontinuity(DateTime.SpecifyKind(T0, DateTimeKind.Utc), BaselineDiscontinuities.RestartReason, "d") };
 
         var json = JsonSerializer.Serialize(BaselineDiscontinuities.ToPayload(items));
 
-        Assert.Equal("[{\"at\":\"2026-09-20T03:12:00.0000000\",\"reason\":\"restart\",\"detail\":\"d\"}]", json);
+        Assert.Equal("[{\"at\":\"2026-09-20T03:12:00.0000000Z\",\"reason\":\"restart\",\"detail\":\"d\"}]", json);
         Assert.Equal("[]", JsonSerializer.Serialize(BaselineDiscontinuities.ToPayload(Array.Empty<BaselineDiscontinuity>())));
     }
 

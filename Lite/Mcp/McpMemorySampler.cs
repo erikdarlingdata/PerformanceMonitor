@@ -13,20 +13,10 @@ using System.Threading;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The memory peaks of the MCP calls that are slow enough to be recorded (#9424). DuckDB keeps no peak for a call, so the way
-/// <c>ParquetCompaction.DuckDbMemorySampler</c> takes a merge's peak is used here too: read the figure on an interval and keep the highest.
-///
-/// <para><b>Cost on a fast call.</b> A call is not known to be slow until it ends, and most calls are fast. A call therefore pays one
-/// small <see cref="Registration"/> object and one one-shot timer that never fires when the call ends first. No thread starts and no DuckDB
-/// read happens until a call has been running for <see cref="McpCallTimingRecorder.SamplingStartDelay"/>. From then on ONE shared
-/// loop runs for as long as at least one call is attached, reads the process working set and DuckDB's memory once per tick, and hands
-/// the reading to every attached call. The loop ends when the last call detaches and starts again on the next attach.</para>
-///
-/// <para>What it can miss: the first <see cref="McpCallTimingRecorder.SamplingStartDelay"/> of every call is covered by one working-set reading at the
-/// start and none of DuckDB's memory, and a spike shorter than the interval between two ticks can fall between them.</para>
-///
-/// <para>Both figures are for the whole process. Calls that overlap share the readings taken while they overlap, so a call's peak can
-/// hold another call's memory.</para>
+/// Memory peaks of slow MCP calls (#9424): DuckDB keeps no per-call peak, so one shared loop samples working set and DuckDB
+/// memory, as <c>ParquetCompaction.DuckDbMemorySampler</c> does. It starts after
+/// <see cref="McpCallTimingRecorder.SamplingStartDelay"/>, so it can miss early memory and spikes under a tick.
+/// Readings are process-wide, so overlapping calls share them.
 /// </summary>
 internal sealed class McpMemorySampler
 {

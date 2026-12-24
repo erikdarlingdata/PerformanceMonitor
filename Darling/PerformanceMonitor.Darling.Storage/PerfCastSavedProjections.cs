@@ -59,14 +59,11 @@ public sealed record PerfCastSavedProjectionDetail(
     IReadOnlyList<PerfCastProjectionHeadroom> Headroom);
 
 /// <summary>
-/// V338 (#10531): the saved PerfCast projections and the marks of resolved, and the one copy of the SQL over them. A saved projection keeps
-/// what the user saw (its inputs, its hourly band, per hour the top consumers, per limit the headroom), so a later check can say whether it
-/// came true and v2's ceilings (#10533) read the baseline the user saw. A mark of resolved is kept apart from every projection: it hides a
-/// problem's highlight and never changes what a projection holds or computes.
-///
-/// <para>New tables an older build never reads, so rolling back past this rung loses only the saved projections and marks, which come back
-/// when the newer build runs again. Every row of the four projection tables goes with its projection (<c>ON DELETE CASCADE</c>), and a
-/// projection and a mark go with their server.</para>
+/// V338 (#10531): the saved PerfCast projections and marks of resolved, and the one copy of the SQL over them. A saved projection keeps what
+/// the user saw (inputs, hourly band, top consumers per hour, headroom per limit) so a later check can say whether it came true and v2's
+/// ceilings (#10533) read the baseline the user saw. A mark of resolved hides a problem's highlight and never changes what a projection
+/// holds or computes. New tables an older build never reads, so rolling back loses only the saved projections and marks. Projection rows
+/// cascade from their projection (<c>ON DELETE CASCADE</c>), and projections and marks go with their server.
 /// </summary>
 public static class PerfCastSavedProjectionStore
 {
@@ -758,11 +755,10 @@ public sealed record PerfCastProblemMark(
             : PerfCastMarkState.Hidden;
     }
 
-    /// <summary>The mark as it stood at <paramref name="asOf"/>, for a read anchored there (#10690): null when it was made after it, and a
-    /// sighting, check or second dismissal after it left out, the anchor itself counting. When the latest sighting is after the anchor, the
-    /// first sighting at or after day 7 (<see cref="SeenSince"/>) stands as the latest when it was by the anchor, else there is none, which
-    /// leaves the state as it was at the anchor: only a sighting at or after day 7 brings a mark back. A check after the anchor leaves no
-    /// check, since an earlier one is not kept.</summary>
+    /// <summary>The mark as it stood at <paramref name="asOf"/>, for a read anchored there (#10690): null when made after it. A sighting, check
+    /// or second dismissal after the anchor is left out. When the latest sighting is after the anchor, the first sighting at or after day 7
+    /// (<see cref="SeenSince"/>) stands as the latest if it was by the anchor, else there is none: only a sighting at or after day 7 brings a
+    /// mark back. A check after the anchor leaves no check, since an earlier one is not kept.</summary>
     public PerfCastProblemMark? AsOf(DateTime asOf)
     {
         if (MarkedAt > asOf)

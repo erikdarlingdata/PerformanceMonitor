@@ -22,107 +22,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Provides time-bucketed baselines (hour-of-day x day-of-week) computed from
-/// 30-day rolling history in Darling's Postgres store — Lite's BaselineProvider
-/// (Lite/Analysis/BaselineProvider.cs) ported for the analysis slice AN2b, reading
-/// the V4 passthrough views so the metric SQL stays Lite-verbatim wherever the
-/// dialects agree.
-///
-/// <para>
-/// Each baseline bucket contains mean, stddev, and sample count for a metric
-/// at a specific (hour, day-of-week) combination. When a bucket has insufficient
-/// samples, the provider collapses to less-specific tiers:
-///   Full (hour+dow) -> Hour-only -> Flat (global mean/stddev)
-/// Baselines are cached in memory with a 1-hour TTL to avoid redundant
-/// recomputation during rapid re-analysis. Collapse math, cache keys, and the
-/// public surface are Lite's, line-for-line. Since #3941 the cache has a second,
-/// process-wide tier (<see cref="BaselineCache"/>) that the worker's per-pass
-/// services, the MCP host and the web host share, and the window ends on the
-/// analysis HOUR the cache keys on, so a shared entry is the answer a fresh
-/// compute would give.
-/// </para>
-///
-/// <para>
-/// Postgres discipline (see PgFindingStore): the window bounds are bound
-/// naive-UTC Kind-Unspecified parameters ($1 server_id, $2 window start,
-/// $3 window end, the analysis hour) — never a bare <c>now()</c>/<c>CURRENT_TIMESTAMP</c>, which
-/// would be timestamptz and compare in the PG server's time zone. Lite's SQL
-/// already parameterized every bound, so no "now" replacement was needed here.
-/// </para>
-///
-/// <para>
-/// <b>The bucket key is the TARGET's local hour-of-week, not UTC (#3653 item 12, Q6).</b> <c>collection_time</c>
-/// is the service host's <c>DateTime.UtcNow</c>, and keying <c>EXTRACT(HOUR/DOW FROM collection_time)</c> on it
-/// pooled two local hours into one bucket across a DST change — the "Tue 22:00" a finding named was 17:00 on the
-/// server in winter and 18:00 in summer. Three more parameters follow the window bounds: <c>$4</c> the offset
-/// transition inside the window (naive UTC; the window end when there is none), <c>$5</c>/<c>$6</c> the offset
-/// minutes before/after it, resolved ONCE per compute by <see cref="BaselineLocalClock"/> from the newest
-/// <c>server_properties</c> row's <c>time_zone_id</c> (preferred — it knows WHEN the offset changed) or
-/// <c>utc_offset_minutes</c> (a fixed shift), and 0/0 — today's UTC keying — when the server has no row. A
-/// PostgreSQL target has no <c>server_properties</c> row at all, so <see cref="PgTargetBaselineProvider"/> overrides
-/// the clock READ (<see cref="ReadServerClockAsync"/>, #3691) to hand the same resolver the target's own
-/// <c>TimeZone</c> setting. <see cref="RobustTierScaffold"/> and the two event-family arms extract from
-/// <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>, and
-/// <see cref="GetBaselineAsync(int, string, DateTime, CancellationToken)"/> looks the analysis
-/// time up through the SAME three numbers (<see cref="LocalClockWindow.LocalKey"/>), cached beside the buckets.
-/// Nothing keyed is stored, so the re-bucketing the ruling asks for is the next compute after the cache
-/// expires. Neither PostgreSQL nor Npgsql rejects a statement that ignores <c>$4..$6</c> (measured), so an arm
-/// that bypassed the scaffold would key on UTC silently — <c>LocalClockBucketKeyTests</c>' local-clock census
-/// is what forbids it.
-/// </para>
-///
-/// <para>
-/// <b>A series may be scoped to one MEMBER of a population (#3691 lane 33).</b> The five-argument
-/// <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/> keys a bucket map on (server,
-/// metric, key) — the key a <c>queryid</c> as text for the first consumer, a statement's own hour-of-week share of
-/// the server's execution time — resolved through the THIRD seam, <see cref="ResolveKeyedBaselineQuery"/>, and bound
-/// as <c>$7</c> after the clock parameters. The four-argument overload is the unkeyed series, byte-identical to what
-/// it was, and the base declares no keyed metric: the SQL Server store's arms are all population-wide. Since #3901 a
-/// keyed compute takes a SET of members — <see cref="GetBaselinesAsync"/>, with <c>$7</c> the members' keys as
-/// <c>text[]</c> — so a detector's whole candidate set costs one read of the arm's table, not one per member.
-/// </para>
-///
-/// <para>
-/// The arc's only genuine dialect work lives in <see cref="GetBaselineQuery"/>:
-/// DuckDB's QUALIFY clause (used at four sites for restart-poisoning / rate
-/// exclusion when this port was made; three since #3653 retired Lite's
-/// BatchRequests heuristic — the rewrite numbering below is historical) does
-/// not exist in Postgres. Each site is rewritten as
-/// window-function-in-a-CTE + the identical predicate in an OUTER where — the
-/// same idiom the Dashboard twin (SqlServerBaselineProvider) uses for T-SQL —
-/// with the original DuckDB form preserved in a comment block and the
-/// row-selection equivalence argued site-by-site.
-/// </para>
-///
-/// <para>
-/// <b>Two supplies for the perfmon and wait-stats families (#3653, A6/A10).</b> Their baseline
-/// aggregates were replaced by interval-honest successors (<c>perfmon_interval_baseline</c>,
-/// <c>wait_stats_interval_baseline</c>: <c>sample_interval_seconds IS DISTINCT FROM 0</c> baked in and
-/// the measured interval carried), but a successor created <c>WITH NO DATA</c> and backfilled from raw
-/// starts with less history than the legacy aggregate holds. So <see cref="GetBaselineQuery"/> is
-/// written against the SUCCESSOR, <see cref="GetLegacyBaselineQuery"/> keeps the pre-#3653 text against
-/// the legacy relation, and <see cref="ChooseSupplyAsync"/> picks per compute: the successor whenever it
-/// reaches as far back into this server's window as the legacy does (or the legacy is gone), the legacy
-/// otherwise. The choice is a catalog read plus two indexed <c>min(bucket)</c> probes, bounded by the
-/// 1-hour bucket cache above it; the retirement that ends the choice is
-/// <c>TimescaleSupport.SupersededBaselineRelations</c>.
-/// </para>
-///
-/// <para>
-/// <b>The three-state rule the successor arms apply</b> (Lite's since #3540): a stored interval of 0 is
-/// the collector saying "no delta knowable" (first sighting, counter reset — a restart — or a gap past
-/// the policy) and the aggregate's WHERE has already dropped it; NULL is a pre-column collection whose
-/// interval was never recorded, kept, and for it the <c>LAG &gt; N</c> magnitude heuristic remains the
-/// only restart guard there is; n is a measured interval and is AUTHORITATIVE — the row stays whatever
-/// its magnitude, because a 0 over a measured interval is a real idle sample, not a restart. The
-/// heuristic is therefore gated on <c>sample_interval_seconds IS NULL</c> at every successor site rather
-/// than deleted: the fleet's raw tables carried NULL-interval rows until the V127/V128 rows aged out, and
-/// a bring-your-own store may still. <c>PlanCacheAnomalyDetector.IsRealDeltaRow</c> is the same predicate
-/// stated over in-memory rows (a prior row for the same key after this row's <c>server_start_time</c>);
-/// here the collector's stored verdict is the stronger witness, because it saw the counter go backwards
-/// and the detector can only infer it, so the SQL tier reads the column and the in-memory tier keeps the
-/// predicate.
-/// </para>
+/// Hour-of-day x day-of-week baselines over 30 days from the store, ported from Lite's BaselineProvider. Sparse buckets
+/// collapse Full, Hour-only, Flat. Cached per process (<see cref="BaselineCache"/>, #3941).
+/// <para>Window bounds are naive-UTC parameters, never <c>now()</c>, which is timestamptz.</para>
+/// <para>Bucket keys use the TARGET's local time (#3653), bound as <c>$4</c> to <c>$6</c> from
+/// <see cref="BaselineLocalClock"/>. Every arm must extract from <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>,
+/// or it keys on UTC silently (#3691).</para>
+/// <para>Perfmon and wait stats have legacy and interval-honest supplies, chosen by
+/// <see cref="ChooseSupplyAsync"/> (#3653).</para>
+/// <para>Interval rule (#3540): 0 is no knowable delta and is dropped. NULL predates the column and is kept, with the
+/// <c>LAG</c> heuristic. <c>PlanCacheAnomalyDetector.IsRealDeltaRow</c> mirrors it.</para>
 /// </summary>
 public class PgBaselineProvider
 {
@@ -136,11 +45,9 @@ public class PgBaselineProvider
     /// <summary>Cache TTL — baselines are recomputed after this interval.</summary>
     public static TimeSpan CacheTtl { get; set; } = TimeSpan.FromHours(1);
 
-    /// <summary>#7644: how long a FAULTED compute (a command timeout or a connection fault) is kept in the provider's own cache.
-    /// The detectors read one key twice in a pass, back to back: the bucket map, then the <c>GetBaselineAsync</c> fallback when
-    /// the map came back empty. Two minutes covers that pair on a pass that is busy with other gates, and is under the
-    /// 5 minute floor of the analysis interval, so the next pass computes again and a timeout is never "no baseline" for the
-    /// hour. The shared web read (<see cref="GetOrComputeSharedAsync"/>) ignores a faulted entry and always computes.</summary>
+    /// <summary>#7644: how long a FAULTED compute (timeout or connection fault) stays in the provider's own cache. Covers the
+    /// detector's back-to-back double read of one key, and is under the 5 minute analysis-interval floor so a timeout is never
+    /// "no baseline" for the hour. <see cref="GetOrComputeSharedAsync"/> ignores a faulted entry.</summary>
     internal static readonly TimeSpan FaultedEntryTtl = TimeSpan.FromMinutes(2);
 
     private readonly ConcurrentDictionary<string, CachedBaseline> _cache = new();
@@ -168,11 +75,10 @@ public class PgBaselineProvider
 
     /// <param name="postgres">The store, read as whatever role this data source connects as.</param>
     /// <param name="logger">Optional.</param>
-    /// <param name="sharedCache">#3941: the process's <see cref="BaselineCache"/>, consulted on a miss in this
-    /// provider's own cache and handed every successful compute. Null (every caller before #3941) keeps a private
-    /// cache and nothing else.</param>
-    /// <param name="timeProvider">#6706: the clock the Blocking and Deadlock arms measure the raw tables' purge horizon
-    /// from. Null is <see cref="TimeProvider.System"/>.</param>
+    /// <param name="sharedCache">#3941: the process's <see cref="BaselineCache"/>, consulted on a miss and handed every successful
+    /// compute. Null keeps a private cache.</param>
+    /// <param name="timeProvider">#6706: the clock the Blocking and Deadlock arms measure the raw tables' purge horizon from. Null is
+    /// <see cref="TimeProvider.System"/>.</param>
     public PgBaselineProvider(NpgsqlDataSource postgres, ILogger? logger = null, BaselineCache? sharedCache = null, TimeProvider? timeProvider = null)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
@@ -186,54 +92,18 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// Gets the baseline for a specific metric, server, and time bucket.
-    /// Returns the most specific bucket available, collapsing as needed.
-    /// <para>The UNKEYED series — one per (server, metric), every caller and pin that existed before #3691 lane 33
-    /// byte-identical: this overload delegates to the keyed one with <c>key: null</c>, which resolves through
-    /// <see cref="ResolveBaselineQuery"/> exactly as before and binds exactly the six parameters it always bound.</para>
+    /// The baseline for a metric, server and time bucket, the most specific one available. The UNKEYED series, one per (server,
+    /// metric): delegates to the keyed overload with <c>key: null</c>.
     /// </summary>
     public Task<BaselineBucket> GetBaselineAsync(
         int serverId, string metricName, DateTime analysisTime, CancellationToken cancellationToken = default)
         => GetBaselineAsync(serverId, metricName, key: null, analysisTime, cancellationToken);
 
     /// <summary>
-    /// The KEYED series (#3691 lane 33): one hour×day-of-week bucket map per (server, metric, <paramref name="key"/>),
-    /// for a baseline that is scoped to ONE member of a population — the first consumer is a statement's own
-    /// hour-of-week share of the server's execution time, keyed by its <c>queryid</c> as text (lane 34), by Erik's
-    /// 2026-09-20 ruling that the bad-actor share is graded as deviation from the statement's OWN baseline, which is
-    /// impossible with one series per (server, metric).
-    ///
-    /// <para><b>Mechanism.</b> The key is a third segment of the cache key (<see cref="CacheKeyFor"/>), so two keys
-    /// are two cache entries with their own TTL; the SQL is resolved through
-    /// <see cref="ResolveKeyedBaselineQuery"/> — a SEPARATE seam from <see cref="ResolveBaselineQuery"/>, so a
-    /// provider declares which of its metrics have a keyed shape and which do not (the base declares none: the SQL
-    /// Server store has no keyed arm, and a keyed call for any metric there is "no baseline", never a server-wide
-    /// bucket mistaken for a member's) — and the keys are bound as <c>$7</c>, a <c>text[]</c>, AFTER the six the
-    /// unkeyed compute binds (<c>$1</c> server, <c>$2</c>/<c>$3</c> window, <c>$4..$6</c> the Q6 clock), so a keyed arm
-    /// reads its table once for the set, hands each member's <c>clean(collection_time, v)</c> to
-    /// <see cref="RobustTierScaffold"/> through <see cref="PerMemberScaffold"/> (#3901), casts the array's keys to its
-    /// column's type (<c>($7::BIGINT[])[slot]</c> for a <c>queryid</c>, or whatever its dimension is) and inherits the
-    /// local-clock key, the eight-column reader, the timeout classification and the degrade-to-empty posture unchanged. Neither PostgreSQL nor Npgsql
-    /// complains about a bound parameter a statement does not reference (measured in #3749), which is why the
-    /// census in <c>LocalClockBucketKeyTests</c> is TWO-ARMED: an unkeyed statement references exactly <c>$1..$6</c>,
-    /// a keyed one exactly <c>$1..$7</c> — a keyed arm that forgot the clock would otherwise key on UTC silently, and
-    /// an unkeyed arm that named <c>$7</c> would fail at execution on every pass.</para>
-    ///
-    /// <para><b>Cardinality, stated honestly.</b> A keyed series is one cache entry per (server, metric, key), and
-    /// since #3901 one read of the arm's table per keyed COMPUTE, however many members it covers — this overload is
-    /// a set of one (<see cref="GetBaselinesAsync"/>), so a consumer with several members asks for them together and
-    /// pays one scan, not one per member. The provider refuses nothing — it cannot know which keys matter — so the
-    /// CONSUMER bounds the population: a detector or scorer asks only for the TOP-N members of its window (lane 34
-    /// asks for the top-share candidates the bad-actor read already returns, never every statement the server ran),
-    /// and says so in its doc. What the provider does is make a runaway consumer visible: when the keyed entries in
-    /// the cache exceed <see cref="KeyedBaselineCacheWarnCount"/> it logs the count once per cache period
-    /// (<see cref="ShouldWarnKeyedCardinality"/>), which is the closest thing this class has to "once per pass" —
-    /// within one TTL a pass's repeat lookups are cache hits that compute nothing.</para>
-    ///
-    /// <para><b>What it does not do.</b> No key travels into <c>BaselineBucket</c> or <c>BaselineMath</c> — the
-    /// bucket a keyed call returns is the same shape an unkeyed one returns, and the caller that passed the key is the
-    /// one that knows what it belongs to. The key is a string so the seam is engine- and dimension-neutral (a
-    /// <c>queryid</c> today, a database name or a wait type tomorrow); an arm casts it to its own column's type.</para>
+    /// The KEYED series (#3691): one bucket map per (server, metric, <paramref name="key"/>), so a statement is graded
+    /// against its own baseline. A metric with no keyed shape is "no baseline", never a server-wide bucket.
+    /// <para>An unreferenced bound parameter is silent (#3749), so <c>LocalClockBucketKeyTests</c> pins unkeyed arms to
+    /// <c>$1..$6</c> and keyed ones to <c>$1..$7</c>. The consumer bounds the number of keys.</para>
     /// </summary>
     public async Task<BaselineBucket> GetBaselineAsync(
         int serverId, string metricName, string? key, DateTime analysisTime, CancellationToken cancellationToken = default)
@@ -248,20 +118,8 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #3653 A8 option B (lane L1b): the per-hour bucket map for a tiled window
-    /// <c>[<paramref name="windowStart"/>, <paramref name="windowEnd"/>]</c>, plus a clock re-resolved over that
-    /// window rather than the cached 30-day baseline window (design §1 — a DST step inside a short analysis
-    /// window can fall outside, or at a different instant than, the transition the cached clock resolved).
-    ///
-    /// <para>It calls <see cref="GetOrComputeBaselinesAsync"/> with <paramref name="windowStart"/> as the analysis
-    /// time — the SAME instant <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/>
-    /// is called with for the same pass, so this is the SAME cache key and costs no second compute. The raw
-    /// <c>(UtcOffsetMinutes, TimeZoneId)</c> the compute read (<see cref="ReadServerClockAsync"/>) rides on the
-    /// cached entry for exactly this: re-resolving in memory, never re-reading the store.</para>
-    ///
-    /// <para>A failed compute (<c>Buckets</c> null) returns <see cref="BaselineBucketMap.Empty"/>, never throws —
-    /// the tile gate then skips every tile and the caller falls back to <c>EvaluateZScore</c> (design §1's
-    /// never-blind rule).</para>
+    /// The per-hour bucket map for a tiled window (#3653). The clock is re-resolved over that window, because a short
+    /// window's DST step can fall outside the 30-day one. A failed compute returns <see cref="BaselineBucketMap.Empty"/>.
     /// </summary>
     public async Task<BaselineBucketMap> GetBucketMapAsync(
         int serverId, string metricName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken = default)
@@ -277,25 +135,8 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// The KEYED series of a whole member SET in one read (#3901): for every key in <paramref name="keys"/>, exactly
-    /// the bucket the five-argument <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/>
-    /// returns for it, keyed by that string (ordinal). The keys still cached for this analysis hour are hits; every
-    /// miss is computed in ONE statement — the keyed arm with <c>$7</c> bound to the misses as <c>text[]</c> — and
-    /// cached as its own entry, so a later call for any one of them is a hit exactly as before.
-    ///
-    /// <para><b>Why a set.</b> The detectors ask for their candidates' series one after another (lane 34's top-share
-    /// statements, lane 39's flipped ones), and a keyed arm cannot narrow its read to one member: the statement
-    /// family's only index is (server_id, collection_time), so each member's compute read the server's whole 30-day
-    /// slice of <c>pg_statement_stats</c>, and the share arm recomputed the identical per-collection total inside
-    /// every one. On the production PostgreSQL store that was about 70 % of a cold <c>analyze_server</c> (#3901: one
-    /// 30-day scan per statement per metric per pass). A set is one scan per metric; each member's buckets come from
-    /// the same rows through the same scaffold (<see cref="PerMemberScaffold"/>), so the answer per key is the
-    /// per-member answer.</para>
-    ///
-    /// <para>Duplicate keys are asked for once. An empty set reads nothing. More misses than
-    /// <see cref="KeyedSetWidth"/> are computed <see cref="KeyedSetWidth"/> at a time, one read each. A failed compute is
-    /// its set's failure: every miss in it caches "no baseline" for the pass, as one failed per-member compute did for
-    /// its member.</para>
+    /// The keyed series for a set of keys (#3901). All cache misses compute in one statement, because per-key reads each
+    /// scan the whole 30-day slice. A failed compute caches "no baseline" for the pass.
     /// </summary>
     public async Task<IReadOnlyDictionary<string, BaselineBucket>> GetBaselinesAsync(
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime, CancellationToken cancellationToken = default)
@@ -346,23 +187,15 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// The cache identity of a series (#3691 lane 33): <c>{server}:{metric}</c> for the unkeyed series — the exact
-    /// string it has always been, so <see cref="InvalidateCache"/>'s <c>{server}:</c> prefix sweep keeps finding it —
-    /// and <c>{server}:{metric}:{key}</c> for a keyed one, which the same prefix sweep also finds. Two keys are two
-    /// entries; a keyed and an unkeyed series of the same metric are two entries. A key is never empty here: the
-    /// overload treats <c>""</c> as a key like any other, because "no key" is spelled <c>null</c> and nothing else.
+    /// The cache identity of a series: <c>{server}:{metric}</c> unkeyed, <c>{server}:{metric}:{key}</c> keyed, both found by
+    /// <see cref="InvalidateCache"/>'s <c>{server}:</c> prefix sweep. <c>""</c> is a key like any other: "no key" is <c>null</c>.
     /// </summary>
     internal static string CacheKeyFor(int serverId, string metricName, string? key)
         => key is null ? $"{serverId}:{metricName}" : $"{serverId}:{metricName}:{key}";
 
     /// <summary>
-    /// The keyed-entry count above which the provider logs the cache's size (#3691 lane 33) — a runaway consumer
-    /// asking for every statement's series instead of its top-N is visible in the log before it is visible as a
-    /// store computing a month of buckets per statement per hour. Chosen, not measured: 500 is ten servers × a fifty-statement
-    /// top-N at the widest consumer the campaign has ruled on (lane 34 asks for the top-1 share candidates), so a
-    /// count above it means a consumer is NOT bounding — calibrate against the keyed entry counts a fleet pass
-    /// actually reaches before the next release. A ceiling, not a cap: the provider refuses nothing (the lookup's
-    /// doc says why).
+    /// The keyed-entry count above which the provider logs the cache size (#3691), so a consumer that asks for every statement
+    /// instead of its top-N is visible. A ceiling, not a cap: the provider refuses nothing.
     /// </summary>
     internal const int KeyedBaselineCacheWarnCount = 500;
 
@@ -370,10 +203,8 @@ public class PgBaselineProvider
     internal int KeyedEntryCount => _cache.Count(pair => pair.Value.Key is not null);
 
     /// <summary>
-    /// Pure: is it time to say the keyed cache is over <see cref="KeyedBaselineCacheWarnCount"/>? Yes when the count
-    /// is over the bar AND the note was never logged, or was logged a full <see cref="CacheTtl"/> ago — once per cache
-    /// period, the provider's grain for "once per pass" (a pass inside the TTL computes nothing new). At or under the
-    /// bar, never — a consumer that stays bounded costs the log nothing.
+    /// Pure: whether the keyed cache is over <see cref="KeyedBaselineCacheWarnCount"/> and the note was never logged or was logged a
+    /// full <see cref="CacheTtl"/> ago.
     /// </summary>
     internal static bool ShouldWarnKeyedCardinality(int keyedEntries, DateTime? lastWarnedAt, DateTime nowUtc)
         => keyedEntries > KeyedBaselineCacheWarnCount
@@ -396,29 +227,15 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #9972: makes every baseline compute the current async flow starts run on the provider's own token
-    /// (<see cref="GetOrComputeKeptAsync"/> for an unkeyed series, <see cref="GetKeyedChunkKeptAsync"/> for a keyed set), or
-    /// on the caller's token again when false. The anomaly detectors set it for a
-    /// pass that has a detector deadline, so the deadline stops a detector's wait and the compute is stored for the next
-    /// pass. A pass with no deadline (the scheduled pass) leaves it false, so its token still cancels its computes.
+    /// #9972: when true, every baseline compute this async flow starts runs on the provider's own token (<see cref="GetOrComputeKeptAsync"/>,
+    /// <see cref="GetKeyedChunkKeptAsync"/>) so a detector deadline stops the wait and the compute is stored for the next pass.
     /// </summary>
     internal void KeepComputesForThisFlow(bool keep) => _keepsComputesForThisFlow.Value = keep;
 
     /// <summary>
-    /// #9972: the cache half of an unkeyed read on a pass with a detector deadline, with the compute passed in. A fresh entry
-    /// is returned as it is, a faulted one included, as <see cref="GetOrComputeUnsharedAsync"/> returns it. Otherwise the
-    /// caller joins the compute already running for the key on this store, or starts it. The compute runs on a token the
-    /// caller cannot cancel, for at most <paramref name="timeout"/>, and stores its entry before it completes unless it
-    /// faulted. The caller's own cancellation (the detector deadline, or the pass's token) throws from the wait and leaves
-    /// the compute running, so the next pass finds the entry.
-    ///
-    /// <para>A caller still waiting when the compute ends files the answer in its own cache as its own compute would have:
-    /// a faulted one for <see cref="FaultedEntryTtl"/>, so the detector's second read of the key in the pass is a hit. A
-    /// compute that timed out or threw is such a faulted answer.</para>
-    ///
-    /// <para>At most <see cref="KeptBaselineComputes.MaxInFlight"/> of these computes run at once over the process's
-    /// store, because each holds one pooled connection after its pass has returned. A compute past that limit runs on the
-    /// caller's token through <see cref="GetOrComputeUnsharedAsync"/>: the deadline stops it and it stores nothing.</para>
+    /// #9972: an unkeyed read under a detector deadline. It joins or starts a compute on a token the caller cannot cancel,
+    /// waiting at most <paramref name="timeout"/>. Past <see cref="KeptBaselineComputes.MaxInFlight"/> it runs on the
+    /// caller's token and stores nothing.
     /// </summary>
     internal async Task<CachedBaseline> GetOrComputeKeptAsync(
         int serverId, string cacheKey, DateTime roundedKey,
@@ -463,11 +280,9 @@ public class PgBaselineProvider
         return answer;
     }
 
-    /// <summary>The cache half of <see cref="GetOrComputeBaselinesAsync"/>, with the compute passed in. A faulted entry is kept
-    /// in this provider's own cache for <see cref="FaultedEntryTtl"/> only (#7644): long enough that the detector's second read of
-    /// the same key in the same pass (the bucket map, then the <c>GetBaselineAsync</c> fallback) is a hit and not a second 60 s
-    /// timeout, short enough that the next pass computes again. Stored for the whole <see cref="CacheTtl"/> it would read as
-    /// "no baseline" for the hour, and it never reaches the shared tier. A genuine "no data" entry is stored for the hour.</summary>
+    /// <summary>The cache half of <see cref="GetOrComputeBaselinesAsync"/>. A faulted entry is kept for <see cref="FaultedEntryTtl"/>
+    /// only (#7644): long enough that the detector's second read of the key is a hit, short enough that the next pass computes
+    /// again. It never reaches the shared tier. A genuine "no data" entry is stored for the hour.</summary>
     internal async Task<CachedBaseline> GetOrComputeUnsharedAsync(
         int serverId, string cacheKey, DateTime roundedHour, Func<Task<CachedBaseline>> build)
     {
@@ -519,19 +334,10 @@ public class PgBaselineProvider
     private readonly ConcurrentDictionary<(string CacheKey, DateTime KeyTime), Lazy<Task<CachedBaseline?>>> _flights = new();
 
     /// <summary>
-    /// #7644: the web Overview's read. The series is computed and cached at <paramref name="computeTime"/> (the web
-    /// passes "now", so a daily-cache arm lands on today's key, the same one the worker's pass uses and the shared tier
-    /// holds), and the bucket is picked at <paramref name="lookupTime"/> (the window start). The answer holds all 168
-    /// hour-of-week buckets, so any lookup instant is served by the one entry; a read at now minus 24 hours used to key
-    /// on yesterday and compute on the first load of each UTC day.
-    ///
-    /// <para>The compute does not belong to the caller. One compute runs at a time per key, on its own token with
-    /// <see cref="SharedComputeTimeout"/>; a caller that gives up (the browser aborted, the user switched server) stops
-    /// waiting and the compute finishes and stores its result for the next load. A compute that fails or times out
-    /// answers <see cref="BaselineBucket.Empty"/>, as <see cref="GetBaselineAsync(int, string, DateTime, CancellationToken)"/>
-    /// does for a failed one, but that answer is not stored: the next request starts a compute again (the callers
-    /// that were waiting on the failed one share its answer). A store that really has no rows for the key is stored
-    /// and served like any other result.</para>
+    /// #7644: the web Overview's read. The series is computed and cached at <paramref name="computeTime"/> (the web passes "now", so a
+    /// daily-cache arm lands on the worker's key) and the bucket is picked at <paramref name="lookupTime"/>.
+    /// One compute runs at a time per key, on its own token with <see cref="SharedComputeTimeout"/>. A compute that fails or times out
+    /// answers <see cref="BaselineBucket.Empty"/> to its waiters and is not stored.
     /// </summary>
     public async Task<BaselineBucket> GetBaselineSharedAsync(
         int serverId, string metricName, DateTime lookupTime, DateTime computeTime, CancellationToken cancellationToken = default)
@@ -567,17 +373,13 @@ public class PgBaselineProvider
 
     /// <summary>
     /// #10435: the Overview lanes whose baseline the service stores once a day in <see cref="OverviewBaselineEntries.Table"/>, in the
-    /// order the writer fills them (the I/O lane is the slow read). Both are daily arms (<see cref="IsDailyCacheMetric"/>): their window
-    /// ends at the UTC midnight, so one entry answers every request of the day exactly. The wait and blocking lanes stay computed: they
-    /// are keyed by the hour and are not slow reads.
+    /// order the writer fills them. Both are daily arms (<see cref="IsDailyCacheMetric"/>) whose window ends at UTC midnight.
     /// </summary>
     internal static readonly IReadOnlyList<string> StoredOverviewMetrics = [MetricNames.IoLatencyChart, MetricNames.Cpu];
 
     /// <summary>
-    /// #10435: the band from the stored entry for the request's key when there is one this build can use
-    /// (<see cref="ReadStoredEntryAsync"/>), otherwise from the compute, as <see cref="GetBaselineStepsSharedAsync"/> draws it.
-    /// <paramref name="storeHasEntries"/> is the caller's schema gate: false on a store too old to have the table, so the table is never
-    /// read there.
+    /// #10435: the band from the stored entry when this build can use one (<see cref="ReadStoredEntryAsync"/>), otherwise from the
+    /// compute. <paramref name="storeHasEntries"/> false means a store too old to have the table, so it is never read.
     /// </summary>
     public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsStoredFirstAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, bool storeHasEntries,
@@ -592,10 +394,9 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #10435: the stored entry for <paramref name="metricName"/> at <paramref name="computeTime"/>'s key, as the compute would have
-    /// built it: the same tier rows, the same clock resolved over the same window. Null, so the caller computes, when the metric is not a
-    /// stored lane, when there is no row for the key, when the row's <c>compute_version</c> is not <see cref="OverviewBaselineEntries.ComputeVersion"/>,
-    /// or when its window is not the one a compute at this key reads (the 30 days before the key day).
+    /// #10435: the stored entry for <paramref name="metricName"/> at <paramref name="computeTime"/>'s key, or null (so the caller
+    /// computes) when the metric is not stored, there is no row, <c>compute_version</c> differs from
+    /// <see cref="OverviewBaselineEntries.ComputeVersion"/>, or the window is not the 30 days before the key day.
     /// </summary>
     internal async Task<CachedBaseline?> ReadStoredEntryAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
     {
@@ -670,9 +471,8 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #10435: the writer's compute for one stored entry, through the same single flight and shared tier the web Overview's read uses
-    /// (<see cref="GetBaselineStepsSharedAsync"/>), so an open during the write joins it and the service's cache fills too. Null when the
-    /// compute timed out or threw, and a faulted entry is returned as it is: neither is stored, so the next tick computes again.
+    /// #10435: the writer's compute for one stored entry, through the same single flight and shared tier as the web Overview's read
+    /// (<see cref="GetBaselineStepsSharedAsync"/>). Null on a timeout or throw, and a faulted entry is returned as is: neither is stored.
     /// </summary>
     internal Task<CachedBaseline?> ComputeEntryToStoreAsync(int serverId, string metricName, DateTime computeTime, CancellationToken cancellationToken)
         => GetSharedEntryAsync(serverId, metricName, computeTime, cancellationToken);
@@ -684,12 +484,10 @@ public class PgBaselineProvider
          : dow < 0 ? BaselineTier.HourOnly
          : BaselineTier.Full;
 
-    /// <summary>The local-hour walk of <see cref="GetBaselineStepsSharedAsync"/>. Hours are the zone's: the walk goes through
-    /// <see cref="LocalClockWindow.ToLocal"/>, so a +5:30 zone steps at :30 UTC, and a step ends where the clock's offset changes.
-    /// The clock is re-resolved over the window being drawn from the entry's own zone id and offset, as <see cref="GetBucketMapAsync"/>
-    /// does (#7644), never the entry's <see cref="CachedBaseline.Clock"/>: that one covers the compute window, which ends at the
-    /// rounded key time (today's UTC midnight on a daily arm) and starts 30 days before, so a window drawn past its end or before its
-    /// start would walk on a fixed offset and cut every step after a daylight-saving change an hour off.</summary>
+    /// <summary>The local-hour walk of <see cref="GetBaselineStepsSharedAsync"/>, through <see cref="LocalClockWindow.ToLocal"/>, so a
+    /// +5:30 zone steps at :30 UTC and a step ends where the offset changes. The clock is re-resolved over the drawn window from the
+    /// entry's zone id and offset (#7644), never <see cref="CachedBaseline.Clock"/>, which covers the compute window: a fixed offset
+    /// there cuts every step after a daylight-saving change an hour off.</summary>
     internal static List<BaselineStep> StepsFor(CachedBaseline entry, DateTime windowStartUtc, DateTime windowEndUtc, BaselineLocalClock localClock)
     {
         var steps = new List<BaselineStep>();
@@ -761,22 +559,14 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// The most members one keyed compute carries (#3901): every keyed arm has exactly this many member SLOTS — slot
-    /// <c>i</c> aggregates the <c>i</c>-th key of <c>$7</c> in the arm's one read — so the provider packs a set's misses
-    /// into computes of at most this many keys. Eight covers the detectors' candidate sets
-    /// (<c>PgTargetFactCollector.TopStatementCount</c>, five, for both keyed consumers) in one read with room to spare;
-    /// each slot costs every row the read scans one more predicate, and a wider set than this costs one more read per
-    /// eight. Chosen, not measured.
+    /// The most members one keyed compute carries (#3901). Slot <c>i</c> aggregates the <c>i</c>-th key of <c>$7</c> and each slot costs
+    /// every scanned row one more predicate. Chosen, not measured.
     /// </summary>
     internal const int KeyedSetWidth = 8;
 
-    /// <summary>
-    /// The keyed half of the cache (#3901): the fresh entries for <paramref name="keys"/> as they are, and the misses in
-    /// computes of up to <see cref="KeyedSetWidth"/> keys — ONE for any set the detectors ask for — whose rows the arm
-    /// numbers by member, the key's 1-based position in that compute's <c>$7</c>. Each miss is cached as its own entry
-    /// with its compute's clock and time, so the next call for any one key is a hit on its own entry exactly as a
-    /// per-member compute's was.
-    /// </summary>
+    /// <summary>The keyed half of the cache (#3901): fresh entries for <paramref name="keys"/> as they are, and the misses in computes of
+    /// up to <see cref="KeyedSetWidth"/> keys whose rows the arm numbers by member (the key's 1-based position in that compute's <c>$7</c>).
+    /// Each miss is cached as its own entry with its compute's clock and time.</summary>
     private Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime, CancellationToken cancellationToken)
         => GetOrComputeKeyedBaselinesAsync(
@@ -805,10 +595,9 @@ public class PgBaselineProvider
             serverId, metricName, keys, analysisTime, (set, _) => computeChunk(set), keep: false, SharedComputeTimeout, CancellationToken.None);
 
     /// <summary>The keyed read with the chunk compute passed in. A member of a faulted chunk is answered and not stored (#7644), so the
-    /// next call computes it again; a member of a chunk that answered with no rows is stored. With <paramref name="keep"/> (a
-    /// pass with a detector deadline, #9972) each chunk of misses is a kept compute (<see cref="GetKeyedChunkKeptAsync"/>):
-    /// <paramref name="cancellationToken"/> stops the caller's wait and the chunk is stored when it finishes. Without it the
-    /// chunk computes on <paramref name="cancellationToken"/>.</summary>
+    /// next call computes it again. A member of a chunk that answered with no rows is stored. With <paramref name="keep"/> (#9972) each
+    /// chunk is a kept compute (<see cref="GetKeyedChunkKeptAsync"/>): the token stops the caller's wait and the chunk is stored when it
+    /// finishes. Without it the chunk computes on the token.</summary>
     internal async Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime,
         KeyedChunkComputeOn computeChunk, bool keep, TimeSpan timeout, CancellationToken cancellationToken)
@@ -894,15 +683,9 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #9972: one chunk of keyed misses on a pass with a detector deadline, the keyed twin of
-    /// <see cref="GetOrComputeKeptAsync"/>. The caller joins the compute already running on this store for the same keys in
-    /// the same order (<see cref="KeyedFlightKeyFor"/>), or starts it. The compute runs on a token the caller cannot cancel,
-    /// for at most <paramref name="timeout"/>, and stores every member's entry before it completes unless the chunk
-    /// faulted. The caller's own cancellation (the detector deadline, or the pass's token) throws from the wait and leaves
-    /// the compute running, so the next pass that asks for these keys finds their entries. A compute that threw or timed
-    /// out answers a faulted entry for each member, which the caller files as its own compute's. Past
-    /// <see cref="KeptBaselineComputes.MaxInFlight"/> the chunk computes on the caller's token: the deadline stops it and
-    /// it stores nothing.
+    /// #9972: one chunk of keyed misses on a pass with a detector deadline, the keyed twin of <see cref="GetOrComputeKeptAsync"/>.
+    /// The caller joins the compute running for the same keys in the same order (<see cref="KeyedFlightKeyFor"/>), or starts it on a
+    /// token the caller cannot cancel, for at most <paramref name="timeout"/>. A throw or timeout answers a faulted entry per member.
     /// </summary>
     internal async Task<IReadOnlyList<CachedBaseline>> GetKeyedChunkKeptAsync(
         int serverId, string metricName, string[] set, DateTime roundedHour, KeyedChunkComputeOn computeChunk,
@@ -962,41 +745,23 @@ public class PgBaselineProvider
     internal static DateTime RoundedDay(DateTime analysisTime)
         => new(analysisTime.Year, analysisTime.Month, analysisTime.Day, 0, 0, 0);
 
-    /// <summary>#4248, widened by #4731: the five arms of THIS class that read a RAW hypertable at full grain over
-    /// the 30-day window — the <c>clean</c> CTE of Cpu, IoLatency and IoWriteLatency (<c>cpu_utilization_stats</c>,
-    /// <c>file_io_stats</c> twice — the #1743 follow-up pair, and #6696's write-latency twin of the I/O one, see <see cref="GetBaselineQuery"/>'s remarks) and the
-    /// <c>logged</c> CTE of Blocking and Deadlock (<c>collection_log</c>, one collector's runs, see
-    /// <see cref="EventBaselineSql"/>) — rather than a pre-aggregated <c>CREATE MATERIALIZED VIEW ...
-    /// _baseline</c> supply. The two raw baseline tables carry their own 30-day service-side retention floor
-    /// (<c>DarlingRetentionHorizons.BaselineServingRawCollectors</c>) and the log outlives the window, so the 30-day
-    /// WINDOW does not change here — only the cache KEY's grain does, because a full-grain 30-day read is what made an
-    /// hourly recompute expensive (measured: ~50 MB of temp per <see cref="MetricNames.IoLatency"/> call, and the write twin reads the same rows; the event
-    /// arms' log pass is about 43,000 rows for <c>blocked_process_report</c>). The other seven
-    /// <see cref="RobustTierScaffold"/> arms read an already-aggregated view — far fewer rows for the same 30 days —
-    /// and keep the hourly key. The event arms' own event side reads such a view too (a baseline aggregate); their log
-    /// side is what makes them daily arms. This is the BASE class's own answer; <see cref="IsDailyCacheArm"/> is the
-    /// seam a derived provider reads instead, and need not agree with it.</summary>
+    /// <summary>#4248, #4731: the arms of THIS class that read a RAW hypertable at full grain over the 30-day window (the <c>clean</c>
+    /// CTE of Cpu, IoLatency and IoWriteLatency, and the <c>logged</c> CTE of Blocking and Deadlock, see <see cref="EventBaselineSql"/>).
+    /// They key the cache by day, not hour, because an hourly full-grain recompute cost about 50 MB of temp per
+    /// <see cref="MetricNames.IoLatency"/> call. A derived provider reads <see cref="IsDailyCacheArm"/> instead.</summary>
     internal static bool IsDailyCacheMetric(string metricName)
         => metricName is MetricNames.Cpu or MetricNames.IoLatency or MetricNames.IoWriteLatency or MetricNames.IoLatencyChart or MetricNames.Blocking or MetricNames.BlockingSnapshot or MetricNames.Deadlock;
 
-    /// <summary>The fourth seam a derived provider overrides (#4298, after <see cref="ResolveBaselineQuery"/>,
-    /// <see cref="ReadServerClockAsync"/> and <see cref="ResolveKeyedBaselineQuery"/>): does <paramref
-    /// name="metricName"/>'s arm belong in the daily cache tier — the day-grain key <see cref="RoundedKeyTime"/>
-    /// hands both the compute and the entry's freshness clock (<see cref="CachedBaseline.FreshUntilUtc"/>)? The
-    /// base answers from <see cref="IsDailyCacheMetric"/> — Cpu, IoLatency, IoWriteLatency, Blocking and Deadlock are its only five
-    /// raw-hypertable arms.
-    /// <see cref="PgTargetBaselineProvider"/> overrides this to return true unconditionally: EVERY one of its arms
-    /// reads a raw PostgreSQL-target hypertable at full grain over the 30-day window, measured up to 2.45 s and
-    /// 262 MB of temp per hourly recompute (<c>pg_statement_mean_ms</c> keyed, the worst of the 15), so there is no
-    /// PostgreSQL-target arm this cache should ever recompute more than once a UTC day.</summary>
+    /// <summary>The seam a derived provider overrides (#4298): does the arm use the day-grain key from <see cref="RoundedKeyTime"/>
+    /// (and <see cref="CachedBaseline.FreshUntilUtc"/>)? The base answers from <see cref="IsDailyCacheMetric"/>.
+    /// <see cref="PgTargetBaselineProvider"/> returns true for every arm: each reads a raw PostgreSQL-target hypertable at full grain,
+    /// measured up to 2.45 s and 262 MB of temp per hourly recompute (<c>pg_statement_mean_ms</c> keyed).</summary>
     protected virtual bool IsDailyCacheArm(string metricName) => IsDailyCacheMetric(metricName);
 
-    /// <summary>The cache key's time AND the compute's window end (#3941's invariant, restated for #4248 and
-    /// #4298): whichever grain <paramref name="metricName"/> uses for THIS provider (<see cref="IsDailyCacheArm"/>)
-    /// — the day for a daily-cache arm, the hour for every other one. Both call sites (the key and the window)
-    /// read this ONE seam so they can never diverge — a key that named a different instant than the window it was
-    /// computed over would be sharing an answer that is not the answer a fresh compute at that key would give.
-    /// Instance rather than static since #4298, so the decision dispatches through <see cref="IsDailyCacheArm"/>.</summary>
+    /// <summary>The cache key's time AND the compute's window end (#3941, #4248, #4298): the day for a daily-cache arm
+    /// (<see cref="IsDailyCacheArm"/>), the hour for every other. Both the key and the window read this ONE seam, because a key naming a
+    /// different instant than the window would share an answer a fresh compute at that key would not give. An instance method so the
+    /// decision dispatches through <see cref="IsDailyCacheArm"/>.</summary>
     internal DateTime RoundedKeyTime(string metricName, DateTime analysisTime)
         => IsDailyCacheArm(metricName) ? RoundedDay(analysisTime) : RoundedHour(analysisTime);
 
@@ -1004,13 +769,10 @@ public class PgBaselineProvider
     /// series of one server id are never each other's.</summary>
     private string SharedKind => GetType().FullName ?? GetType().Name;
 
-    /// <summary>
-    /// A fresh entry for the analysis hour, from this provider's own cache or, on a miss there, the process's shared
-    /// tier (#3941). Precedence: a local SUCCESS; then a shared one (copied into the local cache, so the rest of this
-    /// provider's life is a local hit); then a local FAILURE — "no baseline this pass". The local failure is a faulted
-    /// entry kept for <see cref="FaultedEntryTtl"/> (#7644), so the detector's second read of a key in one pass is a hit.
-    /// A shared success beats a local failure because it is the answer the failed compute was trying to get.
-    /// </summary>
+    /// <summary>A fresh entry for the analysis hour, from this provider's own cache or, on a miss, the process's shared tier (#3941).
+    /// Precedence: a local success, then a shared one (copied locally), then a local failure, "no baseline this pass", kept for
+    /// <see cref="FaultedEntryTtl"/> (#7644) so the detector's second read is a hit. A shared success beats a local failure because it is
+    /// the answer the failed compute was after.</summary>
     private bool TryGetFresh(int serverId, string cacheKey, DateTime roundedHour, [NotNullWhen(true)] out CachedBaseline? cached)
     {
         var local = _cache.TryGetValue(cacheKey, out var own)
@@ -1033,18 +795,10 @@ public class PgBaselineProvider
         return local;
     }
 
-    /// <summary>#4248: is <paramref name="entry"/> still good to return? A successful compute of a daily-cache
-    /// metric (<see cref="CachedBaseline.FreshUntilUtc"/> set, a rolling 24 hours from <see cref="CachedBaseline.RealTime"/>
-    /// — never eroded by <see cref="CacheTtl"/>) stays live for a full day of real time no matter when in the UTC
-    /// day it ran, so it is never the TTL that ends it: the CALLER'S key (<c>ComputedAt == roundedHour</c> in
-    /// <see cref="TryGetFresh"/> and <see cref="BaselineCache.TryGet"/>) already stops matching the instant the
-    /// requested day rolls over, which is what actually bounds an entry to "the rest of the UTC day it was computed
-    /// in" — the whole point, two calls an hour or more apart on the same day share the one compute. Every
-    /// hourly-cache metric keeps the original rolling <see cref="CachedBaseline.RealTime"/> plus
-    /// <see cref="CacheTtl"/> bound. A FAULTED entry (<see cref="CachedBaseline.Faulted"/>, #7644; it never earns the day-long
-    /// trust) is fresh for <see cref="FaultedEntryTtl"/> only: the provider's own cache keeps it that long so one pass's second
-    /// read of the key is a hit, then the next pass computes again. Shared by <see cref="BaselineCache"/>'s
-    /// live check and sweep, so the shared tier never evicts a still-fresh daily entry early.</summary>
+    /// <summary>#4248: is <paramref name="entry"/> still good to return? A successful daily-cache compute
+    /// (<see cref="CachedBaseline.FreshUntilUtc"/> set) is not eroded by <see cref="CacheTtl"/>, because its key stops matching when the UTC
+    /// day rolls over. Hourly metrics use <see cref="CachedBaseline.RealTime"/> plus <see cref="CacheTtl"/>. A FAULTED entry (#7644) is
+    /// fresh for <see cref="FaultedEntryTtl"/> only. Shared with <see cref="BaselineCache"/>'s live check and sweep.</summary>
     internal static bool IsFresh(CachedBaseline entry, DateTime nowUtc)
         => entry.Faulted
             ? (nowUtc - entry.RealTime) < FaultedEntryTtl
@@ -1067,13 +821,10 @@ public class PgBaselineProvider
 
     private long _lastSweepTicks = DateTime.UtcNow.Ticks;
 
-    /// <summary>
-    /// The shared tier's sweep, over this provider's own cache (#3941): at most once per quarter of <see cref="CacheTtl"/>,
-    /// drops the entries no lookup can take any more. A per-pass provider dies before it matters; the long-lived ones —
-    /// the MCP and web hosts' singletons, the viewer's — kept every keyed series they were ever asked for, because the
-    /// keys follow each server's top statements, and <see cref="KeyedEntryCount"/> counted those dead series toward the
-    /// cardinality note's bar, so a bounded consumer would have tripped it after enough days.
-    /// </summary>
+    /// <summary>The shared tier's sweep over this provider's own cache (#3941): at most once per quarter of <see cref="CacheTtl"/>, drops
+    /// entries no lookup can take. Long-lived providers (the MCP and web singletons, the viewer's) otherwise keep every keyed series ever
+    /// asked for, since keys follow each server's top statements, and <see cref="KeyedEntryCount"/> would count dead series toward the
+    /// cardinality note's bar.</summary>
     internal void SweepIfDue(DateTime nowUtc)
     {
         if (BaselineCache.SweepIsDue(ref _lastSweepTicks, nowUtc))
@@ -1086,11 +837,9 @@ public class PgBaselineProvider
     /// never collide with one.</summary>
     private const long UnkeyedMember = 0;
 
-    /// <summary>
-    /// One member's buckets out of a compute (#3901): null when the compute failed or the metric has no arm — "no
-    /// baseline" — and an EMPTY map when the compute ran and found no rows for this member, which is exactly what a
-    /// per-member compute returned for a member with no rows, so the lookup and the cache cannot tell the two apart.
-    /// </summary>
+    /// <summary>One member's buckets out of a compute (#3901): null when the compute failed or the metric has no arm ("no baseline"), an
+    /// EMPTY map when it ran and found no rows for this member, which a per-member compute also returned, so the lookup and cache cannot
+    /// tell them apart.</summary>
     private static Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>? BucketsOf(
         Dictionary<long, Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>>? byMember, long member)
     {
@@ -1141,16 +890,8 @@ public class PgBaselineProvider
         return await ComputeBucketsAsync(serverId, metricName, keys, analysisTime, query, cancellationToken);
     }
 
-    /// <summary>
-    /// The newest <c>server_properties</c> row that carries an offset, for the clock the buckets key on (#3653 Q6).
-    /// The same read <c>PgFindingStore.GetPriorOccurrencesSql</c> and Lite's <c>LocalDataService.ServerInfo</c> make,
-    /// with <c>time_zone_id</c> (V134) riding along: skipping NULL offsets rather than taking the newest row blindly,
-    /// because the column is nullable and a store migrated from before it holds snapshots that predate it. One row,
-    /// on the compute's own connection, once per metric per cache period — an indexed <c>LIMIT 1</c> beside a
-    /// 30-day aggregate scan. A PostgreSQL target has no <c>server_properties</c> row and would read (NULL, NULL) here,
-    /// which <see cref="BaselineLocalClock.Resolve"/> turns into UTC keying — so <see cref="PgTargetBaselineProvider"/>
-    /// overrides <see cref="ReadServerClockAsync"/> to read the target's own <c>TimeZone</c> setting instead (#3691).
-    /// </summary>
+    /// <summary>The newest <c>server_properties</c> row with an offset, for the clock the buckets key on (#3653), with
+    /// <c>time_zone_id</c>. NULL offsets are skipped.</summary>
     internal const string ServerClockSql = @"
 SELECT utc_offset_minutes, time_zone_id
 FROM server_properties
@@ -1159,20 +900,11 @@ AND   utc_offset_minutes IS NOT NULL
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>
-    /// The second seam a derived provider overrides (#3691, after <see cref="ResolveBaselineQuery"/>): WHERE the
-    /// target's clock comes from. The base reads <see cref="ServerClockSql"/> — the SQL Server collector's
-    /// <c>server_properties</c> row — and its body is unchanged from #3749; <see cref="PgTargetBaselineProvider"/>
-    /// answers from the PostgreSQL collector's <c>pg_server_config</c> <c>TimeZone</c> row instead, and everything
-    /// downstream (<see cref="BaselineLocalClock.Resolve"/>, the <c>$4..$6</c> bind, the cached
-    /// <see cref="LocalClockWindow"/> the lookup keys through) is inherited, so the two engines cannot disagree on
-    /// how a clock becomes a bucket key — only on where the clock is read. The contract is the tuple
-    /// <see cref="BaselineLocalClock.Resolve"/> takes: a zone id (preferred — it knows WHEN the offset changes), a
-    /// fixed offset in minutes, or (null, null) for UTC keying. <paramref name="windowEndUtc"/> is the analysis
-    /// time, naive UTC, so an override can anchor its read at or before the window an anchored pass (#2506) asked
-    /// for; the base's newest-row read does not need it and ignores it — the SQL Server clock is a property of
-    /// the host, not of the window.
-    /// </summary>
+    /// <summary>The seam (#3691) for where the target's clock comes from. The base reads <see cref="ServerClockSql"/>, a PostgreSQL
+    /// target has no such row, so <see cref="PgTargetBaselineProvider"/> reads the collector's <c>pg_server_config</c> <c>TimeZone</c>
+    /// row. The result is the tuple <see cref="BaselineLocalClock.Resolve"/> takes: a zone id (preferred, it knows when the offset
+    /// changes), a fixed offset in minutes, or (null, null) for UTC keying. <paramref name="windowEndUtc"/> is the analysis time,
+    /// naive UTC, so an override can anchor at or before an anchored pass's window (#2506). The base ignores it.</summary>
     protected virtual async Task<(int? UtcOffsetMinutes, string? TimeZoneId)> ReadServerClockAsync(
         NpgsqlConnection connection, int serverId, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
@@ -1188,75 +920,29 @@ LIMIT 1";
                 reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    /// <summary>
-    /// The first of the four seams a derived provider overrides (#3542; it was "the one seam" until #3691 added
-    /// <see cref="ReadServerClockAsync"/> for the local clock and <see cref="ResolveKeyedBaselineQuery"/> for one
-    /// member of a population, and #4298 added <see cref="IsDailyCacheArm"/> for the cache grain —
-    /// <c>PgTargetClockTests</c> counts the four): which SQL computes
-    /// <paramref name="metricName"/>'s buckets. The base answers from <see cref="GetBaselineQuery"/> — the SQL Server store tables and CAGGs.
-    /// <see cref="PgTargetBaselineProvider"/> answers from its own <c>clean</c> CTEs over the PostgreSQL raw
-    /// hypertables and inherits everything else here unchanged: the hour×dow cache, the parameter binding,
-    /// the eight-column robust reader, the timeout classification (<see cref="IsCommandTimeout"/> — ONE
-    /// definition, <c>BaselineTimeoutIsNamedTests</c>) and the degrade-to-empty posture. A second provider
-    /// that copied that machinery to swap one <c>switch</c> would be the drift this seam exists to prevent.
-    /// Null means "no baseline for this metric", exactly as it always has.
-    /// </summary>
+    /// <summary>The seam (#3691) for which SQL computes <paramref name="metricName"/>'s server-wide buckets. A derived provider
+    /// overrides it, and a null answer is "no baseline".</summary>
     protected virtual string? ResolveBaselineQuery(string metricName) => GetBaselineQuery(metricName);
 
-    /// <summary>
-    /// The third seam (#3691 lane 33, after <see cref="ResolveBaselineQuery"/> and <see cref="ReadServerClockAsync"/>):
-    /// which SQL computes <paramref name="metricName"/>'s buckets for the MEMBERS of a population a caller passed keys
-    /// for (<see cref="GetBaselinesAsync"/>, or one key through
-    /// <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/>). The base
-    /// declares no keyed metric — the SQL Server store's arms are all population-wide, and a keyed call against this
-    /// class is "no baseline for this metric" exactly as an unknown name is; <c>PgBaselineProviderKeyedTests</c> pins
-    /// that for every declared metric name. <see cref="PgTargetBaselineProvider"/> overrides it for the statement
-    /// family. The text an override returns reads its table once for every key in <c>$7</c> (a <c>text[]</c> of up to
-    /// <see cref="KeyedSetWidth"/> keys the arm casts to its own column's type — <c>($7::BIGINT[])[slot]</c>) and ends in
-    /// <see cref="PerMemberScaffold"/> (#3901), and the two-armed census in <c>LocalClockBucketKeyTests</c> holds it to
-    /// exactly <c>$1..$7</c>.
-    /// </summary>
+    /// <summary>The seam (#3691) for which SQL computes <paramref name="metricName"/>'s buckets for the MEMBERS of a population. The
+    /// base declares none, so a keyed call is "no baseline" as an unknown name is. <see cref="PgTargetBaselineProvider"/> overrides it
+    /// for the statement family. An override reads its table once for every key in <c>$7</c> (<c>text[]</c> of up to
+    /// <see cref="KeyedSetWidth"/> keys) and ends in <see cref="PerMemberScaffold"/> (#3901).</summary>
     protected virtual string? ResolveKeyedBaselineQuery(string metricName) => null;
 
     /// <summary>
-    /// Did this failure mean "the statement ran out of time" rather than "the connection broke"?
-    ///
-    /// <para>Worth a named predicate because the two are indistinguishable in the message Npgsql produces.
-    /// Npgsql enforces its command timeout by CANCELLING the statement, so the server logs
-    /// <c>canceling statement due to user request</c> and the client is left holding a torn stream, which it
-    /// reports as "Exception while reading from stream". Read literally that says the network failed; what
-    /// actually happened is a query outgrowing its deadline on a store that grew. On the dogfood box the two
-    /// log lines sat 267 ms apart in different files, and correlating them by hand is not a diagnosis the
-    /// next person should have to repeat.</para>
-    ///
-    /// <para>Structural, not message matching: <c>57014</c> is <c>query_canceled</c>, the server saying it
-    /// cancelled; a <see cref="TimeoutException"/> anywhere in the chain is Npgsql's own deadline. Everything
-    /// else stays "failed", because labelling a genuine connection fault a timeout is the same defect aimed
-    /// the other way.</para>
-    ///
-    /// <para><b>Three call sites cite that as "the house discipline", so its SCOPE belongs here: it is
-    /// about what a failure MEANS, not about every question one can be asked.</b> This predicate's question
-    /// is whether the statement ran out of time, and structure answers it — every producer of <c>57014</c>
-    /// ran out of time, so the code is sufficient and the transport's prose is worse than useless. WHOSE
-    /// clock ran out is a different question and structure cannot answer it at all: PostgreSQL raises
-    /// <c>57014</c> for the target's <c>statement_timeout</c>, for <c>pg_cancel_backend()</c> and for the
-    /// CancelRequest Npgsql sends on its own deadline, so the code is shared and the message is the only
-    /// field that differs. <c>CollectorFaultCancelOrigin</c> in the service reads it for exactly that, and
-    /// treats every wording it does not recognise as unproven. Reading text where structure suffices is the
-    /// defect this discipline names; refusing to read it where structure is provably silent is the same
-    /// defect wearing the rule as a costume (#3118).</para>
+    /// True when the statement ran out of time, not when the connection broke: Npgsql's timeout cancels the statement and
+    /// reads as a torn stream. <c>57014</c> also covers <c>statement_timeout</c> and <c>pg_cancel_backend()</c>, so only the
+    /// message tells whose clock ran out (#3118).
     /// </summary>
     internal static bool IsCommandTimeout(Exception ex) =>
         ex is PostgresException { SqlState: "57014" }
         || ex is TimeoutException
         || ex.InnerException is TimeoutException;
 
-    /// <summary>
-    /// The (legacy, successor) supply pair a metric reads, or <c>null</c> for the metrics whose supply was
-    /// never superseded. Keyed on the METRIC, not the relation: three arms read the two superseded relations
-    /// (BatchRequests → perfmon; WaitStats and WaitMsPerSec → wait_stats), and the choice has to be made
-    /// per arm because each arm's legacy text differs from its successor text.
-    /// </summary>
+    /// <summary>The (legacy, successor) supply pair a metric reads, or <c>null</c> for metrics whose supply was never superseded. Keyed on
+    /// the METRIC, not the relation, because each arm's legacy text differs from its successor text (BatchRequests reads perfmon, WaitStats
+    /// and WaitMsPerSec read wait_stats).</summary>
     internal static (string Legacy, string Successor)? SupersededSupplyFor(string metricName) => metricName switch
     {
         MetricNames.BatchRequests => (TimescaleSupport.LegacyPerfmonBaselineView, TimescaleSupport.PerfmonIntervalBaselineView),
@@ -1265,43 +951,23 @@ LIMIT 1";
         _ => null,
     };
 
-    /// <summary>
-    /// THE SUPPLY RULE (#3653) as this provider applies it — per metric, against THIS server's reach into the
-    /// two baseline supplies: read the successor when the legacy relation is absent, or when the successor
-    /// reaches at least as far back into the server's window as the legacy does. The rule itself lives ONCE, on
-    /// <see cref="TimescaleSupport.PrefersSuccessor"/>, since Q12 gave it a second caller (the hourly rollup
-    /// readers, through <c>RollupCoverage.HourlyRelationFor</c>, over a store's materialized floors rather than
-    /// one server's); the argument for the comparison — against the legacy's OWN reach, never the window alone,
-    /// so a server registered three days ago is not sent to the contaminated supply for twenty-seven days for
-    /// no gain — is stated there. This alias keeps the provider's tests reading the rule under the name they
-    /// pinned it by, and keeps the per-server inputs (<see cref="SupplyOldestBucketSql"/>) where the rollup
-    /// readers have none.
-    /// </summary>
+    /// <summary>THE SUPPLY RULE (#3653) per metric against THIS server's reach into the two supplies: read the successor when the
+    /// legacy relation is absent or the successor reaches at least as far back into the server's window. The rule lives once on
+    /// <see cref="TimescaleSupport.PrefersSuccessor"/>, which the hourly rollup readers call too. The per-server inputs
+    /// (<see cref="SupplyOldestBucketSql"/>) stay here.</summary>
     internal static bool PrefersSuccessor(bool legacyExists, DateTime? legacyOldest, DateTime? successorOldest, DateTime windowStart)
         => TimescaleSupport.PrefersSuccessor(legacyExists, legacyOldest, successorOldest, windowStart);
 
     /// <summary>
-    /// One server's oldest bucket in a baseline relation. <c>WHERE server_id = $1</c> is what keeps this cheap on a
-    /// real-time continuous aggregate: the materialized half answers off its <c>(server_id, bucket)</c> group
-    /// index, and the un-materialized tail (raw past the watermark) is one server's last hour or two of rows
-    /// rather than the whole fleet's.
+    /// One server's oldest bucket in a baseline relation. <c>WHERE server_id = $1</c> keeps this cheap on a real-time continuous
+    /// aggregate (the materialized half answers off its <c>(server_id, bucket)</c> index).
     /// </summary>
     internal static string SupplyOldestBucketSql(string relation)
         => $"SELECT min(bucket) FROM {relation} WHERE server_id = $1";
 
     /// <summary>
-    /// Picks the SQL to run for this compute: <paramref name="query"/> unchanged for every metric without a
-    /// superseded supply, and for the three that have one, either the successor text it was handed or the
-    /// legacy text, by <see cref="PrefersSuccessor"/>. Only swaps when <paramref name="query"/> IS this class's
-    /// own successor text for the metric — a derived provider that resolved its own SQL for a metric of the same
-    /// name (the <see cref="ResolveBaselineQuery"/> seam) keeps what it resolved.
-    ///
-    /// <para>Two probes, sequential on purpose: the legacy relation is absent on every store first installed at
-    /// or after this build and on every store that has retired it, and a statement naming a relation that does
-    /// not exist fails at parse time — so its existence is asked first and its <c>min(bucket)</c> only when it
-    /// answered yes. The successor always exists once the ensure sweep has run (as a continuous aggregate or
-    /// the plain fallback view), so a failure there is a real failure and is left to the caller's catch, which
-    /// already degrades this metric to no baseline for the pass.</para>
+    /// Picks successor or legacy SQL, only when <paramref name="query"/> is this class's own text, so a derived provider's
+    /// SQL is kept. Existence is probed first: a statement naming a missing relation fails at parse.
     /// </summary>
     private async Task<string> ChooseSupplyAsync(
         NpgsqlConnection connection, int serverId, string metricName, string query, DateTime windowStart, CancellationToken cancellationToken)
@@ -1356,25 +1022,18 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// #6706: is this baseline relation an ordinary view over the raw table, rather than a continuous aggregate or absent?
-    /// A continuous aggregate is itself a <c>relkind='v'</c> view, so the catalog check alone is not enough; the
-    /// aggregate half is <see cref="TimescaleSupport.ResolveMaterializationAsync"/> (#3684: one definition, not a copy).
+    /// #6706: is this baseline relation an ordinary view over the raw table, rather than a continuous aggregate or absent? A
+    /// continuous aggregate is itself a <c>relkind='v'</c> view, so the aggregate half is
+    /// <see cref="TimescaleSupport.ResolveMaterializationAsync"/> (#3684).
     /// </summary>
     internal static string IsPlainBaselineViewSql(string view)
         => $"SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND c.relname = '{view}' AND c.relkind = 'v')";
 
     /// <summary>
-    /// #6706: on a store where the Blocking or Deadlock arm's event relation is a plain view over the raw table (no
-    /// TimescaleDB, or the fallback view of a partly built one), the events reach back only as far as the raw table's purge
-    /// horizon, while the <c>logged</c> side reads <c>collection_log</c>, kept twice as long. With the collector's retention
-    /// below the 30-day window, every day between the horizon and the window start has logged runs and no events, and each
-    /// would count as a measured zero. The window starts no earlier than now minus the retention in force (the fleet override
-    /// or the default, <see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>, the rule the purge applies; the purge never
-    /// removes a row newer than that). A continuous aggregate keeps 35 days whatever raw retention is, so it is left alone (the
-    /// aggregate check is <see cref="TimescaleSupport.ResolveMaterializationAsync"/>: null for a plain view or a store without
-    /// the extension), as is every other metric. At the default 30 days the floor sits within a day of the window start (the window ends at the UTC
-    /// midnight), so a default store changes only in the hours of its oldest day that the purge may already have taken. The arm's
-    /// text is unchanged: it still reads <c>$2</c>.
+    /// #6706: when the Blocking or Deadlock arm's event relation is a plain view over the raw table, events reach back only to the raw
+    /// purge horizon while the <c>logged</c> side reads <c>collection_log</c>, kept twice as long. Below 30 days of retention every day
+    /// between the horizon and the window start would count as a measured zero, so the window starts no earlier than now minus the
+    /// retention in force (<see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>). A continuous aggregate and every other metric are untouched.
     /// </summary>
     private async Task<DateTime> ClampToPlainViewPurgeHorizonAsync(
         NpgsqlConnection connection, string metricName, DateTime windowStart, CancellationToken cancellationToken)
@@ -1415,10 +1074,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Runs one bucket statement and files its rows by MEMBER: every row of an unkeyed statement under
-    /// <see cref="UnkeyedMember"/>, every row of a keyed one under the <c>member</c> column the arm returns beside the
-    /// eight robust ones — the 1-based position in <paramref name="keys"/> of the key the row belongs to (#3901, see
-    /// <see cref="PerMemberScaffold"/>). Null on failure, through the one classified catch.
+    /// Runs one bucket statement and files its rows by MEMBER: every row of an unkeyed statement under <see cref="UnkeyedMember"/>, a
+    /// keyed one under its <c>member</c> column, the 1-based position in <paramref name="keys"/> (#3901). Null on failure.
     /// </summary>
     private async Task<(Dictionary<long, Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>>? ByMember, LocalClockWindow Clock, int? UtcOffsetMinutes, string? TimeZoneId, bool Faulted)> ComputeBucketsAsync(
         int serverId, string metricName, IReadOnlyList<string>? keys, DateTime analysisTime, string query, CancellationToken cancellationToken)
@@ -1592,16 +1249,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #1743: the shared robust-tier scaffold appended to every raw-grain metric's cleaned rowset.
-    /// The arm contributes a CTE chain ending in <c>clean(collection_time, v)</c> — its existing
-    /// window-bound/restart-exclusion semantics untouched — and this scaffold computes mean, stddev,
-    /// median, and MAD EXACTLY at all three tiers via GROUPING SETS: (hh,dw) = Full, (hh) = the
-    /// hour-only sentinel row (day_of_week -1), () = the flat sentinel row (-1,-1). Medians cannot
-    /// be pooled from per-bucket medians, which is why the tiers are computed in SQL rather than
-    /// synthesized in BaselineMath — see SelectBucket's sentinel-key contract. MAD is a second
-    /// percentile pass: every row joins each tier it belongs to (its full bucket, its hour, and the
-    /// flat tier), then median of |v − tier median| per tier. Sentinel tiers also fix the flat
-    /// tier's DistinctDays, which the pooled synthesis could only approximate with a MAX proxy.
+    /// #1743: the shared robust-tier scaffold appended to every raw-grain metric's cleaned rowset. The arm contributes a CTE chain
+    /// ending in <c>clean(collection_time, v)</c>. The scaffold computes mean, stddev, median and MAD exactly at all three tiers via
+    /// GROUPING SETS (medians cannot be pooled from per-bucket medians, see SelectBucket's sentinel-key contract).
     /// </summary>
     /*
        #2820: the tier expansion is written as an explicit UNION ALL feeding an EQUI-join, not as the
@@ -1668,23 +1318,9 @@ JOIN tier_mads AS m
  AND m.day_of_week = t.day_of_week";
 
     /// <summary>
-    /// #8570: <see cref="RobustTierScaffold"/> for the two arms that read a raw hypertable at per-file-row grain over the
-    /// 30-day window (<see cref="MetricNames.IoLatency"/> and <see cref="MetricNames.IoWriteLatency"/>), where a busy server
-    /// puts about a million rows through it. It returns the same eight columns for the same rows. Three things differ, all in
-    /// how much it sorts and spills:
-    /// <list type="bullet">
-    /// <item>The MAD pass joins each tier's median to the rows once per tier and aggregates the three joins separately, then
-    /// stacks the three results. The scaffold's form expands every row three times, sorts the 3.4 million rows by tier key and
-    /// merge joins them, which is the largest sort and temp file of the statement. Each row belongs to exactly three tiers, so
-    /// both forms feed the same values to the same <c>percentile_cont</c> per tier.</item>
-    /// <item>The local clock is written once and the hour, day of week and date are read from it. PostgreSQL may still
-    /// evaluate it for each use. The saving is <c>date_part</c> in place of <c>EXTRACT</c>, which builds a <c>numeric</c>.</item>
-    /// <item>hour and day of week are <c>SMALLINT</c>, so the rows the sorts and the materialized rows carry are narrower,
-    /// and each tier joins on its own keys in the MAD pass.</item>
-    /// </list>
-    /// A row's hour and day of week are never NULL here (the clock expression of a non-NULL <c>collection_time</c>), so the
-    /// <c>-1</c> tier keys come from GROUPING SETS exactly as in the scaffold. An arm using this ends in the same
-    /// <c>clean(collection_time, v)</c> CTE, and the statement binds <c>$4</c> to <c>$6</c> like every other arm.
+    /// #8570: <see cref="RobustTierScaffold"/> for the two arms reading a raw hypertable per file row over 30 days. Same
+    /// result with less sorting and spilling: <c>date_part</c> (no <c>numeric</c>) and <c>SMALLINT</c> hour and weekday.
+    /// An arm ends in a <c>clean(collection_time, v)</c> CTE and binds <c>$4</c> to <c>$6</c>.
     /// </summary>
     internal const string RobustTierScaffoldWide = @"
 local_clock AS (
@@ -1742,20 +1378,9 @@ JOIN tier_mads AS m
  AND m.day_of_week = t.day_of_week";
 
     /// <summary>
-    /// The tail of every KEYED arm (#3901): <see cref="RobustTierScaffold"/>, verbatim, run once per MEMBER of the set
-    /// the compute bound as <c>$7</c>. The arm's own CTE list ends with <c>members(member, …)</c> — the keys unnested
-    /// <c>WITH ORDINALITY</c>, so <c>member</c> is a key's 1-based position in <c>$7</c> — and whatever it read ONCE for
-    /// the whole set; <paramref name="clean"/> is one member's <c>clean(collection_time, v)</c> body over those rows,
-    /// naming its member as <c>mem</c>. The statement returns the scaffold's eight columns plus <c>member</c>, which
-    /// <see cref="ComputeBucketsAsync"/> files each row under.
-    ///
-    /// <para><b>Why a LATERAL join and not a member column through the scaffold.</b> The scaffold is text every arm
-    /// shares, and the per-member buckets have to BE the per-member arm's buckets, so the member set runs the same
-    /// text rather than a second copy of the math that would have to be kept in step with the first. Measured, the
-    /// alternative buys nothing to pay for that: on DARLING01's PostgreSQL target (five top statements, 15 days, 444k
-    /// rows) a member-column scaffold over the same read returned identical rows in about the same time, and, blind to
-    /// CTE cardinality, the planner merge-joined its tiers on the member alone and spilled the MAD sort to disk. Each
-    /// member's scaffold here plans exactly as the per-member arm's did; only the read of the arm's table is shared.</para>
+    /// The tail of every KEYED arm (#3901): <see cref="RobustTierScaffold"/> run once per member of <c>$7</c>. It is a
+    /// LATERAL join because a member column through the scaffold made the planner merge-join on the member alone and
+    /// spill the MAD sort to disk. <paramref name="clean"/> is one member's <c>clean</c> body, naming its member <c>mem</c>.
     /// </summary>
     internal static string PerMemberScaffold(string clean) => PerMemberScaffoldHead + clean + @"
 )," + RobustTierScaffold + PerMemberScaffoldClose;
@@ -1774,47 +1399,13 @@ WITH clean AS (";
 ) AS per_member";
 
     /// <summary>
-    /// The blocking and deadlock baselines (#4731): events per COVERED hour, by the target's local hour and day of
-    /// week. The collector name, the log and event sources and the event-count expression are the caller's, so the
-    /// blocking and deadlock arms cannot drift apart. Lite's <c>BaselineProvider.EventBaselineSql</c> is the twin, and
-    /// a source pin (<c>DarlingEventBaselineCoveredDaysTests</c>) holds the two bodies byte-identical: only the four
-    /// arguments the caller passes differ.
-    ///
-    /// <para><b>Covered slots.</b> A slot is one local (date, hour). It is covered when the event's OWN collector
-    /// (<paramref name="collector"/>) logged a run with <c>status = 'SUCCESS'</c> in it, or when it holds events: the
-    /// collector plainly ran there, even if its log row is gone. A bucket's mean is its events over the days that
-    /// covered the bucket's hour, and <c>sample_count</c> = <c>distinct_days</c> is that same number of days. Before
-    /// this the mean divided by the days that HAD events, so an hour of a quiet month returned no row at all and a
-    /// spike into it read as "first occurrence"; now the hour returns a row with mean 0, which the detector's
-    /// <see cref="BaselineBucket.IsZeroHistory"/> reads as the measured zero it is. A slot the collector never logged,
-    /// or logged only failures in, and that holds no events is NOT covered: silence from a collector that was not
-    /// running is not a zero. A successful run proves the collector ran, not that its source could see events (a
-    /// blocked process threshold of 0, or an event session that never captured), so covered quiet slots count only on
-    /// a server whose source holds at least one event in the window; with none, the arm returns no rows, as it did
-    /// before covered days. A server that truly never blocks therefore keeps no baseline, and a threshold set to 0
-    /// partway through the window still counts the later quiet hours as measured zeros.</para>
-    ///
-    /// <para>A run the whole-cycle budget abandoned stored nothing, so it is not coverage either:
-    /// <c>AND NOT</c> <see cref="EnumeratedCollectorDriver.AbandonedByNotePredicateSql"/> drops the rows a status of
-    /// <c>SUCCESS</c> can still carry beside that note (the ones written before abandonment had its own status), the
-    /// exclusion the collection-health rollup already makes. Lite's twin carries the same text, where it never matches:
-    /// Lite logs those cycles with a status other than <c>SUCCESS</c>.</para>
-    ///
-    /// <para><b>Shape.</b> Each source has its own CTE, so the unqualified <c>collection_time</c> inside
-    /// <see cref="LocalCollectionTime"/> is unambiguous, and each CTE extracts hour, dow AND the date from it by hand
-    /// (the census in <c>LocalClockBucketKeyTests</c> forbids a bare <c>collection_time</c>). The log rows arrive
-    /// with a zero count and the event rows with theirs, so one <c>GROUP BY</c> yields the mean and the day count.
-    /// Six-column shape, no tiers: <c>stddev_val</c> stays 0 and the bucket's tier is picked in C#.</para>
-    ///
-    /// <para><b>Cost.</b> One extra pass over the server's 30-day window of ONE collector's runs in
-    /// <c>collection_log</c>: about 43,000 rows for <c>blocked_process_report</c> at its default one-minute cadence,
-    /// about 8,600 for <c>deadlocks</c> at five. The log predicate (server, collector, time range) is the prefix of
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>, so the pass has no need
-    /// to touch another collector's rows, and the log outlives the window
-    /// (<c>DarlingRetentionHorizons.CollectionLogRetentionDays</c> is twice the base, so it needs no floor of the kind
-    /// the raw baseline sources have). That full-grain pass makes both families raw-table arms
-    /// (<see cref="IsDailyCacheMetric"/>, #4731 after #4248): the compute is cached per (server, metric) at the UTC
-    /// day, so each family reads it at most once per server per UTC day.</para>
+    /// Blocking and deadlock baselines (#4731): events per COVERED hour by local hour and weekday. Lite's
+    /// <c>BaselineProvider.EventBaselineSql</c> is the twin (<c>DarlingEventBaselineCoveredDaysTests</c> holds them identical).
+    /// <para>A slot is covered when the event's own collector logged SUCCESS in it or it holds events. Silence from a
+    /// collector that did not run is not a zero. A successful run does not prove the source could see events, so quiet
+    /// slots count only when the window holds at least one event.</para>
+    /// <para>SUCCESS rows can carry an abandoned-run note, so those are excluded. Each source has its own CTE so the
+    /// unqualified <c>collection_time</c> is unambiguous.</para>
     /// </summary>
     /// <param name="collector">The event's collector name in <c>collection_log</c>.</param>
     /// <param name="logSource">The collection log relation.</param>
@@ -1857,25 +1448,15 @@ FROM slots
 GROUP BY hh, dw";
 
     /// <summary>
-    /// The twelve per-metric baseline queries — Lite's, verbatim, except the QUALIFY
-    /// sites rewritten for Postgres (no QUALIFY support). Internal (not private like Lite's)
-    /// so Darling.Tests can pin every query's dialect and the rewrites' structure ungated.
-    /// <para>#1743: the ten non-event metrics route their cleaned rowsets through
-    /// <see cref="RobustTierScaffold"/> and return EIGHT columns (…, median_val, mad_val) — CPU
-    /// and I/O latency included, reading their RAW hypertables at Lite's grain (their retired
-    /// sum/sumsq rollups could not produce a median; both tables carry their own 30-day
-    /// service-side retention, so this does not reopen #1757 — see the arms' notes).
-    /// Blocking/deadlock are event-family (events per COVERED day, stddev 0, #4731: <see cref="EventBaselineSql"/>)
-    /// evaluated on the event-ratio path; the reader detects their six-column shape by count.</para>
+    /// The per-metric baseline queries: Lite's, except the QUALIFY sites rewritten for Postgres. Internal so Darling.Tests can pin every
+    /// query's dialect. The non-event metrics route through <see cref="RobustTierScaffold"/> and return eight columns (#1743).
+    /// CPU and I/O latency read their RAW hypertables because a sum/sumsq rollup cannot produce a median. Blocking and deadlock are
+    /// event-family (#4731, <see cref="EventBaselineSql"/>) and the reader detects their six-column shape by count.
     /// </summary>
     internal static string? GetBaselineQuery(string metricName)
     {
-        // All queries return: hour_of_day, day_of_week, mean_val, stddev_val, sample_count
-        // Cumulative metrics (batch requests, wait stats, query duration) use CTEs for
-        // restart poisoning exclusion — exclude samples where value drops to near-zero
-        // when the prior sample was significantly higher.
-        // Multi-row-per-collection metrics (waits, sessions, queries) aggregate per
-        // collection_time first, then bucket by hour+dow.
+        // Cumulative metrics (batch requests, wait stats, query duration) exclude restart poisoning: samples where the value
+        // drops to near-zero after a significantly higher prior sample.
         return metricName switch
         {
             /* #1743 follow-up: CPU reads the RAW hypertable, at Lite's exact per-sample grain, so
@@ -2095,11 +1676,7 @@ WITH clean AS (
     AND   (file_type = 'LOG' OR lower(database_name) = 'tempdb')
 )," + RobustTierScaffoldWide,
 
-            // Event-based (#4731) — mean = events per COVERED day for this bucket, sample_count = covered days: the days
-            // on which the event's own collector logged a SUCCESS run in the hour, or that hold events in it. A covered
-            // hour with no events is a row with mean 0 (a measured zero) on a server whose source holds at least one
-            // event in the window, and an hour no day covered is no row; a server with no event at all gets no rows.
-            // No restart exclusion needed (event counts, not cumulative). See EventBaselineSql.
+            // Event-based (#4731): mean = events per COVERED day for the bucket, sample_count = covered days. See EventBaselineSql.
             /* #3653 Q6: the two event arms bypass the scaffold (six-column shape, no tiers), so they are the
                places that must extract from LocalCollectionTime by hand — hour, dow AND the DATE the covered
                days are counted over, in both of EventBaselineSql's source CTEs. A bare collection_time there would
@@ -2238,30 +1815,9 @@ clean AS (
     }
 
     /// <summary>
-    /// The text each superseded arm reads its LEGACY supply with. For WaitStats and WaitMsPerSec (#8106) that supply is
-    /// <c>wait_stats_interval_baseline</c>, so their text here is #3653's interval-honest text over it, gate included; the paragraphs
-    /// below describe the BatchRequests arm, the pre-#3653 text of the arm whose supply was superseded, VERBATIM but for one spelling, against
-    /// the legacy relations (<c>perfmon_baseline</c>, <c>wait_stats_baseline</c>). Run by <see cref="ChooseSupplyAsync"/> only while a
-    /// legacy relation still reaches further back into a server's window than its successor — on a store
-    /// upgraded with the default 30-day raw horizon, roughly the first day after the upgrade — and never on a
-    /// store that was first installed at or after this build. <c>null</c> for every other metric.
-    ///
-    /// <para>What this text does that the successor arms no longer do, which is why it is retained rather than
-    /// generated: it has no interval to read, so it derives one from <c>LAG(collection_time)</c> (BatchRequests,
-    /// WaitMsPerSec) and skips the window's first collection for lacking a prior; and it applies the
-    /// <c>LAG &gt; N</c> heuristic to EVERY collection, because over a supply that summed the restart's zeros a
-    /// magnitude test was the only restart guard there was. The row-selection arguments for the QUALIFY
-    /// rewrites (window-before-filter, LAG over the unfiltered series) are the ones on <see cref="GetBaselineQuery"/>
-    /// and hold here unchanged.</para>
-    ///
-    /// <para>The one spelling that is not the pre-#3653 text: the WaitMsPerSec arm's <c>ms_per_sec</c> CASE ends
-    /// at <c>END</c> rather than <c>ELSE 0</c>, and its <c>with_rate</c> WHERE carries <c>interval_sec &gt; 0</c>
-    /// beside <c>IS NOT NULL</c> — the same edit the successor arm took (#3540 rule 1, readers NULL-not-0 on
-    /// unknowable; the reasoning is on that arm). Here the interval is ALWAYS the LAG derivation, so the
-    /// same-second case the successor arm describes is the ordinary way this text meets an interval of 0, and
-    /// under the old spelling it entered the legacy supply as a 0 ms/sec sample. Row selection is otherwise the
-    /// legacy text's; on a store where this arm still runs (the first day after an upgrade) the change removes
-    /// only rows the successor arm would also have refused to rate.</para>
+    /// The LEGACY supply SQL, run only while the legacy relation reaches further back than its successor. Null otherwise.
+    /// <para>It derives the interval from <c>LAG(collection_time)</c> and applies the <c>LAG &gt; N</c> heuristic to every
+    /// collection, its only restart guard. An unknowable rate stays NULL, never a 0 sample (#3540, #8106).</para>
     /// </summary>
     internal static string? GetLegacyBaselineQuery(string metricName)
     {
@@ -2336,9 +1892,8 @@ clean AS (
     }
 
     /// <summary>
-    /// The bucket key's time source (#3653 Q6): <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>, the shared
-    /// assembly's ONE spelling, aliased here so the arms read as SQL and so a derived provider's own-EXTRACT arm has
-    /// a name to reach for. Never spell the shift by hand in an arm.
+    /// The bucket key's time source (#3653): <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>, the shared assembly's ONE
+    /// spelling. Never spell the shift by hand in an arm.
     /// </summary>
     internal const string LocalCollectionTime = BaselineLocalClock.LocalCollectionTimeSql;
 
@@ -2354,21 +1909,16 @@ clean AS (
         public DateTime RealTime { get; init; }
         public Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>? Buckets { get; init; }
 
-        /// <summary>#4248: for a successful compute of a daily-cache metric, <see cref="RealTime"/> plus 24 hours —
-        /// null for every hourly-cache metric and for a failed compute of any metric. See <see cref="IsFresh"/>,
-        /// the only reader: this bound alone would outlive the metric's own UTC day, but <c>ComputedAt</c>'s key
-        /// match already stops answering the moment that day ends, so in practice this is the "still trustworthy in
-        /// real time" backstop, not the day boundary itself.</summary>
+        /// <summary>#4248: for a successful compute of a daily-cache metric, <see cref="RealTime"/> plus 24 hours, else null. Read by
+        /// <see cref="IsFresh"/> as a backstop: the <c>ComputedAt</c> key match already stops answering when the UTC day ends.</summary>
         public DateTime? FreshUntilUtc { get; init; }
 
         /// <summary>The clock the buckets were keyed with (#3653 Q6) — the lookup must use the SAME one.</summary>
         public LocalClockWindow Clock { get; init; } = LocalClockWindow.Utc(DateTime.MinValue);
 
-        /// <summary>The raw offset <see cref="ReadServerClockAsync"/> read for this compute, beside the resolved
-        /// <see cref="Clock"/> (#3653 A8 option B, lane L1b): <see cref="GetBucketMapAsync"/> re-resolves
-        /// <see cref="BaselineLocalClock.Resolve"/> from this pair over the ANALYSIS window instead of the cached
-        /// 30-day baseline window, so a DST step inside a short window is never missed. Null exactly when the read
-        /// found no offset (UTC keying).</summary>
+        /// <summary>The raw offset <see cref="ReadServerClockAsync"/> read for this compute, beside the resolved <see cref="Clock"/>
+        /// (#3653). <see cref="GetBucketMapAsync"/> re-resolves <see cref="BaselineLocalClock.Resolve"/> from this pair over the
+        /// analysis window, so a DST step inside a short window is not missed. Null when the read found no offset (UTC keying).</summary>
         public int? UtcOffsetMinutes { get; init; }
 
         /// <summary>The raw time zone id <see cref="ReadServerClockAsync"/> read for this compute, beside

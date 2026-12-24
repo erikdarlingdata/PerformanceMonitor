@@ -17,14 +17,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// Where the Overview's blocking chart says its data starts (#4966). The chart draws two event-count series, blocking and
-/// deadlocks, so an empty stretch before a series starts reads as "nothing happened". Each series starts at the EARLIER of its
-/// coverage floor and its earliest bar drawn (a zero bucket is not a bar); the chart has one note, and it names the LATER of
-/// the two starts so it is true of both series. A series with no start (no floor, no bar, or a probe that failed with no bar)
-/// is left out; when neither has one the chart shows no note. The Darling viewer's twin is <c>ViewerBlockingLaneDataStart</c>.
-/// <para>Two rules: a probe that FAILED gives its series no start, whatever its bars (a failure is not evidence of a late start, so
-/// the other series answers alone); a probe that ANSWERED null (no collector run in the window) with bars drawn names the first
-/// bar, as the viewer does (<c>ViewerEventDataStart.Of</c>). Lite's own Blocking tab differs: it keeps the null there
+/// Where the Overview's blocking chart says its data starts (#4966). Both series are event counts, so an empty stretch
+/// before a series starts reads as "nothing happened". Each series starts at the EARLIER of its coverage floor and its
+/// earliest non-zero bar. The one note names the LATER of the two starts, none when neither has one. The Darling
+/// viewer's twin is <c>ViewerBlockingLaneDataStart</c>.
+/// <para>A failed probe gives its series no start whatever its bars. A probe that answered null with bars drawn names
+/// the first bar, as <c>ViewerEventDataStart.Of</c> does. Lite's own Blocking tab keeps the null there
 /// (<c>EarlierOfFloorAndRowShown</c>).</para>
 /// </summary>
 internal static class LiteBlockingLaneDataStart
@@ -56,6 +54,15 @@ internal static class LiteBlockingLaneDataStart
             deadlock.Failed ? null : SeriesStart(deadlock.Floor, deadlockBars));
     }
 
+    /// <summary>#12948: the lane draws both series, so both must have been watched. A series whose collector never runs here makes no claim.</summary>
+    internal static async Task<PerformanceMonitor.Common.WatchVerdict?> JudgeAsync(
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone, bool overRows = true)
+    {
+        var blocking = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone, overRows: overRows);
+        var deadlocks = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.Deadlocks, startUtc, endUtc, zone, overRows: overRows);
+        return blocking is null || deadlocks is null ? blocking ?? deadlocks : PerformanceMonitor.Common.WatchVerdict.Both(deadlocks, blocking);
+    }
+
     /// <summary>
     /// The note step: chooses the start the note names, then words the banner in <paramref name="zone"/>
     /// (<see cref="ServerTab.ApplyWindowFloorToBanner"/>). The banner is touched on the caller's thread only, after the start is chosen.
@@ -65,17 +72,18 @@ internal static class LiteBlockingLaneDataStart
         IEnumerable<TrendPoint> blockingBars, IEnumerable<TrendPoint> deadlockBars, TimeZoneInfo zone,
         Func<Task<bool>>? blockingReadTookXe = null, Func<Task<DateTime?>>? xeOnlyBlockingFloorOf = null,
         Func<Task<DateTime?>>? earliestReportOf = null, Func<Task<BlockedProcessThreshold>>? thresholdOf = null,
-        Action<DateTime?>? onStartChosen = null)
+        Action<DateTime?>? onStartChosen = null, Func<Task<PerformanceMonitor.Common.WatchVerdict?>>? judge = null)
     {
         var start = await StartAsync(floorOf, startUtc, endUtc, blockingBars, deadlockBars, blockingReadTookXe, xeOnlyBlockingFloorOf, earliestReportOf, thresholdOf);
-        ServerTab.ApplyWindowFloorToBanner(banner, start, startUtc, zone);
+        var watched = judge is null ? null : await judge(); /* #12948: a lane watched only in part says so */
+        ServerTab.ApplyWindowFloorToBanner(banner, start, startUtc, zone, watched, endUtc);
         onStartChosen?.Invoke(start); /* #5562 R7: the picker's data-start note takes the start this banner chose */
     }
 
     /// <summary>
-    /// Probes BOTH relations over the window the chart's reads took (a window of 90 minutes or less starts no probe, and a probe
-    /// that throws costs only its series' start) and chooses the start. <paramref name="floorOf"/> is
-    /// <c>LocalDataService.GetQueryWindowFloorAsync</c> for the relation. Touches no WPF object, so the live-store tests drive it.
+    /// Probes BOTH relations over the window the chart's reads took and chooses the start. A window of 90 minutes or less starts no
+    /// probe, and a probe that throws costs only its series' start. <paramref name="floorOf"/> is
+    /// <c>LocalDataService.GetQueryWindowFloorAsync</c>. Touches no WPF object, so the live-store tests drive it.
     /// </summary>
     internal static async Task<DateTime?> StartAsync(
         Func<QueryWindowRelation, Task<DateTime?>> floorOf, DateTime startUtc, DateTime endUtc,
@@ -116,9 +124,9 @@ internal static class LiteBlockingLaneDataStart
 
     /// <summary>
     /// #5098: when the blocking read drew the XE reports (<paramref name="blockingReadTookXe"/> true), the start is the XE collector's
-    /// alone (<paramref name="xeOnlyBlockingFloorOf"/>): a DMV that covers the window must not hide where the XE data starts. A check that
-    /// throws falls back to the two-source probe (today's); a throw from the threshold read falls back to #5159's answer; a throw from the
-    /// probe itself fails the series as before.
+    /// alone (<paramref name="xeOnlyBlockingFloorOf"/>), so a DMV covering the window cannot hide where the XE data starts.
+    /// A throwing check falls back to the two-source probe, a throwing threshold read falls back to #5159's answer, and a throw from
+    /// the probe itself fails the series.
     /// </summary>
     private static async Task<DateTime?> ProbeBlockingAsync(
         Func<QueryWindowRelation, Task<DateTime?>> floorOf, Func<Task<bool>>? blockingReadTookXe, Func<Task<DateTime?>>? xeOnlyBlockingFloorOf,

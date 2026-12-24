@@ -361,7 +361,7 @@
                                 <TextBlock Text="Exclude sessions whose login IS (comma-separated, case-insensitive, whole name):"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
                                 <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4"/>
-                                <TextBlock Text="Defaults from a 7-day read of one large production store: SQL Agent job steps (program prefix 'SQLAgent - TSQL JobStep', ~460 sessions/week, 35–62 min medians) and the NT AUTHORITY\SYSTEM / NT AUTHORITY\NETWORK SERVICE logins (the multi-day CDC-shaped background). The application's admin login is NOT a default: it runs the job wave but also real ad-hoc long-runners, and the job-step prefix already covers its share. Named humans are never excluded. They are what the alert is for. An excluded session is never evaluated (the opposite of a mute); the alert card counts how many each list removed. Empty a box to disable that default."
+                                <TextBlock Text="By default, the alert excludes SQL Agent T-SQL job steps (program names that start with 'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE logins. These sessions run long as expected background work. The defaults never include a person's login, because long-running queries from people are what this alert is for. The alert never evaluates an excluded session, unlike a mute, which silences an alert that already fired. The alert card shows how many sessions each list removed. To turn off a default, empty its box."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -402,6 +402,17 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Wait pile-up, window minutes" x:Name="AlertWaitPileupWindowBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="How many minutes the pile-up has to last: every collection in this window must hold it. 3 to 60. Default 5."/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #1119: off by default. Pages on a report server execution whose status is not rsSuccess, from the ssrs_execution_log collector
+                                     (also off by default). A failure that ended longer ago than the lookback when it was collected is not announced. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertReportFailureCheckBox" Content="Report failure (report server execution not rsSuccess), lookback" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTip="The Report Failure alert fires when a report server (SSRS or Power BI Report Server) execution ends with a status other than rsSuccess. It needs the ssrs_execution_log collector, which is off by default, switched on for the server that holds the report server catalog. One message per server lists the failed reports. Off by default."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertReportFailureCheckBox}" x:Name="AlertReportFailureLookbackBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="A failure that ended longer ago than this many minutes when it was collected is not announced. Keep it above the ssrs_execution_log collector's interval, or failures are missed. 1 to 1440. Default 60."/>
                                     <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -533,20 +544,20 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,0,0,0">
                                     <TextBlock x:Name="BandDeadlockWarnPerHourLabel" Text="Deadlocks warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="45" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="45" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above; a typical busy server-hour measures 1-2)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="BandBlockingWarnPerHourLabel" Text="Blocking warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="45" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="45" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above): blocked waits per hour on SQL Server, the unit the Blocking Count alert uses, and blocked captures per hour at the default 1-minute cadence on PostgreSQL, where a tier above 60 means every capture" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -649,10 +660,10 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertRetentionHoldWarnRatioLabel" Text="Retention held past" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="45" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="55" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="x its horizon; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="45" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="x (2.0 or above; healthy chunk granularity reaches 1.4x)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
@@ -1142,7 +1153,7 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AnalysisNotifySeverityLabel" TextWrapping="Wrap" Text="Notify on finding severity at or above" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifySeverityLabel}" x:Name="AnalysisNotifySeverityBox" Width="45" TextAlignment="Center" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifySeverityLabel}" x:Name="AnalysisNotifySeverityBox" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
                                     <TextBlock Text="(0.0 - 2.0)" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>

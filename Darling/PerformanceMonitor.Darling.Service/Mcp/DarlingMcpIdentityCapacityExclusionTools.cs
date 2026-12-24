@@ -24,13 +24,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Identity Capacity exclusion tools (#10154): <c>get_identity_capacity_exclusions</c> lists, <c>set_identity_capacity_exclusion</c> sets and
-/// <c>remove_identity_capacity_exclusion</c> removes the identity columns an operator excludes from Identity Capacity: a column whose values are
-/// assigned by hand (with <c>IDENTITY_INSERT</c>, reusing the gaps, or on the negative side too), so its percent used does not say the table is
-/// running out. One exclusion covers one server or every server, and names the database with <c>LIKE</c> because the same table lives in many
-/// client databases. All three run <see cref="IdentityCapacityExclusionStore"/>. The writes are served only with <c>mcp.allowWrites</c> and are on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an exclusion silences a column for the alert, the card and the fleet tile, so an agent
-/// working an alert never sets one, the same ruling as <c>set_database_state_expected</c>.
+/// The Identity Capacity exclusion tools (#10154): list, set and remove the identity columns an operator excludes from
+/// Identity Capacity (values assigned by hand, so percent used says nothing). One exclusion covers one server or all, and
+/// names the database with <c>LIKE</c>. All three run <see cref="IdentityCapacityExclusionStore"/>. The writes are served
+/// only with <c>mcp.allowWrites</c> and sit on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an exclusion silences
+/// the alert, the card and the fleet tile, so an agent never sets one.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpIdentityCapacityExclusionTools

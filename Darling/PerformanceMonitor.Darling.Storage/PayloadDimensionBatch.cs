@@ -13,19 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Accumulates the distinct payloads diverted out of ONE collection batch, ready to be flushed into
-/// the dimension tables (#1767). The write path hands every diverted value here as it streams the
-/// binary COPY; this collapses them by digest so a 200-row batch that shares a handful of cached
-/// plans presents each plan once.
-///
-/// <para>The dedup is not only a size optimization — it is REQUIRED for correctness of the upsert.
-/// Postgres raises 21000 ("ON CONFLICT DO UPDATE command cannot affect row a second time") when a
-/// single statement presents the same conflict key twice, which a raw per-row array would do on
-/// essentially every batch.</para>
-///
-/// <para>Keyed by the digest's hex string rather than the <c>byte[]</c> itself: array keys hash by
-/// REFERENCE in .NET, so a <c>Dictionary&lt;byte[], …&gt;</c> would silently never dedup — every
-/// row would look distinct and the batch would fail the moment two rows shared a plan.</para>
+/// The distinct payloads diverted from ONE collection batch, collapsed by digest, ready to flush to the dimension tables (#1767).
+/// <para>The dedup is REQUIRED for the upsert: Postgres raises 21000 when one statement presents the same conflict key twice.</para>
+/// <para>Keyed by the digest's hex string: <c>byte[]</c> keys hash by reference in .NET and would never dedup.</para>
 /// </summary>
 public sealed class PayloadDimensionBatch
 {

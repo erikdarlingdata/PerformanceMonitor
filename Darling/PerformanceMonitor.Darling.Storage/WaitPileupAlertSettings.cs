@@ -9,12 +9,11 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V342 (#10153): the Wait Pile-up alert's settings on <c>config.config_alert_settings</c>: the switch <c>wait_pileup_enabled</c>
-/// (<c>boolean NOT NULL DEFAULT FALSE</c>, so an existing store keeps the alert off, like the other alerts that can fire on upgrade), the two bars
-/// <c>wait_pileup_warning_requests</c> (default 10) and <c>wait_pileup_critical_requests</c> (default 20), and the window
-/// <c>wait_pileup_window_minutes</c> (default 5). The defaults are <c>WaitPileupEvaluator</c>'s, written as literals here like the Runnable Queue rung
-/// (V177) does. Catalog-only adds, idempotent, no backfill (the DEFAULTs fill the singleton row). The switch is the viewer probe's sentinel. An older
-/// build never reads the columns and has no Wait Pile-up alert, so rolling back past this rung loses the alert and nothing else.
+/// V342 (#10153): the Wait Pile-up alert's settings on <c>config.config_alert_settings</c>: the switch
+/// <c>wait_pileup_enabled</c> (<c>boolean NOT NULL DEFAULT FALSE</c>, so an existing store keeps the alert off), the
+/// bars <c>wait_pileup_warning_requests</c> and <c>wait_pileup_critical_requests</c>, and the window
+/// <c>wait_pileup_window_minutes</c>. The defaults are <c>WaitPileupEvaluator</c>'s, written as literals like V177.
+/// Catalog-only adds, idempotent, no backfill. The switch is the viewer probe's sentinel.
 /// </summary>
 public static class WaitPileupAlertSettings
 {

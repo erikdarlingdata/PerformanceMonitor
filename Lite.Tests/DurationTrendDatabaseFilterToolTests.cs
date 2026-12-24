@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -126,6 +127,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 5);
 
         var root = Parse(await McpQueryTools.GetQueryDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -200,6 +202,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task ProcedureDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseProcedureStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "procedure_stats", 5);
 
         var root = Parse(await McpQueryTools.GetProcedureDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -245,6 +248,23 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
         Assert.Equal("DbB", root.GetProperty("database_name").GetString());
     }
 
+    /// <summary>#13035: a first interval that began before the range covers its start, so the served range is the asked one.</summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AFirstIntervalFromBeforeTheRange_CoversTheRangeFromItsStart()
+    {
+        await SeedThreeDatabaseQueryStoreAsync();
+        var start = Minute(180);
+        var from = new DateTime(start.Year, start.Month, start.Day, start.Hour, 20, 0, DateTimeKind.Utc);
+
+        var root = Parse(await McpQueryTools.GetQueryStoreDurationTrend(
+            _service, _serverManager, ServerName, 1, as_of: McpHelpers.FormatEffectiveStart(from.AddHours(1))));
+
+        Assert.Equal(7.0, ExecutionsPerSecond(root), 3);
+        Assert.Equal(McpHelpers.FormatEffectiveStart(from), root.GetProperty("effective_start").GetString());
+        Assert.Equal(1.0, root.GetProperty("effective_hours_back").GetDouble());
+        Assert.False(root.GetProperty("window_truncated").GetBoolean());
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -264,6 +284,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryStoreDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStoreAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 7);
 
         var root = Parse(await McpQueryTools.GetQueryStoreDurationTrend(
             _service, _serverManager, ServerName, 6, database_name: "NoSuchDb"));
@@ -282,6 +303,65 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.DoesNotContain("database_name", root.GetProperty("message").GetString());
         Assert.Equal("DbA", root.GetProperty("database_name").GetString());   /* the echo names the filter even where the message stays on the bare server */
+    }
+
+    /* ───────────────────────── response budget (#11243) ───────────────────────── */
+
+    /// <summary>A collection every 10 minutes across the whole of a week: with the automatic 10-minute bucket that is one point
+    /// per collection, a reply well past the 32,768-byte budget.</summary>
+    private const int BudgetCollections = 1000;
+
+    private static DateTime TimeOfPoint(JsonElement point) =>
+        DateTime.Parse(point.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+
+    /// <summary>The cut a week-long duration trend answers with: held to the budget, the newest point kept, the note naming what narrows it.</summary>
+    private void AssertHeldToTheBudgetKeepingTheNewest(string reply, DateTime newestSeed)
+    {
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(reply) <= PerformanceMonitor.Common.McpResponseBudget.DefaultBytes);
+
+        var root = Parse(reply);
+        var trend = root.GetProperty("trend");
+        var kept = trend.GetArrayLength();
+        Assert.InRange(kept, 1, BudgetCollections - 1);
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+
+        var note = root.GetProperty("budget_note").GetString()!;
+        Assert.Contains($"only {kept} fit", note, StringComparison.Ordinal);
+        Assert.Contains("as_of", note, StringComparison.Ordinal);
+        Assert.Matches("bucket_minutes|hours_back", note);
+
+        /* The newest point is the bucket holding the newest collection, and the points still run oldest first. */
+        var newest = TimeOfPoint(trend[kept - 1]);
+        Assert.InRange(newest, newestSeed.AddMinutes(-10), newestSeed);
+        Assert.True(TimeOfPoint(trend[0]) < newest);
+        Assert.Contains(TimeOfPoint(trend[0]).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"), note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QueryDurationTrend_AWeekOfPoints_IsHeldToTheBudget_KeepingTheNewest()
+    {
+        for (var i = 0; i < BudgetCollections; i++)
+        {
+            await SeedQueryStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
+        }
+
+        var reply = await McpQueryTools.GetQueryDurationTrend(_service, _serverManager, ServerName, 168, bucket_minutes: 10);
+
+        AssertHeldToTheBudgetKeepingTheNewest(reply, Minute(10));
+    }
+
+    [Fact]
+    public async Task ProcedureDurationTrend_AWeekOfPoints_IsHeldToTheBudget_KeepingTheNewest()
+    {
+        for (var i = 0; i < BudgetCollections; i++)
+        {
+            await SeedProcedureStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
+        }
+
+        var reply = await McpQueryTools.GetProcedureDurationTrend(_service, _serverManager, ServerName, 168, bucket_minutes: 10);
+
+        AssertHeldToTheBudgetKeepingTheNewest(reply, Minute(10));
     }
 
     /* ───────────────────────── seeding ───────────────────────── */

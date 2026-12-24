@@ -35,7 +35,6 @@ public sealed class JobHistoryNarrowFirstLiveTests
     private const int ServerQuiet = -854_904;
     private const int ServerLate = -854_905;
     private const int ServerStopped = -854_906;
-    private static readonly int[] AllServerIds = [ServerDense, ServerFarEast, ServerNoOffset, ServerQuiet, ServerLate, ServerStopped];
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 

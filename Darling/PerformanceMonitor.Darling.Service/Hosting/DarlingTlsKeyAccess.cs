@@ -19,27 +19,21 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
 /// <c>--grant-cert-key-access &lt;thumbprint&gt;</c> (#7718): gives the service account Read on the private key of a
-/// certificate in a Windows certificate store, so the <c>store</c> form of <c>web.network.tls</c> and
-/// <c>mcp.network.tls</c> can open it. It is the command form of certlm.msc &gt; All Tasks &gt; Manage Private Keys.
+/// Windows-store certificate, so the <c>store</c> form of <c>web.network.tls</c> and <c>mcp.network.tls</c> can open it.
 ///
-/// <para>The rules, all of them about doing no more than that:</para>
 /// <list type="bullet">
-/// <item>It grants Read, and only Read (<see cref="ReadMask"/>, the same bits <c>icacls (R)</c> grants), to ONE account:
-/// the service's registered account, or the one <c>--account</c> names. It refuses every group, whatever the operator
-/// typed: the broad principals by SID (<see cref="IsBroadPrincipal"/>) and every other group by what Windows says the SID
-/// names (<see cref="RefuseByKind"/>).</item>
-/// <item>It ADDS one allow entry and keeps every existing one. The new entry is placed after the explicit entries and
-/// before the inherited ones, so the list stays in canonical order. The DACL is never replaced.</item>
-/// <item>It changes nothing without elevation for <c>LocalMachine</c>, and nothing when the account already has Read
-/// ("already granted"), and nothing when an explicit Deny on the account covers Read (a Deny wins over any Allow, so a
-/// grant would be a lie).</item>
-/// <item>It re-reads the key's access list after the write and reports success only when the account then has Read.</item>
-/// <item>It touches no key material. It reads and writes the key's security descriptor, never its bytes.</item>
+/// <item>It grants Read only (<see cref="ReadMask"/>) to one account: the service's registered account, or the one
+/// <c>--account</c> names. It refuses every group (<see cref="IsBroadPrincipal"/> by SID, <see cref="RefuseByKind"/> the rest).</item>
+/// <item>It adds one allow entry after the explicit entries and before the inherited ones, keeps every existing entry and never
+/// replaces the DACL.</item>
+/// <item>It changes nothing without elevation for <c>LocalMachine</c>, when the account already has Read, or when an explicit
+/// Deny on the account covers Read (a Deny wins over any Allow).</item>
+/// <item>It re-reads the access list after the write and reports success only when the account then has Read.</item>
+/// <item>It reads and writes the key's security descriptor, never its bytes.</item>
 /// </list>
 ///
-/// <para>The pure parts (argument parsing, the broad-principal rule, building the one new entry, the orchestration over
-/// its seams) take no machine state, so the tests run them over in-memory descriptors and self-signed certificates.
-/// <see cref="OpenKeyTarget"/>, <see cref="ResolveAccount"/> and <see cref="RunForReal"/> are the Windows half.</para>
+/// <para>The pure parts take no machine state so tests can run them. <see cref="OpenKeyTarget"/>,
+/// <see cref="ResolveAccount"/> and <see cref="RunForReal"/> are the Windows half.</para>
 /// </summary>
 internal static class DarlingTlsKeyAccess
 {
@@ -263,13 +257,9 @@ internal static class DarlingTlsKeyAccess
     /* ---- PURE: who may be granted, and the one new entry ---- */
 
     /// <summary>
-    /// True for a principal that stands for many accounts, by SID alone: Everyone, Users, Authenticated Users, Interactive,
-    /// Network, Batch, Service, Anonymous, Terminal Server User, Remote Interactive Logon, This Organization, Local account,
-    /// Local, Console Logon, ALL SERVICES, every application package group, Guests, Power Users, Remote Desktop Users,
-    /// Pre-Windows 2000 Compatible Access, IIS_IUSRS, Remote Management Users, and a domain's Domain Users, Domain Guests
-    /// and Domain Computers. The command refuses these whatever <c>--account</c> says (#7718): a TLS private key is read by
-    /// the service account alone. <see cref="RefuseByKind"/> is the second check, by what the SID names, and refuses every
-    /// other group.
+    /// True for a principal that stands for many accounts, by SID alone. The command refuses these whatever <c>--account</c>
+    /// says, because a TLS private key is read by the service account alone (#7718).
+    /// <see cref="RefuseByKind"/> is the second check and refuses every other group.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static bool IsBroadPrincipal(SecurityIdentifier sid)
@@ -304,11 +294,10 @@ internal static class DarlingTlsKeyAccess
     }
 
     /// <summary>
-    /// PURE: the reason <paramref name="sid"/>, which names a <paramref name="use"/>, may not be granted, or null when it
-    /// may. The command grants to ONE account, so only a user (a domain user, a local user, a gMSA) passes, plus the
-    /// service identities that Windows reports as a group but that name one service: LocalSystem, LocalService,
-    /// NetworkService, a per-service virtual account (<c>NT SERVICE\name</c>, S-1-5-80-x, but not the S-1-5-80-0 group
-    /// ALL SERVICES), an IIS application pool identity (S-1-5-82-*) and the local Administrators group.
+    /// Pure: the reason <paramref name="sid"/>, which names a <paramref name="use"/>, may not be granted, or null when it may. Only
+    /// a user (domain, local or gMSA) passes, plus the service identities that Windows reports as a group but that name one
+    /// service: LocalSystem, LocalService, NetworkService, a per-service virtual account (<c>NT SERVICE\name</c>, S-1-5-80-x, not
+    /// the S-1-5-80-0 group ALL SERVICES), an IIS application pool identity (S-1-5-82-*) and the local Administrators group.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string? RefuseByKind(SecurityIdentifier sid, SidNameUse use)
@@ -338,11 +327,10 @@ internal static class DarlingTlsKeyAccess
     }
 
     /// <summary>
-    /// PURE: what to do to <paramref name="descriptor"/> (a self-relative security descriptor) so that
-    /// <paramref name="account"/> has Read. An account whose own entries already cover <see cref="ReadMask"/> is
-    /// <see cref="GrantOutcome.AlreadyGranted"/>, and nothing is built. An explicit Deny on the account that overlaps
-    /// Read is <see cref="GrantOutcome.BlockedByDeny"/> (it wins over any Allow). Otherwise ONE allow entry is added,
-    /// Read only, to the account, ahead of the inherited entries, and every existing entry is kept as it was.
+    /// Pure: what to do to <paramref name="descriptor"/> (a self-relative security descriptor) so that <paramref name="account"/>
+    /// has Read. An account whose entries already cover <see cref="ReadMask"/> is <see cref="GrantOutcome.AlreadyGranted"/>. An
+    /// explicit Deny that overlaps Read is <see cref="GrantOutcome.BlockedByDeny"/>. Otherwise one Read-only allow entry is added
+    /// ahead of the inherited entries and every existing entry is kept.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static GrantPlan PlanGrant(byte[] descriptor, SecurityIdentifier account)
@@ -419,10 +407,10 @@ internal static class DarlingTlsKeyAccess
     /* ---- the orchestration, over its seams ---- */
 
     /// <summary>
-    /// Runs the grant. Returns 0 on "granted" and "already granted", 1 on every refusal and failure, and writes what it
-    /// did, for which account and certificate, to <paramref name="output"/>; a refusal goes to <paramref name="error"/>.
-    /// Every refusal happens before anything is written, in this order: elevation (LocalMachine), the account, the
-    /// store, the certificate (zero or two matches, no private key), the key, the Deny check.
+    /// Runs the grant. Returns 0 on "granted" and "already granted" and 1 on every refusal and failure. It writes what it did to
+    /// <paramref name="output"/> and a refusal to <paramref name="error"/>. Every refusal happens before anything is written, in
+    /// this order: elevation (LocalMachine), the account, the store, the certificate (zero or two matches, no private key), the key,
+    /// the Deny check.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static int Run(GrantArgs args, GrantSeams seams, TextWriter output, TextWriter error)
@@ -613,9 +601,9 @@ internal static class DarlingTlsKeyAccess
             error);
 
     /// <summary>
-    /// The account to grant: <paramref name="name"/> when given (a name, or a SID in <c>S-1-</c> form), otherwise the
-    /// account the service is REGISTERED under, which is the account it runs as. The caller is never a fallback: the
-    /// operator running this is not the service. A service that is not registered, with no <c>--account</c>, is an error.
+    /// The account to grant: <paramref name="name"/> when given (a name, or a SID in <c>S-1-</c> form), otherwise the account the
+    /// service is registered under. The caller is never a fallback, because the operator running this is not the service. An
+    /// unregistered service with no <c>--account</c> is an error.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static AccountResolution ResolveAccount(
@@ -775,8 +763,8 @@ internal static class DarlingTlsKeyAccess
 
     /// <summary>
     /// The security descriptor of the certificate's private key. A CNG key (RSA or ECDSA) is read and written through its
-    /// <c>Security Descr</c> property. A legacy CAPI RSA key is a file under <c>Crypto\RSA</c>: its DACL is the file's.
-    /// Anything else (a smart-card or HSM key) is refused: it has no file here and no property this can set.
+    /// <c>Security Descr</c> property. A legacy CAPI RSA key is a file under <c>Crypto\RSA</c> and its DACL is the file's. Anything
+    /// else (a smart-card or HSM key) is refused: it has no file here and no property this can set.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static IKeyAclTarget OpenKeyTarget(X509Certificate2 certificate)

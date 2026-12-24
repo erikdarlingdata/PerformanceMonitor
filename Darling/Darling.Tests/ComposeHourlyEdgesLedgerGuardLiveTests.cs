@@ -207,6 +207,7 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
             Assert.False(await GuardSeesTheHourAsync(["lab"], [], null), "an empty id set scopes no registered row");
             Assert.True(await GuardSeesTheHourAsync(["lab"], [], ["lab"]), "the unregistered-name arm still matches the stored name");
             Assert.True(await GuardSeesTheHourAsync(null, null, null), "a fleet scope counts every server's hours");
+            Assert.True(await GuardSeesTheHourAsync([], null, null), "an empty name list is the fleet, as the panel reads it");
 
             bodySucceeded = true;
         }

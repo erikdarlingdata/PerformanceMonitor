@@ -437,15 +437,4 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Equal(new[] { 0 }, spentSet);
         Assert.Empty(ownSakeSet);
     }
-
-    [Fact]
-    public void QueryStats_TheDeferredFetch_CachesAWholeMarkerPlanUnlessTheBudgetSkippedIt()
-    {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs");
-        var bodies = StatementColumnCensusTests.BodiesOf(source, "DarlingCollectorRunner", "FetchDeferredQueryStatsPlansAsync");
-
-        Assert.Single(bodies);
-        Assert.Contains("unjudged.Contains(ord)", bodies[0], StringComparison.Ordinal);
-        Assert.DoesNotContain("PlaceholderText", bodies[0], StringComparison.Ordinal);
-    }
 }

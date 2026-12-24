@@ -288,7 +288,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// </summary>
     private static void FireThePassTokenOutsideTheHold(System.Threading.CancellationTokenSource pass)
     {
-        _ = Task.Run(() => pass.Cancel());
+        /* A thread of its own: a busy thread pool can start a queued task later than HangGuard, and the read then completes. */
+        new System.Threading.Thread(pass.Cancel) { IsBackground = true }.Start();
         SpinWait.SpinUntil(() => pass.IsCancellationRequested, HangGuard);
         pass.Token.ThrowIfCancellationRequested();
     }
@@ -492,6 +493,128 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var second = Assert.Single(await own.CollectFactsAsync(Window(SecondEnd)), f => f.Key == "PLAN_REGRESSION");
         Assert.NotEqual(first.Metadata, second.Metadata);
         return (first, second);
+    }
+
+    /// <summary>One window as an on-demand pass reads it: the families of the pass run beside each other, and so does the window's failures read with its cost read (#11246).</summary>
+    private static AnalysisContext OnDemandWindow(DateTime end) => new()
+    {
+        ServerId = ServerId,
+        ServerName = ServerName,
+        TimeRangeStart = end.AddHours(-1),
+        TimeRangeEnd = end,
+        FamilyParallelism = DuckDbFactCollector.MaxFamilyParallelism,
+    };
+
+    /// <summary>
+    /// #11246: an on-demand pass starts its window's failures read beside its cost read. The failures read keeps its hold of the store open
+    /// until the pass reaches its cost read, which a pass that reads one statement after the other never does (the read waits out the guard and is
+    /// not released by the cost read), and the fact and the failures the pass hands over are the serial pass's.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPass_ReadsItsFailuresBesideItsCostRead_AndHandsOverWhatTheSerialPassDoes()
+    {
+        await SeedTheCompareAsync();
+        var serialContext = Window(SecondEnd);
+        var serialFacts = new List<Fact>();
+        await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.CollectPlanRegressionFactsAsync(serialContext, serialFacts);
+        var serialFact = Assert.Single(serialFacts);
+        Assert.NotEmpty(serialContext.PlanRegressionFailures!);
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new ManualResetEventSlim();
+        using var costReadReached = new ManualResetEventSlim();
+        var failuresHoldEndedByTheCostRead = false;
+        var costReadFoundTheFailuresHoldOpen = false;
+        collector.InPlanRegressionFailuresOwnHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            failuresHoldEndedByTheCostRead = costReadReached.Wait(HangGuard);
+        };
+        collector.BeforePlanRegressionCostReadForTests = _ =>
+        {
+            costReadFoundTheFailuresHoldOpen = failuresHoldOpen.Wait(HangGuard);
+            costReadReached.Set();
+        };
+
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        using var holds = WatchPlanRegressionHolds();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.True(costReadFoundTheFailuresHoldOpen, "the failures read had no hold open when the pass reached its cost read");
+        Assert.True(failuresHoldEndedByTheCostRead, "the failures read's hold was not open while the pass reached its cost read");
+        Assert.True(holds.Peak <= 2, $"{holds.Peak} holds of the plan regression reads were open at once");
+        Assert.Equal(1, collector.PlanRegressionFailureOwnReadsForTests);
+        var fact = Assert.Single(facts);
+        Assert.Equal(serialFact.Value, fact.Value);
+        Assert.Equal(serialFact.Metadata, fact.Metadata);
+        Assert.Equal(serialContext.PlanRegressionFailures!.Select(f => (f.DatabaseName, f.QueryId)), context.PlanRegressionFailures!.Select(f => (f.DatabaseName, f.QueryId)));
+        Assert.Equal(serialContext.PlanRegressionOffenders, context.PlanRegressionOffenders);
+    }
+
+    /// <summary>
+    /// #11246: a failures read that faults beside the cost read is reported once, by the pass, and the pass goes on with the cost read: the fact is the
+    /// one a serial pass builds when its failures read faults the same way.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPassWhoseFailuresReadFaults_ReportsItOnce_AndRaisesTheFactTheSerialPassDoes()
+    {
+        await SeedTheCompareAsync();
+        var serial = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        serial.InPlanRegressionFailuresOwnHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        var serialContext = Window(SecondEnd);
+        var serialFacts = new List<Fact>();
+        await serial.CollectPlanRegressionFactsAsync(serialContext, serialFacts);
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        collector.InPlanRegressionFailuresOwnHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.Single(serialContext.CollectionFailures);
+        Assert.Single(context.CollectionFailures);
+        /* The failures read faulted, so the fact (if the cost read raises one) comes from the cost rows alone, in both passes. */
+        Assert.Equal(serialFacts.Count, facts.Count);
+        Assert.Equal(serialContext.PlanRegressionFailures, context.PlanRegressionFailures);
+        Assert.Equal(serialContext.PlanRegressionOffenders, context.PlanRegressionOffenders);
+        Assert.Equal(serialFacts.Select(f => f.Value), facts.Select(f => f.Value));
+    }
+
+    /// <summary>
+    /// #11246: a pass whose cost read fails while its failures read is still in its hold cancels that read and waits for it, so no hold of the pass is
+    /// open when the call returns, and the one failure the pass reports is the cost read's.
+    /// </summary>
+    [Fact]
+    public async Task AnOnDemandPassWhoseCostReadFails_EndsItsFailuresReadBeforeItReturns()
+    {
+        await SeedTheCompareAsync();
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new ManualResetEventSlim();
+        using var costReadFailed = new ManualResetEventSlim();
+        var failuresHoldReleased = false;
+        collector.InPlanRegressionFailuresOwnHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            failuresHoldReleased = costReadFailed.Wait(HangGuard);
+        };
+        collector.BeforePlanRegressionCostReadForTests = _ =>
+        {
+            /* The cost read fails only once the failures read is in its hold: a read cancelled before it starts never opens one. */
+            failuresHoldOpen.Wait(HangGuard);
+            costReadFailed.Set();
+            throw new InvalidOperationException("the cost read failed");
+        };
+
+        var context = OnDemandWindow(SecondEnd);
+        var facts = new List<Fact>();
+        await collector.CollectPlanRegressionFactsAsync(context, facts);
+
+        Assert.True(failuresHoldReleased, "the failures read never reached its hold before the cost read failed");
+        Assert.Empty(facts);
+        Assert.Single(context.CollectionFailures);
+        /* A read of the pass still in its hold would keep this from the lock: the pass ended it before it returned. */
+        using var write = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>
@@ -741,11 +864,12 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
 
     /// <summary>
     /// A compare whose steps overlap (<see cref="DuckDbFactCollector.CollectFactsForBothAsync"/>) that waited for the gate and finds
-    /// the compare ahead of it has stored both windows ends its cost read with no statement, and starts no failures read beside it:
-    /// each window reads its own failures once the cost read has ended, and builds the fact its own pass builds from the kept rows.
+    /// the compare ahead of it has stored both windows ends its cost read with no statement, and reads the failures of both windows
+    /// once under the gate it holds (#11656): each window takes its failures from that read, reads none of its own, and builds the
+    /// fact its own pass builds from the kept rows.
     /// </summary>
     [Fact]
-    public async Task AnOverlappingCompare_ThatWaitedForTheGate_FindsTheKeepFilled_AndEachWindowReadsItsOwnFailures()
+    public async Task AnOverlappingCompare_ThatWaitedForTheGate_FindsTheKeepFilled_AndReadsTheFailuresOfBothWindowsOnce()
     {
         await SeedTheCompareAsync();
         var (firstOwn, secondOwn) = await OwnFactsAsync();
@@ -778,8 +902,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var secondPaired = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
 
         Assert.Equal(0, behind.PlanRegressionCostStatementRunsForTests);
-        Assert.Equal(0, behind.PlanRegressionFailurePairReadsForTests);
-        Assert.Equal(2, behind.PlanRegressionFailureOwnReadsForTests);
+        Assert.Equal(1, behind.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(0, behind.PlanRegressionFailureOwnReadsForTests);
         Assert.Equal(firstOwn.Value, firstPaired.Value);
         Assert.Equal(firstOwn.Metadata, firstPaired.Metadata);
         Assert.Equal(secondOwn.Value, secondPaired.Value);
@@ -1053,11 +1177,12 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>
-    /// A keep that holds one of the two windows makes the two-window read return false and read nothing: no failures read is made
-    /// beside it, and each window reads its own, with the facts its own read gives.
+    /// A keep that holds one of the two windows makes the two-window read return false with no cost read, and the failures of both
+    /// windows are read once instead (#11656) and handed to the windows: the rows are the rows each window's own read gives, and
+    /// no window reads its own.
     /// </summary>
     [Fact]
-    public async Task AKeepThatHoldsOneWindow_MakesThePairReadReturnFalse_AndEachWindowReadsAlone()
+    public async Task AKeepThatHoldsOneWindow_MakesThePairReadReturnFalse_AndReadsTheFailuresOfBothWindowsOnce()
     {
         await SeedTheCompareAsync();
         var (firstOwn, secondOwn) = await OwnFactsAsync();
@@ -1066,18 +1191,54 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         /* The first window read on its own keeps its rows: the keep then holds one of the pair's two windows. */
         await collector.CollectFactsAsync(Window(FirstEnd));
         var ownBefore = collector.PlanRegressionFailureOwnReadsForTests;
+        var statementsBefore = collector.PlanRegressionCostStatementRunsForTests;
 
         var overlap = new DuckDbFactCollector.CompareOverlap(Window(FirstEnd));
         Assert.False(await collector.ReadPlanRegressionCostForBothAsync(Window(FirstEnd), Window(SecondEnd), overlap));
-        Assert.Null(await overlap.Failures);
+        var handed = await overlap.Failures;
+        Assert.NotNull(handed);
+        Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(statementsBefore, collector.PlanRegressionCostStatementRunsForTests);
+        Assert.True(collector.ComparePairReadGateIsFreeForTests);
 
         var (firstFacts, secondFacts) = await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
         var firstPaired = Assert.Single(firstFacts, f => f.Key == "PLAN_REGRESSION");
         var secondPaired = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
         Assert.Equal(firstOwn.Metadata, firstPaired.Metadata);
         Assert.Equal(secondOwn.Metadata, secondPaired.Metadata);
-        Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
-        Assert.Equal(ownBefore + 2, collector.PlanRegressionFailureOwnReadsForTests);
+        Assert.Equal(2, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(ownBefore, collector.PlanRegressionFailureOwnReadsForTests);
+    }
+
+    /// <summary>
+    /// A compare whose cost is answered from the keep reads the failures of both windows once (#11656), where each window read its
+    /// own: a first compare fills the keep with both windows (one failures read beside its cost read), and a second compare of the same
+    /// windows runs no cost statement and reads the failures once more, not once for each window. Each window's PLAN_REGRESSION fact is
+    /// the fact its own pass builds from its own read of its failures.
+    /// </summary>
+    [Fact]
+    public async Task ACompareWhoseCostComesFromTheKeep_ReadsTheFailuresOfBothWindowsOnce_AndEachWindowGetsItsOwnRows()
+    {
+        await SeedTheCompareAsync();
+        var (firstOwn, secondOwn) = await OwnFactsAsync();
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
+        Assert.Equal(1, collector.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+
+        var (firstFacts, secondFacts) = await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
+
+        Assert.Equal(1, collector.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(2, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
+        var firstKept = Assert.Single(firstFacts, f => f.Key == "PLAN_REGRESSION");
+        var secondKept = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
+        Assert.Equal(firstOwn.Value, firstKept.Value);
+        Assert.Equal(firstOwn.Metadata, firstKept.Metadata);
+        Assert.Equal(secondOwn.Value, secondKept.Value);
+        Assert.Equal(secondOwn.Metadata, secondKept.Metadata);
+        Assert.True(collector.ComparePairReadGateIsFreeForTests);
     }
 
     /// <summary>
@@ -1175,5 +1336,115 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1000, 2000, $13, fals
         cmd.Parameters.Add(new DuckDBParameter { Value = "0xPH" + queryId + (plan is null ? "" : "_" + plan) });
         cmd.Parameters.Add(new DuckDBParameter { Value = interval ?? _nextInterval++ });
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// 40 failing queries in each of three databases (#11484), 120 in all, over the read's limit of 100. Every database has the same
+    /// failure counts, so the cut at the limit falls between ties and the database's name decides it. FailDb1 and FailDb3 are in both
+    /// windows (collected before the first window's end), FailDb2 only in the second.
+    /// </summary>
+    private async Task SeedThreeDatabasesAsync()
+    {
+        for (var q = 1; q <= 40; q++)
+        {
+            var executions = 8 + q % 4;
+            await SeedAsync("Aborted", "FailDb1", q, executions, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+            await SeedAsync("Aborted", "FailDb2", q, executions, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
+            await SeedAsync("Exception", "FailDb3", q, executions, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        }
+    }
+
+    /// <summary>
+    /// #11484: the failures of a window are read in slices of databases, each under a hold of the store's read lock of its own, and the
+    /// rows are the rows the one statement over every database returns, in its order. Three databases with 120 failing queries, over
+    /// the read's limit, with the same counts in each, so the limit cuts between ties. A hold target of zero puts the one window's
+    /// read of each database in a slice of its own and cuts the read of both windows into slices of a day of collection time (#9994).
+    /// The rows are the same for one window's read and for the read of both windows, which sees a database only the second window holds.
+    /// </summary>
+    [Fact]
+    public async Task TheFailuresReadInSlices_ReturnsTheRowsOfTheOneStatement_ForAWindowAndForBothWindows()
+    {
+        await SeedThreeDatabasesAsync();
+        var (firstOwn, secondOwn, firstMerged, secondMerged) = await ReadAsync();
+        var token = TestContext.Current.CancellationToken;
+        var first = Window(FirstEnd);
+        var second = Window(SecondEnd);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", FirstEnd.AddHours(-1).AddDays(-14), token);
+        var (firstSlices, secondSlices, pairSlices) = (0, 0, 0);
+
+        var (firstSliced, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, first, plan, TimeSpan.Zero, null, null, () => firstSlices++);
+        var (secondSliced, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, second, plan, TimeSpan.Zero, null, null, () => secondSlices++);
+        var (firstPair, secondPair, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresForBothInSlicesAsync(
+            _duckDb, first, second, plan, TimeSpan.Zero, null, null, () => pairSlices++);
+
+        /* Not vacuous: the second window is cut at the limit, the first is not, and every read ran in more than one slice. */
+        Assert.Equal(PlanRegressionFailureRule.ReadLimit, secondOwn.Count);
+        Assert.InRange(firstOwn.Count, 1, PlanRegressionFailureRule.ReadLimit - 1);
+        Assert.NotEqual(firstOwn, secondOwn);
+        Assert.True(firstSlices >= 2 && secondSlices >= 2 && pairSlices >= 2, $"slices: {firstSlices}, {secondSlices}, {pairSlices}");
+        Assert.Equal(firstOwn, firstSliced);
+        Assert.Equal(secondOwn, secondSliced);
+        Assert.Equal(firstMerged, firstPair);
+        Assert.Equal(secondMerged, secondPair);
+    }
+
+    /// <summary>
+    /// #11484: a writer waiting for the write lock while the failures read holds the store for its first slice gets in before the
+    /// read's second slice: the read lets go of the lock between two slices, so no one hold of the read runs as long as the whole scan.
+    /// The writer starts inside the first slice's hold and waits for the lock, polling or parked as the store's park tail sets. The read's hook between two slices,
+    /// which holds no lock, waits for the writer to have held and let go, and the second slice finds it done. The test waits on the
+    /// writer's own state, never on a clock.
+    /// </summary>
+    [Fact]
+    public async Task AWriterWaitingForTheStore_GetsInBetweenTwoSlicesOfTheFailuresRead()
+    {
+        await SeedThreeDatabasesAsync();
+        var (_, secondOwn, _, _) = await ReadAsync();
+        var token = TestContext.Current.CancellationToken;
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", FirstEnd.AddHours(-1).AddDays(-14), token);
+        Task? writer = null;
+        var (slices, betweens) = (0, 0);
+        var writerWaitedInTheFirstSlice = false;
+        var writerDoneAtTheSecondSlice = false;
+        var writerDoneAtEachGap = new List<bool>();
+
+        void InASlice()
+        {
+            slices++;
+            if (slices == 1)
+            {
+                var started = Task.Run(() =>
+                {
+                    using var write = _duckDb.AcquireWriteLock(HangGuard);
+                });
+                writer = started;
+                writerWaitedInTheFirstSlice = SpinWait.SpinUntil(
+                    () => _duckDb.PollingWriterCountForTests + _duckDb.ParkedWriterCountForTests >= 1 && !started.IsCompleted, HangGuard);
+            }
+            else if (slices == 2)
+            {
+                writerDoneAtTheSecondSlice = writer is not null && writer.IsCompleted;
+            }
+        }
+
+        void BetweenTwoSlices()
+        {
+            betweens++;
+            writerDoneAtEachGap.Add(writer is not null && writer.Wait(HangGuard));
+        }
+
+        var (rows, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, Window(SecondEnd), plan, TimeSpan.Zero, BetweenTwoSlices, null, InASlice);
+
+        /* A slice a day of collection time, and a gap between each two. */
+        Assert.True(slices >= 3, $"{slices} slices");
+        Assert.Equal(slices - 1, betweens);
+        Assert.True(writerWaitedInTheFirstSlice, "the writer was not waiting for the store while the first slice held it");
+        Assert.All(writerDoneAtEachGap, done => Assert.True(done, "the writer did not get the store in the gap between two slices"));
+        Assert.True(writerDoneAtTheSecondSlice, "the second slice started before the waiting writer had held the store");
+        await writer!.WaitAsync(HangGuard, token);
+        Assert.Equal(secondOwn, rows);
     }
 }

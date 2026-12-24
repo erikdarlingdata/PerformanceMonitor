@@ -234,7 +234,7 @@ FROM (SELECT d.day + g * (86400.0 / {rowsPerDay}) * interval '1 second' AS f, g
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         await using var connection = await OpenLeafStoreAsync(scratch, logger, ct);
         await SeedAsync(connection, ClosedDays[^1], ReachableDays[1], 24000, 8, ct);
-        await ExecAsync(connection, "VACUUM (ANALYZE) collect.query_store_interval_wide", ct);
+        await LiveVisibilityMap.VacuumUntilAllVisibleAsync(connection, "collect.query_store_interval_wide", ct);
 
         var start = Now.AddDays(-30);
         var before = await ExplainAsync(connection, ViewerDataService.QueryStoreTopTableSql, TopParameters(start), ct);

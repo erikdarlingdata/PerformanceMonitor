@@ -20,11 +20,10 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The service-log section of the diagnostics bundle: the recent WARN, ERROR and CRIT entries of the
-/// <c>darling-service_yyyyMMdd.log</c> files in a directory. Files open with
-/// <c>FileShare.ReadWrite | FileShare.Delete</c> because the logger appends to today's file and retention may delete
-/// an old one while this reads. Each file contributes at most <see cref="TailBytes"/> from its end, with the partial
-/// first line dropped. A section that cannot be read says why (<c>not_found</c>, <c>no_files_in_window</c>, a per-file
-/// <c>error_class</c>) and never fails the verb.
+/// <c>darling-service_yyyyMMdd.log</c> files in a directory. Files open with <c>FileShare.ReadWrite | FileShare.Delete</c>
+/// because the logger appends to today's file and retention may delete an old one. Each file contributes at most
+/// <see cref="TailBytes"/> from its end, with the partial first line dropped. A section that cannot be read says why and
+/// never fails the verb.
 /// </summary>
 internal static class DiagnosticsBundleServiceLog
 {

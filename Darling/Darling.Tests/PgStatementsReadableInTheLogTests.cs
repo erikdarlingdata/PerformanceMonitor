@@ -26,6 +26,8 @@ public sealed class PgStatementsReadableInTheLogTests
     public static IEnumerable<object[]> Statements()
     {
         yield return ["find_queries_by_text Query Store", DarlingMcpFindQueriesByTextTools.QueryStoreSql];
+        yield return ["find_queries_by_text Query Store, one piece", DarlingMcpFindQueriesByTextTools.BuildQueryStoreSql(1)];
+        yield return ["find_queries_by_text Query Store, two pieces", DarlingMcpFindQueriesByTextTools.BuildQueryStoreSql(2)];
         yield return ["find_queries_by_text plan cache", DarlingMcpFindQueriesByTextTools.PlanCacheSql];
         yield return ["find_queries_by_text all servers", DarlingMcpFindQueriesByTextTools.PlanCacheAllServersSql];
         yield return ["find_queries_by_text all servers span", DarlingMcpFindQueriesByTextTools.PlanCacheAllServersSpanSql];

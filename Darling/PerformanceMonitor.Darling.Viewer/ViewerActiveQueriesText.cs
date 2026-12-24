@@ -3,9 +3,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8576: the words of the Active Queries sub-tab that tests hold to. The grid under the header lists the stored captures of the
-/// selected range, so the header names those, and a plan tab opened from one of its rows is titled in the plain-hyphen shape every
-/// other plan tab uses ("QS Plan - Q1/P2", "Actual Plan - SPID 5").
+/// #8576: the words of the Active Queries sub-tab that tests hold to. The header names the stored captures of the range, and
+/// plan tabs opened from a row use the plain-hyphen title shape ("QS Plan - Q1/P2", "Actual Plan - SPID 5").
 /// </summary>
 public static class ViewerActiveQueriesText
 {

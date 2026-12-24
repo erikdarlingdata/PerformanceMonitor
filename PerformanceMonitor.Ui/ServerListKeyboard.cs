@@ -16,10 +16,9 @@ using System.Windows.Input;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The keyboard rules both apps' server lists share (#5763): which key opens the selected server's tab, how a
-/// server is found again after the list's items were replaced, and how a list is rebound without losing the
-/// keyboard. Lite's sidebar and the Darling viewer's sidebar are two separate ListBoxes over two separate
-/// <c>FleetView</c> projections, so the rules live here and each window only supplies its own rows.
+/// The keyboard rules both apps' server lists share (#5763): which key opens the selected server's tab, how a server is
+/// found again after the list's items were replaced, and how a list is rebound without losing the keyboard. Each window
+/// supplies only its own rows.
 /// </summary>
 public static class ServerListKeyboard
 {
@@ -44,9 +43,8 @@ public static class ServerListKeyboard
 
     /// <summary>
     /// The Invoke (default action) body both lists run (#6138): selects the invoked row, then runs
-    /// <paramref name="openSelected"/>, the same method the double-click and Enter run, so an automation client opens a
-    /// tab by the one open path. A group header's selection toggles the group and moves the selection on to a server
-    /// row, so the open runs only when the invoked row is still the selected one.
+    /// <paramref name="openSelected"/>, the same method the double-click and Enter run. A group header's selection toggles
+    /// the group and moves the selection to a server row, so the open runs only when the invoked row is still selected.
     /// </summary>
     public static void HandleInvoke(ListBox list, object item, Action openSelected)
     {
@@ -58,10 +56,9 @@ public static class ServerListKeyboard
     }
 
     /// <summary>
-    /// The row for the server <paramref name="previousId"/> names, or null when there is none (no previous server,
-    /// or it is no longer in <paramref name="rows"/>). The match is by the server's identity, never by its index:
-    /// after the list's items are replaced the same server sits at a different position, and a group header may be
-    /// row 0. The caller decides what a null means (the first server, or no selection).
+    /// The row for the server <paramref name="previousId"/> names, or null when there is none (no previous server, or it is
+    /// absent from <paramref name="rows"/>). The match is by identity, never index: the same server sits at a different
+    /// position after the items are replaced, and a group header may be row 0. The caller decides what null means.
     /// </summary>
     public static TRow? FindByIdentity<TRow, TId>(IEnumerable<TRow> rows, TId? previousId, Func<TRow, TId> idOf)
         where TRow : class
@@ -77,9 +74,8 @@ public static class ServerListKeyboard
 
     /// <summary>
     /// Replaces <paramref name="list"/>'s items and keeps the keyboard on the list if it had it. Replacing
-    /// <see cref="System.Windows.Controls.ItemsControl.ItemsSource"/> discards every row container, and the focused
-    /// one goes with it, so without this a user who selected a server and then waited for a refresh would find Enter
-    /// going nowhere. The list itself takes the focus (it handles the Enter key for its rows).
+    /// <see cref="System.Windows.Controls.ItemsControl.ItemsSource"/> discards every row container including the focused one,
+    /// so Enter would go nowhere after a refresh. The list itself takes the focus (it handles Enter for its rows).
     /// </summary>
     public static void Rebind(ListBox list, IEnumerable items)
     {

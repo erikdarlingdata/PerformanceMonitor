@@ -17,13 +17,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Starts the "where does this grid's data start" probe for a PostgreSQL collector (#4966), beside the grid's read. The
-    /// caller awaits it after the grid is drawn, through <see cref="DataStartOrNullAsync"/> or <see cref="ShowEventDataStartAsync"/>,
-    /// and never inside the read's <c>Task.WhenAll</c>: a probe that throws then costs the banner and not the rows.
-    ///
-    /// <para>Returns a completed null for a window no longer than <see cref="DurationTrendRouting.TruncationSlack"/> (90 minutes):
-    /// no banner can show for one, so it runs no query. Takes the collector's name and reads its table from
-    /// <see cref="CollectorCatalog.All"/>, because the two differ (<c>pg_blocking</c> writes <c>pg_blocking_edges</c>).</para>
+    /// Starts the "where does this grid's data start" probe for a PostgreSQL collector (#4966), beside the grid's read. The caller
+    /// awaits it after the grid is drawn (<see cref="DataStartOrNullAsync"/>, <see cref="ShowEventDataStartAsync"/>), never inside
+    /// the read's <c>Task.WhenAll</c>, so a probe that throws costs the banner and not the rows.
+    /// <para>Returns a completed null for a window of at most <see cref="DurationTrendRouting.TruncationSlack"/>. Reads the table
+    /// from <see cref="CollectorCatalog.All"/>, because it differs from the name (<c>pg_blocking</c> writes <c>pg_blocking_edges</c>).
+    /// A name the catalog does not list faults the task, so it reads as unknown and never as not held (#12943).</para>
     /// </summary>
     private Task<DateTime?> StartPgDataStartProbe(string collectorName, DateTime startUtc, DateTime endUtc)
     {
@@ -34,7 +33,7 @@ public partial class ViewerServerTab
 
         var collector = CollectorCatalog.All.FirstOrDefault(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal));
         return collector is null
-            ? Task.FromResult<DateTime?>(null)
+            ? Task.FromException<DateTime?>(new ArgumentException($"'{collectorName}' is not a collector.", nameof(collectorName)))
             : _dataService.GetPgDataStartAsync(collector.TargetTable, _server.ServerId, startUtc, endUtc);
     }
 }

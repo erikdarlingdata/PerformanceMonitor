@@ -19,9 +19,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one banding of an Availability Group replica (#10161). get_ag_health, the AG page, the web fleet card and the WPF Viewer's Fleet and Overview cards all
-/// grade a replica by these rules, so a replica the AG page calls unhealthy is the one every card names. The five column rules moved here from
-/// <c>DarlingAgReader</c> (the Service) because the Viewer has no route to the Service assembly.
+/// The one banding of an Availability Group replica (#10161). The AG page, web fleet card, get_ag_health and the Viewer
+/// grade a replica by these rules. The Viewer has no route to the Service assembly, so the rules live here.
 /// </summary>
 public static class DarlingAgReplicaBands
 {
@@ -49,12 +48,9 @@ public static class DarlingAgReplicaBands
         };
 
     /// <summary>
-    /// Bands <c>operational_state_desc</c>, whose documented values are exactly PENDING_FAILOVER / PENDING /
-    /// ONLINE / OFFLINE / FAILED / FAILED_NO_QUORUM / NULL. The DMV reports it for the LOCAL replica only
-    /// (<c>NULL</c> = "replica isn't local"), so a remote replica's NULL bands Unknown rather than reading as a
-    /// problem. A failover in progress is a warning (the AG is transitioning, not broken); a failed or
-    /// quorum-less replica is critical. <c>ONLINE_IN_PROGRESS</c> deliberately does NOT appear here — it belongs
-    /// to <see cref="RecoveryHealthSeverity"/>, not this column.
+    /// Bands <c>operational_state_desc</c>. The DMV reports it for the LOCAL replica only, so a remote replica's NULL bands
+    /// Unknown. A failover in progress is a warning, a failed or quorum-less replica is critical.
+    /// <c>ONLINE_IN_PROGRESS</c> belongs to <see cref="RecoveryHealthSeverity"/>, not this column.
     /// </summary>
     internal static HealthSeverity OperationalStateSeverity(string? operationalDesc) =>
         Normalize(operationalDesc) switch
@@ -66,10 +62,8 @@ public static class DarlingAgReplicaBands
         };
 
     /// <summary>
-    /// Bands <c>recovery_health_desc</c> — documented as exactly ONLINE_IN_PROGRESS / ONLINE / NULL. It rolls up
-    /// the replica's databases' <c>database_state</c>: ONLINE means every joined database is online, and
-    /// ONLINE_IN_PROGRESS means at least one is still coming up, which is a transitional warning rather than a
-    /// failure. NULL when the replica is not local, like <see cref="OperationalStateSeverity"/>.
+    /// Bands <c>recovery_health_desc</c> (ONLINE_IN_PROGRESS / ONLINE / NULL). ONLINE_IN_PROGRESS means a database is still
+    /// coming up, a transitional warning. NULL when the replica is not local, like <see cref="OperationalStateSeverity"/>.
     /// </summary>
     internal static HealthSeverity RecoveryHealthSeverity(string? recoveryDesc) =>
         Normalize(recoveryDesc) switch
@@ -80,10 +74,7 @@ public static class DarlingAgReplicaBands
         };
 
     /// <summary>
-    /// Bands <c>role_desc</c> — PRIMARY / SECONDARY / RESOLVING. RESOLVING is the one role that is itself a
-    /// finding: the replica holds neither role, which is what a replica looks like while the AG is failing over or
-    /// has lost quorum (it is also the only role under which operational_state can read PENDING_FAILOVER or
-    /// FAILED_NO_QUORUM). A healthy replica is in one of the two real roles.
+    /// Bands <c>role_desc</c>. RESOLVING is the finding: the replica holds neither role, as during a failover or quorum loss.
     /// </summary>
     internal static HealthSeverity RoleSeverity(string? roleDesc) =>
         Normalize(roleDesc) switch

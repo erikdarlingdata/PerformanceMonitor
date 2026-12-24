@@ -13,11 +13,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One server tab's copy of the collector schedule rows, read at most once every five minutes. The time-range picker's
-/// "collected every N minutes" note and the panel notes that say how often a collector runs all resolve a cadence from
-/// these rows (<see cref="ViewerTimeRangeWindow.SampleIntervalFor"/>), and the tab refreshes every 30 seconds to 5 minutes,
-/// so one read is shared instead of one per note. Callers that ask while a read is under way share it. A read that fails
-/// is not kept: the callers get null (the shipped cadence) and the next call tries again. Used from the UI thread.
+/// One server tab's copy of the collector schedule rows, read at most every five minutes and shared by the cadence notes
+/// (<see cref="ViewerTimeRangeWindow.SampleIntervalFor"/>) instead of one read per note. Callers asking during a read share
+/// it. A failed read is not kept: callers get null (the shipped cadence) and the next call retries. UI thread only.
 /// </summary>
 internal sealed class ViewerScheduleOverridesCache
 {

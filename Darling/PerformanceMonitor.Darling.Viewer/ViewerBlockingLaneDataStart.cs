@@ -15,11 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Where the Overview's blocking chart says its data starts (#4966). The chart draws two event-count series, blocking reports and
-/// deadlocks, so an empty stretch before a series starts reads as "nothing happened". Each series starts at the earlier of its
-/// coverage and its earliest bar drawn (<see cref="ViewerEventDataStart.Of"/>); the chart has one note, and it names the LATER of the
-/// two starts so it is true of both series. A series that has no start (its probe found nothing and it drew no bar, or its probe
-/// threw) is left out; when neither has one the chart shows no note.
+/// Where the Overview's blocking chart says its data starts (#4966). Each of the two event series (blocking reports, deadlocks)
+/// starts at the earlier of its coverage and its earliest bar (<see cref="ViewerEventDataStart.Of"/>). The one chart note names
+/// the LATER start so it is true of both. A series with no start (probe found nothing and no bar, or the probe threw) is left
+/// out, and with neither the chart shows no note.
 /// </summary>
 internal static class ViewerBlockingLaneDataStart
 {

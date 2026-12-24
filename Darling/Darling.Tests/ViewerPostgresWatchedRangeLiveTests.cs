@@ -1,0 +1,190 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12948: an empty panel of the PostgreSQL tabs gives its healthy sentence only for a range its collector watched to the end.
+/// </summary>
+/* #1776 own-store: ScratchPostgres mints its own database, so nothing is shared. The collection is for the theme it merges (#8395). */
+[Collection("viewer-time-statics")]
+public sealed class ViewerPostgresWatchedRangeLiveTests
+{
+    private const int ServerId = -1294831;
+    private const string ServerName = "pg-viewer-watched";
+
+    private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
+        "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps"];
+
+    /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
+    private static readonly (string Load, string Note, string Healthy, bool Aurora)[] Panels =
+    [
+        ("LoadPgDatabasesSectionAsync", "PgDatabasesNote", "No database counter moved in this window.", false),
+        ("LoadPgTopQueriesSectionAsync", "PgStatementsNote", "No statement accumulated execution time in this window.", false),
+        ("LoadPgIoStatsAsync", "PgIoNote", "No I/O was recorded in this window.", false),
+        ("LoadPgIoTrendAsync", "PgIoTrendNote", "No I/O samples for the busiest backend and context in this window.", false),
+        ("LoadPgActivityTrendsAsync", "PgDatabaseTrendNote", "No differenced intervals for the busiest database in this window.", false),
+        ("LoadPgActivityTrendsAsync", "PgQueryDurationTrendNote", "No statement recorded execution time in this window, so there is nothing to follow.", false),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. On a REPLICA", false),
+        ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
+        ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
+        ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
+        ("LoadPgSlotsAsync", "PgReplicationNote", "This server has no replication slots.", false),
+        ("LoadPgSubscriptionsAsync", "PgSubscriptionsNote", "This server has no logical replication subscription in this window.", false),
+        ("LoadPgConfigChangesAsync", "PgConfigChangesNote", "No setting changed value in this window.", false),
+        ("LoadPgLogEventsAsync", "PgLogEventsNote", "No log event was stored in this window.", false),
+        ("LoadPgDeadlocksAsync", "PgDeadlocksNote", "No deadlock was reported in this window.", false),
+        ("LoadPgStorageMainAsync", "PgTableBloatNote", "No table of at least 1 MB was measured on this server in this window.", false),
+        ("LoadPgStorageMainAsync", "PgIndexUsageNote", "No index of at least 64 KB was recorded on this server in this window.", false),
+        ("LoadPgWaitSamplingAsync", "PgWaitSamplingNote", "No wait samples were taken for this server in this window.", false),
+        ("LoadPgProgressAsync", "PgProgressNote", "No index build, ANALYZE, CLUSTER, base backup or COPY was running", false),
+        ("LoadPgIndexGapsAsync", "PgIndexGapsNote", "No duplicate index, overlapping index or foreign key without an index was stored in this window.", false),
+        ("LoadPgVacuumAdviceAsync", "PgVacuumAdviceNote", "No vacuum recommendations for this window.", false),
+        ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
+        ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
+        ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
+    ];
+
+    /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.
+    /// The purged case ended before every retention: its runs stored rows and none is left. The half-watched week leaves a gap longer than any schedule here allows.</summary>
+    [Theory]
+    [InlineData(24, 100, "SUCCESS", 0, 0, null)]
+    [InlineData(1, 100, "SUCCESS", 0, 0, null)]
+    [InlineData(168, 50, "SUCCESS", 0, 0, "was watched, and nothing was found in it.")]
+    [InlineData(24, 100, "ERROR", 0, 0, "no run succeeded")]
+    [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
+    [InlineData(24, 100, "SUCCESS", 5, 500, "its rows are no longer stored.")]
+    public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, int endedDaysAgo, string? sentence)
+    {
+        var now = DateTime.UtcNow.AddDays(-endedDaysAgo);
+        var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
+        var start = end.AddHours(-hours);
+        var lastRun = start.AddMinutes(hours * 60 * runsForPercent / 100.0);
+
+        foreach (var aurora in new[] { false, true })
+        {
+            var panels = Panels.Where(p => p.Aurora == aurora).ToArray();
+            await LoadAsync(aurora ? MonitoredEngineKind.AuroraPostgres : MonitoredEngineKind.Postgres,
+                panels.Select(p => p.Load).Distinct().ToArray(), start, end,
+                async (connection, ct) =>
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                        ServerId, DarlingMcpTestData.Naive(start.AddDays(-3)));
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, c, t, 12, $6, $7
+FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, interval '5 minutes') AS t",
+                        ServerId, ServerName, Collectors, DarlingMcpTestData.Naive(start), DarlingMcpTestData.Naive(lastRun), status, rowsCollected);
+                },
+                note => Assert.All(panels, panel =>
+                {
+                    var text = note(panel.Note);
+                    /* An Aurora server never lists a standby, watched or not. */
+                    if (sentence is null || (aurora && panel.Note == "PgReplicationStatsNote"))
+                    {
+                        /* The advice note opens with what the advice is built from. */
+                        Assert.StartsWith(panel.Healthy, panel.Note == "PgVacuumAdviceNote" ? text[Math.Max(0, text.Length - panel.Healthy.Length)..] : text, StringComparison.Ordinal);
+                    }
+                    else
+                    {
+                        Assert.Contains(sentence, text, StringComparison.Ordinal);
+                        Assert.DoesNotContain(panel.Healthy, text, StringComparison.Ordinal);
+                    }
+                }));
+        }
+    }
+
+    private static async Task LoadAsync(
+        string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, string>> check)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live viewer watched range test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var storeDir = Directory.CreateTempSubdirectory("darling-pg-watched-").FullName;
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, engineKind);
+
+            await seed(connection, ct);
+            var server = new DarlingServer(ServerId, ServerName, ServerName, true, null, engineKind: engineKind);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var store = new ViewerServerStore(Path.Combine(storeDir, "servers.json"));
+
+            StaTestThread.Run(async () =>
+            {
+                var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                ResourceDictionary[] theme =
+                [
+                    new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+                    new() { Source = ThemeManager.SharedStylesUri },
+                ];
+                foreach (var dictionary in theme)
+                {
+                    app.Resources.MergedDictionaries.Add(dictionary);
+                }
+
+                try
+                {
+                    var tab = new ViewerServerTab(viewer, server, serverStore: store);
+                    try
+                    {
+                        foreach (var load in loads)
+                        {
+                            var method = typeof(ViewerServerTab).GetMethod(load, BindingFlags.Instance | BindingFlags.NonPublic)!;
+                            object?[] arguments = method.GetParameters().Length == 4 ? [start, end, false, null] : [start, end, null];
+                            await (Task)method.Invoke(tab, arguments)!;
+                        }
+
+                        check(name => ((TextBlock)tab.FindName(name)).Text);
+                    }
+                    finally
+                    {
+                        tab.Dispose();
+                    }
+                }
+                finally
+                {
+                    foreach (var dictionary in theme)
+                    {
+                        app.Resources.MergedDictionaries.Remove(dictionary);
+                    }
+                }
+            });
+            bodySucceeded = true;
+        }
+        finally
+        {
+            Directory.Delete(storeDir, recursive: true);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+}

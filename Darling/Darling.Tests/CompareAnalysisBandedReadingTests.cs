@@ -42,7 +42,7 @@ public sealed class CompareAnalysisBandedReadingTests
         Assert.Equal(ComparisonBanding.BandSourceBaseline, row.GetProperty("band_source").GetString());
         Assert.Equal(90.0, row.GetProperty("baseline_banded_value").GetDouble());
         Assert.Equal(95.0, row.GetProperty("comparison_banded_value").GetDouble());
-        Assert.Equal("peak_total_sessions", row.GetProperty("banded_metric").GetString());
+        Assert.Equal("peak_numbackends", row.GetProperty("banded_metric").GetString());
         Assert.Equal("sessions", row.GetProperty("banded_unit").GetString());
         Assert.Equal(ComparisonBanding.StatusWorse, row.GetProperty("status").GetString());
     }
@@ -100,7 +100,7 @@ public sealed class CompareAnalysisBandedReadingTests
         Source = PgTargetSources.SessionsSource, Key = PgTargetFactKeys.ConnectionSaturation, Value = peak / usable,
         Metadata = new Dictionary<string, double>
         {
-            ["peak_total_sessions"] = peak, ["usable_connections"] = usable, ["saturation_ratio"] = peak / usable
+            ["peak_total_sessions"] = peak, ["peak_numbackends"] = peak, ["usable_connections"] = usable, ["saturation_ratio"] = peak / usable
         }
     };
 

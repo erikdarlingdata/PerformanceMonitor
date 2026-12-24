@@ -11,12 +11,8 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One hourly bucket of aggregated metrics for a time-range slicer.
-/// The timezone of <see cref="BucketTime"/> is defined by the producer, not this type:
-/// Lite supplies UTC (matching DuckDB collection_time storage); Dashboard supplies
-/// server local time (matching collect.* tables). The name is intentionally neutral
-/// (no ...Utc suffix) so neither producer's data is mislabeled. Consumers within an
-/// app must stay consistent with that app's convention.
+/// One hourly bucket of aggregated metrics for a time-range slicer. The timezone of <see cref="BucketTime"/> is the
+/// producer's: Lite supplies UTC, Dashboard server local time. The name is neutral (no Utc suffix) so neither is mislabeled.
 /// </summary>
 public class TimeSliceBucket
 {

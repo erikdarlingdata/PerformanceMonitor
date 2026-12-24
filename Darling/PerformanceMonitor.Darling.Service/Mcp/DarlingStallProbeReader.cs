@@ -15,18 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over <c>collect.collector_stall_probes</c> (#2880) — the out-of-band server-wide wait samples the
-/// service takes while a collector is stalled mid-read.
-///
-/// <para>Newest first and unbanded, deliberately. A probe row is forensic evidence about ONE moment, not a
-/// series with a healthy range: the whole reason the table exists is that the sequential sweep produces no
-/// samples inside the four-minute window a stall occupies, so there is nothing to trend against and any band
-/// would be inventing a threshold over a population of a few dozen rows a day.</para>
-///
-/// <para><b>Both reads carry the outcome census, not just the sampled rows.</b> A window returning three
-/// samples out of eleven probes means eight probes could not get an answer, and that is the more interesting
-/// finding — it is the first evidence anyone would have about whether a connection can be obtained mid-stall,
-/// which #2880 lists as untested. A read that filtered to <c>SAMPLED</c> would hide exactly that.</para>
+/// The read over <c>collect.collector_stall_probes</c> (#2880): the out-of-band server-wide wait samples the service takes while a collector is stalled mid-read.
+/// <para>Newest first and unbanded. A probe row is forensic evidence about one moment, not a series with a healthy range: the sequential sweep produces no samples inside
+/// the four-minute window a stall occupies, so there is nothing to trend against and a band would invent a threshold over a few dozen rows a day.</para>
+/// <para>Both reads carry the outcome census, not just the sampled rows. Three samples out of eleven probes means eight probes could not get an answer, which is
+/// the first evidence about whether a connection can be obtained mid-stall (untested in #2880). A read filtered to <c>SAMPLED</c> would hide it.</para>
 /// </summary>
 internal static class DarlingStallProbeReader
 {
@@ -66,9 +59,8 @@ ORDER BY p.probe_time DESC
 LIMIT $3";
 
     /// <summary>
-    /// The outcome census over the same window and scope ($1 = since, $2 = optional server_id). Its own read
-    /// rather than derived from the limited row list above, so the census describes the WHOLE window even
-    /// when the detail is capped.
+    /// The outcome census over the same window and scope ($1 = since, $2 = optional server_id). Its own read, not derived from the limited row list,
+    /// so the census describes the whole window when the detail is capped.
     /// </summary>
     public const string OutcomeCensusSql = @"
 SELECT
@@ -109,9 +101,8 @@ ORDER BY count(*) DESC";
         string? ErrorMessage)
     {
         /// <summary>
-        /// The delivered rate the probe fired on, in MB/s, or null when nothing had been delivered yet (the
-        /// read was still inside <c>ExecuteReaderAsync</c>). Derived here rather than stored, so the stored
-        /// row keeps only measurements and the reader owns the arithmetic.
+        /// The delivered rate the probe fired on, in MB/s, or null when nothing had been delivered yet (the read was still inside <c>ExecuteReaderAsync</c>).
+        /// Derived here so the stored row keeps only measurements.
         /// </summary>
         public double? TriggerMbPerSecond =>
             TriggerBytesRead is { } bytes && TriggerElapsedMs > 0
@@ -119,9 +110,8 @@ ORDER BY count(*) DESC";
                 : null;
 
         /// <summary>
-        /// <c>trigger_elapsed_ms - trigger_last_read_ms</c>: the time the reader had sat with nothing
-        /// arriving, or null when no row had arrived. The V109 discriminator, computed at the probe's
-        /// instant — 0-3 ms on every abandoned run measured, which is why the probe does not fire on it.
+        /// <c>trigger_elapsed_ms - trigger_last_read_ms</c>: the time the reader had sat with nothing arriving, or null when no row had arrived.
+        /// The V109 discriminator, computed at the probe's instant. It is 0-3 ms on every abandoned run measured, so the probe does not fire on it.
         /// </summary>
         public int? TerminalSilenceMs =>
             TriggerLastReadMs is { } lastRead ? Math.Max(0, TriggerElapsedMs - lastRead) : null;

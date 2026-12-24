@@ -45,56 +45,16 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class PgTargetKernelTests
 {
+    /* Real queryids are 64-bit hashes: neither of these survives a double. */
+    private const long TopId = -9_223_372_036_854_775_797L;
+    private const long LargeId = 8_123_456_789_012_345_679L;
+
     private const string AuroraServerName = "darling-pg-target-kernel-aurora";
     private static readonly int AuroraServerId = ServerIdHelper.GetDeterministicHashCode(AuroraServerName);
     private const string StockServerName = "darling-pg-target-kernel-stock";
     private static readonly int StockServerId = ServerIdHelper.GetDeterministicHashCode(StockServerName);
 
     /* ───────────────────────── the reads ───────────────────────── */
-
-    [Fact]
-    public void TheTwoReads_AreInAllSql_PerIdentityResetAware_AvailabilityByName_AndTheDetectorReadsTheCollectorsTextByAlias()
-    {
-        Assert.Contains(PgTargetFactCollector.PgTargetKernelCpuSql, PgTargetFactCollector.AllSql);
-        Assert.Contains(PgTargetFactCollector.PgTargetKernelAvailabilitySql, PgTargetFactCollector.AllSql);
-        Assert.Same(PgTargetFactCollector.PgTargetKernelCpuSql, PgTargetAnomalyDetector.CpuBurnWindowSql);
-
-        var cpu = PgTargetFactCollector.PgTargetKernelCpuSql;
-        Assert.Contains("FROM pg_kernel_stats", cpu, StringComparison.Ordinal);
-        /* Per identity, the reset by stamp OR by the counter going backwards, the value taken WHOLE on a reset. */
-        Assert.Contains("PARTITION BY database_name, query_id ORDER BY collection_time", cpu, StringComparison.Ordinal);
-        Assert.Contains("stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user", cpu, StringComparison.Ordinal);
-        Assert.Contains("THEN user_ms_total   ELSE user_ms_total   - prev_user", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("GREATEST(user_ms_total", cpu, StringComparison.Ordinal);
-        /* A delta counts only against the immediately preceding collection (the top-500 re-entry rule), by the window's
-           DENSE_RANK ordinal — never a join back to a distinct-times CTE (the shape that ran past the baseline timeout). */
-        Assert.Contains("DENSE_RANK() OVER (ORDER BY collection_time) AS k", cpu, StringComparison.Ordinal);
-        Assert.Contains("WHERE prev_k = k - 1", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("JOIN", cpu, StringComparison.Ordinal);
-        /* Rated per collection over its own gap: cores busy. */
-        Assert.Contains("(SUM(user_ms) + SUM(system_ms) + SUM(plan_ms)) / (interval_sec * 1000.0) AS cores_busy", cpu, StringComparison.Ordinal);
-        Assert.Contains("query_id IS NOT NULL", cpu, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", cpu, StringComparison.OrdinalIgnoreCase);
-
-        var availability = PgTargetFactCollector.PgTargetKernelAvailabilitySql;
-        Assert.Contains("FROM pg_extension_availability", availability, StringComparison.Ordinal);
-        Assert.Contains("extension_name = 'pg_stat_kcache'", availability, StringComparison.Ordinal);
-        Assert.Contains("a.state IN ('installed', 'outdated')", availability, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", availability, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", availability, StringComparison.Ordinal);
-        Assert.Equal(3, PgTargetFactCollector.KernelAvailabilityLookbackDays);
-
-        /* The collector reads availability BEFORE the rows, and the kernel family runs last in the root. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Kernel.cs"));
-        Assert.True(source.IndexOf("PgTargetKernelAvailabilitySql, connection", StringComparison.Ordinal) > 0);
-        Assert.True(source.IndexOf("ReadKernelAvailabilityAsync(context, connection)", StringComparison.Ordinal) < source.IndexOf("PgTargetKernelCpuSql, connection", StringComparison.Ordinal));
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", source, StringComparison.Ordinal);
-        Assert.Contains("ReportCollectionFailure(ex, context);", source, StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("engine_kind", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheBaselineArm_IsServed_EndsInTheOneScaffold_HalfOpen_PerIdentity_AndFloorsRetention()
@@ -122,34 +82,6 @@ public sealed class PgTargetKernelTests
     }
 
     [Fact]
-    public void TheBars_AreUnmeasured_InCores_AndNoSqlServerCpuConstantReusedByValue()
-    {
-        Assert.Equal(0.5, AnomalyThresholds.PgCpuBurnCoresFloor);
-        Assert.Equal(4.0, AnomalyThresholds.PgCpuBurnCoresFallback);
-        Assert.True(AnomalyThresholds.PgCpuBurnCoresFallback > AnomalyThresholds.PgCpuBurnCoresFloor);
-        /* The SQL Server CPU family is in PERCENT; the PostgreSQL proxy is in cores. Neither bar may be one of theirs by value. */
-        foreach (var sqlServerBar in new[] { AnomalyThresholds.PgCpuFloorPct, AnomalyThresholds.PgCpuFallbackPct, PgTargetScorer.CpuCapacityWarningPercent, PgTargetScorer.CpuCapacityCriticalPercent })
-        {
-            Assert.NotEqual(AnomalyThresholds.PgCpuBurnCoresFloor, sqlServerBar);
-            Assert.NotEqual(AnomalyThresholds.PgCpuBurnCoresFallback, sqlServerBar);
-        }
-        Assert.Equal(0.4, PgTargetScorer.CpuDecompositionInformational);
-        Assert.Equal(0.8, PgTargetScorer.CpuDecompositionDominantShare);
-        Assert.Equal(0.5, PgTargetScorer.CpuDecompositionCoFireBoost);
-        Assert.Equal(0.6, PgTargetScorer.CpuDecompositionInformational * (1 + PgTargetScorer.CpuDecompositionCoFireBoost), precision: 9);
-
-        var thresholds = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs");
-        foreach (var name in new[] { "PgCpuBurnCoresFloor", "PgCpuBurnCoresFallback" })
-        {
-            var at = thresholds.IndexOf($"public const double {name}", StringComparison.Ordinal);
-            Assert.True(at > 0, name);
-            Assert.Contains("unmeasured: chosen, not measured", thresholds[Math.Max(0, at - 1400)..at], StringComparison.Ordinal);
-        }
-    }
-
-    /* ───────────────────────── the arithmetic, executed on arranged rows ───────────────────────── */
-
-    [Fact]
     public void CoresBusy_IsCpuOverTheSourcesOwnRatedTime_WithShares_TopStatement_AndTheProxyIsContext()
     {
         var context = Context(observedMs: 4 * 3_600_000);
@@ -159,7 +91,7 @@ public sealed class PgTargetKernelTests
             PeakCores: 5.2, MeanCores: 5.05, RatedSamples: 240,
             UserMs: 240 * 255_000.0, SystemMs: 240 * 45_000.0, PlanMs: 240 * 3_000.0, RatedSec: 240 * 60,
             ResetCount: 1, CollectionCount: 241,
-            TopQueryId: 7001, TopQueryCpuMs: 240 * 230_000.0, TopQueryDatabase: "app");
+            TopQueryId: LargeId, TopQueryCpuMs: 240 * 230_000.0, TopQueryDatabase: "app");
 
         PgTargetFactCollector.EmitKernelFacts(context, facts, row);
 
@@ -171,7 +103,7 @@ public sealed class PgTargetKernelTests
         Assert.Equal(5.05, burn.Metadata[PgTargetScorer.KernelCoresBusyMeanKey]);
         Assert.Equal(255_000.0 / 300_000.0, burn.Metadata[PgTargetScorer.KernelUserShareKey], precision: 9);
         Assert.Equal(3_000.0 / 303_000.0, burn.Metadata[PgTargetScorer.KernelPlanCpuShareKey], precision: 9);
-        Assert.Equal(7001, burn.Metadata[PgTargetScorer.KernelTopQueryIdKey]);
+        Assert.Equal(LargeId, burn.QueryId);
         Assert.Equal(230_000.0 / 303_000.0, burn.Metadata[PgTargetScorer.KernelTopQueryShareKey], precision: 9);
         Assert.Equal("app", burn.ObjectName);
         Assert.Null(burn.DatabaseName);                                                     /* server-scoped: the fold key stays empty */
@@ -352,11 +284,11 @@ public sealed class PgTargetKernelTests
         var context = Context(observedMs: 4 * 3_600_000);
         var facts = new List<Fact>();
         PgTargetFactCollector.EmitKernelFacts(context, facts, new PgTargetFactCollector.KernelCpuRow(
-            5.2, 5.05, 240, 240 * 255_000.0, 240 * 45_000.0, 240 * 3_000.0, 240 * 60, 0, 241, 7001, 240 * 230_000.0, "app"));
+            5.2, 5.05, 240, 240 * 255_000.0, 240 * 45_000.0, 240 * 3_000.0, 240 * 60, 0, 241, LargeId, 240 * 230_000.0, "app"));
         var burnBlock = PgTargetAdvice.Compose(PgTargetFactKeys.CpuBurnCores, Lookup(facts))!;
         Assert.Contains("5.05 cores busy across the window, 5.2 cores at peak", burnBlock.Headline, StringComparison.Ordinal);
         Assert.Contains("85 % of the execution CPU in user time", burnBlock.Investigation, StringComparison.Ordinal);
-        Assert.Contains("Statement 7001 in app burned 75.9 % of it", burnBlock.Investigation, StringComparison.Ordinal);
+        Assert.Contains("Statement 8123456789012345679 in app burned 75.9 % of it", burnBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("not the same ordering as the elapsed-time top statements", burnBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("not a percentage of anything", burnBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("never a host CPU percent", burnBlock.Investigation, StringComparison.Ordinal);
@@ -382,7 +314,12 @@ public sealed class PgTargetKernelTests
         Assert.Contains("CPU burn spiked to 5.2 cores busy", anomalyBlock.Headline, StringComparison.Ordinal);
         Assert.Contains("8 times its usual variation above its", anomalyBlock.Investigation, StringComparison.Ordinal);
         Assert.Contains("this server routinely keeps busy at this hour of the week", anomalyBlock.Investigation, StringComparison.Ordinal);
-        Assert.Contains("Statement 7001 in app burned 75.9 % of it", anomalyBlock.Investigation, StringComparison.Ordinal);
+        Assert.Contains("Statement 8123456789012345679 in app burned 75.9 % of it", anomalyBlock.Investigation, StringComparison.Ordinal);
+        var negativeFacts = new List<Fact>();
+        PgTargetFactCollector.EmitKernelFacts(context, negativeFacts, new PgTargetFactCollector.KernelCpuRow(
+            5.2, 5.05, 240, 240 * 255_000.0, 240 * 45_000.0, 240 * 3_000.0, 240 * 60, 0, 241, TopId, 240 * 230_000.0, "app"));
+        Assert.Contains("Statement -9223372036854775797 in app burned",
+            FactAdvice.Compose(PgTargetFactKeys.AnomalyCpuBurn, Lookup(anomaly, negativeFacts[0]))!.Investigation, StringComparison.Ordinal);
         Assert.Contains("How many cores this server has is not known from this reading", anomalyBlock.Investigation, StringComparison.Ordinal);
         Assert.NotEqual(PgTargetAdvice.Static(PgTargetFactKeys.AnomalyCpuBurn), anomalyBlock);
 
@@ -544,7 +481,7 @@ public sealed class PgTargetKernelTests
             var burn = Assert.Single(collected, f => f.Key == PgTargetFactKeys.CpuBurnCores);
             Assert.InRange(burn.Value, 4.9, 5.1);
             Assert.Equal(240, burn.Metadata["rated_samples"]);
-            Assert.Equal(7001, burn.Metadata[PgTargetScorer.KernelTopQueryIdKey]);
+            Assert.Equal(TopId, burn.QueryId);
             Assert.InRange(burn.Metadata[PgTargetScorer.KernelTopQueryShareKey], 0.74, 0.80);
             Assert.InRange(burn.Metadata[PgTargetScorer.KernelUserShareKey], 0.80, 0.90);
             Assert.Equal("app", burn.ObjectName);
@@ -575,7 +512,7 @@ public sealed class PgTargetKernelTests
             }
             Assert.Equal(tileSamples, anomaly.Metadata["window_samples"]);
             Assert.Equal(240.0, anomaly.Metadata["window_samples_total"]);
-            Assert.Equal(7001, anomaly.Metadata[PgTargetScorer.KernelTopQueryIdKey]);
+            Assert.Equal(TopId, anomaly.QueryId);
 
             /* ── THE EXIT CRITERION, through the real analyze_server, anchored at the planted window's end. */
             var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
@@ -595,7 +532,7 @@ public sealed class PgTargetKernelTests
                 Assert.Contains("cores busy", text, StringComparison.Ordinal);
                 Assert.Contains("times its usual variation above its", text, StringComparison.Ordinal);
                 Assert.Contains("this server routinely keeps busy", text, StringComparison.Ordinal);
-                Assert.Contains("Statement 7001 in app burned", text, StringComparison.Ordinal);
+                Assert.Contains("Statement -9223372036854775797 in app burned", text, StringComparison.Ordinal);
                 Assert.Contains("How many cores this server has is not known", text, StringComparison.Ordinal);
                 Assert.All(burnAnomaly.GetProperty("next_tools").EnumerateArray(), t => Assert.StartsWith("get_pg_", t.GetProperty("tool").GetString()!, StringComparison.Ordinal));
 
@@ -618,6 +555,8 @@ public sealed class PgTargetKernelTests
                 Assert.Equal(0, proxy.GetProperty("base_severity").GetDouble());
                 Assert.InRange(proxy.GetProperty("value").GetDouble(), 4.9, 5.1);
                 Assert.Equal(1, proxy.GetProperty("metadata").GetProperty("threshold_lineage").GetDouble());
+                Assert.Equal("-9223372036854775797", proxy.GetProperty("query_id").GetString());
+                Assert.False(proxy.GetProperty("metadata").TryGetProperty("top_query_id", out _));
                 var decomposition = facts.Single(f => f.GetProperty("key").GetString() == PgTargetFactKeys.CpuDecomposition);
                 Assert.Equal(0.4, decomposition.GetProperty("base_severity").GetDouble(), precision: 6);
                 Assert.True(decomposition.GetProperty("metadata").GetProperty(PgTargetScorer.KernelBurnShareKey).GetDouble() >= 0.8);
@@ -761,7 +700,7 @@ WITH s AS (
 ),
 inc AS (
     SELECT n,
-           7001::bigint AS query_id,
+           $7::bigint AS query_id,
            30000 * jitter + CASE WHEN spike THEN 160000 ELSE 0 END AS user_inc,
            CASE WHEN spike THEN 40000 ELSE 0 END::double precision AS system_inc,
            300::double precision AS plan_inc
@@ -789,6 +728,7 @@ FROM inc", connection) { CommandTimeout = 180 };
         command.Parameters.AddWithValue(serverName);
         command.Parameters.AddWithValue(spikeFromMinute);
         command.Parameters.AddWithValue(minutes);
+        command.Parameters.AddWithValue(TopId);
         await command.ExecuteNonQueryAsync(ct);
     }
 

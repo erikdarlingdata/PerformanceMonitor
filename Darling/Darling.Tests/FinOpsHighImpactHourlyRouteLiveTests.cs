@@ -35,6 +35,10 @@ public sealed class FinOpsHighImpactHourlyRouteLiveTests
     private const string ServerName = "a10095-high-impact-hourly";
     private const string IoView = TimescaleSupport.QueryStatsIoHourlyView;
 
+    /* #11213: a second server in the same store, whose rollup buckets must not decide the first server's read. */
+    private const int OtherServerId = -1009502;
+    private const string OtherServerName = "a11213-high-impact-other";
+
     /// <summary>The seed's clock. Every fact but the wall-clock one reads against it.</summary>
     private static readonly DateTime Now = At(12, 10, 20);
     private static readonly DateTime RollupFrom = At(5, 0, 0);
@@ -141,10 +145,10 @@ ORDER BY total_worker_time DESC, query_hash";
     public void NoRollup_NoFloor_OrNoCeiling_ReadsRaw(int hoursBack, int startMinute)
     {
         var cutoff = At(12, 10, startMinute).AddHours(-hoursBack);
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.None, Coverage(RollupFrom, RollupCeiling), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, null), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(null, RollupCeiling), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, RollupCoverage.Unknown, cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.None, Coverage(RollupFrom, RollupCeiling), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, null), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(null, RollupCeiling), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, RollupCoverage.Unknown, cutoff));
     }
 
     /// <summary>With a floor and a ceiling the rollup answers from the window's first whole hour (the start itself when it is on the hour) to
@@ -152,17 +156,17 @@ ORDER BY total_worker_time DESC, query_hash";
     [Fact]
     public void WithACeiling_TheRollupAnswersTheWholeHours()
     {
-        var onHour = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 0));
+        var onHour = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 0));
         Assert.Equal((At(8, 10, 0), RollupCeiling), (onHour!.HourlyStartUtc, onHour.HourlyEndUtc));
 
-        var offHour = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 20));
+        var offHour = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 20));
         Assert.Equal((At(8, 11, 0), RollupCeiling), (offHour!.HourlyStartUtc, offHour.HourlyEndUtc));
         Assert.Contains(IoView, offHour.RelationSql, StringComparison.Ordinal);
 
-        var young = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(At(10, 3, 0), RollupCeiling), At(8, 10, 20));
+        var young = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(At(10, 3, 0), RollupCeiling), At(8, 10, 20));
         Assert.Equal(At(10, 3, 0), young!.HourlyStartUtc);
 
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(12, 8, 30)));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(12, 8, 30)));
     }
 
     // ---------------------------------------------------------------- the oracle
@@ -185,7 +189,7 @@ ORDER BY total_worker_time DESC, query_hash";
             {
                 foreach (var topN in new[] { 2, 50 })
                 {
-                    var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+                    var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
                     Assert.NotNull(route);
                     var oracle = await RunRawOracleAsync(connection, cutoff, topN, ct);
                     var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
@@ -230,7 +234,7 @@ ORDER BY total_worker_time DESC, query_hash";
             for (var i = 0; i < cases.Length; i++)
             {
                 var (cutoff, topN) = cases[i];
-                var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+                var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
                 var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
 
                 /* The grant of a hash whose last hour is below the retention line is the one documented difference. */
@@ -260,7 +264,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var cutoff = At(8, 10, 20);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
 
             var rawAll = await RunRawOracleAsync(connection, cutoff, 50, ct);
             var hourlyAll = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 50, 60, route, Now, ct));
@@ -305,7 +309,7 @@ ORDER BY total_worker_time DESC, query_hash";
             var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
             var cutoff = Now.AddHours(-168);
 
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, coverage, cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, coverage, cutoff);
             Assert.NotNull(route);
             Assert.Equal((ioFloor, RollupCeiling), (route.HourlyStartUtc, route.HourlyEndUtc));
             foreach (var topN in new[] { 2, 50 })
@@ -439,6 +443,68 @@ ORDER BY total_worker_time DESC, query_hash";
         });
 
     /// <summary>
+    /// #11213: the rollup holds an hour for ANOTHER server and lacks it for the server the read ranks, while the raw rows of the ranked server
+    /// hold it. The hole check is bound to the ranked server, so the hour is a hole and the read takes the raw statement, whose answer counts
+    /// the hour's work. The store-wide check saw the other server's bucket, called the hour covered, took the rollup and dropped the hash.
+    /// </summary>
+    [Fact]
+    public Task AHourTheRollupHoldsOnlyForAnotherServer_ReadsTheRawStatement() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            var holeHour = hour.AddHours(-30);
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            await PlantAsync(connection, ct, hour.AddHours(-60).AddMinutes(10), "0xKEEP", "Db1", 3, 2_000_000, 2_500_000, 30, 3, 444);
+            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 0);
+            await PlantAsync(connection, ct, holeHour.AddMinutes(20), "0xOTHER", "Db1", 5, 1_000_000, 1_500_000, 10, 1, 100, serverId: OtherServerId, serverName: OtherServerName);
+            await RefreshAsync(connection, hour.AddHours(-170), hour.AddHours(-1), ct);
+
+            /* This server's rows of the hour arrive after the refresh: the rollup holds the hour for the other server only. */
+            await PlantAsync(connection, ct, holeHour.AddMinutes(10), "0xHOLE", "Db1", 4, 3_000_000, 3_500_000, 40, 4, 555);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
+            var hashes = string.Join(", ", rows.Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal));
+            Assert.True(route is null, $"the rollup lacks the hour {holeHour:s} for this server (another server has it) and the read still took the rollup: it returned {hashes}");
+            Assert.Equal(3_000m, rows.Single(r => r.QueryHash == "0xHOLE").TotalCpuMs);
+            Assert.DoesNotContain(rows, r => r.QueryHash == "0xOTHER");
+        });
+
+    /// <summary>
+    /// #11213: the rollup lacks an hour that holds raw rows of ANOTHER server, and holds every hour of the ranked server. That is not a hole
+    /// for this read: the route keeps the rollup, and the answer is the raw statement's on the same rows (the hash that leads each measure
+    /// included). The store-wide check called the other server's missing bucket a hole and sent this read to raw.
+    /// </summary>
+    [Fact]
+    public Task AHourOnlyAnotherServerLacks_KeepsTheHourlyRoute_AndTheRollupAnswersAsRawDoes() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            var otherHour = hour.AddHours(-30);
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            await PlantAsync(connection, ct, hour.AddHours(-100).AddMinutes(10), "0xCPU", "Db1", 6, 9_000_000, 2_000_000, 30, 3, 1_000);
+            await PlantAsync(connection, ct, hour.AddHours(-60).AddMinutes(10), "0xREADS", "Db1", 3, 2_000_000, 2_500_000, 90_000_000, 3, 2_000);
+            await PlantAsync(connection, ct, hour.AddHours(-45).AddMinutes(10), "0xWRITES", "Db2", 2, 1_000_000, 1_500_000, 20, 800_000, 3_000);
+            await PlantAsync(connection, ct, hour.AddHours(-31).AddMinutes(10), "0xEXEC", "Db1", 900, 100_000, 150_000, 10, 1, 4_000);
+            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 5_000_000);
+            await RefreshAsync(connection, hour.AddHours(-170), otherHour, ct);
+            await RefreshAsync(connection, otherHour.AddHours(1), hour.AddHours(-1), ct);
+
+            /* The other server's rows of the hour the rollup skipped. */
+            await PlantAsync(connection, ct, otherHour.AddMinutes(20), "0xOTHER", "Db1", 5, 1_000_000, 1_500_000, 10, 1, 100, serverId: OtherServerId, serverName: OtherServerName);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 2);
+            Assert.True(route is not null, $"the rollup lacks the hour {otherHour:s} only for another server and the read left the hourly route");
+
+            var raw = await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, now.AddHours(-168), now, null, 60, ct, topN: 2);
+            Assert.Equal(Rows(raw), Rows(rows));
+            Assert.Contains(rows, r => r.QueryHash == "0xCPU" && r.TotalCpuMs == 9_000m);
+        });
+
+    /// <summary>
     /// The hourly statement takes the kept set with top-N sorts: its plan has no WindowAgg node. A row number over the whole set sorts
     /// every hash of the window once for each of the six measures.
     /// </summary>
@@ -449,7 +515,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await PlantSeedAsync(connection, ct);
             await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
             var cutoff = At(8, 10, 20);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
             Assert.NotNull(route);
 
             await using var command = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + DarlingFinOpsHighImpactReader.HighImpactQueriesSqlFor(route), connection);
@@ -529,14 +595,15 @@ ORDER BY total_worker_time DESC, query_hash";
     }
 
     private static async Task PlantAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string? hash, string db,
-        long exec, long cpuUs, long elapsedUs, long reads, long writes, long? grantKb, int? interval = 60, DateTime? creation = null)
+        long exec, long cpuUs, long elapsedUs, long reads, long writes, long? grantKb, int? interval = 60, DateTime? creation = null,
+        int serverId = ServerId, string serverName = ServerName)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name,
                 query_hash, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads,
                 delta_logical_writes, max_grant_kb, sample_interval_seconds, last_execution_time, creation_time)
               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, db, (object?)hash ?? DBNull.Value, exec, cpuUs, elapsedUs, reads, writes,
+            CollectionIdGenerator.Next(), at, serverId, serverName, db, (object?)hash ?? DBNull.Value, exec, cpuUs, elapsedUs, reads, writes,
             (object?)grantKb ?? DBNull.Value,
             (object?)interval ?? DBNull.Value, at, (object?)creation ?? DBNull.Value);
     }

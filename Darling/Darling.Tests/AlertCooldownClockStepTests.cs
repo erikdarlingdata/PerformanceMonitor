@@ -163,7 +163,6 @@ public sealed class AlertEngineCooldownClockStepTests
 public sealed class DarlingSelfAlertClockStepTests
 {
     private const int ServerId = 424242;
-    private const string Key = "424242";
     private const string Name = "SELF-ALERT-SRV";
     private static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(5);
 

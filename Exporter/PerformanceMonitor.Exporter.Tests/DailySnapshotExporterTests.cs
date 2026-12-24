@@ -25,22 +25,6 @@ public class DailySnapshotExporterTests
         Tables = [],
     };
 
-    private static async Task<long> TotalRows(string outDir, string store, string table, List<OptionalTablePart> parts)
-    {
-        long total = 0;
-        using var connection = new DuckDBConnection("Data Source=:memory:");
-        connection.Open();
-        foreach (var part in parts)
-        {
-            var absolute = Path.Combine(outDir, store, part.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-            using var command = connection.CreateCommand();
-            command.CommandText = $"SELECT count(*) FROM read_parquet('{absolute}')";
-            total += (long)(await command.ExecuteScalarAsync() ?? 0L);
-        }
-
-        return total;
-    }
-
     private static async Task<List<(string ServerName, DateTime CollectionTime, DateTime SnapshotTime)>> ReadRows(
         string outDir, string store, List<OptionalTablePart> parts)
     {

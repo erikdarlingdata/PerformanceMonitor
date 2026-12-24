@@ -23,10 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for per-index usage, paired with the <c>pg_index_usage_stats</c> collector (#2541).
-/// <para>The tool's job is the half the collector cannot do: turning "nothing scanned this" into advice that
-/// will not break a schema. Every remedy it emits is gated on the catalog facts stored beside the counters,
-/// and the default answer is "investigate", not "drop".</para>
+/// The MCP surface for per-index usage, from the <c>pg_index_usage_stats</c> collector (#2541). Every remedy is gated on the catalog facts stored beside
+/// the counters, and the default answer is "investigate", not "drop".
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgIndexUsageTools
@@ -35,22 +33,13 @@ public sealed class DarlingMcpPgIndexUsageTools
     private const string UsageTable = "pg_index_usage_stats";
 
     /// <summary>
-    /// Below this many samples the read has not watched the index long enough to say anything about
-    /// disuse. Two is the floor rather than a comfortable number: it is the minimum at which
-    /// <c>scans_in_window</c> is a difference rather than a single reading, and the tool says how many
-    /// samples it actually had so a caller can judge whether two was enough for their question.
+    /// Fewer samples than this cannot support a disuse claim: two is the minimum at which <c>scans_in_window</c> is a difference, not one reading.
     /// </summary>
     internal const int MinimumSamplesForADisuseClaim = DarlingPgIndexUsageReader.MinimumSamplesForADisuseClaim;
 
     /// <summary>
-    /// Why an index that nothing scanned may still not be droppable — and this is the whole reason the tool
-    /// exists rather than the collector being read directly.
-    ///
-    /// <para><b>The blockers are checked before the finding, not appended after it.</b> The single most
-    /// common zero-scan index on any schema is a unique index backing a PRIMARY KEY or UNIQUE constraint:
-    /// enforcing uniqueness is not a scan of the kind <c>idx_scan</c> counts, so a constraint index can
-    /// enforce correctness on every INSERT for years and still report zero. Advice derived from the counter
-    /// alone would tell somebody to drop their primary key.</para>
+    /// Why an index that nothing scanned may still not be droppable. The blockers are checked before the finding: a unique index backing a PRIMARY KEY or
+    /// UNIQUE constraint enforces uniqueness without an <c>idx_scan</c> the counter records, so the counter alone would advise dropping a primary key.
     /// </summary>
     internal static string DroppabilityFinding(DarlingPgIndexUsageReader.PgIndexUsageRow r, long? scansInWindow, int sampleCount)
     {
@@ -62,8 +51,10 @@ public sealed class DarlingMcpPgIndexUsageTools
                  + "planner will never use it, so it reports zero scans forever, while INSERTs and UPDATEs "
                  + "still maintain it and every VACUUM still cleans it. This is the one case where the scan "
                  + "count needs no corroboration: it is dead weight by construction. Rebuild it with "
-                 + "REINDEX INDEX CONCURRENTLY, or drop it - but confirm first that no application is "
-                 + "waiting on the index it was meant to become.";
+                 + "REINDEX INDEX CONCURRENTLY"
+                 + (r.IsAttached == true
+                     ? ". It is attached to a partitioned index of the parent table, so it cannot be dropped on its own."
+                     : ", or drop it - but confirm first that no application is waiting on the index it was meant to become.");
         }
 
         /* #8572: the text is chosen from the row's own flags and its scans. A constraint index that was scanned is not "zero scans", and a
@@ -93,6 +84,13 @@ public sealed class DarlingMcpPgIndexUsageTools
                  + "check is not counted as a scan - and dropping the index drops the constraint with it, "
                  + "which changes what data the table will accept. Treat the scan count as irrelevant here "
                  + "unless you have already decided the constraint itself is not wanted.";
+        }
+
+        if (r.IsAttached == true)
+        {
+            return (scansInWindow > 0 ? "In use: scanned during this window. " : string.Empty)
+                 + "This index is attached to an index on the partitioned parent table, so PostgreSQL refuses to drop it on its own. "
+                 + "Only the parent's index can be dropped, which removes it from every partition, so judge that by the scans on all the partitions.";
         }
 
         if (r.IsUnique && scansInWindow > 0)
@@ -155,6 +153,9 @@ public sealed class DarlingMcpPgIndexUsageTools
 
         return "No scans recorded in this window and no constraint, key or replica-identity role that would "
              + "stop it being dropped." + qualifier
+             + (r.IsAttached is null
+                 ? " Whether it is attached to a partitioned index was not recorded for this sample, so check that before any drop: PostgreSQL refuses to drop an attached index on its own."
+                 : string.Empty)
              + " Two things this data still cannot see: a query that runs less often than the window is "
              + "long - a monthly or quarterly report will look identical to a dead index over 90 days - and "
              + "a rare query whose plan is only acceptable because this index exists. Widen hours_back to "
@@ -163,10 +164,8 @@ public sealed class DarlingMcpPgIndexUsageTools
     }
 
     /// <summary>
-    /// What the lifetime scan count covers (#7456). A NULL <c>stats_reset</c> says no reset was recorded, not that
-    /// none happened: crash recovery and an immediate shutdown discard the statistics without recording one, and
-    /// the note must not read as proof the counter covers the whole life of the database. A counter that fell
-    /// between two stored samples is the store's own evidence that this happened.
+    /// What the lifetime scan count covers (#7456). A NULL <c>stats_reset</c> does not mean no reset happened: crash recovery and an immediate shutdown
+    /// discard statistics without recording one. A counter that fell between two stored samples is the store's own evidence of that.
     /// </summary>
     internal static string StatsResetNote(DarlingPgIndexUsageReader.PgIndexUsageRow r)
     {
@@ -187,10 +186,8 @@ public sealed class DarlingMcpPgIndexUsageTools
     }
 
     /// <summary>
-    /// What the index costs, in the units the cost is actually paid in. Size is the headline because
-    /// storage, write amplification and vacuum cleanup all scale with it — but <c>blocks_hit</c> is what
-    /// makes the cost visible on an index that is never read: those accesses are the write path maintaining
-    /// it, counted by the server rather than inferred from the size.
+    /// What the index costs. Size is the headline because storage, write amplification and vacuum cleanup scale with it. <c>blocks_hit</c> shows the
+    /// cost of an index that is never read: those accesses are the write path maintaining it.
     /// </summary>
     internal static string CostFinding(long indexBytes, long tableBytes, long blocksHit, long blocksRead, long? scansInWindow = 0)
     {
@@ -228,15 +225,9 @@ public sealed class DarlingMcpPgIndexUsageTools
     }
 
     /// <summary>
-    /// The row's severity band, computed HERE rather than in the browser — the web renderer never
-    /// re-derives a band, so a grid can only colour a row if the read hands it one. This is what gives the
-    /// web dashboard the cue the WPF grid gets from its row-style triggers.
-    ///
-    /// <para>The ranking mirrors the desktop's exactly: INVALID is <c>Critical</c> (the planner will never
-    /// use it while writes still maintain it — the one state where "unused" and "safe to remove" coincide),
-    /// an unscanned index with no structural blocker and enough history is <c>Warning</c> (a candidate,
-    /// never a conclusion), and everything else is <c>Healthy</c>. An index we have not watched long enough
-    /// is Healthy rather than Warning: too-early-to-say must not look like a finding.</para>
+    /// The row's severity band, computed here because the web renderer never re-derives one. It mirrors the desktop ranking: INVALID is <c>Critical</c>,
+    /// an unscanned index with no structural blocker and enough history is <c>Warning</c>, everything else is <c>Healthy</c>. An index not watched long
+    /// enough is Healthy so that too-early-to-say does not look like a finding.
     /// </summary>
     internal static string IndexSeverity(DarlingPgIndexUsageReader.PgIndexUsageRow r)
     {
@@ -245,16 +236,14 @@ public sealed class DarlingMcpPgIndexUsageTools
             return "Critical";
         }
 
-        var blocked = r.IsPrimaryKey || r.SupportsConstraint || r.IsUnique || r.IsReplicaIdentity;
+        var blocked = r.IsPrimaryKey || r.SupportsConstraint || r.IsUnique || r.IsReplicaIdentity || r.IsAttached == true;
         return !blocked && r.ScansInWindow == 0 && r.SampleCount >= MinimumSamplesForADisuseClaim
             ? "Warning"
             : "Healthy";
     }
 
     /// <summary>
-    /// Bytes rendered for PROSE only. The payload carries the raw <c>_bytes</c> plus a numeric <c>_mb</c>,
-    /// per the house pattern (<c>get_pg_autovacuum_health</c>'s <c>total_bytes</c>/<c>total_gb</c>); this
-    /// exists so a finding sentence can say "6.6 MB" rather than a nine-digit number nobody reads.
+    /// Bytes rendered for PROSE only. The payload carries raw <c>_bytes</c> plus a numeric <c>_mb</c>.
     /// </summary>
     internal static string DescribeBytes(long bytes)
     {
@@ -302,15 +291,26 @@ public sealed class DarlingMcpPgIndexUsageTools
         + "missing objects, and for indexes too large for get_pg_index_bloat to measure this is the only "
         + "collector carrying their size over time. This is what bounds the page - read truncated to know "
         + "whether the server held more indexes than were returned; it is observed by fetching one row past "
-        + "this cap, never inferred from a full page.")]
-    public static async Task<string> GetPgIndexUsage(
+        + "this cap, never inferred from a full page. A page over the 32 KB reply budget is cut to its "
+        + "highest ranked rows, and budget_note says so.")]
+    public static Task<string> GetPgIndexUsage(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 168 (seven days). Widen this to the longest interval any scheduled job runs on before calling an index unused.")] int hours_back = 168,
         [Description("Maximum indexes to return, biggest unscanned first. Default 25. See the tool's reading guide.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetPgIndexUsageCore(postgres, server_name, hours_back, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>get_pg_index_usage with every row of the page (#12829): the web mirror draws them all.</summary>
+    internal static Task<string> GetPgIndexUsageUncapped(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, CancellationToken cancellationToken) =>
+        GetPgIndexUsageCore(postgres, server_name, hours_back, limit, as_of, null, null, cancellationToken);
+
+    private static async Task<string> GetPgIndexUsageCore(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, ILogger? logger,
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -390,7 +390,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 /* NULL on PostgreSQL 15 and below, where the server does not record it at all, and on 16+
                    for an index never scanned since the reset. The note says which rather than letting a
                    null be read as either. */
-                last_scan = r.LastScan?.ToString("o"),
+                last_scan = McpHelpers.FormatUtcInstant(r.LastScan),
                 last_scan_note = r.LastScan is null
                     ? "No last-scan timestamp. On PostgreSQL 16+ this means the index has not been scanned "
                     + "since the statistics were last reset; on 15 and below the server does not record "
@@ -399,7 +399,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 /* The denominator for the lifetime counter. NULL means no reset was RECORDED, which is not the
                    same as never reset (#7456): crash recovery and an immediate shutdown discard every counter
                    without writing a stats_reset, and from PostgreSQL 15 the column then stays NULL. */
-                stats_reset = r.StatsReset?.ToString("o"),
+                stats_reset = McpHelpers.FormatUtcInstant(r.StatsReset),
                 stats_reset_note = StatsResetNote(r),
                 stats_were_reset_in_window = r.StatsWereResetInWindow,
                 is_unique = r.IsUnique,
@@ -410,6 +410,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 is_partial = r.IsPartial,
                 is_expression = r.IsExpression,
                 supports_constraint = r.SupportsConstraint,
+                is_attached = r.IsAttached,
                 index_method = r.IndexMethod,
                 column_count = r.ColumnCount,
                 /* The definition travels because it is what turns a name into a decision - a human can see
@@ -419,12 +420,15 @@ public sealed class DarlingMcpPgIndexUsageTools
                 droppability_finding = DroppabilityFinding(r, r.ScansInWindow, r.SampleCount),
                 cost_finding = CostFinding(r.IndexBytes, r.TableBytes, r.BlocksHit, r.BlocksRead, r.ScansInWindow),
                 sample_count = r.SampleCount,
-                first_seen_at = r.FirstSeenAt.ToString("o"),
-                measured_at = r.MeasuredAt.ToString("o"),
+                first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
             })
             .ToList();
 
-            var json = JsonSerializer.Serialize(new
+            string Reply(int kept, bool truncated)
+            {
+                var budgetCut = kept < indexes.Count;
+                var json = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -433,9 +437,9 @@ public sealed class DarlingMcpPgIndexUsageTools
                 truncation_note = notice.TruncationNote,
                 status = "index_usage",
                 /* The page's count under the page's name (#3594). */
-                indexes_returned = indexes.Count,
+                indexes_returned = kept,
                 /* Every index the window held (#7551), so a cut page can say how much of the server it shows: the totals read's count on a cut page. */
-                indexes_in_window = truncated ? totals.IndexCount : indexes.Count,
+                indexes_in_window = totals.IndexCount,
                 /* Deliberately NOT called "droppable". These are the indexes with no scans in the window
                    and no structural blocker - which is a shortlist to investigate, not a work queue. The
                    field name has to survive being read by something that will act on it. */
@@ -446,6 +450,11 @@ public sealed class DarlingMcpPgIndexUsageTools
                 statistics_were_reset_in_window = resetSeen,
                 /* The tiles above cover the whole window (#7575), not the rows the LIMIT let through; this says the grid below is cut. */
                 truncated,
+                budget_truncated = budgetCut,
+                budget_note = budgetCut
+                    ? McpResponseBudget.PageCutNote(indexes.Count, kept, "invalid first, then the answer's order", "indexes",
+                        "The totals still cover every index in the window. There is no offset: a lower limit asks for only the highest ranked rows.")
+                    : null,
                 note = "An index with no scans is a CANDIDATE, never a conclusion. Three things this data "
                      + "cannot see, in the order they bite: an index backing a constraint enforces it "
                      + "without ever registering a scan; a query that runs less often than "
@@ -464,15 +473,20 @@ public sealed class DarlingMcpPgIndexUsageTools
                          + "failed CREATE INDEX CONCURRENTLY leftovers, maintained by writes and used by "
                          + "nobody."
                          : string.Empty)
-                     + (truncated
+                     + (truncated && !budgetCut
                          ? $" TRUNCATED: the server held more indexes than the {limit} returned. The totals cover every "
                          + "index in the window, but the indexes list is cut. Raise limit to see the rest."
                          : string.Empty),
-                indexes,
+                indexes = indexes.Take(kept),
             }, McpHelpers.JsonOptions);
 
-            /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+                /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
+                return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            }
+
+            return responseByteBudget is int budget
+                ? McpResponseBudget.FitPrefix(indexes.Count, kept => Reply(kept, truncated || kept < indexes.Count), budget).Json
+                : Reply(indexes.Count, truncated);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -481,13 +495,8 @@ public sealed class DarlingMcpPgIndexUsageTools
     }
 
     /// <summary>
-    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no unused
-    /// indexes" is a statement about a PostgreSQL instance, and said about a SQL Server target it is not a
-    /// weak answer but a false one — <c>get_index_usage</c> is the tool there.
-    /// <para>The denominator is the DATA, on the same relation the read walks, because
-    /// <c>pg_index_usage_stats</c> is a PERIODIC surface: a row exists for every index every cycle, so any
-    /// stored sample proves somebody looked. One snapshot is called out separately from none, because a
-    /// windowed scan count is a difference and needs two.</para>
+    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no unused indexes" is false for a SQL Server target,
+    /// where <c>get_index_usage</c> is the tool. One snapshot is reported apart from none, because a windowed scan count is a difference and needs two.
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, int hoursBack, DateTime start, DateTime end,
@@ -506,7 +515,8 @@ public sealed class DarlingMcpPgIndexUsageTools
            "nothing happened" otherwise); not_collected, decided above, stays bare. */
         var notice = await DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, UsageTable, serverName, start, end, cancellationToken),
-            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, UsageTable, serverName, start, end, logger, cancellationToken));
 
         var hints = new Dictionary<string, object?>
         {
@@ -522,6 +532,11 @@ public sealed class DarlingMcpPgIndexUsageTools
             hints["effective_start"] = notice.EffectiveStart;
             hints["window_truncated"] = notice.WindowTruncated;
             hints["truncation_note"] = notice.TruncationNote;
+            if (notice.WindowState is { } state)
+            {
+                hints["effective_end"] = notice.EffectiveEnd;
+                hints["window_state"] = state;
+            }
         }
 
         /* This "empty" branch cannot be reached today: snapshots are counted from the same rows the read walks, so two or more
@@ -530,8 +545,7 @@ public sealed class DarlingMcpPgIndexUsageTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice is { IsUnavailable: false, WindowTruncated: true }, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No indexes were recorded for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} even though "
                         + "collection ran - at least two snapshots exist. Every index on every collected database is "
                         + "under the collector's 64 KB size floor, which is the state of a schema whose indexes are "

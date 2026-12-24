@@ -13,19 +13,17 @@ using System.Linq;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5449: the procedure_stats collector stores no row for a procedure in a cycle where it did no work. An older store kept
-/// one (deltas 0), so its per-procedure history chart drew a 0 for the quiet minute. A newer store has a hole there, and a
-/// line drawn across the hole shows the busy minutes either side as if the procedure ran all the time. The chart adds the
-/// collector's runs that stored no row for this procedure back as 0 points, so both kinds of store draw the same.
-/// The history GRID is not changed: it lists the minutes with work.
+/// #5449: the procedure_stats collector stores no row for a procedure in a cycle where it did no work, so a line drawn across the
+/// hole shows the busy minutes either side as if the procedure ran all the time. The history chart adds the collector's runs that
+/// stored no row for this procedure back as 0 points. The history GRID lists the minutes with work only.
 /// </summary>
 internal static class ProcedureHistoryIdleRuns
 {
     /// <summary>
     /// The collector runs that left no row for the procedure, between its first and last stored row. A run owns the rows in
-    /// [its time, the next run's time), so a run is idle when none falls there (this holds whether the log stamps a run at the
-    /// same instant as its rows or a moment before them). Runs before the first row or after the last are not returned: the
-    /// procedure was not in the cache yet, or had left it, and a 0 there would be invented. Both lists ascending.
+    /// [its time, the next run's time), so a run is idle when none falls there, whether the log stamps a run at the same instant
+    /// as its rows or a moment before. Runs outside the first and last row are not returned (the procedure was not in the cache,
+    /// and a 0 there would be invented). Both lists ascending.
     /// </summary>
     internal static List<DateTime> IdleRunTimes(IReadOnlyList<DateTime> rowTimes, IReadOnlyList<DateTime> runTimes)
     {

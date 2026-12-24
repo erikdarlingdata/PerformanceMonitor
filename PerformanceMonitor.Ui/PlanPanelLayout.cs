@@ -11,17 +11,14 @@ using System;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// How the plan viewer's Statements panel, plan canvas and Properties panel share the viewer's width. Each panel opens at the width it
-/// asks for: 450 px for the Statements panel, or the width it was dragged to, and the remembered width for the Properties panel. At
-/// their defaults the two and their splitters take 840 px, which in a 900 px viewer leaves the canvas 60 px, less than one
-/// operator. When the widths asked for leave the canvas less than <see cref="MinCanvasWidth"/> px, the Statements panel narrows first, no further than
-/// <see cref="MinStatementsWidth"/> px, and then the Properties panel, no further than its own minimum. A viewer narrower than the
-/// three minimums (730 px, which is wider than the plan viewer in either app's 900 px minimum window with the sidebar open) does
-/// not hold both panels (<see cref="HoldsBoth"/>): the viewer shows one of them at a time there, so the canvas keeps its minimum.
+/// How the plan viewer's Statements panel, plan canvas and Properties panel share the viewer's width. Each opens at the width
+/// it asks for. When those leave the canvas under <see cref="MinCanvasWidth"/> px, the Statements panel narrows first, down to
+/// <see cref="MinStatementsWidth"/> px, then the Properties panel down to its own minimum. A viewer narrower than the three
+/// minimums does not hold both panels (<see cref="HoldsBoth"/>), so the viewer shows one at a time and the canvas keeps its minimum.
 /// </summary>
 public static class PlanPanelLayout
 {
-    /// <summary>The width, in px, the Statements panel opens at.</summary>
+    /// <summary>The width, in px, the Statements panel opens at unless its grid's columns need more.</summary>
     public const double DefaultStatementsWidth = 450;
 
     /// <summary>The width, in px, the Statements panel is not narrowed below to make room for the canvas.</summary>
@@ -44,8 +41,7 @@ public static class PlanPanelLayout
 
     /// <summary>
     /// The widths the two panels take in a viewer <paramref name="viewerWidth"/> px wide, and the minimum the canvas column holds.
-    /// A null width is a closed panel, which takes no width and has no splitter. A panel asked for at less than its minimum keeps
-    /// the width asked for.
+    /// A null width is a closed panel with no width and no splitter. A panel asked for at less than its minimum keeps the width asked for.
     /// </summary>
     public static PlanPanelWidths Fit(double viewerWidth, double? statementsWidth, double? propertiesWidth)
     {

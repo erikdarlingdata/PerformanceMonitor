@@ -287,6 +287,20 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
         from answer in new[] { "{\"action\":\"decline\"}", "{\"action\":\"cancel\"}", "{\"action\":\"accept\",\"content\":{\"confirm\":false}}" }
         select new object[] { row[0], row[1], answer };
 
+    /// <summary>#3870: the host that ships refuses a misspelled argument by name. Without the guard the binder drops it and the read
+    /// answers for its default window.</summary>
+    [Fact]
+    public async Task AMisspelledArgument_IsRefusedByName_ByTheRealHost()
+    {
+        var host = await StartAsync();
+
+        var result = RootOf(await CallAsync(host, "get_wait_stats", "{\"hours\":1}", negotiate: false)).GetProperty("result");
+
+        Assert.True(result.GetProperty("isError").GetBoolean());
+        using var refusal = JsonDocument.Parse(result.GetProperty("content")[0].GetProperty("text").GetString()!);
+        Assert.Equal("hours", refusal.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+    }
+
     [Theory]
     [MemberData(nameof(AllTools))]
     public async Task ANegotiatingClient_IsAskedOneQuestion_ThatNamesWhatWillChange_AndNothingChangesYet(string tool, string arguments, string named, string other)

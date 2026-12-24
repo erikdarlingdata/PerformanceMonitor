@@ -150,7 +150,7 @@ public sealed class NotificationRouteScopeRungTests
 
             Assert.Equal(180, await ProbedVersionAsync(connection, ct));
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The stored rows are exactly as they were; both scopes read NULL (fleet-wide). A legacy '*' survives the migration (NOT VALID). */
             Assert.Equal(before, await ScalarAsync(connection,

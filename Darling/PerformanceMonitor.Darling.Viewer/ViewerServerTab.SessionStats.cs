@@ -16,23 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Session Stats inner tab — the Dashboard-parity port of ResourceMetricsContent's Session Stats
-/// sub-tab (Dashboard/Controls/ResourceMetricsContent.SessionStats.cs) into the Darling viewer. A single
-/// trend chart plots the server-wide session-status counts over the settable window — Total / Running /
-/// Sleeping / Background / Dormant / Idle &gt;30m / Waiting for Memory — and a summary strip below it shows
-/// the non-chartable attribution the latest snapshot carries: the top application and top host by
-/// connection count, and the number of distinct databases with connections.
-/// <para>
-/// The feed is <see cref="ViewerDataService.GetSessionStatsAsync"/> over <c>v_session_summary_stats</c>
-/// (the server-wide summary collector, 1:1 with the Dashboard's <c>session_stats</c> table) — NOT the
-/// per-application <c>v_session_stats</c> FinOps' Application Connections read uses. The chart BODY is the
-/// shared <see cref="SessionStatsChartRenderer"/> (byte-identical to Lite's, each status series on its fixed
-/// <see cref="ChartPalette.SeriesColor"/> "Session*" key, all-zero series skipped, Y-floored at 0 with a
-/// bottom legend); this partial keeps the per-app data read, the hover wiring, the identity projection and display zone
-/// (<c>ViewerTimeHelper.CurrentDisplayZone</c>) it hands the renderer, and the summary strip (shaped by the shared
-/// <see cref="SessionStatsSummary"/>). The chart's Copy/Save/CSV right-click menu is wired in
-/// <c>ViewerServerTab.ChartContextMenu.cs</c>.
-/// </para>
+/// The Session Stats tab: a session-status trend chart and a summary strip from the latest snapshot.
+/// <para>Reads <c>v_session_summary_stats</c> (<see cref="ViewerDataService.GetSessionStatsAsync"/>), not the per-application
+/// <c>v_session_stats</c> of FinOps' Application Connections. Uses the shared <see cref="SessionStatsChartRenderer"/> and
+/// <see cref="SessionStatsSummary"/>.</para>
 /// </summary>
 public partial class ViewerServerTab
 {

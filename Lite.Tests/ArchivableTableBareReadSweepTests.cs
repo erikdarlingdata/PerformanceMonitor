@@ -73,6 +73,13 @@ public class ArchivableTableBareReadSweepTests
         [("LocalDataService.AgTopology.cs", "ag_database_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_database_replica_states")] = 2,
+        /* #12342: the newest distributed AG link snapshot, read the same way and skipped when it is not fresh. */
+        [("LocalDataService.DagAlerts.cs", "dag_link_states")] = 1,
+        [("LocalDataService.DagAlerts.cs", "dag_link_db_states")] = 1,
+
+        /* #12342: the distributed AG link tab's newest snapshot, the same shape and the same reason as the ordinary AG reads above. */
+        [("LocalDataService.DagLinks.cs", "dag_link_states")] = 2,
+        [("LocalDataService.DagLinks.cs", "dag_link_db_states")] = 2,
 
         /* #9596: the object usage chain's pending-database listing: the newest hot snapshot of each database against its chain. A database's
            newest snapshot is always hot, because archival moves only rows older than a week, so the hot table answers "is there a snapshot the
@@ -81,6 +88,11 @@ public class ArchivableTableBareReadSweepTests
 
         /* Not a table read: "deadlocks" there is a CTE over v_deadlocks. */
         [("LocalDataService.DailySummary.cs", "deadlocks")] = 2,
+
+        /* #11500: the Daily Summary's unique-queries arm reads the hot table beside a read_parquet over only the archive files that can
+           hold the window (DailyQueriesSource), in place of the view that binds every file. The archive arm is the cut list, so the
+           hot table is read on purpose. */
+        [("LocalDataService.DailySummary.cs", "query_stats")] = 2,
 
         /* A current-state read: the collector's last run and the server's last and first collection are read
            together from one table, so they never come from different sources. */
@@ -91,6 +103,10 @@ public class ArchivableTableBareReadSweepTests
            row the window can show: it is either before the start (the axis stays at the start) or the first row inside it. An
            archive that may hold rows in the window, or an unknown span, never reaches this read, and the answer is null. */
         [("LocalDataService.ServerDataStart.cs", "collection_log")] = 1,
+
+        /* #12948: the start of the run log is the older of two values: the oldest archived run, which the archive span probe
+           already gave, and this hot read. An unknown span, or a move to the archive between the two, reads the view instead. */
+        [("LocalDataService.WatchedRange.cs", "collection_log")] = 1,
 
         /* Collector path. The backfill's candidate databases share one rule with Darling's; its orphan prune
            compares against MAX(collection_time), which is NULL on an empty table, so it deletes nothing then.
@@ -104,12 +120,31 @@ public class ArchivableTableBareReadSweepTests
            deletes the pending rows whose hot row it just deleted (one existence check against the hot table), and the two table statements
            copy query_store_stats's column types from an empty read of it. */
         [("QueryStoreIntervalNewest.cs", "query_store_stats")] = 1,
+        /* The hot half of get_object_usage's newest collection_time; the archive half is the view's cached maximum (#12496). */
+        [("LocalDataService.ObjectUsageDaySums.cs", "query_store_stats")] = 1,
         [("Schema.cs", "query_store_stats")] = 2,
+
+        /* #9994: a hot day file is built from the hot table's rows of a closed day, and its name carries a fingerprint of those rows (count, newest id,
+           newest time, executions). The fingerprint is read from the hot table on purpose: the archive holds none of those rows. */
+        [("QueryStoreHotDayFiles.cs", "query_store_stats")] = 1,
 
         /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
            ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
-           archive files. The archive's rows come from its own derived and raw file reads, in the same source. */
-        [("QueryStoreReducedSource.cs", "query_store_stats")] = 3,
+           archive files. The archive's rows come from its own derived and raw file reads, in the same source. #11245: the regressions source reads
+           the hot table whole, every execution type, the one more read (the newest table holds Regular rows only), and the recent-plan source reads it whole the same way.
+           #11734: the failures source reads the hot table whole for the rows that are not Regular, the one more read, beside the archive's derived and raw file reads. */
+        [("QueryStoreReducedSource.cs", "query_store_stats")] = 6,
+
+        /* #11757: the hot probe of the kept Query Store by Duration answer: the server's newest hot row (id and time) and its hot row count. It
+           is of the hot table on purpose. Only the hot table changes between two Refreshes (an archive pass raises the archive view generation,
+           which the same probe compares, and the picked archive files are compared by name, length and last write), and a hot delete that keeps
+           the newest row lowers the count. The rows of the answer itself come from the read's own relation, which reads the archive too. */
+        [("LocalDataService.QueryStoreKeptAnswer.cs", "query_store_stats")] = 1,
+
+        /* #11484: the compare's read by day counts the hot table's rows by hour in its first hold, to price the holds. The archive's hours are
+           known from each derived file's day map, so only the hot table is counted here, on purpose. The rows the holds fold come from the
+           reduced source, which reads the archive. */
+        [("DuckDbFactCollector.PlanRegressionDays.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 
@@ -117,6 +152,14 @@ public class ArchivableTableBareReadSweepTests
            reads the live log within the longest daily interval plus a day: a collector whose last run is older than
            that is due anyway, and the run it makes is then a live row. */
         [("RemoteCollectorService.RunTime.cs", "collection_log")] = 1,
+
+        /* #12953: the object usage day groups read the hot table live beside the kept rows of the archive files, and an empty arm of it gives
+           the listed files the table's columns. The archive arm is the kept rows and the listed files. */
+        [("DuckDbInitializer.ArchiveDayRows.cs", "query_store_stats")] = 2,
+
+        /* #11244: the hot half of the last system_health capture. The hot table answers first, and the archive view is read when the hot
+           table holds nothing, when the archive's span says it may hold a newer row, or when that span is unknown. */
+        [("LocalDataService.SystemEvents.cs", "system_health_events")] = 1,
 
         /* #9425: the build history's last sighting of the previous run, read once at start. The newest collection row is in the live
            log unless Lite was off longer than the archive age, and then the previous run's last housekeeping entry stands in. Reading

@@ -155,6 +155,36 @@ public sealed class LinuxNullOtherProcessCpuTests : IClassFixture<SharedDuckDbFi
         Assert.Equal(3, mixed.Samples);
     }
 
+    /// <summary>
+    /// #11218: a 168-hour window that opens at 06:00 with 1-day buckets stamps its first point at 06:00, not the midnight six
+    /// hours before it, as the other trend reads do. Both kinds of row get it: a sample with a UTC instant, and a pre-v63 one
+    /// that has only its server-local stamp. The 05:30 sample is before the window and stays out of both.
+    /// </summary>
+    [Fact]
+    public async Task McpBucketRead_AWindowOpeningInsideADayBucket_StampsItsFirstPointAtTheWindowStart()
+    {
+        var day = new DateTime(2026, 4, 5, 0, 0, 0, DateTimeKind.Unspecified);
+        await SeedCpuAsync(day.AddHours(5.5), 10, 5, withUtcInstant: true);
+        await SeedCpuAsync(day.AddHours(6.5), 20, 5, withUtcInstant: true);
+        await SeedCpuAsync(day.AddHours(18), 40, 5, withUtcInstant: true);
+        await SeedCpuAsync(day.AddHours(7), 60, 5);
+        await SeedCpuAsync(day.AddHours(19), 80, 5);
+        await SeedCpuAsync(day.AddDays(1).AddHours(12), 50, 5, withUtcInstant: true);
+
+        var points = await _dataService.GetCpuBucketsAsync(
+            ServerId, 168, new DateTime(2026, 4, 12, 6, 0, 0, DateTimeKind.Unspecified), ServerClock.Utc, bucketMinutes: 1440);
+
+        var windowStart = day.AddHours(6);
+        Assert.Equal(3, points.Count);
+        Assert.Equal(windowStart, points[0].BucketStart);
+        Assert.Equal(2L, points[0].Samples);
+        Assert.Equal(30, points[0].SqlServerCpu);
+        Assert.Equal(windowStart, points[1].BucketStart);
+        Assert.Equal(2L, points[1].Samples);
+        Assert.Equal(70, points[1].SqlServerCpu);
+        Assert.Equal(day.AddDays(1), points[2].BucketStart);
+    }
+
     [Fact]
     public void Headline_WithoutOtherProcessCpu_IsLabelledSqlCpuAndHasNoTotal()
     {

@@ -11,12 +11,10 @@ using System;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The wording for an operator whose own cost cannot be told. SQL Server never shows an
-/// operator's subtree cost above the statement cost: it lowers a higher one to the statement
-/// cost. The capped node's real cost is unknown and larger, and its parent, which subtracts
-/// that subtree, cannot tell its own cost either (PerformanceStudio#741). One place holds the text
-/// so the viewer, tooltips, properties, JSON and the MCP tools say the same thing. Ported from
-/// erikdarlingdata/PerformanceStudio's <c>OperatorCostNote</c> (PerformanceStudio#742).
+/// The wording for an operator whose own cost cannot be told. SQL Server lowers an operator's subtree cost to the
+/// statement cost when it is higher, so the capped node's real cost is unknown and larger, and its parent cannot tell
+/// its own cost either (PerformanceStudio#741). One place holds the text so every surface says the same thing. Ported
+/// from PerformanceStudio's <c>OperatorCostNote</c> (PerformanceStudio#742).
 /// </summary>
 public static class OperatorCostNote
 {

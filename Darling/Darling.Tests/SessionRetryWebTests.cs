@@ -84,6 +84,36 @@ public sealed class SessionRetryWebTests
     }
 
     [Fact]
+    public void AnAbortDuringTheBodyRead_ResolvesAsAborted_NotARejection()
+    {
+        if (!TryRun("body-read-aborted", out var r)) return;
+
+        Assert.False(r.TryGetProperty("rejectedWith", out _));
+        Assert.Equal("aborted", r.GetProperty("result").GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public void AnotherFailureDuringTheBodyRead_ResolvesAsTheNetworkError()
+    {
+        if (!TryRun("body-read-fails", out var r)) return;
+
+        Assert.False(r.TryGetProperty("rejectedWith", out _));
+        var result = r.GetProperty("result");
+        Assert.Equal("error", result.GetProperty("kind").GetString());
+        Assert.Contains("Could not reach the Darling service", result.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void ASessionExpiredListenerThatThrows_IsNotReportedAsAnUnreachableService()
+    {
+        if (!TryRun("listener-throws", out var r)) return;
+
+        // The listener's own error comes out of apiGet. It is not turned into the network message.
+        Assert.False(r.TryGetProperty("result", out _));
+        Assert.Equal("listener bug", r.GetProperty("rejectedWith").GetString());
+    }
+
+    [Fact]
     public void AGoodSessionAnswer_IsReadOnce_AndKeptForThePage()
     {
         if (!TryRun("good-answer-kept", out var r)) return;

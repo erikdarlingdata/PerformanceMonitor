@@ -13,13 +13,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// One SQL Server Agent alert in the newest capture inside the window (#6874). <see cref="FiredInWindow"/> is the change in
-/// <c>occurrence_count</c> between the window's oldest and newest capture: null when the window holds only one capture, because one
-/// count is not a change.
+/// <c>occurrence_count</c> between the window's oldest and newest capture, null when the window holds one capture.
 /// </summary>
 public sealed record AgentAlertFact(
     int AlertId,
@@ -70,13 +70,22 @@ public sealed record AgentAlertRead(
 /// <param name="Missing">The severities or error numbers that have no alert (empty for the alert-level gaps).</param>
 public sealed record AgentAlertGap(string Code, string Message, IReadOnlyList<string> Alerts, IReadOnlyList<int> Missing);
 
-/// <summary>The instance-level answer: <see cref="Word"/> is <c>ok</c> with no gap, <c>gaps</c> otherwise.</summary>
-public sealed record AgentAlertInstanceStatus(string Word, IReadOnlyList<AgentAlertGap> Gaps);
+/// <summary>
+/// The instance-level answer: <see cref="Word"/> is <c>ok</c> with no gap, <c>gaps</c> otherwise. <paramref name="CoveredSeverities"/> and
+/// <paramref name="CoveredErrors"/> (#11361) are the required items the Severe Error alert covers, empty unless the caller passed coverage.
+/// </summary>
+public sealed record AgentAlertInstanceStatus(
+    string Word, IReadOnlyList<AgentAlertGap> Gaps, IReadOnlyList<int> CoveredSeverities, IReadOnlyList<int> CoveredErrors)
+{
+    /// <summary>A status with nothing covered, the answer before the Severe Error alert existed.</summary>
+    public AgentAlertInstanceStatus(string word, IReadOnlyList<AgentAlertGap> gaps) : this(word, gaps, [], [])
+    {
+    }
+}
 
 /// <summary>
-/// #6874: the pure instance status over one capture's alerts. No I/O, so the web page and the Viewer can call it with the same facts
-/// and get the same words. Coverage is by alert existence: a severity or error with a DISABLED alert is reported as disabled, not as
-/// missing, so one alert is never counted as two gaps.
+/// #6874: the pure instance status over one capture's alerts, so the web page and the Viewer get the same words. A severity or
+/// error with a DISABLED alert is reported as disabled, not missing, so one alert is never two gaps.
 /// </summary>
 public static class AgentAlertStatus
 {
@@ -110,21 +119,43 @@ public static class AgentAlertStatus
     /// <summary>The errors every instance should alert on (823 and 824 are read and checksum failures, 825 is a read-retry).</summary>
     public static readonly IReadOnlyList<int> RequiredErrors = [823, 824, 825];
 
+    /// <summary>
+    /// The required severities the Severe Error alert pages on (#11361): those at or above <see cref="SevereErrorAlertRule.MinimumSeverity"/>.
+    /// From the rule's own constants, so a change to the rule moves the check. Severity 19 is never in it: system_health does not capture it.
+    /// </summary>
+    public static IReadOnlyList<int> SevereErrorCoveredSeverities { get; } =
+        RequiredSeverities.Where(s => s >= SevereErrorAlertRule.MinimumSeverity).ToList();
+
+    /// <summary>The required errors the Severe Error alert always pages on (#11361). Error 825 is never in it: system_health does not capture it.</summary>
+    public static IReadOnlyList<int> SevereErrorCoveredErrors { get; } =
+        RequiredErrors.Where(SevereErrorAlertRule.AlwaysPagedErrorNumbers.Contains).ToList();
+
     /// <summary>The gaps in one capture's alerts. <paramref name="alerts"/> is empty for the marker row: no alert defined is itself a gap.</summary>
-    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts)
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts) => Evaluate(alerts, severeErrorCoverage: false);
+
+    /// <summary>
+    /// The gaps in one capture's alerts (#11361). With <paramref name="severeErrorCoverage"/> the severities and errors the Severe Error
+    /// alert covers (see <see cref="SevereErrorCoverage"/>) leave the gaps and come back on the status as covered.
+    /// </summary>
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, bool severeErrorCoverage)
     {
         ArgumentNullException.ThrowIfNull(alerts);
         var gaps = new List<AgentAlertGap>();
 
-        if (alerts.Count == 0)
+        var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
+        var missingErrors = RequiredErrors.Where(e => !alerts.Any(a => a.MessageId == e)).ToList();
+        var coveredSeverities = severeErrorCoverage ? missingSeverities.Where(SevereErrorCoveredSeverities.Contains).ToList() : new List<int>();
+        var coveredErrors = severeErrorCoverage ? missingErrors.Where(SevereErrorCoveredErrors.Contains).ToList() : new List<int>();
+        missingSeverities = missingSeverities.Except(coveredSeverities).ToList();
+        missingErrors = missingErrors.Except(coveredErrors).ToList();
+
+        if (alerts.Count == 0 && (!severeErrorCoverage || missingSeverities.Count > 0 || missingErrors.Count > 0))
             gaps.Add(new AgentAlertGap(NoAlertsDefined, "No SQL Server Agent alert is defined on this instance.", [], []));
 
-        var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
         if (missingSeverities.Count > 0)
             gaps.Add(new AgentAlertGap(MissingSeverityAlerts,
                 $"No alert for severity {Join(missingSeverities)}.", [], missingSeverities));
 
-        var missingErrors = RequiredErrors.Where(e => !alerts.Any(a => a.MessageId == e)).ToList();
         if (missingErrors.Count > 0)
             gaps.Add(new AgentAlertGap(MissingErrorAlerts,
                 $"No alert for error {Join(missingErrors)}.", [], missingErrors));
@@ -143,7 +174,7 @@ public static class AgentAlertStatus
             gaps.Add(new AgentAlertGap(FiredUnnotified,
                 "An alert fired in the window and told no operator.", unnotified, []));
 
-        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps);
+        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps, coveredSeverities, coveredErrors);
     }
 
     /// <summary>
@@ -164,10 +195,9 @@ public static class AgentAlertStatus
 }
 
 /// <summary>
-/// #6874: the SQL Server Agent alerts in place, from <c>collect.agent_alerts</c> (V222): one row per alert per pass, or one all-NULL
-/// marker row when the instance has none. The newest capture in the window gives the alerts; the oldest gives the starting
-/// <c>occurrence_count</c> for "fired in the window". Both reads are bounded by <c>server_id</c> and the window on
-/// <c>collection_time</c> (<c>idx_agent_alerts_time</c>).
+/// #6874: the SQL Server Agent alerts from <c>collect.agent_alerts</c> (V222): one row per alert per pass, or one all-NULL marker row
+/// when the instance has none. The newest capture gives the alerts, the oldest the starting <c>occurrence_count</c>. Bounded by
+/// <c>server_id</c> and <c>collection_time</c> (<c>idx_agent_alerts_time</c>).
 /// </summary>
 public static class DarlingAgentAlertReader
 {
@@ -216,22 +246,76 @@ ORDER BY n.alert_id NULLS LAST";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            newest = reader.GetDateTime(0);
-            oldest = reader.GetDateTime(1);
-            captures = checked((int)reader.GetInt64(2));
-            if (reader.IsDBNull(3))
-                continue; // the marker row: a capture with no alert
-            var hasTwo = captures >= 2;
-            int? OptInt(int i) => reader.IsDBNull(i) ? null : reader.GetInt32(i);
-            string? OptText(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
-            DateTime? OptTime(int i) => reader.IsDBNull(i) ? null : reader.GetDateTime(i);
-            var count = OptInt(15);
-            alerts.Add(new AgentAlertFact(
-                reader.GetInt32(3), OptText(4), reader.IsDBNull(5) ? null : reader.GetBoolean(5), OptText(6), OptInt(7), OptInt(8),
-                OptText(9), OptText(10), OptText(11), OptInt(12), OptTime(13), OptTime(14), count, OptTime(16),
-                OptInt(17), OptInt(18), OptText(19), AgentAlertStatus.Fired(OptInt(20), count, hasTwo)));
+            ReadRow(reader, 0, ref newest, ref oldest, ref captures, alerts);
         }
 
         return new AgentAlertRead(alerts, newest, oldest, captures);
+    }
+
+    /// <summary>
+    /// #11968: <see cref="AlertsSql"/> for every id in $4, one lateral probe per id, so each server's read is the statement and the index read it was and its
+    /// rows are the same rows, each led by the server id. $2 start, $3 end. A server with no capture in the window has no row.
+    /// </summary>
+    public static readonly string FleetAlertsSql =
+        "SELECT s.server_id, x.* FROM unnest($4::int[]) AS s(server_id) CROSS JOIN LATERAL (" + AlertsSql.Replace("$1", "s.server_id") + ") AS x";
+
+    /// <summary>
+    /// #11968: <see cref="ReadAsync"/> for every id in <paramref name="serverIds"/> in one statement. A server with no capture in the window has no entry, where
+    /// the per-server read answers it with <see cref="AgentAlertRead.HasCapture"/> false.
+    /// </summary>
+    public static async Task<Dictionary<int, AgentAlertRead>> ReadFleetAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime start, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var reads = new Dictionary<int, AgentAlertRead>();
+        var ids = serverIds.Distinct().ToArray();
+        if (ids.Length == 0)
+            return reads;
+
+        await using var command = postgres.CreateCommand(FleetAlertsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(0); // $1 is spelled s.server_id in the statement
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+
+        var partial = new Dictionary<int, (DateTime? Newest, DateTime? Oldest, int Captures, List<AgentAlertFact> Alerts)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            if (!partial.TryGetValue(serverId, out var row))
+                row = (null, null, 0, new List<AgentAlertFact>());
+
+            var (newest, oldest, captures, alerts) = row;
+            ReadRow(reader, 1, ref newest, ref oldest, ref captures, alerts);
+            partial[serverId] = (newest, oldest, captures, alerts);
+        }
+
+        foreach (var (serverId, row) in partial)
+            reads[serverId] = new AgentAlertRead(row.Alerts, row.Newest, row.Oldest, row.Captures);
+
+        return reads;
+    }
+
+    /// <summary>One <see cref="AlertsSql"/> row. <paramref name="o"/> is the ordinal of its first column (1 under the fleet read).</summary>
+    private static void ReadRow(NpgsqlDataReader reader, int o, ref DateTime? newest, ref DateTime? oldest, ref int captures, List<AgentAlertFact> alerts)
+    {
+        newest = reader.GetDateTime(o);
+        oldest = reader.GetDateTime(o + 1);
+        captures = checked((int)reader.GetInt64(o + 2));
+        if (reader.IsDBNull(o + 3))
+            return; // the marker row: a capture with no alert
+        var hasTwo = captures >= 2;
+        int? OptInt(int i) => reader.IsDBNull(o + i) ? null : reader.GetInt32(o + i);
+        string? OptText(int i) => reader.IsDBNull(o + i) ? null : reader.GetString(o + i);
+        DateTime? OptTime(int i) => reader.IsDBNull(o + i) ? null : reader.GetDateTime(o + i);
+        var count = OptInt(15);
+        alerts.Add(new AgentAlertFact(
+            reader.GetInt32(o + 3), OptText(4), reader.IsDBNull(o + 5) ? null : reader.GetBoolean(o + 5), OptText(6), OptInt(7), OptInt(8),
+            OptText(9), OptText(10), OptText(11), OptInt(12), OptTime(13), OptTime(14), count, OptTime(16),
+            OptInt(17), OptInt(18), OptText(19), AgentAlertStatus.Fired(OptInt(20), count, hasTwo)));
     }
 }

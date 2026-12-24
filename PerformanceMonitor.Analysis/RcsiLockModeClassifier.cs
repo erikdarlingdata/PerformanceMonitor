@@ -11,10 +11,9 @@ using System;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// How a blocked-process <c>lock_mode</c> classifies for the RCSI reader-vs-writer
-/// share (B3 Phase 3, M-1). RCSI eliminates ONLY reader-blocked-by-writer contention,
-/// so the share's numerator is reader-side rows and the denominator is reader+writer
-/// rows; DDL/compile/bulk modes are excluded entirely (RCSI-irrelevant).
+/// How a blocked-process <c>lock_mode</c> classifies for the RCSI reader-vs-writer share. RCSI eliminates only
+/// reader-blocked-by-writer contention, so the numerator is reader-side rows, the denominator is reader plus writer rows,
+/// and DDL/compile/bulk modes are excluded.
 /// </summary>
 public enum RcsiLockClass
 {
@@ -29,14 +28,10 @@ public enum RcsiLockClass
 }
 
 /// <summary>
-/// Canonical reference classifier for the RCSI reader/writer split over the FULL
-/// <c>lock_mode</c> vocabulary (M-1). The Lite and Darling DB_CONFIG drill-downs (#7448)
-/// read their waits grouped by lock_mode and classify each through RcsiFigureAccumulator,
-/// which calls this class, so no store carries a second copy in SQL. A store SQL that ever
-/// classifies server-side must mirror this
-/// exactly: reader = S / IS / RangeS-*; writer = X / IX / U / UIX / RangeX-* /
-/// RangeI-*; Sch-S / Sch-M / BU and any unknown token are Excluded. Pure + exhaustively
-/// golden-tested so the classification cannot drift unnoticed.
+/// Reference classifier for the RCSI reader/writer split over the full <c>lock_mode</c> vocabulary. The Lite and Darling
+/// DB_CONFIG drill-downs (#7448) classify through RcsiFigureAccumulator, which calls this class. A store SQL that classifies
+/// server-side must mirror it: reader = S / IS / RangeS-*; writer = X / IX / U / UIX / RangeX-* / RangeI-*; Sch-S / Sch-M / BU
+/// and unknown tokens are Excluded.
 /// </summary>
 public static class RcsiLockModeClassifier
 {

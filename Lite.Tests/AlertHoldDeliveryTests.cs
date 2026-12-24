@@ -138,22 +138,29 @@ public sealed class AlertHoldDeliveryTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    var buffer = new byte[16 * 1024];
-                    var seen = new StringBuilder();
-                    while (!seen.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    try
                     {
-                        var read = await stream.ReadAsync(buffer, _stop.Token);
-                        if (read == 0)
-                            break;
-                        seen.Append(Encoding.ASCII.GetString(buffer, 0, read));
-                    }
+                        using var stream = client.GetStream();
+                        var buffer = new byte[16 * 1024];
+                        var seen = new StringBuilder();
+                        while (!seen.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                        {
+                            var read = await stream.ReadAsync(buffer, _stop.Token);
+                            if (read == 0)
+                                break;
+                            seen.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        }
 
-                    Interlocked.Increment(ref _requests);
-                    var response = Encoding.ASCII.GetBytes(
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                        Interlocked.Increment(ref _requests);
+                        var response = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next accept, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }

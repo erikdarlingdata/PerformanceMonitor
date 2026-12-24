@@ -99,7 +99,7 @@ public sealed class FileIoDatabaseFilterLiveTests
             /* The tool overload: the page holds only the chosen databases and names them. */
             var page = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbA, DbB]), ct)).RootElement;
             Assert.Equal("the chosen databases", page.GetProperty("database_name").GetString());
-            Assert.Equal(all.CapturedAt!.Value.ToString("o"), page.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(all.CapturedAt!.Value, DateTimeKind.Utc).ToString("o"), page.GetProperty("captured_at").GetString());
             Assert.All(page.GetProperty("files").EnumerateArray(), f => Assert.Equal(DbA, f.GetProperty("database_name").GetString()));
             var one = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbC), ct)).RootElement;
             Assert.Equal(DbC, one.GetProperty("database_name").GetString());
@@ -197,7 +197,8 @@ public sealed class FileIoDatabaseFilterLiveTests
             var publicOne = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(postgres, ServerName, 1, asOf, null, DbA, ct)).RootElement;
             Assert.Equal("file", publicOne.GetProperty("series_grain").GetString());
             var padded = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(postgres, ServerName, 1, asOf, null, " " + DbA, ct)).RootElement;
-            Assert.Equal("empty", padded.GetProperty("status").GetString());
+            /* #12948: no run of the collector is logged for the range, so nothing was watched. */
+            Assert.Equal("unavailable", padded.GetProperty("status").GetString());
 
             bodySucceeded = true;
         }
@@ -283,10 +284,10 @@ public sealed class FileIoDatabaseFilterLiveTests
             var end = await SeedAsync(cs!, ct);
             var asOf = end.ToString("o");
 
-            /* A list that matches nothing: empty, about the set, never a verdict on the server's collection. */
+            /* A list that matches nothing, with no run logged (#12948): unavailable, about the set, never a verdict on the server's collection. */
             var many = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(
                 postgres, ServerName, 1, asOf, null, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), TrendBudget.Chart, ct)).RootElement;
-            Assert.Equal("empty", many.GetProperty("status").GetString());
+            Assert.Equal("unavailable", many.GetProperty("status").GetString());
             Assert.Contains("for the chosen databases", many.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal("the chosen databases", many.GetProperty("database_name").GetString());
             Assert.DoesNotContain("genuinely quiet", many.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -294,7 +295,7 @@ public sealed class FileIoDatabaseFilterLiveTests
             /* One name keeps its sentence, and now echoes the name. */
             var one = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(
                 postgres, ServerName, 1, asOf, null, DatabaseFilter.One("NoSuchDb"), TrendBudget.Chart, ct)).RootElement;
-            Assert.Equal("empty", one.GetProperty("status").GetString());
+            Assert.Equal("unavailable", one.GetProperty("status").GetString());
             Assert.Contains("database 'NoSuchDb'", one.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal("NoSuchDb", one.GetProperty("database_name").GetString());
 
@@ -302,8 +303,8 @@ public sealed class FileIoDatabaseFilterLiveTests
                filtered answers above are about names, and keep their sentences). */
             var quiet = JsonDocument.Parse(await DarlingMcpTrendTools.GetFileIoTrend(
                 postgres, ServerName, 1, end.AddDays(-30).ToString("o"), null, DatabaseFilter.All, TrendBudget.Chart, ct)).RootElement;
-            Assert.Equal("empty", quiet.GetProperty("status").GetString());
-            Assert.Contains("not a report that nothing happened", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("unavailable", quiet.GetProperty("status").GetString());
+            Assert.Contains("so nothing was watched.", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain("genuinely quiet", quiet.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal(JsonValueKind.Null, quiet.GetProperty("database_name").ValueKind);
 

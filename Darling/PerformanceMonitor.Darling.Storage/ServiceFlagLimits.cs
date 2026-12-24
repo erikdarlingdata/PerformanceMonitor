@@ -11,12 +11,10 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The ranges the numeric service flags in <c>config.config_service</c> must meet before they are written (#6393): the Query
-/// Store text budget (MB), the concurrent server sweeps and the Query Store fetch top N, and (#9638) the plan content retention days,
-/// the compose statement timeout and the plan XML compression mode. One definition for every writer, so the
-/// Viewer's Settings window and the <c>update_service_flags</c> MCP tool refuse the same values in the same words, and the service's
-/// clamp-on-read (<c>StoreConfigProvider</c>) uses the same bounds. Pure. Each method returns the refusal text, or null when the value
-/// is fine.
+/// The ranges the numeric service flags in <c>config.config_service</c> must meet before they are written (#6393, #9638).
+/// One definition for every writer, so the Viewer's Settings window and the <c>update_service_flags</c> MCP tool refuse the
+/// same values in the same words, and the service's clamp-on-read (<c>StoreConfigProvider</c>) uses the same bounds. Each
+/// method returns the refusal text, or null when the value is fine.
 /// </summary>
 public static class ServiceFlagLimits
 {

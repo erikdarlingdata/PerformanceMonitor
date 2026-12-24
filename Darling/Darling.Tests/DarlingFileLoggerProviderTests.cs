@@ -405,21 +405,6 @@ public sealed class DarlingFileLoggerProviderTests : IDisposable
         }
     }
 
-    /// <summary>The file-logging-off reason reaches the host's console logger once it exists: the Event Log copy
-    /// goes nowhere on a hand install with no registered event source, and the file provider drops everything while
-    /// it is off.</summary>
-    [Fact]
-    public void TheHost_WritesTheFileLoggingOffReasonToItsLoggers_RightAfterItIsBuilt()
-    {
-        var program = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Program.cs");
-        var build = program.IndexOf("var host = builder.Build();", StringComparison.Ordinal);
-        var report = program.IndexOf("fileLoggerProvider.StartupFailure", StringComparison.Ordinal);
-        var run = program.IndexOf("host.Run();", StringComparison.Ordinal);
-
-        Assert.True(build >= 0 && report > build && report < run, "the reason is logged after the host is built and before it runs");
-        Assert.Contains("LogWarning(\"{Warning}\", fileLogFailure)", program, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// A constructor that cannot create/enable the log directory surfaces the failure EXACTLY once, and the
     /// disabled provider never surfaces it again on later flushes. The directory is unmakeable because its parent

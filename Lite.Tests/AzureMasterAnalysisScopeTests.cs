@@ -346,6 +346,24 @@ public class AzureMasterAnalysisScopeTests : IClassFixture<SharedDuckDbFixture>,
         Assert.Single((System.Collections.IList)finding.DrillDown["top_deadlocks"]);
     }
 
+    /// <summary>#11469: a top_deadlocks item's deadlock_time is the XE timestamp (naive UTC), so it ends in Z and prints the same way as the
+    /// item's time beside it. The seeded row carries one instant in both columns.</summary>
+    [Fact]
+    public async Task TopDeadlockEvidence_DeadlockTime_EndsInZ_AndPrintsLikeTime()
+    {
+        await SeedDeadlocksAsync(1, "GP");
+        var finding = new AnalysisFinding { DrillDown = new Dictionary<string, object>() };
+        var method = typeof(DrillDownCollector).GetMethod("CollectTopDeadlocks", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+        await (Task)method.Invoke(new DrillDownCollector(_duckDb), new object[] { finding, Context(null) })!;
+
+        var item = System.Text.Json.JsonSerializer.SerializeToElement(finding.DrillDown["top_deadlocks"])[0];
+        var time = item.GetProperty("time").GetString()!;
+        var deadlockTime = item.GetProperty("deadlock_time").GetString()!;
+        Assert.EndsWith("Z", deadlockTime, StringComparison.Ordinal);
+        Assert.Equal(time, deadlockTime);
+    }
+
     [Fact]
     public async Task TopDeadlockEvidence_KeepsAMixedDeadlockWhoseStoredDatabaseIsInTheList()
     {

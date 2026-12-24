@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -14,15 +15,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the kernel-time family (filled by lane 28 of #3691). Value-stated from the facts — cores busy over the
-/// window (peak, mean, and against the routine when the anomaly carries one), the user/system split, the plan-CPU
-/// share, the statement that burned the most kernel time by <c>query_id</c>, and the burning-versus-waiting
-/// decomposition that says whether the box is out of CPU or the backends are parked — with the counter-objective
-/// named on every recommendation. Every block says the reading is <c>pg_stat_kcache</c>'s (per top-level statement,
-/// so background processes, nested and untracked work are outside it) and that no core count is known here, so a
-/// cores-busy figure is never a host CPU percent. No <c>CREATE INDEX</c> text anywhere (D8); durability settings are
-/// not a lever (D6). The <c>unavailable</c> shape gets its own card: on the measured fleet the extension does not
-/// exist, and "not measurable here, and why" must never read as "no CPU".
+/// Advice for the kernel-time family (#3691). Value-stated from the facts, with the counter-objective named on every
+/// recommendation. Every block says the reading is <c>pg_stat_kcache</c>'s (per top-level statement, so background,
+/// nested and untracked work are outside it) and that no core count is known, so cores busy is never a host CPU
+/// percent. No <c>CREATE INDEX</c> text, and durability settings are not a lever. The <c>unavailable</c> card says
+/// the extension is not measurable here, which must never read as "no CPU".
 /// </summary>
 public static partial class PgTargetAdvice
 {
@@ -40,20 +37,204 @@ public static partial class PgTargetAdvice
         "of the generic plan not fitting every parameter. No host CPU percent is known here: pg_stat_kcache counts CPU " +
         "seconds, not cores installed, so read the host's own metrics for the ceiling before adding cores.";
 
-    /* filled by lane 28 */
     private static partial AdviceBlock? ComposeKernel(string key, IReadOnlyDictionary<string, Fact> factsByKey) =>
         key switch
         {
             PgTargetFactKeys.CpuBurnCores => ComposeCpuBurnCores(factsByKey),
             PgTargetFactKeys.CpuDecomposition => ComposeCpuDecomposition(factsByKey),
+            PgTargetFactKeys.HostDiskLow => ComposeHostDiskLow(factsByKey),
+            PgTargetFactKeys.TlsCertificateExpiry => ComposeTlsCertificateExpiry(factsByKey),
+            PgTargetFactKeys.HostMountLow => ComposeHostMountLow(factsByKey),
+            PgTargetFactKeys.DiskFullForecast => ComposeDiskFullForecast(factsByKey),
             _ => null,
         };
 
     /// <summary>
-    /// <c>PG_CPU_BURN_CORES</c>: the context fact's own block — the window's cores busy (peak, mean), the user/system and
-    /// plan-CPU shares and the top statement, read off the fact and never assumed; or, in the <c>unavailable</c> shape,
-    /// which reason. Base 0, so this roots no card; reached by key through <c>get_analysis_facts</c> and
-    /// <see cref="Static"/>.
+    /// Advice for <c>PG_TLS_CERT_EXPIRY</c> (#12189): days left on the TLS certificate. Past <c>NotAfter</c> every
+    /// client that verifies it fails to connect. PostgreSQL 10 and later re-reads the ssl files on SIGHUP, so the fix
+    /// is a renewed certificate and a reload, with no restart.
+    /// </summary>
+    private static AdviceBlock ComposeTlsCertificateExpiry(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.TlsCertificateExpiry);
+
+        const string Fix =
+            "Install a renewed certificate and key where ssl_cert_file and ssl_key_file point, then reload the server: pg_ctl reload, or " +
+            "SELECT pg_reload_conf() from a superuser session. PostgreSQL 10 and later re-reads the ssl files on SIGHUP, so no restart and no dropped " +
+            "connection is needed (a session already open keeps the certificate it started with). If the certificate comes from a CA, renew it there first; " +
+            "if it is self-signed, generate a new one with the same subject and give clients the new file when they pin it.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "The server's TLS certificate is close to expiry or expired",
+                Investigation: "The certificate the server presents to the collector is within the warning window or past its end date. The date was not frozen into this finding: get_pg_server_config carries the newest certificate with the time it was seen.",
+                Remediation: Fix);
+        }
+
+        if ((KnobMeta(fact, PgTargetScorer.TlsCertNotYetValidKey) ?? 0) > 0)
+        {
+            var starts = KnobMeta(fact, PgTargetScorer.TlsCertNotBeforeUnixKey) is { } beforeUnix
+                ? System.DateTimeOffset.FromUnixTimeSeconds((long)beforeUnix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                : "a later date";
+            return new AdviceBlock(
+                Headline: $"The server's TLS certificate is not valid yet (it starts {starts})",
+                Investigation: $"The certificate the server presents to the collector has a start date of {starts}, which is still ahead. Every client that verifies the certificate refuses it until then, so those connections fail now, which is why this grades critical whatever the end date says. The usual causes are a server or CA clock that is behind, or a certificate issued with a future start.",
+                Remediation: "Check the clock on the PostgreSQL host and on the certificate authority, and correct it if it is behind. If the clocks are right, issue a certificate whose start date has passed, install it where ssl_cert_file points, and reload the server (pg_ctl reload, or SELECT pg_reload_conf()).");
+        }
+
+        var days = fact.Value;
+        var when = KnobMeta(fact, PgTargetScorer.TlsCertNotAfterUnixKey) is { } unix
+            ? System.DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+            : "an unknown date";
+        var span = days <= 0
+            ? $"expired on {when} ({System.Math.Max(0, (int)System.Math.Floor(-days))} day(s) ago)"
+            : $"expires on {when}, in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s)";
+        var bars = $"The grade is a warning at {PgTargetScorer.TlsCertWarnDays:0} days or fewer and critical at {PgTargetScorer.TlsCertCriticalDays:0} or fewer and once expired, the bars Darling's own listener certificate uses (chosen, not measured, threshold_lineage = 0).";
+
+        return new AdviceBlock(
+            Headline: days <= 0
+                ? $"The server's TLS certificate has expired ({when})"
+                : $"The server's TLS certificate expires in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s) ({when})",
+            Investigation: $"The certificate the server presents to the collector {span}. Past that date every client that verifies the certificate fails to connect. {bars}",
+            Remediation: Fix);
+    }
+
+    /// <summary>
+    /// Advice for <c>PG_HOST_DISK_LOW</c> (#12100): free space on the mount that holds the data directory, read through system_stats. Names the
+    /// get_pg_* tools that find what fills the volume, states the bar it was graded on and that the bar is chosen, not measured.
+    /// </summary>
+    private static AdviceBlock ComposeHostDiskLow(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.HostDiskLow);
+
+        const string Where =
+            "The mount that holds the data directory is running out of room, and PostgreSQL stops accepting writes when its volume is full. " +
+            "Three things fill it: table and index growth (get_pg_table_bloat and get_pg_index_bloat show what a rebuild gives back), WAL kept for a " +
+            "replication slot that is not consuming it (get_pg_replication_slots shows retained WAL per slot), and temp files from large sorts " +
+            "(get_pg_log_events with family temp_file). get_pg_host_stats lists every mount with its free bytes. ";
+
+        const string Fix =
+            "Remove the cause before adding space: drop an inactive replication slot you do not need, or fix the standby that stopped " +
+            "reading it, then look at the largest relations for bloat that a vacuum or a rebuild gives back. Growing the volume is the fast " +
+            "lever and it keeps whatever is filling it in place.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "Free space on the data directory mount is low",
+                Investigation: Where + "The reading was not frozen into this finding. get_pg_host_stats carries the newest free bytes with the time they were read.",
+                Remediation: Fix);
+        }
+
+        var free = KnobBytes(fact.Value);
+        var hasTotal = fact.Metadata.TryGetValue(PgTargetScorer.LocalStorageTotalBytesKey, out var total) && total > 0;
+        var bar = hasTotal
+            ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} mount"
+            : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+
+        return new AdviceBlock(
+            Headline: $"Free space on the data directory mount is low: {free} free",
+            Investigation: Where + $"The newest reading is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0).",
+            Remediation: Fix);
+    }
+
+    /// <summary>The metadata keys for the forecast's date (a <see cref="DateOnly.DayNumber"/>) and growth per day (#12770).</summary>
+    public const string DiskForecastDayKey = "full_day_number";
+
+    /// <summary>See <see cref="DiskForecastDayKey"/>.</summary>
+    public const string DiskForecastGrowthKey = "growth_bytes_per_day";
+
+    private static AdviceBlock ComposeDiskFullForecast(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.DiskFullForecast);
+        const string Where =
+            "PostgreSQL stops accepting writes when a volume it writes to is full. get_pg_capacity_forecast shows every volume's date and " +
+            "the fastest growing databases, and get_pg_host_stats lists the mounts. ";
+        const string Fix =
+            "Find what is growing before the date: a replication slot that is not consuming WAL, table and index growth or bloat, or " +
+            "temp files. Remove that cause, or add space to the volume while there is still time to plan it.";
+
+        if (fact is null
+            || !fact.Metadata.TryGetValue(DiskForecastDayKey, out var day)
+            || !fact.Metadata.TryGetValue(DiskForecastGrowthKey, out var growth))
+        {
+            return new AdviceBlock(Headline: "A volume is forecast to fill up", Investigation: Where, Remediation: Fix);
+        }
+
+        var date = DateOnly.FromDayNumber((int)day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var volume = string.IsNullOrEmpty(fact.ObjectName) ? "A volume" : fact.ObjectName;
+        return new AdviceBlock(
+            Headline: $"Volume {volume} is forecast to be full on {date}",
+            Investigation: Where + $"{volume} grows about {KnobBytes(growth)} a day, which fills it on {date}. " +
+                "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+            Remediation: Fix);
+    }
+
+    /// <summary>The metadata key that says how many tablespaces are known to live on the fact's subject mount (#12186).</summary>
+    public const string HostMountHoldersKey = "holders";
+
+    /// <summary>The metadata key for how many mounts of the host were graded, and how many of them are low (#12186).</summary>
+    public const string HostMountsGradedKey = "mounts_graded";
+
+    /// <summary>See <see cref="HostMountsGradedKey"/>.</summary>
+    public const string HostMountsLowKey = "mounts_low";
+
+    /// <summary>
+    /// Advice for <c>PG_HOST_MOUNT_LOW</c> (#12186): a mount that is not the data directory's is running out of room.
+    /// When no tablespace is known on it, the advice names a pg_wal or tablespace volume as the usual cause. The bars
+    /// are the data directory fact's and are chosen, not measured.
+    /// </summary>
+    private static AdviceBlock ComposeHostMountLow(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.HostMountLow);
+
+        const string Where =
+            "A volume of this server's host other than the data directory's is running out of room. The usual cause is a separate pg_wal volume (a full pg_wal " +
+            "volume ends in a PANIC and a server that will not start) or a tablespace volume. get_pg_disk_usage sizes pg_wal and the tablespaces, " +
+            "get_pg_replication_slots shows WAL retained for a slot that is not consuming it, and get_pg_host_stats lists every mount with its free bytes. ";
+
+        const string Fix =
+            "For a pg_wal volume, remove what holds WAL back before adding space: drop an inactive replication slot you do not need, fix the standby or the " +
+            "archive_command that stopped consuming it, and only then grow the volume. For a tablespace volume, look at the largest relations in it for bloat that " +
+            "a vacuum or a rebuild gives back, or move a relation with ALTER TABLE ... SET TABLESPACE, which rewrites it under an ACCESS EXCLUSIVE lock.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "Free space on a mount of this server's host is low",
+                Investigation: Where + "The reading was not frozen into this finding. get_pg_host_stats carries the newest free bytes of every mount with the time they were read.",
+                Remediation: Fix);
+        }
+
+        var free = KnobBytes(fact.Value);
+        var holders = KnobMeta(fact, HostMountHoldersKey) ?? 0;
+        var subject = string.IsNullOrEmpty(fact.ObjectName) ? "a mount on this server's host" : holders > 0 ? fact.ObjectName : $"a mount on this server's host ({fact.ObjectName})";
+        var hasTotal = fact.Metadata.TryGetValue(PgTargetScorer.LocalStorageTotalBytesKey, out var total) && total > 0;
+        var bar = hasTotal
+            ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} mount"
+            : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+
+        var others = new StringBuilder();
+        for (var i = 1; i < fact.Ranked.Count; i++)
+            others.Append(i == 1 ? " Also low: " : ", ").Append(fact.Ranked[i].ObjectName).Append(" (").Append(KnobBytes(fact.Ranked[i].Value)).Append(" free)");
+        if ((KnobMeta(fact, HostMountsLowKey) ?? 0) > fact.Ranked.Count)
+            others.Append(", and more (get_pg_host_stats lists them)");
+        if (others.Length > 0) others.Append('.');
+
+        var graded = KnobMeta(fact, HostMountsGradedKey);
+        var scope = graded is > 0 ? $" {graded:0} real file system mounts other than the data directory's were graded." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"Free space on {subject} is low: {free} free",
+            Investigation: Where + $"The newest reading of {subject} is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0)." + others + scope,
+            Remediation: Fix);
+    }
+
+    /// <summary>
+    /// <c>PG_CPU_BURN_CORES</c>: cores busy (peak, mean), the user/system and plan-CPU shares and the top statement,
+    /// read off the fact. The <c>unavailable</c> shape says which reason. Base 0, so it roots no card and is reached
+    /// by key through <c>get_analysis_facts</c> and <see cref="Static"/>.
     /// </summary>
     private static AdviceBlock ComposeCpuBurnCores(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -122,9 +303,9 @@ public static partial class PgTargetAdvice
     /// <summary>The top-statement sentence, shared by the proxy's block and the anomaly's.</summary>
     private static void AppendTopStatement(StringBuilder sb, Fact burn)
     {
-        if (KnobMeta(burn, PgTargetScorer.KernelTopQueryIdKey) is not { } topId) return;
+        if (burn.QueryId is not { } topId) return;
         var share = KnobMeta(burn, PgTargetScorer.KernelTopQueryShareKey) ?? 0;
-        sb.Append("Statement ").Append(QueryId(topId));
+        sb.Append("Statement ").Append(topId.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(burn.ObjectName))
             sb.Append(" in ").Append(burn.ObjectName);
         sb.Append(" burned ").Append(KnobPct(share)).Append(" of it: the CPU bad actor, ranked by kernel time, which is not the same " +
@@ -132,10 +313,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// <c>PG_CPU_DECOMPOSITION</c>: burning versus waiting as shares of observed backend time, which side dominates, at
-    /// which evidence grade the wait side rests (measured deltas or a sampling estimate), and where to look next.
-    /// The informational base roots no card; the co-fire that lifts it to 0.6 is read off the fact's amplifier results
-    /// upstream, and the prose says which side's instrument to read regardless.
+    /// <c>PG_CPU_DECOMPOSITION</c>: burning versus waiting as shares of observed backend time, which side dominates and
+    /// whether the wait side rests on measured deltas or a sampling estimate. The informational base roots no card, and
+    /// the co-fire that lifts it to 0.6 is read upstream from the fact's amplifier results.
     /// </summary>
     private static AdviceBlock ComposeCpuDecomposition(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -216,7 +396,7 @@ public static partial class PgTargetAdvice
 
     private static AdviceBlock? s_cpuBurnStatic;
 
-    /* filled by lane 28 — the ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
+    /* The ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
        the anomaly's prose lives with its family and the shared prefix routing never reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposeCpuBurnAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -260,6 +440,4 @@ public static partial class PgTargetAdvice
 
     private static string Cores(double cores) =>
         cores.ToString("0.##", CultureInfo.InvariantCulture) + (cores == 1 ? " core" : " cores");
-
-    private static string QueryId(double id) => id.ToString("0", CultureInfo.InvariantCulture);
 }

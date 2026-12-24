@@ -13,13 +13,10 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one meaning of an entry in an excluded-databases list (#9050). <c>*</c> matches any run of characters,
-/// including none. Nothing else is a wildcard: <c>?</c>, <c>%</c>, <c>_</c> and <c>[</c> are literal characters,
-/// and an entry without <c>*</c> is an exact name, as it always was (database names often hold <c>_</c>, so
-/// LIKE syntax would have changed existing lists). The C# match (<see cref="Matches"/>) and the SQL spelling
-/// (<see cref="ToLikePattern"/>) live side by side so a collector's SQL and an alert's C# filter cannot disagree
-/// about which names an entry covers. Case follows the caller: C# folds case (as every filter of the list always
-/// has), SQL follows the column's collation.
+/// The meaning of an entry in an excluded-databases list (#9050). <c>*</c> matches any run of characters, including
+/// none. Nothing else is a wildcard, so an entry without <c>*</c> is an exact name (database names often hold <c>_</c>).
+/// The C# match (<see cref="Matches"/>) and the SQL spelling (<see cref="ToLikePattern"/>) sit together so a
+/// collector's SQL and an alert's C# filter agree. C# folds case, SQL follows the column's collation.
 /// </summary>
 public static class DatabaseNamePattern
 {
@@ -52,9 +49,9 @@ public static class DatabaseNamePattern
     }
 
     /// <summary>
-    /// True when <paramref name="name"/> is covered by <paramref name="entry"/>, ignoring case. A match-all entry covers nothing. An entry without
-    /// <c>*</c> must equal the name; with <c>*</c>, each run of characters between stars must appear in order, the
-    /// first at the start and the last at the end.
+    /// True when <paramref name="name"/> is covered by <paramref name="entry"/>, ignoring case. An entry without
+    /// <c>*</c> must equal the name. With <c>*</c>, the runs between stars appear in order, the first at the start and
+    /// the last at the end. A match-all entry covers nothing.
     /// </summary>
     public static bool Matches(string? entry, string? name)
     {
@@ -145,11 +142,10 @@ public static class DatabaseNamePattern
     }
 
     /// <summary>
-    /// The entry as a <c>LIKE</c> operand for <c>ESCAPE '\'</c>: <c>*</c> becomes <c>%</c>, and the escape
-    /// character, <c>%</c> and <c>_</c> are escaped so they stay literal. <paramref name="escapeBracket"/> also
-    /// escapes <c>[</c>, which SQL Server's LIKE reads as the start of a character class and PostgreSQL's does not.
-    /// Escaping it is harmless on PostgreSQL (a backslash makes the next character literal), so one spelling serves
-    /// both there. DuckDB's ILIKE refuses an escape before a character that is not special, so its callers pass false.
+    /// The entry as a <c>LIKE</c> operand for <c>ESCAPE '\'</c>: <c>*</c> becomes <c>%</c>, and the escape character,
+    /// <c>%</c> and <c>_</c> are escaped. <paramref name="escapeBracket"/> also escapes <c>[</c>, a character class in
+    /// SQL Server's LIKE. PostgreSQL accepts the escape. DuckDB's ILIKE refuses an escape before a non-special
+    /// character, so its callers pass false.
     /// </summary>
     public static string ToLikePattern(string entry, bool escapeBracket)
     {

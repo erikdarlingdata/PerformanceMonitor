@@ -15,11 +15,8 @@ using PerformanceMonitor.Alerting;
 
 namespace PerformanceMonitorLite.Services;
 
-/// <summary>
-/// The DuckDB read behind the forced-plan-failure alert (#2157) — Darling's Postgres query ported, kept
-/// deliberately shape-for-shape with it so the two apps can never disagree about what counts as a new
-/// failure.
-/// </summary>
+/// <summary>The DuckDB read behind the forced-plan-failure alert (#2157), kept shape-for-shape with Darling's Postgres query
+/// so the two apps agree on what counts as a new failure.</summary>
 public sealed partial class LocalDataService
 {
     /// <summary>How far back <see cref="ForcePlanFailuresSql"/> looks for a plan's two most recent
@@ -27,31 +24,14 @@ public sealed partial class LocalDataService
     internal static readonly TimeSpan ForcePlanFailureWindow = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// Forced plans whose failure counter ROSE between the two most recent collections that carried the
-    /// plan. $1 server_id.
-    ///
-    /// <para>query_store_stats holds one row per plan PER INTERVAL per collection and the forcing columns
-    /// are plan-level attributes repeated across them, so each (plan, collection_time) collapses to one
-    /// value with MAX before any comparison. The two-hour window bounds the scan: a plan not collected
-    /// inside it is not failing right now, and Query Store's 900s flush cadence means an active plan
-    /// appears several times within it.</para>
-    ///
-    /// <para>The <c>&gt;</c> is what makes this a delta read — equal counters are silence, and a LOWER
-    /// counter (an unforce/re-force reset) is silence rather than a negative delta.</para>
-    ///
-    /// <para>The window's lower bound is BOUND as <c>$2</c>, not written <c>now() - INTERVAL '2 hours'</c>.
-    /// <c>collection_time</c> is a naive-UTC <c>TIMESTAMP</c> and <c>now()</c> is <c>TIMESTAMP WITH TIME
-    /// ZONE</c>, so the mixed comparison resolves the naive side in the session's TimeZone — which DuckDB
-    /// takes from the host — and the window silently widens west of UTC and narrows to nothing east of it.
-    /// Darling's twin carries the same bound for the same reason; keeping the two shape-for-shape is what
-    /// stops the apps disagreeing about what counts as a new failure.</para>
-    ///
-    /// <para>The newer sighting's <c>collection_time</c> rides along as <c>observed_at</c>, second to last
-    /// (#3579): the delta is a fact about two collections that reads identically on every alert pass until
-    /// the next collection lands, and the engine needs the observation's identity to fire once per
-    /// collection rather than once per cooldown. Appended so the seven ordinals already bound do not move;
-    /// Darling's twin carries the same column at the same position, and the Lite.Tests parity pin holds the
-    /// two texts equal but for the view name.</para>
+    /// Forced plans whose failure counter ROSE between the two most recent collections that carried the plan. $1 server_id.
+    /// <para>query_store_stats repeats the forcing columns per interval, so MAX collapses each (plan, collection_time) first.
+    /// Equal or LOWER counters (an unforce/re-force reset) are silence.</para>
+    /// <para>The window start is BOUND as <c>$2</c>: <c>collection_time</c> is naive UTC, so comparing it with <c>now()</c>
+    /// resolves in the host's TimeZone and widens or empties the window. Darling's twin binds it too.</para>
+    /// <para>The newer sighting's <c>collection_time</c> is <c>observed_at</c> (#3579): the alert engine fires once per
+    /// collection, not once per cooldown. It is appended so the seven bound ordinals do not move, at the same position as in
+    /// Darling's twin.</para>
     /// </summary>
     /* The ninth column, prior_observed_at, exists for text parity with Darling (#4659), where it lets a pass
        reuse its previous answer. Lite does not read it. */
@@ -112,17 +92,12 @@ ORDER BY n.database_name, n.query_id, n.plan_id";
     /// <summary>The same text over the hot table alone, for a window the Parquet archive holds nothing from (#7256).</summary>
     private static readonly string ForcePlanFailuresHotOnlySql = ForcePlanFailuresSql.Replace("v_query_store_stats", PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats"), StringComparison.Ordinal);
 
-    /// <summary>
-    /// Runs <see cref="ForcePlanFailuresSql"/> for one server. The query reads <c>v_query_store_stats</c>, so it
-    /// scans Parquet like the watermark reads' cache misses do, and it shares their limit (#5377): it takes a
-    /// slot of the process-wide <see cref="ArchiveReadLimiter"/> FIRST and the database read lock after it
-    /// (<see cref="OpenConnectionAsync(ReadPhaseTimer?, CancellationToken, string?, string?)"/>), and gives the lock back first, so a pass that waits for a slot holds
-    /// no lock. A cancelled wait takes nothing and releases nothing.
-    ///
-    /// <para>The window is two hours and the archive's newest row is usually days old, so the read asks
-    /// <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> first and, when the archive has nothing in the window,
-    /// reads the hot table alone: no slot, and no Parquet file opened (#7256). Each pass used to read every file's footer
-    /// whatever the window, holding the read lock for the whole read.</para>
+    /// <summary>Runs <see cref="ForcePlanFailuresSql"/> for one server. It scans Parquet, so it takes an
+    /// <see cref="ArchiveReadLimiter"/> slot FIRST and the read lock after it
+    /// (<see cref="OpenConnectionAsync(ReadPhaseTimer?, CancellationToken, string?, string?)"/>), then gives the lock back first
+    /// (#5377). A cancelled wait takes and releases nothing.
+    /// <para>The archive is usually older than the window, so <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> then reads the
+    /// hot table alone, with no slot and no Parquet file (#7256).</para>
     /// </summary>
     public async Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(int serverId, CancellationToken cancellationToken = default)
     {

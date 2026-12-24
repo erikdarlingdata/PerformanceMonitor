@@ -85,6 +85,9 @@ Each entry in `tables` has these fields.
 | `change_key_columns`, `change_baseline`, `change_rows_suppressed` | change grain | The change key, whether this is a full baseline and the rows suppressed as unchanged. |
 | `schema_fingerprint` | when computed | A fingerprint of the source schema, to detect drift. |
 | `store_read_ms`, `store_connect_ms`, `window_cache_build_ms`, `pace_sleep_ms`, `parse_ms`, `content_fetch_calls`, `content_rows_fetched`, `content_bytes_fetched` | when measured | A split of the store time. A field that is not measured is left out. |
+| `key_merge_ms`, `state_open_ms`, `state_filter_ms`, `plan_fetch_gate_ms`, `content_resolve_ms`, `content_loop_ms`, `row_append_ms`, `sha256_ms` | `plan_shape` and its companions, `query_text` (when measured) | Local phases of the dimension exporters, in ms: reading and merging the keys out of the window file, opening the state store, the state-store filters, the plan-fetch gate, resolving Query Store keys to digests or text, the content loop end to end (it contains `row_append_ms`, `parse_ms`, the pacing sleep and the content fetches), appending rows to the parquet writers, and hashing the file. A phase that did not run is left out. |
+| `window_open_ms`, `wide_gate_ms`, `wide_validate_ms`, `wide_server_names_ms`, `wide_name_ms`, `compare_ms`, `window_build_ms` | `query_store_stats`, with `--query-store-source wide` or `compare` | Phases of the Query Store window build in ms, next to `wide_read_ms` and `raw_read_ms`. `window_build_ms` is the whole build and contains the others. |
+| `upload_ms` | with `--upload` | Wall time to upload this entry's file. The exporter writes the manifest again with these times before it uploads the manifest. |
 
 A field that does not apply to a table is left out or null. New fields can appear in any manifest without a version bump.
 
@@ -326,7 +329,7 @@ Counter columns in cumulative tables grow until the source restarts. Rows in a `
 - `_delta_in_hour` sums the steps between the hour's own samples. The step from the previous hour's last sample into this hour belongs to no hour, so a day's sum of `_delta_in_hour` is a lower bound on the counter's growth.
 - `_delta_hour_bridged` adds that step. The exporter reads each key's last sample before the window (`read_from` on the entry is the window start minus that lookback) and counts the step from it to the hour's first sample. A day's sum of `_delta_hour_bridged` is the counter's growth over the day. When no sample exists in the lookback, the two columns are equal.
 
-The tables with counter columns are `pg_statement_stats_hourly`, `pg_database_stats_hourly`, `pg_io_stats_hourly` and `pg_write_stats_hourly`.
+The tables with counter columns are `pg_statement_stats_hourly`, `pg_database_stats_hourly`, `pg_io_stats_hourly`, `pg_write_stats_hourly` and `pg_replication_slot_stats_hourly`.
 
 The Parquet types follow the store types. Exact numerics with a precision and scale stay `DECIMAL(p,s)`. Unconstrained numerics become `DOUBLE`. The manifest lists the DuckDB type of every column.
 

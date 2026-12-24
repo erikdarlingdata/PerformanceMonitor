@@ -467,13 +467,20 @@ public class AnalysisProseDeliveryTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    _bodies.Add(await ReadRequestBodyAsync(stream));
+                    try
+                    {
+                        using var stream = client.GetStream();
+                        _bodies.Add(await ReadRequestBodyAsync(stream));
 
-                    var response = Encoding.ASCII.GetBytes(
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                        var response = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next accept, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }

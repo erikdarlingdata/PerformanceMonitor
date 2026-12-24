@@ -18,18 +18,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Who made an MCP request (#6542): the name of the named token it presented (null for the legacy single token) and the tool
-/// policy that token's role is served. The bearer gate sets it on the request; the tool set, the Level 2 gate, the investigation
-/// reads and the route tools read it from there. <see cref="DataDetail"/> is the level the token's own <c>dataDetail</c> asks for (#7023),
-/// null when the entry sets none and for the legacy token; <see cref="DarlingMcpTokenSet.DetailFor"/> turns it into the level served.
-/// <see cref="Role"/> is set for a personal token (#8737), whose role is not in <c>mcp.tokens</c>; null for every file token.
+/// Who made an MCP request (#6542): the named token it presented (null for the legacy single token) and the tool policy its role is
+/// served. The bearer gate sets it, and the tool set, Level 2 gate, investigation reads and route tools read it.
+/// <see cref="DataDetail"/> is the level the token's <c>dataDetail</c> asks for (#7023), null when none is set and for the legacy token
+/// (<see cref="DarlingMcpTokenSet.DetailFor"/> turns it into the level served). <see cref="Role"/> is set for a personal token (#8737),
+/// whose role is not in <c>mcp.tokens</c>, and null for every file token.
 /// </summary>
 internal sealed record McpCaller(string? Name, DarlingMcpWritePolicy.Effective Policy, McpDataDetail? DataDetail = null, string? Role = null);
 
 /// <summary>
 /// The bearer tokens one MCP start serves (#6542): the legacy single token (<c>mcp.network.token</c> or <c>encryptedToken</c>), whose
-/// role comes from <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> as before, and the named tokens of <c>mcp.tokens</c>, each
-/// with its own role. With no named token this class changes nothing: the host serves exactly what it served before.
+/// role comes from <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c>, and the named tokens of <c>mcp.tokens</c>, each with its
+/// own role.
 /// </summary>
 internal sealed class DarlingMcpTokenSet
 {
@@ -166,9 +166,8 @@ internal sealed class DarlingMcpTokenSet
     }
 
     /// <summary>
-    /// The caller a presented token is, or null when it matches no served token. Every served token is compared, each in constant
-    /// time (<see cref="DarlingHostBinding.FixedTimeTokenEquals"/>), and the loop never stops early, so the time taken does not say
-    /// which token matched or how many there are.
+    /// The caller a presented token is, or null when it matches no served token. Every served token is compared in constant time
+    /// (<see cref="DarlingHostBinding.FixedTimeTokenEquals"/>) and the loop never stops early, so timing does not say which token matched.
     /// </summary>
     internal McpCaller? Match(string? presented)
     {
@@ -226,9 +225,9 @@ internal sealed class DarlingMcpTokenSet
 
     /// <summary>
     /// What is wrong with <c>mcp.tokens</c>, one sentence per problem, never a token value (#6542). <paramref name="resolve"/> reads
-    /// an entry's token and the reason it could not be read. <paramref name="legacyToken"/> is the resolved legacy token, empty when
-    /// none. <paramref name="usable"/> receives the entries that may be served: a named token with a bad name or role, a token that
-    /// could not be read, one under the length floor, or one that shares its value or its name with another is not served.
+    /// an entry's token and the reason it could not be read. <paramref name="legacyToken"/> is the resolved legacy token, empty when none.
+    /// <paramref name="usable"/> receives the entries that may be served: a bad name or role, an unreadable token, one under the length
+    /// floor, or one sharing its value or name with another is not served.
     /// </summary>
     internal static List<string> Check(
         McpConfig mcp, string legacyToken, Func<McpTokenEntry, (string Token, string? Unreadable)> resolve, out List<Entry> usable)
@@ -361,9 +360,9 @@ internal sealed class DarlingMcpTokenSet
     }
 
     /// <summary>
-    /// The token set a start serves: the legacy token with its policy from the settings, as today, and every named token
-    /// <see cref="Check"/> passes. Each problem is logged once, at Critical when the token it names is not served and at Warning for
-    /// <see cref="LegacyBesideNamedAdvice"/>, which names no unserved token. Never logs a value.
+    /// The token set a start serves: the legacy token with its policy from the settings, and every named token <see cref="Check"/> passes.
+    /// Each problem is logged once, at Critical when the token it names is not served and at Warning for
+    /// <see cref="LegacyBesideNamedAdvice"/>. Never logs a value.
     /// </summary>
     internal static DarlingMcpTokenSet Resolve(McpConfig mcp, string legacyToken, DarlingMcpWritePolicy.Effective legacyPolicy, ILogger? logger,
         PersonalTokenSettings? personal = null)

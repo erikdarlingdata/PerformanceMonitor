@@ -12,25 +12,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9192: the slowest collector run of one collection body that held a fleet collection slot. <see cref="TotalMs"/> is the run's
-/// length as the collection log measures it (monitored-server read plus store write) when the run reported its split, and the
-/// wall clock of the run when it did not. <see cref="ReadMs"/> and <see cref="StoreMs"/> are null when the run did not report a
-/// split (a run that faulted): the row then names the collector and says nothing about the phases.
+/// #9192: the slowest collector run of one collection body that held a fleet collection slot. <see cref="TotalMs"/> is the
+/// run's length as the collection log measures it when the run reported its split, and the wall clock of the run when it did
+/// not. <see cref="ReadMs"/> and <see cref="StoreMs"/> are null when the run did not report a split (a run that faulted).
 /// </summary>
 internal readonly record struct SlotHold(string Collector, long TotalMs, long? ReadMs, long? StoreMs);
 
 /// <summary>
-/// #9192: what held the fleet collection slots while one body waited for a slot. The collector that ran longest in the bodies
-/// that held slots meanwhile, how many of those bodies it was the slowest collector in, and how many bodies there were. The
-/// split is the longest run's own.
+/// #9192: what held the fleet collection slots while one body waited for a slot: the collector that ran longest in the
+/// bodies that held slots meanwhile, how many of those bodies it was slowest in, and how many bodies there were. The split is
+/// the longest run's own.
 /// </summary>
 internal sealed record SlotHolder(string Collector, long TotalMs, long? ReadMs, long? StoreMs, int BodiesSlowestIn, int Bodies);
 
 /// <summary>
-/// #9192: the last bodies that held a fleet collection slot, each with its slowest collector run. A body records its hold when
-/// its collectors end, inside the slot. A body that waits for a slot takes a mark before it waits and asks for the holders since
-/// that mark when it gets the slot, so the answer is the bodies that finished a collector sweep during its wait. The ledger keeps
-/// the last <see cref="Capacity"/> holds, so it stays small however long a wait lasts.
+/// #9192: the last bodies that held a fleet collection slot, each with its slowest collector run. A body records its hold
+/// when its collectors end, inside the slot. A body that waits takes a mark before it waits and asks for the holders since
+/// that mark when it gets the slot. The ledger keeps the last <see cref="Capacity"/> holds.
 /// </summary>
 internal sealed class FleetSlotHolds
 {
@@ -64,8 +62,8 @@ internal sealed class FleetSlotHolds
 
     /// <summary>
     /// What held the slots since <paramref name="mark"/>, or null when the wait was under
-    /// <see cref="DarlingCycleSkip.CauseFloorMs"/> (the row names no cause for a short wait) or no body recorded a hold in it.
-    /// The longest run wins; a tie goes to the later body.
+    /// <see cref="DarlingCycleSkip.CauseFloorMs"/> or no body recorded a hold in it. The longest run wins, and a tie goes to the
+    /// later body.
     /// </summary>
     internal SlotHolder? HolderSince(long mark, long waitedMs)
     {

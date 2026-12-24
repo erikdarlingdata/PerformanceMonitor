@@ -81,8 +81,17 @@ internal sealed class TimeBudgetFamilies(Func<AnalysisContext, bool> holds, bool
             QuickReadsBesideTheHeldOneFinished.TrySetResult();
     }
 
+    /// <summary>Set when the fact pass starts (#11989), so a test can tell a pass that had not started from one that had.</summary>
+    public TaskCompletionSource FactPassStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The separately monitored databases the context held when the fact pass started (#11989). Null when the context held none.</summary>
+    public IReadOnlyList<string>? SeparatelyMonitoredWhenTheFactPassStarted { get; private set; }
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
+        SeparatelyMonitoredWhenTheFactPassStarted = context.SeparatelyMonitoredDatabases;
+        FactPassStarted.TrySetResult();
+
         var families = new List<Func<AnalysisContext, List<Fact>, Task>>
         {
             CollectQuickThingFactsAsync,
@@ -225,6 +234,18 @@ VALUES ($1, $2, $3, $4, 'TB10096_BENIGN_WAIT', 50, 100)", connection);
     internal static string[] FactKeys(JsonElement reply) =>
         reply.GetProperty("facts").EnumerateArray().Select(f => f.GetProperty("key").GetString()!).ToArray();
 
+    /// <summary>
+    /// The keys a compare_analysis reply compared: the <c>facts</c> page plus the keys of the folded <c>stable_negligible</c> family, which
+    /// <c>facts</c> leaves out and the families list names (#11475).
+    /// </summary>
+    internal static string[] ComparedKeys(JsonElement reply)
+    {
+        var folded = reply.GetProperty("families").EnumerateArray()
+            .Where(f => f.GetProperty("family").GetString() == ComparisonResult.StableNegligibleFamily)
+            .SelectMany(f => f.GetProperty("keys").EnumerateArray().Select(k => k.GetString()!));
+        return FactKeys(reply).Concat(folded).ToArray();
+    }
+
     /// <summary>Whether the reply has the field, at the top level or under <c>hints</c>.</summary>
     internal static bool Has(JsonElement reply, string field) =>
         reply.TryGetProperty(field, out _)
@@ -348,8 +369,13 @@ public sealed class AnalysisReadsTimeBudgetLiveTests
                 Assert.Equal(2, doc.RootElement.GetProperty("baseline").GetProperty("fact_count").GetInt32());
                 Assert.Equal(2, doc.RootElement.GetProperty("comparison").GetProperty("fact_count").GetInt32());
                 Assert.DoesNotContain(TimeBudgetFamilies.HeldKey, TimeBudgetStore.FactKeys(doc.RootElement));
-                Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("new_issues").GetInt32());
-                Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("resolved_issues").GetInt32());
+                /* #11923: the family left out of both windows makes the comparison partial: coverage_caveat is true and the left-out count says
+                   how many, while the counts stay the real numbers of the rows listed. */
+                var summary = doc.RootElement.GetProperty("summary");
+                Assert.True(summary.GetProperty("coverage_caveat").GetBoolean());
+                Assert.Equal(1, summary.GetProperty("budgeted_families_left_out").GetInt32());
+                Assert.Equal(0, summary.GetProperty("new_issues").GetInt32());
+                Assert.Equal(0, summary.GetProperty("resolved_issues").GetInt32());
             }
             finally
             {

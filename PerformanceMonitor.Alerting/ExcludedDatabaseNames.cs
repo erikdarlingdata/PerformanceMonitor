@@ -14,10 +14,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Input checks for the alert-side excluded-databases list (#6098 follow-up): at most <see cref="MaxEntries"/> names of at
-/// most <see cref="MaxNameLength"/> characters (the SQL Server limit for a database name), none holding a control character.
-/// A comma IS allowed, since SQL Server database names may contain one. Names are otherwise kept exactly as written:
-/// the list has always been stored raw, and this adds bounds only.
+/// Input checks for the alert-side excluded-databases list (#6098): at most <see cref="MaxEntries"/> names of at most
+/// <see cref="MaxNameLength"/> characters (the SQL Server limit), none holding a control character. A comma IS allowed,
+/// since SQL Server database names may contain one. Names are otherwise kept exactly as written.
 /// An entry may hold <c>*</c> as a wildcard (#9050, <see cref="PerformanceMonitor.Common.DatabaseNamePattern"/>). One made
 /// only of <c>*</c> would skip every database, master included, so the excluded-databases lists refuse it.
 /// </summary>
@@ -34,10 +33,10 @@ public static class ExcludedDatabaseNames
         name is not null && name.Length <= MaxNameLength && !name.Any(char.IsControl);
 
     /// <summary>The refusal text for a write that arrives as a whole (the MCP write), or null when the list is
-    /// acceptable. The caller learns instead of the list being truncated or a name silently lost.
-    /// <paramref name="patterns"/> is true for a list whose entries may be patterns (the excluded-databases lists):
-    /// an entry of only <c>*</c> is then refused. A list of literal names (the Extended Events session databases)
-    /// passes false and keeps a <c>*</c> as a character.</summary>
+    /// acceptable, so the caller learns instead of the list being truncated.
+    /// <paramref name="patterns"/> is true for a list whose entries may be patterns (the excluded-databases lists), where an
+    /// entry of only <c>*</c> is refused. A list of literal names (the Extended Events session databases) passes false and
+    /// keeps a <c>*</c> as a character.</summary>
     public static string? Refusal(IEnumerable<string>? raw, string field, bool patterns = true)
     {
         if (raw is null)

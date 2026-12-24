@@ -19,6 +19,7 @@ using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 
@@ -36,15 +37,15 @@ public partial class RemoteCollectorService
     internal Func<string, CollectorQuery, DbDataReader>? AzureDatabaseReaderOverrideForTests { get; set; }
 
     /// <summary>
-    /// Supplies the primary reader of the server-wide (not per-database) single-query path instead of a live
-    /// connection (#5320, the twin of <see cref="AzureDatabaseReaderOverrideForTests"/>), and the enumeration and
-    /// per-item readers of the enumerated arm on the same connection (#5813). Null in production.
+    /// Supplies the primary reader of the server-wide single-query path instead of a live connection (#5320, the twin of
+    /// <see cref="AzureDatabaseReaderOverrideForTests"/>), and the enumeration and per-item readers of the enumerated arm (#5813).
+    /// Null in production.
     /// </summary>
     internal Func<CollectorQuery, DbDataReader>? ServerReaderOverrideForTests { get; set; }
 
     /// <summary>
-    /// One Azure database's open connection, command and reader, disposed in that order (reader,
-    /// command, connection). The command and connection are null when a test supplied the reader.
+    /// One Azure database's open connection, command and reader, disposed in that order. The command and connection are null
+    /// when a test supplied the reader.
     /// </summary>
     private sealed class AzureDatabaseRead(DbDataReader reader, DbCommand? command, DbConnection? connection) : IDisposable
     {
@@ -89,11 +90,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server:
-    /// SQL phase (definition reads/filters rows) and storage phase (appender write with the
-    /// standard prefix columns) are timed separately, preserving the #1180 fetch-side metrics.
-    /// Collectors migrate onto this runner one PR at a time (headless plan v5.1); it reproduces
-    /// the hand-rolled per-collector loop byte-for-byte at the storage layer.
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. The SQL phase and the storage
+    /// phase (appender write with the standard prefix columns) are timed separately (#1180).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -107,6 +105,12 @@ public partial class RemoteCollectorService
            store two different snapshots under one collection_time, making "the newest reading" ambiguous
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
+
+        /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
+           this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
+        using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+            ? _duckDb.QueryStoreRuns.Enter(serverId, collectionTime)
+            : null;
 
         /* This server's slot, not a shared field: servers collect in parallel (see RunTelemetry). */
         var telemetry = TelemetryFor(serverId);
@@ -1615,16 +1619,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Writes the per-item app-log lines for probe failures, capped at
-    /// <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/> with the suppressed remainder
-    /// reported as a count. The collection_log row already carries the summary note; this is where the
-    /// actual per-database error text lands, and it is why that note says "see the app log". Darling's
-    /// twin is <c>DarlingCollectorRunner.LogEnumerationProbeFailures</c> — same shared templates.
-    ///
-    /// <para>Serves BOTH channels: an enumeration's second result set (#1837) and a payload collector's
-    /// trailing one (#1851). Named for the shared template it writes, which reports the failing step as
-    /// an enumeration probe — accurate for both, since a payload collector reaches this only by
-    /// enumerating and probing databases inside its own server-side cursor.</para>
+    /// Writes per-item app-log lines for probe failures, capped at <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/>
+    /// with the rest counted. The collection_log note says "see the app log" because the error text lands here.
+    /// Serves an enumeration's second result set (#1837) and a payload collector's trailing one (#1851).
+    /// Darling's twin is <c>DarlingCollectorRunner.LogEnumerationProbeFailures</c>.
     /// </summary>
     internal void LogEnumerationProbeFailures<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -1679,9 +1677,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// #5813 review: adds a failed database's SQL slice to the run's blended SQL time, on the Azure per-database loop,
-    /// when the fault came before the straight path folded it. Darling's <c>FoldFailedSlice</c> twin. Null means the
-    /// fault came before the timed region began: nothing to add.
+    /// Adds a failed database's SQL slice to the run's blended SQL time on the Azure per-database loop, when the fault came
+    /// before the straight path folded it (#5813). Darling's <c>FoldFailedSlice</c> twin. Null means the fault came before the
+    /// timed region began.
     /// </summary>
     private static void FoldFailedSlice(Stopwatch? sqlSlice, bool sliceFolded, ref long sqlMs)
     {
@@ -1695,13 +1693,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Writes ONE batch (one enumerated item / one database, or the whole result set for a plain
-    /// collector) to DuckDB via a single appender on the caller's already-open connection (#1556). The
-    /// three collection paths route through here so the storage logic — the prefix columns, the positional
-    /// payload — lives once. Disposing the appender FLUSHES the batch, so on a mid-run abort the batches
-    /// already written stay committed (commit-1..N-1). An empty batch opens no appender and returns 0
-    /// (rows_collected = Σ non-empty batch counts). Synchronous (the DuckDB appender API is), returning the
-    /// count so the driver can await it as a completed task.
+    /// Writes one batch (one enumerated item or database, or the whole result set for a plain collector) to DuckDB via a single
+    /// appender on the caller's open connection (#1556). Disposing the appender flushes the batch, so on a mid-run abort the
+    /// batches already written stay committed. An empty batch opens no appender and returns 0. Synchronous, since the DuckDB
+    /// appender API is.
     /// </summary>
     internal static int WriteBatch<TRow>(
         DuckDBConnection duckConnection,
@@ -1759,7 +1754,7 @@ public partial class RemoteCollectorService
                 TextDimensionWriter.CreateStage(duckConnection, definition.TargetTable);
                 using (var appender = duckConnection.CreateAppender("temp", "main", TextDimensionWriter.StageName(definition.TargetTable)))
                 {
-                    AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);
+                    AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, false, ref rowsWritten);
                 }
 
                 TextDimensionWriter.Publish(duckConnection, definition.TargetTable, plan);
@@ -1778,6 +1773,29 @@ public partial class RemoteCollectorService
             return rowsWritten;
         }
 
+        /* #11244, #11498: a system_health_events row carries its plain notification after the payload the definition shares with Darling. The
+           column is there on every store that finished its start; a store without it (an add that failed and retries next start) takes the
+           payload alone. The table's physical order is not the order the rows are built in (a payload column a later version adds through
+           AddedColumns sits after plain_notification on an upgraded store and before it on a fresh one), so this table is written by name:
+           the rows go to a stage whose columns are in the order AppendRows fills them, and one INSERT ... BY NAME moves them in. The batch
+           is stored whole or not at all. */
+        if (definition is SystemHealthEventsCollector)
+        {
+            try
+            {
+                var storePlainNotification = DuckDbInitializer.TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
+                rowsWritten = WriteByNameThroughStage(duckConnection, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification);
+            }
+            catch
+            {
+                (rows as IBaselineRollback)?.RollBackBaselines();
+                throw;
+            }
+
+            _queryTagSightings.Append(definition, rows, serverId, s_queryTagFlushDb);
+            return rowsWritten;
+        }
+
         try
         {
             /* #9994 part 2: this write never reaches TextDimensionWriter.Publish, so its Query Store rows skip the pending table the
@@ -1790,7 +1808,7 @@ public partial class RemoteCollectorService
 
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
-                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);
+                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, false, ref rowsWritten);
             }
         }
         catch when (rowsWritten == 0)
@@ -1809,8 +1827,87 @@ public partial class RemoteCollectorService
         return rowsWritten;
     }
 
+    /// <summary>
+    /// #11498: the column names <see cref="AppendRows"/> fills, in the order it fills them: the prefix id (when the definition has one), the
+    /// prefix time, server_id, server_name, the payload, then the stored plain notification when it is stored.
+    /// </summary>
+    internal static List<string> AppendOrderColumns(ICollectorSchemaInfo definition, bool storePlainNotification)
+    {
+        var names = new List<string>();
+
+        if (definition.IncludesCollectionId)
+        {
+            names.Add(definition.PrefixIdColumnName);
+        }
+
+        names.Add(definition.PrefixTimeColumnName);
+        names.Add("server_id");
+        names.Add("server_name");
+        names.AddRange(definition.PayloadColumns.Select(c => c.Name));
+
+        if (storePlainNotification)
+        {
+            names.Add(DuckDbInitializer.StoredPlainNotificationColumn);
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// #11498: writes a batch independent of the table's physical column order. A TEMP stage takes the columns in
+    /// <see cref="AppendOrderColumns"/> order, the appender fills it by position, and one <c>INSERT ... BY NAME</c> moves the batch
+    /// into the table, so a column the stage lacks takes its default. One statement, so the batch is stored whole or not at all.
+    /// Returns the rows appended.
+    /// </summary>
+    private static int WriteByNameThroughStage<TRow>(
+        DuckDBConnection duckConnection,
+        ICollectorDefinition<TRow> definition,
+        List<TRow> rows,
+        int serverId,
+        string serverName,
+        DateTime collectionTime,
+        CollectorContext context,
+        bool storePlainNotification)
+    {
+        var table = definition.TargetTable;
+        var stage = "pm_named_stage_" + table;
+        var columns = string.Join(", ", AppendOrderColumns(definition, storePlainNotification));
+        var rowsWritten = 0;
+
+        ExecuteStatement(duckConnection, $"CREATE OR REPLACE TEMP TABLE {stage} AS SELECT {columns} FROM {table} LIMIT 0");
+        try
+        {
+            using (var appender = duckConnection.CreateAppender("temp", "main", stage))
+            {
+                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification, ref rowsWritten);
+            }
+
+            ExecuteStatement(duckConnection, $"INSERT INTO {table} BY NAME SELECT * FROM {stage}");
+        }
+        finally
+        {
+            try
+            {
+                ExecuteStatement(duckConnection, $"DROP TABLE IF EXISTS {stage}");
+            }
+            catch (DuckDBException)
+            {
+                /* The connection is unusable, and the stage dies with it. */
+            }
+        }
+
+        return rowsWritten;
+    }
+
+    private static void ExecuteStatement(DuckDBConnection duckConnection, string sql)
+    {
+        using var command = duckConnection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     /// <summary>Appends a batch's rows, prefix columns first and then the definition's payload, counting each row as it is appended.</summary>
-    private static void AppendRows<TRow>(
+    internal static void AppendRows<TRow>(
         DuckDBAppender appender,
         ICollectorDefinition<TRow> definition,
         List<TRow> rows,
@@ -1818,6 +1915,7 @@ public partial class RemoteCollectorService
         string serverName,
         DateTime collectionTime,
         CollectorContext context,
+        bool storePlainNotification,
         ref int rowsWritten)
     {
         var writer = new AppenderCollectorRowWriter();
@@ -1837,6 +1935,13 @@ public partial class RemoteCollectorService
 
             writer.CurrentRow = row;
             definition.WritePayload(item, writer, context);
+
+            /* plain_notification VARCHAR: read from the event XML as it is stored (the scrubbed text), never NULL. */
+            if (storePlainNotification && item is SystemHealthEventsCollector.Row healthEvent)
+            {
+                writer.Value(SystemHealthSignificance.StoredPlainNotification(healthEvent.EventXml));
+            }
+
             row.EndRow();
 
             rowsWritten++;
@@ -1844,13 +1949,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The keyed pre-insert dedupe (#4487), DuckDB's twin of Darling's
-    /// <c>DarlingCollectorRunner.DropAlreadyStoredJobHistoryRowsAsync</c>: reads the batch's own natural
-    /// keys back from <c>job_history</c> (the only table this runs against — only
-    /// <see cref="PerformanceMonitor.Collectors.JobHistoryCollector"/> implements
-    /// <see cref="INaturalKeyDedupedCollector{TRow}"/>) via one keyed query against the DuckDB list
-    /// binding idiom, and drops any row this server already stored under either the current epoch or a
-    /// returning one, before the appender opens.
+    /// The keyed pre-insert dedupe (#4487), the twin of Darling's <c>DarlingCollectorRunner.DropAlreadyStoredJobHistoryRowsAsync</c>.
+    /// One keyed query against <c>job_history</c> (only <see cref="PerformanceMonitor.Collectors.JobHistoryCollector"/>
+    /// implements <see cref="INaturalKeyDedupedCollector{TRow}"/>) drops any row this server already stored under the current
+    /// epoch or a returning one, before the appender opens.
     /// </summary>
     private static List<TRow> DropAlreadyStoredJobHistoryRows<TRow>(
         DuckDBConnection duckConnection,
@@ -1892,10 +1994,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The exact-identity pre-insert dedupe, DuckDB's twin of Darling's
-    /// <c>DarlingCollectorRunner.DropAlreadyStoredIdentityRowsAsync</c>: reads the stored graphs of this
-    /// server at the batch's own identity times, with one query against the DuckDB list binding idiom, and
-    /// drops any row whose time and full graph text a stored row already carries, before the appender opens.
+    /// The exact-identity pre-insert dedupe, the twin of Darling's <c>DarlingCollectorRunner.DropAlreadyStoredIdentityRowsAsync</c>.
+    /// One query drops any row whose time and full graph text a stored row already carries, before the appender opens.
     /// </summary>
     private static List<TRow> DropAlreadyStoredIdentityRows<TRow>(
         DuckDBConnection duckConnection,
@@ -1936,9 +2036,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The stored identities of one server at a set of event times (a null or empty graph is never an
-    /// identity), floored on <c>collection_time</c> exactly as Darling's <c>StoredDeadlockIdentitySql</c> is:
-    /// the earliest batch event time minus one day.
+    /// The stored identities of one server at a set of event times (a null or empty graph is never an identity), floored on
+    /// <c>collection_time</c> as Darling's <c>StoredDeadlockIdentitySql</c> is: the earliest batch event time minus one day.
     /// </summary>
     internal static string StoredIdentitySql(string targetTable) =>
         $"SELECT deadlock_time, {DeadlocksCollector.StoredGraphIdentitySql} FROM {targetTable} " +

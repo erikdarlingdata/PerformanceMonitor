@@ -20,14 +20,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Excluded Databases editor — a checkbox picker over the databases the Darling service has
-/// COLLECTED for this server, adapted from Lite's dialog. Lite reads the server's LIVE database list (it
-/// connects to the monitored server); the viewer never connects, but the store already holds the
-/// collected databases (<c>v_database_config</c> / <c>v_database_size_stats</c>), so the picker offers
-/// those instead of a free-text editor. A not-yet-collected database can still be added by hand (the
-/// manual fallback). Persists the checked names to <c>config.config_monitored_servers.excluded_databases</c>
-/// (Stage 3) so the Darling service honors them on its next reload — keyed by the shared <c>server_id</c>,
-/// which is why the collected-database read needs no name→id lookup.
+/// The viewer's Excluded Databases editor: a checkbox picker over the databases the service has collected for this server
+/// (<c>v_database_config</c> / <c>v_database_size_stats</c>), since the viewer never connects to the monitored server. A
+/// not-yet-collected database can be added by hand. Persists to <c>config.config_monitored_servers.excluded_databases</c>,
+/// keyed by <c>server_id</c>.
 /// </summary>
 public partial class ExcludedDatabasesDialog : Window
 {
@@ -35,14 +31,17 @@ public partial class ExcludedDatabasesDialog : Window
     private readonly MonitoredServerRow _row;
     private ObservableCollection<ExcludedDatabaseItem> _items = new();
 
+    /// <summary>The stored list the boxes were filled from; a save replaces only this one (#12970). Null until the boxes are filled.</summary>
+    private List<string>? _readList;
+
     /// <summary>Set true when the exclusion list was changed and saved, so the caller refreshes.</summary>
     public bool ExclusionsModified { get; private set; }
 
     /// <param name="dataService">The store this reads the collected-database list from and writes the exclusions to.</param>
     /// <param name="row">The store row being edited (its <c>ExcludedDatabases</c> is updated in place on save).</param>
     /// <param name="displayName">The header label (the server's display name with its read-only-intent suffix).</param>
-    /// <param name="xeSessionsMode">#7639: true to edit the databases that get Extended Events sessions on Azure SQL Database (V247) instead of the
-    /// excluded databases. Same picker: a checked database is on the list, and an empty list means every database.</param>
+    /// <param name="xeSessionsMode">#7639: true to edit the databases that get Extended Events sessions on Azure SQL Database (V247)
+    /// instead of the excluded databases. An empty list means every database.</param>
     public ExcludedDatabasesDialog(ViewerDataService dataService, MonitoredServerRow row, string displayName, bool xeSessionsMode = false)
     {
         InitializeComponent();
@@ -104,6 +103,18 @@ public partial class ExcludedDatabasesDialog : Window
 
             existing = read.List;
         }
+        else
+        {
+            try
+            {
+                /* The caller's row can be older than this window, and a save is refused unless the stored list is the one read here. */
+                existing = (await _dataService.GetMonitoredServerAsync(_row.ServerId))?.ExcludedDatabases ?? existing;
+            }
+            catch (Exception ex)
+            {
+                ViewerLogger.Warn("ExcludedDatabasesDialog", $"Could not read the current excluded databases: {ex.Message}");
+            }
+        }
 
         StatusText.Text = "Loading collected databases…";
 
@@ -124,6 +135,7 @@ public partial class ExcludedDatabasesDialog : Window
 
         _items = new ObservableCollection<ExcludedDatabaseItem>(BuildDatabaseItems(collected, existing));
         DatabasesItemsControl.ItemsSource = _items;
+        _readList = existing;
 
         StatusText.Text = collectedCount > 0
             ? $"{CountText.Plural(collectedCount, "collected database")}, {existing.Count} currently excluded."
@@ -131,11 +143,8 @@ public partial class ExcludedDatabasesDialog : Window
     }
 
     /// <summary>
-    /// Merges the store's collected user-database names with the entry's existing exclusions into the
-    /// checkbox list: every collected database is a checkbox (checked when already excluded), and any
-    /// existing exclusion the store has NOT collected is preserved as a checked "(not collected)" row so
-    /// saving never silently drops it (the viewer can't verify liveness, so it stays enabled/removable).
-    /// Pure so it is unit-testable without a store. Case-insensitive throughout.
+    /// Merges the store's collected user-database names with the entry's existing exclusions into the checkbox list. An existing
+    /// exclusion the store has not collected is kept as a checked "(not collected)" row so saving never drops it. Case-insensitive.
     /// </summary>
     public static List<ExcludedDatabaseItem> BuildDatabaseItems(IEnumerable<string> collectedNames, IEnumerable<string> existingExclusions)
     {
@@ -226,8 +235,16 @@ public partial class ExcludedDatabasesDialog : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (_readList is not { } read)
+        {
+            StatusText.Text = "The database list is still loading, so nothing was saved. Press Save again when it is shown.";
+            return;
+        }
+
         try
         {
+            /* A name typed but not added counts as added. */
+            AddManualDatabase();
             var names = _items
                 .Where(i => i.IsExcluded)
                 .Select(i => i.Name)
@@ -236,11 +253,11 @@ public partial class ExcludedDatabasesDialog : Window
 
             if (_xeSessionsMode)
             {
-                await _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names);
+                await _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names, read: read);
             }
             else
             {
-                await _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names);
+                await _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names, read: read);
                 _row.ExcludedDatabases = names;
             }
 
@@ -255,6 +272,10 @@ public partial class ExcludedDatabasesDialog : Window
         {
             StatusText.Text = ex.Message;
         }
+        catch (MonitoredServerChangedException ex)
+        {
+            StatusText.Text = ex.Message;
+        }
         catch (Exception ex)
         {
             StatusText.Text = $"Failed to save: {ex.Message}";
@@ -266,9 +287,8 @@ public partial class ExcludedDatabasesDialog : Window
 }
 
 /// <summary>
-/// One row of the Excluded Databases picker — a database name, its checked (excluded) state, and whether
-/// the store has actually collected it. Mirrors Lite's <c>DatabaseExclusionItem</c>; the viewer keeps
-/// not-collected rows enabled (Lite disabled its stale rows) because the viewer can't verify liveness.
+/// One row of the Excluded Databases picker. Mirrors Lite's <c>DatabaseExclusionItem</c>, but not-collected rows stay enabled
+/// because the viewer cannot verify liveness.
 /// </summary>
 public sealed class ExcludedDatabaseItem : INotifyPropertyChanged
 {

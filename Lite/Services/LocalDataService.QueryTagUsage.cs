@@ -51,13 +51,15 @@ public sealed record QueryTagRollupFact(int ServerId, int? TagId, double[] Value
 /// <summary>One deadlock graph reduced to the tags of its processes.</summary>
 public sealed record QueryTagDeadlockFact(int ServerId, IReadOnlyDictionary<int, int> ProcessesByTag, int UntaggedProcesses, bool Unparsed = false);
 
-/// <summary>What the reader found in a window: the tag tree, each additive section's facts and the deadlock facts.</summary>
+/// <summary>What the reader found in a window: the tag tree, each additive section's facts and the deadlock facts. <see cref="Unwatched"/> says why a
+/// server's empty section is no all-clear (#12948).</summary>
 public sealed record QueryTagRollupData(
     IReadOnlyList<QueryTagRow> Tags,
     IReadOnlyDictionary<string, List<QueryTagRollupFact>> Sections,
     List<QueryTagDeadlockFact> Deadlocks,
     bool ScanTruncated,
-    IReadOnlyDictionary<string, string> Unavailable);
+    IReadOnlyDictionary<string, string> Unavailable,
+    IReadOnlyDictionary<(string Section, int ServerId), WatchVerdict>? Unwatched = null);
 
 public partial class LocalDataService
 {
@@ -69,11 +71,35 @@ public partial class LocalDataService
 
     /// <summary>
     /// The facts behind <c>get_resource_use_by_tag</c> (#5992), one list per source over <paramref name="serverIds"/> in the window.
-    /// Every source is grouped by its key in SQL and joined to the materialised map (<c>query_tag_map</c>) in C#: nothing evaluates a
-    /// rule here. A hash key is <see cref="QueryHashIdentity.CanonicalKey"/>, an object key is <c>database.schema.name</c> and a caller key
-    /// is <c>application, login, host, database</c> joined by U+001F, the keys the sighting hook writes.
+    /// Each source is grouped by its key in SQL and joined to the materialised map (<c>query_tag_map</c>) in C#. A hash key is
+    /// <see cref="QueryHashIdentity.CanonicalKey"/>, an object key is <c>database.schema.name</c> and a caller key is
+    /// <c>application, login, host, database</c> joined by U+001F, as the sighting hook writes them.
     /// </summary>
-    public async Task<QueryTagRollupData> GetQueryTagRollupDataAsync(IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc)
+    /// <param name="formatTime">Writes a UTC instant of a watched-range sentence in the screen's zone (null: UTC).</param>
+    public async Task<QueryTagRollupData> GetQueryTagRollupDataAsync(
+        IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc, Func<DateTime, string>? formatTime = null)
+    {
+        var data = await ReadQueryTagRollupDataAsync(serverIds, startUtc, endUtc);
+        /* #12948: judged after the read has let its connection go, because each judgment opens its own. */
+        var unwatched = await QueryTagSectionWatch.JudgeAsync(
+            name => data.Tags.Count == 0 || data.Unavailable.ContainsKey(name) ? null
+                : name == QueryTagRollupSection.Deadlocks.Name ? serverIds.Except(data.Deadlocks.Select(d => d.ServerId))
+                : data.Sections.TryGetValue(name, out var facts) ? serverIds.Except(facts.Select(f => f.ServerId))
+                : null,
+            async pairs =>
+            {
+                var verdicts = new Dictionary<(int ServerId, string Collector), WatchVerdict>();
+                foreach (var pair in pairs)
+                {
+                    verdicts[pair] = await JudgeWatchedRangeAsync(pair.ServerId, pair.Collector, startUtc, endUtc, formatTime);
+                }
+
+                return verdicts;
+            });
+        return data with { Unwatched = unwatched };
+    }
+
+    private async Task<QueryTagRollupData> ReadQueryTagRollupDataAsync(IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc)
     {
         var ids = string.Join(",", serverIds.Select(i => i.ToString(CultureInfo.InvariantCulture)));
         var tags = await GetQueryTagsAsync();

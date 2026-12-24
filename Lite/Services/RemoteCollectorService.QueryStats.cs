@@ -16,10 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects query statistics via the shared <see cref="QueryStatsCollector"/> definition
-    /// (the plan_attributes database resolution, the Azure per-database variant, the full
-    /// row-identity delta key that fixed multi-statement cross-contamination, and the
-    /// interval-captured worker-time delta live there — the cross-SKU parity contract).
+    /// Collects query statistics via the shared <see cref="QueryStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectQueryStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(QueryStatsCollector.Instance, server, cancellationToken);

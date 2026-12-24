@@ -54,12 +54,9 @@ public partial class RemoteCollectorService
     private readonly ConcurrentDictionary<string, AbandonableStep> _backfillSliceSteps = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #2165: per-server gates shared by the tick's Query Store collection and this backfill slice, so the two
-    /// never run heavy QS text extraction against one server at the same time. Keyed like
-    /// <see cref="_backfillSliceSteps"/> and likewise never pruned — one tiny object per server.
-    ///
-    /// <para>Both loops must resolve the SAME gate instance per server, which is why there is one dictionary
-    /// rather than one per loop. Pinned by a test for exactly that reason.</para>
+    /// #2165: per-server gates shared by the tick's Query Store collection and this backfill slice, so the two never run heavy
+    /// QS text extraction against one server at once. Keyed like <see cref="_backfillSliceSteps"/> and never pruned.
+    /// Both loops must resolve the same gate instance per server, hence one dictionary.
     /// </summary>
     private readonly ConcurrentDictionary<string, QueryStoreServerGate> _queryStoreGates = new(StringComparer.Ordinal);
 
@@ -70,13 +67,9 @@ public partial class RemoteCollectorService
     private static readonly TimeSpan BackfillSliceDeadline = TimeSpan.FromSeconds(180);
 
     /// <summary>
-    /// Runs AT MOST one backfill slice per enabled server: the first database found with a pending
-    /// hole or an undrained first-contact tail gets one byte-budgeted slice; everything else waits
-    /// for a later tick. A database that has failed
-    /// <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is skipped
-    /// while any other database has work, then retried on a tick where none does. Per-server failures log and skip, and per-server WEDGES are abandoned and
-    /// quarantined (#2148) — one stuck server never stalls the sweep in either failure mode. Called
-    /// from CollectionBackgroundService on its own due-cadence.
+    /// Runs at most one backfill slice per enabled server, for the first database with a pending hole or undrained
+    /// first-contact tail. A repeatedly failing database is skipped while another has work, and a wedged server is
+    /// abandoned and quarantined (#2148).
     /// </summary>
     public async Task RunQueryStoreBackfillTickAsync(CancellationToken cancellationToken)
     {
@@ -159,10 +152,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// When a server's live query_store collection last failed a per-database item — the yield-to-
-    /// live signal (#2111), stamped by the definition runner's item-error path and judged by
-    /// <see cref="QueryStoreBackfillState.ShouldYieldToLive"/>. In-memory on purpose — a restart
-    /// forgetting the stamps just means one backfill slice races one live cycle once.
+    /// When a server's live query_store collection last failed a per-database item, the yield-to-live signal (#2111) judged by
+    /// <see cref="QueryStoreBackfillState.ShouldYieldToLive"/>. In memory: a restart losing it costs one backfill slice racing
+    /// one live cycle.
     /// </summary>
     private readonly ConcurrentDictionary<int, DateTime> _lastQueryStoreItemFailureUtc = new();
 
@@ -196,13 +188,10 @@ public partial class RemoteCollectorService
     private readonly QueryStoreBackfillSliceSpans _sliceSpans = new();
 
     /// <summary>
-    /// Consecutive failed backfill slices per (server, database), the twin of Darling's, used ONLY to decide
-    /// which database to skip: one that fails <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/>
-    /// slices in a row is served after the databases behind it instead of ahead of them, so it can no longer
-    /// stall them; that database's completed slice resets it. It does not size the slice window: that stays the
-    /// per-server count above, because a command timeout usually means the whole server is loaded, and
-    /// narrowing per database would add timed-out queries per database against a server that is already
-    /// struggling.
+    /// Consecutive failed backfill slices per (server, database), the twin of Darling's, used only to decide which database to
+    /// skip: one that fails <see cref="QueryStoreBackfillState.SkipAfterConsecutiveSliceFailures"/> slices in a row is served after
+    /// the others. It does not size the slice window: a command timeout usually means the whole server is loaded, so narrowing per
+    /// database would add timed-out queries against it.
     /// </summary>
     private readonly QueryStoreBackfillFailureLedger _sliceFailures = new();
 
@@ -531,17 +520,11 @@ public partial class RemoteCollectorService
 
         /* Backdated to the slice ceiling — rows land beside their own activity, and retention/
            archival age them on the same clock as live rows. One batch, the shared appender path. */
-        int written;
-
-        /* The read lock, unlike a collector's write: the backfill runs outside the collection gate, so this lock is
-           what a reopen after a fatal error waits for, and what keeps this write out of the open's index rebuild. */
-        using (_duckDb.AcquireReadLock(cancellationToken))
-        using (var duckConnection = _duckDb.CreateConnection())
-        {
-            await duckConnection.OpenAsync(cancellationToken);
-            written = WriteBatch(duckConnection, definition, rows, serverId, context.ServerName, ceilingUtc, context);
-            written -= RemoveStoredBackfillCopies(duckConnection, serverId, databaseName, ceilingUtc);
-        }
+        var written = await WriteBackfillSliceAsync(
+            serverId,
+            duckConnection => WriteBatch(duckConnection, definition, rows, serverId, context.ServerName, ceilingUtc, context)
+                - RemoveStoredBackfillCopies(duckConnection, serverId, databaseName, ceilingUtc),
+            cancellationToken);
 
         /* #6254: backfill rows feed the ship guard, so a later look-back read that meets the same key with the same or an
            older state drops it. Only a database the guard already tracks: a plain database never reads with a look-back. */
@@ -576,17 +559,27 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Removes the rows a backfill slice just wrote that the store already held (#9352). Before the recorded holes were kept
-    /// apart (<see cref="QueryStoreBackfillState.AddHole"/>), a catch-up clamp widened the database's one saved hole, so the
-    /// dig restarted at the clamp point and walked ranges an earlier pass filled and ranges the live collector already stored.
-    /// A slice whose save failed after its write can still be walked again. Two passes whose chunks line up write the same rows under the same stamp
-    /// (exact copies), and passes that do not line up write the same rows under another stamp. Both inflate any total over raw
-    /// rows, and the read side's dedup only hides them.
+    /// Runs <paramref name="write"/> on a store connection under the read lock, unlike a collector's write: the backfill runs outside the collection gate,
+    /// so this lock is what a reopen after a fatal error waits for, and what keeps the write out of the open's index rebuild. The write is marked
+    /// for <paramref name="serverId"/>: its stamp is below a no-sums object usage read's bound, so the read reruns when it straddles it (#12715).
+    /// </summary>
+    internal async Task<int> WriteBackfillSliceAsync(int serverId, Func<DuckDB.NET.Data.DuckDBConnection, int> write, CancellationToken cancellationToken)
+    {
+        using (_duckDb.AcquireReadLock(cancellationToken))
+        using (_duckDb.QueryStoreRuns.BeginWrite(serverId))
+        using (var duckConnection = _duckDb.CreateConnection())
+        {
+            await duckConnection.OpenAsync(cancellationToken);
+            return write(duckConnection);
+        }
+    }
+
+    /// <summary>
+    /// Removes rows a backfill slice wrote that the store already held, and returns how many (#9352). A slice whose save
+    /// failed after its write can be walked again, and duplicate rows inflate totals over raw rows.
     ///
-    /// <para>A row of the slice (stamped <paramref name="stamp"/>) goes when a row with a LOWER <c>collection_id</c> is equal to it
-    /// in the dedup key and every measurement, <c>collection_time</c> aside: the copy that was stored first stays. Only rows equal
-    /// in the measurements are removed, so a row whose interval has since gained executions is kept as the newer state.
-    /// Returns the rows removed. This is the guard at the write.</para>
+    /// <para>A row stamped <paramref name="stamp"/> goes only when a lower <c>collection_id</c> row matches it in the dedup
+    /// key and every measurement (<c>collection_time</c> aside). A row whose interval gained executions is kept.</para>
     /// </summary>
     internal static int RemoveStoredBackfillCopies(
         DuckDB.NET.Data.DuckDBConnection connection, int serverId, string databaseName, DateTime stamp)
@@ -689,14 +682,10 @@ public partial class RemoteCollectorService
     internal const string CandidateSql =
         "SELECT DISTINCT database_name FROM query_store_stats WHERE server_id = $1 AND collection_time > $2 ORDER BY database_name";
 
-    /// <summary>Databases that shipped query_store rows since <paramref name="floorLimit"/>, unioned
-    /// with every database a hole key already names — the backfill universe. #4197: the twin of
-    /// Darling's <c>QueryStoreBackfill.GetCandidateDatabasesAsync</c> — bound at the same
-    /// <paramref name="floorLimit"/> the loop uses to decide whether a database still needs digging,
-    /// then merged with <see cref="QueryStoreBackfillState.MergeHoleDatabases"/> so a database that
-    /// has gone fully quiet does not lose a recorded hole. DuckDB has no chunks to decompress, so the
-    /// bound buys Lite nothing but the shared rule; see the PR body's measured table. #4772: a failed read
-    /// logs one Warning for each run of failures (<see cref="QueryStoreBackfillReadFailureRuns"/>);
+    /// <summary>Databases that shipped query_store rows since <paramref name="floorLimit"/>, unioned with every database a hole
+    /// key already names, the backfill universe. #4197: the twin of Darling's <c>QueryStoreBackfill.GetCandidateDatabasesAsync</c>,
+    /// merged with <see cref="QueryStoreBackfillState.MergeHoleDatabases"/> so a quiet database keeps its recorded hole.
+    /// #4772: a failed read logs one Warning for each run of failures (<see cref="QueryStoreBackfillReadFailureRuns"/>).
     /// <paramref name="serverLabel"/> names the server in it and falls back to the id.</summary>
     internal async Task<List<string>> GetBackfillCandidateDatabasesAsync(
         int serverId, DateTime floorLimit, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken, string? serverLabel = null)
@@ -758,24 +747,13 @@ public partial class RemoteCollectorService
     internal int GoneReportedCountForTests(int serverId) => _goneReported.Keys.Count(key => key.ServerId == serverId);
 
     /// <summary>
-    /// #5483: removes from <paramref name="candidates"/> every database the server no longer has — the twin of
-    /// Darling's <c>QueryStoreBackfill.DropGoneDatabasesAsync</c>, the same rule on the same shared SQL text
-    /// (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>, <see cref="QueryStoreBackfillState.RowAtOrAfterSnapshotSql"/>).
+    /// Removes from <paramref name="candidates"/> every database gone from the server (#5483), as Darling's
+    /// <c>QueryStoreBackfill.DropGoneDatabasesAsync</c> does. Candidates come from stored rows and hole keys, not
+    /// <c>collector_state</c>, so a dropped database would be retried until its rows age out.
     ///
-    /// <para>The candidate list is read from the rows this store holds (<see cref="CandidateSql"/>), plus any database
-    /// a hole key names, so a database dropped from the server stayed in it until its last row aged past the
-    /// horizon, and every tick read its stored floor, opened a slice and failed with "database does not exist". The
-    /// <c>collector_state</c> keys were never the cause: a failed slice writes none, and the orphan prune retires a
-    /// dropped database's <c>done:</c> and <c>hole:</c> keys, but the candidate list does not read them.</para>
-    ///
-    /// <para>A candidate is gone when the newest <c>database_states</c> snapshot does not name it AND the store holds no
-    /// row for it at or after that snapshot (the prune's freshness guard: a snapshot cannot judge a database created
-    /// after it was taken). No snapshot, or one with no database names, drops nothing. A snapshot older than three
-    /// times <paramref name="databaseStatesIntervalMinutes"/> (floor one hour,
-    /// <see cref="QueryStoreBackfillState.IsSnapshotStale"/>) is unknown too: it still names a database dropped after
-    /// it, and each probe for a database it misses would scan every chunk since it, every tick. A failed read keeps
-    /// every candidate and logs one Warning for each run of failures, the rest at Debug. A database found gone
-    /// forgets its in-memory failure counts.</para>
+    /// <para>Gone means the newest <c>database_states</c> snapshot does not name it and no row is stored at or after that
+    /// snapshot (it cannot judge a later database). No snapshot, no names, a stale snapshot
+    /// (<see cref="QueryStoreBackfillState.IsSnapshotStale"/>) or a failed read drops nothing.</para>
     /// </summary>
     internal async Task<List<string>> DropGoneBackfillDatabasesAsync(
         int serverId, List<string> candidates, DateTime floorLimit, CancellationToken cancellationToken, string? serverLabel = null,
@@ -895,13 +873,11 @@ public partial class RemoteCollectorService
         }
     }
 
-    /// <summary>The derived backfill ceiling for one database, the mirror of
-    /// <see cref="GetLastCollectedTimeForDatabaseAsync"/>. Null skips this tick; failure never invents
-    /// a boundary. #4197: the twin of Darling's exact bounded form — see
-    /// <c>QueryStoreBackfill.GetStoredFloorAsync</c> for why the EXISTS-then-bounded-MIN pair returns
-    /// the same value an unbounded MIN would. #4772: a failed read logs one Warning for each run of failures
-    /// for that database (<see cref="QueryStoreBackfillReadFailureRuns"/>); <paramref name="serverLabel"/>
-    /// names the server in it and falls back to the id.</summary>
+    /// <summary>The derived backfill ceiling for one database, the mirror of <see cref="GetLastCollectedTimeForDatabaseAsync"/>.
+    /// Null skips this tick. #4197: the twin of Darling's exact bounded form, see <c>QueryStoreBackfill.GetStoredFloorAsync</c>
+    /// for why the EXISTS-then-bounded-MIN pair returns what an unbounded MIN would. #4772: a failed read logs one Warning for
+    /// each run of failures for that database (<see cref="QueryStoreBackfillReadFailureRuns"/>).
+    /// <paramref name="serverLabel"/> names the server in it and falls back to the id.</summary>
     internal async Task<DateTime?> GetMinCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName, DateTime floorLimit, CancellationToken cancellationToken, string? serverLabel = null)
     {
@@ -1009,34 +985,18 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Retires one collector's per-database <c>collector_state</c> rows for databases the server no longer
-    /// has (#2188) — the DuckDB twin of <c>DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql</c>,
-    /// same guards in DuckDB's dialect. <c>$1</c> server_id, <c>$2</c> collector_name, <c>$3</c> the key
-    /// prefix, which is also what reconstructs each live database's key for the anti-join.
+    /// Retires one collector's per-database <c>collector_state</c> rows for databases gone from the server (#2188), as
+    /// <c>DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql</c> does. <c>$1</c> server_id, <c>$2</c> collector_name,
+    /// <c>$3</c> key prefix.
     ///
-    /// <para><b>The existence list is <c>database_states</c>, not query_store's enumeration.</b> The
-    /// enumeration is heavily filtered — ONLINE only, AG primaries only, the excluded-database filter, the
-    /// vendor-name screen, <c>HAS_DBACCESS</c>, and a per-database probe that can fail — so a database
-    /// missing from one cycle's items is far more often offline or unprobeable than dropped, and pruning on
-    /// that absence would delete LIVE state on exactly the servers that keep databases parked. database_states
-    /// is an unfiltered <c>SELECT ... FROM sys.databases</c>, which answers the only question asked here.
-    /// Lite already reads the newest snapshot this same way in
-    /// <c>LocalDataService.GetDatabaseStateDeviationsAsync</c>, which prunes auto-baselines for dropped
-    /// databases — this is that established idiom applied to collector_state.</para>
+    /// <para>Existence comes from <c>database_states</c> (unfiltered <c>sys.databases</c>), not query_store's enumeration,
+    /// which also omits offline or unprobeable databases and would delete live state.</para>
     ///
-    /// <para><b>The snapshot must be NEWER than the row it judges</b> (<c>updated_at &lt; newest</c>).
-    /// Existing is not current: if database_states stops collecting, its newest snapshot freezes, and every
-    /// database created after that instant is missing from it while being perfectly alive — presence alone
-    /// would prune such a database's state on EVERY tick forever. A snapshot cannot judge a row written
-    /// after it was taken. Both stamps are the service clock's UTC (<c>collectionTime</c> and
-    /// <see cref="SaveCollectorStateAsync"/> both read <c>DateTime.UtcNow</c>). This also subsumes the
-    /// empty-snapshot case for free: <c>&lt;</c> against a NULL MAX is NULL, so a server that has never
-    /// collected database_states prunes nothing rather than everything.</para>
+    /// <para>Only rows older than the newest snapshot are judged: a frozen snapshot would prune every database created after
+    /// it. With no snapshot, <c>&lt;</c> against a NULL MAX prunes nothing.</para>
     ///
-    /// <para><b>Which keys</b> comes from the SHARED <see cref="QueryStorePerDatabaseState.PrunableKeys"/>,
-    /// deliberately including prefixes Lite never writes: running one no-op delete is what
-    /// guarantees that enabling plan capture here later cannot quietly create an orphan class this forgot
-    /// about. Best-effort like its siblings — a failed prune leaves the rows and the next tick retries.</para>
+    /// <para>Prefixes come from <see cref="QueryStorePerDatabaseState.PrunableKeys"/>, including ones Lite never writes, so
+    /// enabling plan capture later cannot leave orphans.</para>
     /// </summary>
     private const string PruneOrphanedDatabaseStateKeysSql = @"
 DELETE FROM collector_state
@@ -1055,15 +1015,8 @@ AND   NOT EXISTS
 RETURNING state_key";
 
     /// <summary>
-    /// The Azure SQL DB variant (#2191) — the DuckDB twin of
-    /// <c>DarlingCollectorRunner.PruneForeignDatabaseStateKeysSql</c>. Prunes every per-database state key
-    /// that is not the ONE database this registration names.
-    ///
-    /// <para>No snapshot and no freshness guard, and that is the difference rather than an omission: the
-    /// on-prem statement guards because a SNAPSHOT can be empty or stale, while the single legitimate name
-    /// here comes from the connection string's own catalog, which is current by construction. #2191 asked for
-    /// "an authoritative unfiltered sys.databases read from master, used only on the success path"; #2220
-    /// removed the need for any master read on this path, which is what makes it reachable now.</para>
+    /// The Azure SQL DB variant (#2191): prunes every per-database state key but the one this registration names. No snapshot
+    /// or freshness guard on purpose: the name comes from the connection string's catalog, which is current (#2220).
     /// </summary>
     private const string PruneForeignDatabaseStateKeysSql = @"
 DELETE FROM collector_state
@@ -1074,9 +1027,8 @@ AND   state_key <> $3 || $4
 RETURNING state_key";
 
     /// <summary>
-    /// Runs <see cref="PruneOrphanedDatabaseStateKeysSql"/> for every shared owner/prefix pair, once per
-    /// query_store cycle for one server — the same trigger and the same placement as Darling's, so the two
-    /// cannot drift on WHEN they prune either.
+    /// Runs <see cref="PruneOrphanedDatabaseStateKeysSql"/> for every shared owner and prefix pair, once per query_store cycle for
+    /// one server, with the same trigger and placement as Darling's.
     /// </summary>
     protected async Task<bool> PruneOrphanedQueryStoreDatabaseStateAsync(int serverId, CancellationToken cancellationToken)
     {
@@ -1144,19 +1096,12 @@ RETURNING state_key";
     }
 
     /// <summary>
-    /// The Azure SQL DB arm of the #2188 prune (#2191) — Darling's twin is
-    /// <c>PruneForeignQueryStoreDatabaseStateAsync</c>, same trigger, same placement, same shared
-    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/> set, so the two cannot drift on which prefixes
-    /// get pruned or when.
-    ///
-    /// <para>What it deletes today is mostly #2220's residue: before that fix each Azure registration swept
-    /// every sibling database on the logical server and wrote a watermark for each under its own server_id.
-    /// <c>collector_state</c> carries no retention, so unlike the collected rows those orphans would persist
-    /// indefinitely rather than ageing out.</para>
+    /// The Azure SQL DB arm of the #2188 prune (#2191), as Darling's <c>PruneForeignQueryStoreDatabaseStateAsync</c>, over
+    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/>. Mostly clears #2220 residue, since <c>collector_state</c> has no
+    /// retention.
     /// </summary>
-    /// <param name="ownDatabase">The registration's own database. Callers must only reach here when it is
-    /// non-empty — a registration naming none is a registration of the logical SERVER, and a single-name
-    /// prune there would delete every live watermark it legitimately has.</param>
+    /// <param name="ownDatabase">The registration's own database, non-empty. A registration naming none is of the logical
+    /// server, and a single-name prune there would delete every live watermark.</param>
     protected async Task PruneForeignQueryStoreDatabaseStateAsync(
         int serverId, string ownDatabase, CancellationToken cancellationToken)
     {
@@ -1235,10 +1180,9 @@ RETURNING state_key";
             cancellationToken);
     }
 
-    /// <summary>Reads a database's hole key, lets <paramref name="next"/> decide what it becomes, and writes that, all under ONE
-    /// write lock hold (#9359). The slice's retirement and the live collector's hole recorder both change this key, and a read
-    /// under one lock hold with the write under another let one of them overwrite what the other had just stored: the recorder
-    /// put a serviced range back, or the slice dropped a hole recorded while it ran. <paramref name="next"/> returns the value to
+    /// <summary>Reads a database's hole key, lets <paramref name="next"/> decide what it becomes, and writes that, all under one
+    /// write lock hold (#9359). The slice's retirement and the live collector's hole recorder both change this key, and a read and
+    /// write under separate holds let one overwrite what the other had just stored. <paramref name="next"/> returns the value to
     /// write, or a delete, or neither (null and false). Best-effort like the other collector_state writes.</summary>
     private async Task UpdateHoleStateAsync(
         int serverId, string key, Func<string?, (string? Value, bool Delete)> next, CancellationToken cancellationToken)
@@ -1300,10 +1244,9 @@ RETURNING state_key";
     }
 
     /// <summary>Keeps the stored clamp entries current (#9359): the upsert for each clamped landed cycle and the delete for each first
-    /// one that no longer clamps, all of a server's cycle under ONE write lock hold, so the cycle takes the DuckDB write lock once
-    /// however many databases clamp. Best-effort like <see cref="RecordQueryStoreBackfillHoleAsync"/>: a failed write costs one
-    /// possible re-walk after a restart, never wrong data, and its deletes are not confirmed, so the next cycle that does not clamp
-    /// returns them again.</summary>
+    /// one that stops clamping, under one write lock hold per server cycle. Best-effort like
+    /// <see cref="RecordQueryStoreBackfillHoleAsync"/>: a failed write costs one possible re-walk after a restart, never wrong
+    /// data, and its deletes are not confirmed, so the next cycle that does not clamp returns them again.</summary>
     internal async Task PersistQueryStoreLandedAsync(int serverId, IReadOnlyList<QueryStoreLandedChange> changes, CancellationToken cancellationToken)
     {
         if (changes.Count == 0)
@@ -1342,12 +1285,10 @@ RETURNING state_key";
         }
     }
 
-    /// <summary>Records a clamp-opened Query Store hole for the backfill worker (#2058), under the
-    /// WORKER's collector_state name — added to the database's pending holes and merged only with one it
-    /// overlaps, so a repeat outage cannot overwrite an unserviced one and cannot send the dig back over
-    /// a range it already filled (#9352). Best-effort: a lost record is a lost backfill opportunity,
-    /// never wrong data — the clamp WARNING already disclosed the hole. Darling's twin lives in
-    /// DarlingCollectorRunner.</summary>
+    /// <summary>Records a clamp-opened Query Store hole for the backfill worker (#2058), under the worker's collector_state name.
+    /// It is added to the database's pending holes and merged only with one it overlaps, so a repeat outage cannot overwrite an
+    /// unserviced one or send the dig back over a filled range (#9352). Best-effort: a lost record is a lost backfill opportunity,
+    /// never wrong data. Darling's twin lives in DarlingCollectorRunner.</summary>
     private async Task RecordQueryStoreBackfillHoleAsync(
         int serverId, string databaseName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {

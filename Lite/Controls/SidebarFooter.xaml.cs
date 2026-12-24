@@ -45,9 +45,8 @@ public partial class SidebarFooter : UserControl
     internal MenuItem ImportDataMenuItem => ImportDataItem;
 
     /// <summary>
-    /// #8306: the footer in the sidebar's 40 px rail. Compact stacks the five buttons one per row, each the icon alone, centred, with the
-    /// button's label as its tooltip (a button with a tooltip of its own keeps it). Not compact restores the 2x2 block with More across the
-    /// bottom, icon and label side by side.
+    /// #8306: the footer in the sidebar's 40 px rail. Compact stacks the five buttons one per row, icon only, with the label as
+    /// tooltip (a button's own tooltip is kept). Not compact restores the 2x2 block with More across the bottom.
     /// </summary>
     internal void SetCompact(bool compact)
     {
@@ -80,10 +79,9 @@ public partial class SidebarFooter : UserControl
     }
 
     /// <summary>
-    /// Opens the More menu beside its button, where it fits: level with the button's top when the window has room below, else
-    /// level with the button's bottom, so it grows upward and stays inside the window. The button sits at the bottom of the
-    /// sidebar, and WPF places a popup against the screen, not the window, so a window shorter than the screen bounds nothing on
-    /// its own. The sizes arrive in the popup's own units; the button's height in both units gives the scale.
+    /// Opens the More menu beside its button: level with the button's top when the window has room below, else level with its
+    /// bottom, so it grows upward inside the window. WPF places a popup against the screen, not the window, so a window shorter than
+    /// the screen bounds nothing on its own. The sizes arrive in the popup's units, and the button's height in both gives the scale.
     /// </summary>
     private CustomPopupPlacement[] PlaceMoreMenu(Size popupSize, Size targetSize, Point offset)
     {

@@ -18,19 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Perfmon inner tab — a COPY of Lite's perfmon picker + chart (ServerTab.Pickers.cs lines
-/// 396-593 plus the <c>_defaultPerfmonCounters</c> seed at line 26), reads rewired to Postgres and
-/// windowed on the per-server toolbar's settable range (preset or custom From/To). The picker behaviors are
-/// preserved verbatim: the pack ComboBox sourced from the SHARED <see cref="PerfmonPacks"/> (the same
-/// packs Lite/Dashboard use), the General-Throughput default selection, the 12-counter cap on pack
-/// fills / "Select All", the checked-to-top ordering, the search filter, "Clear All" clearing only the
-/// FILTERED visible set, the reentrancy guard on programmatic checkbox writes, and the
-/// generation-guarded batched chart update with its 12-series cap plotting <c>DeltaValue</c> — THROUGH
-/// the row's stored interval since #3653 A7 (see <see cref="UpdatePerfmonChartFromPickerAsync"/>). Series
-/// ride the shared cycling <see cref="ChartPalette"/> colors (via <c>SeriesColors</c>, declared in
-/// ViewerServerTab.Charts.cs) and the <see cref="ChartStyle.StyleScatter"/> line polish, and the hover
-/// helper carries Lite's empty unit. Lite's per-chart drill-down context menu is intentionally NOT
-/// ported (the viewer has no drill-down surfaces yet).
+/// The Perfmon inner tab, copied from Lite's perfmon picker and chart with reads from Postgres, using the SHARED
+/// <see cref="PerfmonPacks"/>. "Clear All" clears only the FILTERED visible set. A reentrancy guard covers programmatic checkbox
+/// writes, and the chart update is generation-guarded (<see cref="UpdatePerfmonChartFromPickerAsync"/>). Lite's per-chart
+/// drill-down context menu is not ported.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -46,10 +37,8 @@ public partial class ViewerServerTab
     private ChartHoverHelper? _perfmonHover;
 
     /// <summary>
-    /// The Perfmon tab load (mirrors Lite's <c>RefreshPerfmonAsync</c>): fetch the distinct counters
-    /// over the toolbar's settable window, (re)populate the picker preserving the current selection, and
-    /// redraw. The hover helper is created lazily on first load so the picker's chart carries the same
-    /// tooltip behavior Lite's does.
+    /// The Perfmon tab load (Lite's <c>RefreshPerfmonAsync</c>): fetches the distinct counters over the toolbar's window,
+    /// repopulates the picker keeping the current selection, and redraws. The hover helper is created on first load.
     /// </summary>
     private async Task LoadPerfmonAsync(ViewerLoadTimer? timer = null)
     {
@@ -200,23 +189,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Redraws the picker's selected counters (mirrors Lite's method of the same name). Each series goes
-    /// through <see cref="DeltaSeriesShaping"/> before it reaches ScottPlot (#3653 A7): the reader has
-    /// fetched <c>MAX(sample_interval_seconds)</c> onto every row since #2234 and this chart plotted the raw
-    /// delta beside it under a Y axis that said "Value" — <c>Batch Requests/sec</c> drew batches-per-sweep
-    /// (a ~300 s sweep on the measured fleet, so ~300x the number its name promises), and a restart's
-    /// fabricated (0, 0) drew as a real trough. Each series is classified by its STORED <c>cntr_type</c>
-    /// (V132, #3653 A7): a rate counter plots delta / interval; a gauge plots its raw value as the level it is
-    /// (the store held it all along; only the type was missing); everything else plots its raw delta with
-    /// " (Δ/interval)" on its legend entry. The #3702 name-suffix proxy (<c>/sec</c> = rate) is the fallback
-    /// for a series with no stored type — rows written before the rung, or a counter whose instances mix
-    /// types — and never says "gauge", so history renders as it did before the rung until a row carries the
-    /// type. A counter's type does not change, so the series takes ANY point's non-null type: a gauge's whole
-    /// window plots as a level the morning after the upgrade. A stored interval of 0 plots NaN on a delta
-    /// series, which ScottPlot draws as a line break — the restart reads as absence, composing with #1944's
-    /// cadence gap rule that <c>Add.TimeSeries</c> already applies on X; a level ignores the interval. The Y
-    /// label is composed from the bases actually plotted, so a mixed selection is labelled as mixed rather
-    /// than under one unit. The Y ceiling ignores the NaNs (an all-restart window still gets an axis).
+    /// Redraws the selected counters via <see cref="DeltaSeriesShaping"/> by stored <c>cntr_type</c> (#3653 A7, V132): a rate
+    /// is delta / interval, a gauge raw value, else raw delta labelled " (Δ/interval)". No stored type: the #3702 <c>/sec</c>
+    /// suffix means rate, never "gauge". A series takes any point's type. Interval 0 plots NaN on deltas (a restart reads as a
+    /// break, with #1944's gap rule), levels ignore it. The Y label names the bases plotted and the ceiling ignores NaNs.
     /// </summary>
     private async Task UpdatePerfmonChartFromPickerAsync()
     {
@@ -305,9 +281,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Tears down the perfmon hover helper (mirrors Lite's <c>DisposeChartHelpers</c>) so the tooltip
-    /// popup and its chart event handlers don't outlive a closed server tab. Called from the tab's
-    /// single Dispose path in ViewerServerTab.Charts.cs.
+    /// Tears down the perfmon hover helper so the tooltip popup and chart handlers don't outlive a closed server tab.
+    /// Called from the tab's single Dispose path in ViewerServerTab.Charts.cs.
     /// </summary>
     public void DisposePerfmonHelpers()
     {

@@ -12,13 +12,10 @@ using System.Diagnostics.CodeAnalysis;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The statement filter at the write of a derived store (#4348, #5320 Layer 0b): analysis findings and alert history
-/// are built from rows a collector stored, and a row stored before the filter existed can still hold a statement, so
-/// the finding or alert text is judged again where it is written. Each call is its own standalone
-/// <see cref="SensitiveStatements.Session"/> (a store write is not a collector read call and shares no budget), and
-/// both apps' stores call the same two members so the Darling and Lite writes cannot drift apart.
-///
-/// <para>Clean input comes back as the SAME instance, so a row with nothing named is stored byte for byte as before.</para>
+/// The statement filter at the write of a derived store (#4348, #5320 Layer 0b): a row stored before the filter existed can
+/// still hold a statement, so finding and alert text is judged again where it is written. Each call is its own standalone
+/// <see cref="SensitiveStatements.Session"/>, and both apps' stores call the same two members. Clean input comes back as the
+/// same instance.
 /// </summary>
 public static class DerivedStoreScrub
 {

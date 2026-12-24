@@ -13,33 +13,22 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One per-minute bucket of deadlock SEVERITY: the count of deadlock VICTIM processes in the bucket, plus
-/// the total / max / average deadlock wait over EVERY process in the bucket's graphs (average is
-/// process-weighted, i.e. total divided by process count).
+/// One per-minute bucket of deadlock severity: the count of victim processes, plus the total, max and process-weighted
+/// average deadlock wait over every process in the bucket's graphs.
 /// </summary>
 public sealed record DeadlockSeverityStatsPoint(
     DateTime Time, int VictimCount, long TotalWaitMs, long MaxWaitMs, double AvgWaitMs);
 
 /// <summary>
-/// Buckets parsed deadlock graphs into per-minute severity points.
-///
-/// <para>This lived as an <c>internal</c> method on the Darling viewer's data service, which meant the
-/// headless service could not reach it — so #2484's Blocking Stats endpoint had the choice of duplicating
-/// the arithmetic or moving it here. A second copy of "what counts as a victim" is the kind of divergence
-/// that shows up as two surfaces quietly disagreeing about the same deadlock, so it moved.</para>
-///
-/// <para>Semantics are the Dashboard analyzer's, unchanged: <c>victim_count</c> counts processes flagged
-/// victim, and <c>total_deadlock_wait_time_ms</c> sums EVERY process's wait, not just the victims'. A graph
-/// with no parseable process (empty or malformed XML) or a null deadlock time contributes nothing rather
-/// than contributing a zero, because an unparseable graph is absent evidence and not evidence of calm.</para>
+/// Buckets parsed deadlock graphs into per-minute severity points. <c>victim_count</c> counts processes flagged victim and
+/// <c>total_deadlock_wait_time_ms</c> sums every process's wait. A graph with no parseable process or a null deadlock time
+/// contributes nothing, since an unparseable graph is absent evidence and not a zero.
 /// </summary>
 public static class DeadlockSeverityAggregator
 {
     /// <summary>
-    /// Buckets graphs by the minute of their DEADLOCK time — the same truncation the count trend applies
-    /// as <c>DATE_TRUNC('minute', deadlock_time)</c>, so a severity chart and a count chart drawn over the
-    /// same window line up bucket for bucket. Pure: no store access, so it is testable
-    /// without one, which is how the viewer's copy was already pinned.
+    /// Buckets graphs by the minute of their deadlock time, the same truncation as <c>DATE_TRUNC('minute', deadlock_time)</c>
+    /// in the count trend, so the two charts line up. Pure: no store access.
     /// </summary>
     public static List<DeadlockSeverityStatsPoint> Aggregate(
         IReadOnlyList<(DateTime? DeadlockTime, string? Xml)> graphs)

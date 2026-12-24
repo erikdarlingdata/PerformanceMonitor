@@ -18,12 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// An interactive tray toast with Snooze (15m / 1h / 4h) and Dismiss, ported from Lite's SnoozeBalloon.
-/// The one adaptation for the headless viewer: instead of holding Lite's in-process
-/// <c>MuteRuleService</c> + a server/metric pair, it takes an <paramref name="onSnooze"/> callback the
-/// caller supplies. The viewer's callback writes a temporary <c>config_mute_rules</c> row straight to
-/// Postgres (scoped to the alert's server + metric), which the running Darling service re-reads on its
-/// next config load — the store is the coordination point, so there is no IPC to the service.
+/// An interactive tray toast with Snooze (15m / 1h / 4h) and Dismiss, ported from Lite's SnoozeBalloon. Instead of Lite's in-process
+/// <c>MuteRuleService</c> it takes an <paramref name="onSnooze"/> callback. The viewer's callback writes a temporary
+/// <c>config_mute_rules</c> row to Postgres (scoped to the alert's server + metric), which the Darling service re-reads on its next
+/// config load.
 /// </summary>
 public partial class SnoozeBalloon : UserControl
 {

@@ -9,40 +9,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// A pass-through <see cref="DbDataReader"/> that counts what the drain actually delivered (#2864).
-///
-/// <para><b>Why a wrapper and not a counter in each collector.</b> Sixty-six collectors write their own
-/// <c>while (await reader.ReadAsync(...))</c> loop, so the alternative was editing every one of them and
-/// hoping the sixty-seventh remembers. Decorating the reader instead means a collector cannot opt out, cannot
-/// forget, and cannot drift — the count comes from the same call the collector already makes. Nothing in
-/// <c>PerformanceMonitor.Collectors</c> casts a reader to a provider type (verified before this was written),
-/// so wrapping is transparent to every consumer.</para>
-///
-/// <para><b>What it exists to answer.</b> A cycle abandoned by the #2673 wall-clock budget stores
-/// <c>rows_collected = 0</c>, and that is rows STORED — an abandoned run ships nothing by definition. So the
-/// stored row could not distinguish "the target never sent row 1" from "the target sent 149 rows and then
-/// stopped", which is precisely the split between a target that could not execute and a stream that stalled.
-/// The first production capture with V108's phases showed <c>open:104ms drain:119,945ms rows=0</c> and could
-/// go no further: the phase split proved the time was in the drain, and nothing could say whether the drain
-/// was slow or simply silent.</para>
-///
-/// <para><b><see cref="LastReadElapsedMs"/> is the diagnostic, not the row count.</b> Rows-read alone still
-/// cannot separate "streaming steadily but slowly" from "delivered everything then hung": both end at the
-/// budget with a positive count. The elapsed reading at the LAST successful read does — subtract it from the
-/// drain and you have how long the reader sat with nothing arriving. A run that delivered 149 rows in 500 ms
-/// and then waited 119 s is a stalled stream; one that dribbled 149 rows across the whole budget is a slow
-/// one, and they want different fixes.</para>
-///
-/// <para><b>Bytes are the string payload only, and the name says so.</b> <see cref="PayloadBytes"/> counts
-/// UTF-16 bytes returned by the string and binary getters — it is NOT the wire size, which no
-/// <see cref="DbDataReader"/> exposes, and it excludes numeric columns and protocol framing entirely. That is
-/// the honest scope and it is the useful one: the collectors this instrumentation exists for are dominated by
-/// one enormous text column (plan XML at a 260 KB mean), so string bytes ARE the payload to within a rounding
-/// error, and a count that pretended to be the wire size would be a worse number wearing a better name.</para>
-///
-/// <para><b>Cost.</b> One increment and one <see cref="Stopwatch"/> read per row, plus a length add per string
-/// column. The stopwatch is the caller's, already running for the drain phase it measures, so this adds no
-/// timer of its own.</para>
+/// A pass-through <see cref="DbDataReader"/> that counts what the drain delivered (#2864).
+/// <para>A wrapper, not a counter per collector, so no collector's own read loop can opt out or drift. Nothing in
+/// <c>PerformanceMonitor.Collectors</c> casts a reader to a provider type, so wrapping is transparent.</para>
+/// <para>A cycle abandoned by the #2673 wall-clock budget stores <c>rows_collected = 0</c> (rows STORED), so this count tells
+/// "never sent row 1" from "sent rows then stopped". Drain time minus <see cref="LastReadElapsedMs"/> shows how long nothing
+/// arrived: a stalled stream and a slow one want different fixes.</para>
+/// <para><see cref="PayloadBytes"/> counts UTF-16 bytes from the string and binary getters only: not wire size (no
+/// <see cref="DbDataReader"/> exposes it), excluding numeric columns and framing. Plan XML dominates, so it approximates payload.</para>
 /// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design", "CA1010:Generic interface should also be implemented",
@@ -55,10 +29,8 @@ public sealed class DrainCountingDataReader : DbDataReader
 
     /// <param name="inner">The provider's reader. Every member forwards to it unchanged.</param>
     /// <param name="drainWatch">
-    /// The already-running stopwatch measuring the drain phase. Shared rather than owned so
-    /// <see cref="LastReadElapsedMs"/> is on the same clock as the <c>drain:</c> figure it is subtracted
-    /// from — two stopwatches started microseconds apart would make "time since last row" a difference of
-    /// two nearly-equal numbers from different origins, which is how a silent skew becomes a wrong answer.
+    /// The already-running stopwatch measuring the drain phase. Shared so <see cref="LastReadElapsedMs"/> is on the same clock as the
+    /// <c>drain:</c> figure it is subtracted from.
     /// </param>
     public DrainCountingDataReader(DbDataReader inner, Stopwatch drainWatch)
     {
@@ -76,12 +48,8 @@ public sealed class DrainCountingDataReader : DbDataReader
     public long PayloadBytes { get; private set; }
 
     /// <summary>
-    /// The drain stopwatch's reading at the last successful read, or -1 when no row was ever returned.
-    ///
-    /// <para>-1 rather than 0 because 0 is a real, reachable answer — a reader whose first row arrives
-    /// instantly — and the two cases lead opposite ways: "row 1 arrived at t=0" says the target answered,
-    /// "no row ever arrived" says it did not. A sentinel that collides with a legitimate measurement is how
-    /// an absence gets read as a fast success, which is the failure this whole change exists to end.</para>
+    /// The drain stopwatch's reading at the last successful read, or -1 when no row was ever returned. -1 rather than 0, because 0 is
+    /// a reachable answer (the first row arrives instantly) and "no row ever arrived" must not read as a fast success.
     /// </summary>
     public long LastReadElapsedMs { get; private set; } = -1;
 

@@ -312,6 +312,74 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             Assert.Equal(JsonValueKind.Null, root.GetProperty("budget_note").ValueKind);
         }
     }
+
+    /// <summary>
+    /// #12408: a store with 60 build changes answers the default summary with the newest ten, the total of 60 and the call for the rest,
+    /// and the room the other 50 took goes to the daily growth and WAL points a summary of the same store without them keeps. The web
+    /// read carries every change, and <c>view</c> build_changes returns the whole list.
+    /// </summary>
+    [Fact]
+    public async Task TheSummary_ListsTheNewestTenBuildChanges_WithTheTotal_AndKeepsTheGrowthPoints_AgainstDevPostgres()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #12408 test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        const int daysBack = 14;
+        const int walHoursBack = 24;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+
+        using var baseline = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, cancellationToken: ct));
+        Assert.False(baseline.RootElement.GetProperty("budget_truncated").GetBoolean(),
+            "the seed's summary must fit the budget on its own, or the test cannot tell what the build changes cost");
+        var growth = StoreMetricsBudgetSeed.Rows(baseline.RootElement, new[] { "store", "daily_growth" });
+        var wal = StoreMetricsBudgetSeed.Rows(baseline.RootElement, new[] { "wal", "points" });
+        Assert.NotEmpty(growth);
+        Assert.NotEmpty(wal);
+
+        /* One host, a new build every five hours for 61 starts: the first sets the build and each of the other 60 is a change. */
+        var now = DateTime.SpecifyKind(ServiceStartHistory.Naive(DateTime.UtcNow), DateTimeKind.Utc);
+        for (var i = 0; i < 61; i++)
+        {
+            var at = now.AddHours(-(5 * (61 - i)));
+            await ServiceStartHistory.UpsertStartAsync(
+                dataSource,
+                new ServiceStartRow(Guid.NewGuid(), "svc-a", $"3.{i:D2}.0", "abc1234", at, 303, 303, at.AddSeconds(20), null, at.AddMinutes(5), 0, 0, [], [], 0, 0, null, null),
+                ct);
+        }
+
+        var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, cancellationToken: ct);
+        var web = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?days_back={daysBack}&limit=1&wal_hours_back={walHoursBack}");
+        var alone = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, view: "build_changes", cancellationToken: ct);
+
+        Assert.True(Encoding.UTF8.GetByteCount(answer) <= StoreMetricsBudgetSeed.BudgetBytes);
+        using var document = JsonDocument.Parse(answer);
+        var root = document.RootElement;
+        using var webDocument = JsonDocument.Parse(web);
+        var everyChange = StoreMetricsBudgetSeed.Rows(webDocument.RootElement, new[] { "build_changes" });
+        Assert.Equal(60, everyChange.Count);
+        Assert.Equal(60, webDocument.RootElement.GetProperty("build_changes_total").GetInt32());
+        Assert.Equal(JsonValueKind.Null, webDocument.RootElement.GetProperty("build_changes_note").ValueKind);
+
+        var listed = StoreMetricsBudgetSeed.Rows(root, new[] { "build_changes" });
+        Assert.Equal(everyChange.Skip(50).ToList(), listed);
+        Assert.Equal(60, root.GetProperty("build_changes_total").GetInt32());
+        var note = root.GetProperty("build_changes_note").GetString()!;
+        Assert.Contains("newest 10 of the 60", note, StringComparison.Ordinal);
+        Assert.Contains("view \"build_changes\" returns the whole list", note, StringComparison.Ordinal);
+
+        Assert.False(root.GetProperty("budget_truncated").GetBoolean(), $"the summary left rows off: {root.GetProperty("budget_note").GetString()}");
+        Assert.Equal(growth, StoreMetricsBudgetSeed.Rows(root, new[] { "store", "daily_growth" }));
+        Assert.Equal(wal, StoreMetricsBudgetSeed.Rows(root, new[] { "wal", "points" }));
+
+        using var aloneDocument = JsonDocument.Parse(alone);
+        Assert.Equal(everyChange, StoreMetricsBudgetSeed.Rows(aloneDocument.RootElement, new[] { "build_changes" }));
+        Assert.Equal(60, aloneDocument.RootElement.GetProperty("build_changes_total").GetInt32());
+    }
 }
 
 /// <summary>

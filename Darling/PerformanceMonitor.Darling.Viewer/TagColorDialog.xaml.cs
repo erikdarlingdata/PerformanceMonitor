@@ -15,10 +15,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The tag colour picker (#2008 stage 2a): a grid of the fixed <see cref="TagColorPalette"/> swatches plus a
-/// "No colour" option. A modal chooser rather than a full colour wheel, because the palette is deliberately
-/// fixed (theme-safe, stable-by-id). On OK, <see cref="SelectedColour"/> is the chosen <c>#RRGGBB</c> or null
-/// (No colour); a cancel leaves <see cref="Window.DialogResult"/> unset so the caller writes nothing.
+/// The tag colour picker (#2008): a grid of the fixed <see cref="TagColorPalette"/> swatches plus "No colour".
+/// <see cref="SelectedColour"/> is the chosen <c>#RRGGBB</c> or null. A cancel leaves <see cref="Window.DialogResult"/>
+/// unset so the caller writes nothing.
 /// </summary>
 public partial class TagColorDialog : Window
 {

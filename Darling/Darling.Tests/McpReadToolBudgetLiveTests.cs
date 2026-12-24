@@ -182,7 +182,7 @@ public sealed class McpReadToolBudgetLiveTests
 
     /// <summary>Every <c>[McpServerTool]</c> method on every <c>[McpServerToolType]</c> class in the Darling
     /// service assembly -- read AND write, so <see cref="WriteToolRoster"/> can be sanity-checked against it.</summary>
-    private static (string Name, MethodInfo Method)[] AllToolMethods()
+    internal static (string Name, MethodInfo Method)[] AllToolMethods()
     {
         Type[] types;
         try

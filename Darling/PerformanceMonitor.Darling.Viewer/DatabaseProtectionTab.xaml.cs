@@ -18,10 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Database Protection (#6873): one server's last full backup, log backup and CHECKDB per database, read only, the Viewer twin of the web's
-/// Health Checks panels. The read is <see cref="ViewerDataService.ReadDatabaseProtectionAsync"/> and the words are
-/// <see cref="ViewerDatabaseProtectionText"/>. A server whose engine is not collected, whose collector is refused or that has no capture
-/// shows the read's own sentence in place of the list. Load failures surface on the host status bar via <see cref="StatusChanged"/>.
+/// Database Protection (#6873): one server's last full backup, log backup and CHECKDB per database, read only. The read is
+/// <see cref="ViewerDataService.ReadDatabaseProtectionAsync"/> and the words are <see cref="ViewerDatabaseProtectionText"/>.
+/// A server with no capture shows the read's own sentence in place of the list. Load failures surface via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class DatabaseProtectionTab : UserControl
 {

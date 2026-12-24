@@ -14,8 +14,8 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// #9185: Lite is a WinExe, so Windows gives it no console. A command-line switch that prints something (<c>--print-mcp-token</c>)
-/// joins the console of the process that started it. A redirected standard handle (<c>&gt; file</c>, a pipe) is left as it is: the
-/// handle the parent passed in is the one written to. Nothing here allocates a console window of its own.
+/// joins the console of the process that started it. A redirected standard handle (<c>&gt; file</c>, a pipe) is left as it is.
+/// Nothing here allocates a console window of its own.
 /// </summary>
 internal static class ParentConsole
 {
@@ -39,7 +39,7 @@ internal static class ParentConsole
 
     /// <summary>
     /// Joins the parent's console, if there is one, and opens standard output and standard error as they stand. A GUI process's
-    /// <c>Console.Out</c> was bound to the null device at start, so both are opened again here.
+    /// <c>Console.Out</c> is bound to the null device at start, so both are opened again here.
     /// </summary>
     /// <param name="output">Standard output. Null when the process has nowhere to write: no parent console and no redirect.</param>
     /// <param name="error">Standard error. Never null: it is a writer that discards when there is no standard error.</param>
@@ -85,8 +85,8 @@ internal static class ParentConsole
 
     /// <summary>
     /// #9753: standard input as BYTES, for a piped password. A text reader would take a byte order mark as the first character
-    /// of the password, decode UTF-16 into noise and drop a second line without a word, so the password is read raw and checked
-    /// by <see cref="PerformanceMonitor.Common.StrictStdinPassword"/>. A process with no standard input gets an empty stream.
+    /// of the password and drop a second line without a word, so the password is read raw and checked by
+    /// <see cref="PerformanceMonitor.Common.StrictStdinPassword"/>. A process with no standard input gets an empty stream.
     /// </summary>
     internal static Stream OpenInputBytes() => HasHandle(StdInputHandle) ? Console.OpenStandardInput() : Stream.Null;
 

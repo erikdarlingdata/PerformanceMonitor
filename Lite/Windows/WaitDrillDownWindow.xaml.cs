@@ -121,6 +121,11 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>#13021: a range the snapshot collector did not watch says so in place of <paramref name="ownText"/>.</summary>
+    private async System.Threading.Tasks.Task<string> EmptyTextAsync(string ownText) =>
+        await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(
+            _serverId, "query_snapshots", _hoursBack, _fromDate, _toDate, _displayZone)) ?? ownText;
+
     /* #5457: the three loads below read on the pool, not the dispatcher: each read takes the store read lock, which an archive or
        compaction pass can hold, and the window would stop pumping input for as long. */
     private async System.Threading.Tasks.Task LoadDirectDataAsync(WaitClassification classification)
@@ -130,7 +135,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = await EmptyTextAsync($"No query-level data found for {_waitType} in the selected time range.");
             return;
         }
 
@@ -155,7 +160,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query snapshots found in the selected time range.";
+            SummaryText.Text = await EmptyTextAsync("No query snapshots found in the selected time range.");
             return;
         }
 
@@ -177,7 +182,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            SummaryText.Text = await EmptyTextAsync($"No query-level data found for {_waitType} in the selected time range.");
             return;
         }
 
@@ -366,9 +371,9 @@ public partial class WaitDrillDownWindow : Window
     }
 
     /// <summary>
-    /// The window's range line (#4766): the earliest and latest collection instant of <paramref name="data"/>, each
-    /// worded as a wall time of <paramref name="zone"/> with <see cref="DisplayZone.Format"/>. Rows at 05:30Z and
-    /// 06:30Z on a US Eastern autumn change day both read 01:30, and the line says which is which.
+    /// The window's range line (#4766): the earliest and latest collection instant of <paramref name="data"/>, as wall times
+    /// of <paramref name="zone"/> via <see cref="DisplayZone.Format"/>. Two instants an hour apart on a US Eastern autumn change
+    /// day both read 01:30, and the line says which is which.
     /// </summary>
     internal static string GetTimeRangeDescription(List<QuerySnapshotRow> data, TimeZoneInfo zone)
     {

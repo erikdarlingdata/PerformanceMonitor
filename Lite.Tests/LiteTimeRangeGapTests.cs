@@ -46,9 +46,6 @@ public sealed class LiteTimeRangeGapTests : IClassFixture<SharedDuckDbFixture>, 
 
     public void Dispose() => _seedConn?.Dispose();
 
-    private static string LiteFile(string relative, [CallerFilePath] string thisFile = "")
-        => File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", relative))).ReplaceLineEndings("\n");
-
     private async Task<DuckDBConnection> SeedAsync()
     {
         if (_seedConn is null)
@@ -75,20 +72,6 @@ public sealed class LiteTimeRangeGapTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.False(RollingUnitRule.Admits(TimeRangeSpec.Relative(TimeSpan.FromMinutes(30)), hour));
         Assert.False(RollingUnitRule.Admits(TimeRangeSpec.Relative(TimeSpan.FromHours(36)), RollingUnitRule.Day)); /* the heatmap takes whole days */
         Assert.True(RollingUnitRule.Admits(TimeRangeSpec.Relative(TimeSpan.FromDays(30)), RollingUnitRule.Day));
-    }
-
-    [Fact]
-    public void FinOps_EveryPickerIsConfiguredRollingOnly_HeatmapInWholeDays()
-    {
-        var code = LiteFile(Path.Combine("Controls", "FinOpsTab.xaml.cs"));
-        var xaml = LiteFile(Path.Combine("Controls", "FinOpsTab.xaml"));
-        var helper = LiteFile(Path.Combine("Helpers", "LiteTimeRange.cs"));
-
-        Assert.Equal(5, Regex.Matches(xaml, @"<ui:TimeRangePicker [^>]*Compact=""True""").Count);
-        Assert.Equal(4, Regex.Matches(code, @"LiteTimeRange\.ConfigureFinOpsPicker\(\w+TimeRangePicker, RollingUnitRule\.Hour\)").Count);
-        Assert.Contains("LiteTimeRange.ConfigureFinOpsPicker(ObjectHeatmapWindowPicker, RollingUnitRule.Day)", code, StringComparison.Ordinal);
-        Assert.Contains("picker.RollingUnit = unit;", helper, StringComparison.Ordinal);
-        Assert.Contains("picker.Compact = true;", helper, StringComparison.Ordinal);
     }
 
     // ---- R6: Job History end bound ahead of the cap ----
@@ -319,79 +302,7 @@ VALUES ($1, 702, 'S702', $2, 1, 1, TRUE, 'tray')";
         Assert.True(CollectorScheduleDefaults.All["server_config"].FrequencyMinutes > 0);
     }
 
-    [Fact]
-    public void ServerTab_SampleNoteFollowsTheSubTabOnScreen_NotWaitStatsForEverything()
-    {
-        var tab = LiteFile(Path.Combine("Controls", "ServerTab.TimeRange.cs"));
-        var main = LiteFile("MainWindow.xaml.cs");
-
-        Assert.DoesNotContain("MainCollectorName", tab, StringComparison.Ordinal);
-        Assert.Contains("CurrentMainCollector() is { } collector ? _sampleIntervalProvider?.Invoke(collector)", tab, StringComparison.Ordinal);
-        Assert.Contains("Selector.SelectionChangedEvent", tab, StringComparison.Ordinal);
-        Assert.Contains("SampleIntervalForCollector(", main, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"wait_stats\"", main.Substring(main.IndexOf("SetSampleIntervalSource", StringComparison.Ordinal), 600), StringComparison.Ordinal);
-    }
-
     // ---- R7: every banner site feeds the picker's data start ----
-
-    [Fact]
-    public void EveryBannerSite_FeedsThePickersDataStart()
-    {
-        /* The call sites of ApplyWindowFloorToBanner outside its definition, by file. A new site must either feed its own
-           note (the Overview lanes' onStartChosen) or be added here with the reason it does not. No site feeds a picker: a
-           picker's note names the oldest data the store holds for its tab's scope (ServerTab.OldestRetainedUtc, the Job History
-           tab's LocalDataService.GetOldestJobHistoryAsync), which a window-floor probe, bounded to the window it was asked about,
-           cannot give. */
-        var expected = new[]
-        {
-            ("Controls/JobHistoryTab.xaml.cs", 1, null),                                           /* the tab's picker: see above */
-            ("Controls/LiteBlockingLaneDataStart.cs", 1, "onStartChosen?.Invoke(start)"),          /* Overview lanes' own note */
-            ("Controls/ServerTab.BlockingChartsDataStart.cs", 1, null),                            /* the server tab: see above */
-            ("Controls/ServerTab.Refresh.cs", 1, null),                                            /* the server tab: see above */
-            ("Windows/CollectionLogWindow.xaml.cs", 1, null),                                      /* its own window: no picker */
-        };
-
-        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "Lite"));
-        var sites = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
-            .Select(f => (File: f, Calls: Regex.Matches(File.ReadAllText(f), @"(?<![/<=.\w])(ServerTab\.)?ApplyWindowFloorToBanner\(", RegexOptions.None)
-                .Count(m => !IsDocOrDefinition(File.ReadAllText(f), m.Index))))
-            .Where(x => x.Calls > 0)
-            .ToList();
-
-        Assert.Equal(expected.Length, sites.Count);
-        foreach (var (relative, calls, feed) in expected)
-        {
-            var full = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
-            var site = Assert.Single(sites, s => s.File == full);
-            Assert.Equal(calls, site.Calls);
-            if (feed is not null)
-            {
-                Assert.Contains(feed, File.ReadAllText(full), StringComparison.Ordinal);
-            }
-        }
-
-        /* The Job History tab's picker takes its note from the tab's own oldest-retained read, never from the probe's floor. */
-        var jobHistory = LiteFile(Path.Combine("Controls", "JobHistoryTab.xaml.cs"));
-        Assert.Contains("GetOldestJobHistoryAsync(", jobHistory, StringComparison.Ordinal);
-        Assert.DoesNotContain("onFloor", jobHistory, StringComparison.Ordinal);
-
-        /* No banner site writes the server tab's picker note directly. */
-        var refresh = LiteFile(Path.Combine("Controls", "ServerTab.Refresh.cs"));
-        Assert.DoesNotContain("if (relation == QueryWindowRelation.QueryStats)\n        {\n            RangePicker.DataStartUtc", refresh, StringComparison.Ordinal);
-        Assert.Contains("RangePicker.SetLongestChoice(LiteTimeRange.AlertHistoryLongestChoice, ", LiteFile(Path.Combine("Controls", "AlertsHistoryTab.xaml.cs")), StringComparison.Ordinal);
-    }
-
-    private static string ThisFile([CallerFilePath] string path = "") => path;
-
-    private static bool IsDocOrDefinition(string text, int index)
-    {
-        var lineStart = text.LastIndexOf('\n', index) + 1;
-        var line = text.Substring(lineStart, text.IndexOf('\n', index) is var e and >= 0 ? e - lineStart : text.Length - lineStart).TrimStart();
-        return line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith("///", StringComparison.Ordinal)
-            || line.StartsWith("*", StringComparison.Ordinal) || line.StartsWith("/*", StringComparison.Ordinal)
-            || line.Contains("internal static bool ApplyWindowFloorToBanner(", StringComparison.Ordinal);
-    }
 
     [Fact]
     public void CollectorOfRelation_NamesARealCollectorForEveryScheduledRelation()

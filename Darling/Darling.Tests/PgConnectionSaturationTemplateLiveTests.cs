@@ -81,11 +81,11 @@ public sealed class PgConnectionSaturationTemplateLiveTests
                 await insert.ExecuteNonQueryAsync(ct);
             }
 
-            // Capture one (10 minutes ago): 3 + 4 backends. Capture two (5 minutes ago): 10 + 20. No pg_session_states row at all.
+            // Capture one (2 minutes ago): 3 + 4 backends. Capture two (1 minute ago): 10 + 20. No pg_session_states row at all.
             var captures = new[]
             {
-                (Minutes: 10, First: 3, Second: 4),
-                (Minutes: 5, First: 10, Second: 20),
+                (Minutes: 2, First: 3, Second: 4),
+                (Minutes: 1, First: 10, Second: 20),
             };
             var collectionId = 9915730L;
             foreach (var capture in captures)
@@ -105,7 +105,7 @@ public sealed class PgConnectionSaturationTemplateLiveTests
                 }
             }
 
-            // The template as shipped (max): the larger capture's sum, 10 + 20.
+            // Max over the captures: the larger capture's sum, 10 + 20.
             var maxRow = await RunAsync(dataSource, TemplateScopedTo(storageName, "max"));
             Assert.False((bool)maxRow["no_data"]!, "no session row is stored, but the backend count is");
             Assert.Equal(30d, (double)maxRow["current_value"]!, 6);

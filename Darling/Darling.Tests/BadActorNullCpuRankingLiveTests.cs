@@ -42,8 +42,6 @@ public sealed class BadActorNullCpuRankingLiveTests
     private const string UnknownHash = "0x9879UNKNOWN";
     private const string DetailHash = "0x9879DETAIL";
 
-    private const long UnknownExecutions = 5_000L;
-
     private static string KnownHash(int rank) => $"0x9879KNOWN{rank}";
 
     private static DateTime TruncateToSeconds(DateTime t) =>

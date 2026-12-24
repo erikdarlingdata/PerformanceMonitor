@@ -23,9 +23,8 @@ public partial class RemoteCollectorService
         => RunCollectorDefinitionAsync(SessionStatsCollector.Instance, server, cancellationToken);
 
     /// <summary>
-    /// Collects the server-wide session SUMMARY (connection-leak / idle signal) via the shared
-    /// <see cref="SessionSummaryStatsCollector"/> definition (query text and payload order live there —
-    /// the cross-SKU parity contract). Distinct from the per-application session_stats collector.
+    /// Collects the server-wide session summary (connection-leak and idle signal) via
+    /// <see cref="SessionSummaryStatsCollector"/>, distinct from the per-application session_stats collector.
     /// </summary>
     private Task<int> CollectSessionSummaryStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(SessionSummaryStatsCollector.Instance, server, cancellationToken);

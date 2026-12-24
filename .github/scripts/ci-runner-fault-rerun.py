@@ -47,8 +47,8 @@ EXIT_CODE_LINE = re.compile(r"^(?:\S+Z\s+)?##\[error\]Process completed with exi
 # The only workflow whose failed jobs are re-run here, by the run's `path`. The display name is not used: a `run-name:` in pr.yml
 # would change it and refuse every run with nothing red.
 RERUN_WORKFLOW_PATH = ".github/workflows/pr.yml"
-# xunit's console line for a failed test, as the runner prints it: optional timestamp, the test's display name, " [FAIL]".
-FAIL_LINE = re.compile(r"^(?:\S+Z\s+)?\s*(?P<test>\S.*?)\s+\[FAIL\]\s*$")
+# A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line.
+LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 REPO_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
@@ -118,16 +118,32 @@ def gh_rerun_failed(repo: str, run_id: int) -> None:
 
 
 def log_lines(text: str) -> "list[str]":
-    """The log's lines without the byte-order mark the job log starts with and without terminal colour codes."""
-    return [ANSI.sub("", line).lstrip("﻿") for line in text.splitlines()]
+    """The log's lines without the byte-order mark the job log starts with and without terminal colour codes. Lines end at "\\n" only
+    and one trailing "\\r" is dropped, as in ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250)."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [ANSI.sub("", line[:-1] if line.endswith("\r") else line).lstrip("﻿") for line in lines]
 
 
 def exit_codes_of(lines: "list[str]") -> "list[str]":
     return [m.group(1) for m in map(EXIT_CODE_LINE.match, lines) if m]
 
 
+def result_name(line: str) -> "str | None":
+    """The test name of a result line, or None: an optional time stamp (and shard tag), 4 spaces, a name that starts with a non-space,
+    white space and `[FAIL]`. A string check, the rule ci-record.py failed_tests_of_log reads a result line by, so a carriage return
+    in the stamp or the indent makes the line no result line here too (#12290)."""
+    s = LOG_STAMP.sub("", line, count=1).rstrip()
+    if not (s.endswith("[FAIL]") and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
+        return None
+    body = s[4:-6]
+    name = body.rstrip()
+    return name if name and len(name) < len(body) else None
+
+
 def failing_tests_of(lines: "list[str]") -> "list[str]":
-    return [m.group("test") for m in map(FAIL_LINE.match, lines) if m]
+    return [name for name in map(result_name, lines) if name is not None]
 
 
 def pages_of(answer, key: str) -> "list[dict]":

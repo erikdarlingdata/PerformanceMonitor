@@ -25,9 +25,8 @@ public static class DarlingPgIoReader
     public const int PgStatIoFirstMajor = 16;
 
     /// <summary>
-    /// #6206, #8918: why <c>pg_io_stats</c> is not collected on this target when its probed major is below
-    /// <see cref="PgStatIoFirstMajor"/>, or null when the major is unknown (no claim is made) or new enough. The one copy: the MCP reads
-    /// and the Viewer's I/O tab both ask it, so a PostgreSQL 15 server is called not collected everywhere and idle nowhere.
+    /// #6206, #8918: why <c>pg_io_stats</c> is not collected when the probed major is below <see cref="PgStatIoFirstMajor"/>, or null when the
+    /// major is unknown or new enough. The one copy for the MCP reads and the Viewer's I/O tab.
     /// </summary>
     public static string? NotCollectedForVersionMessage(string serverName, int? postgresMajorVersion) =>
         postgresMajorVersion is > 0 and < PgStatIoFirstMajor
@@ -62,45 +61,24 @@ public static class DarlingPgIoReader
         bool ByteCountersTracked);
 
     /// <summary>
-    /// One page of I/O combinations plus the two denominators their shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalReads</c> and <c>WindowTotalReadTimeMs</c> are the reads and read time of EVERY
-    /// (backend_type, object, context) combination that moved in the window, not of the rows on the page.
-    /// Off the same statement as the rows, as window aggregates over the grouped result before <c>LIMIT</c>,
-    /// so they cannot drift from them. On the page rather than on <see cref="PgIoRow"/>: facts about the
-    /// window, and a per-row copy would widen the Viewer's projection and invite a reader to sum them.</para>
-    /// <para><c>WindowTotalReadTimeMs</c> is a sum of stored zeros when <c>track_io_timing</c> is off; the tool
-    /// already nulls every time figure under that setting, and the total goes with them.</para>
+    /// One page of I/O combinations plus the denominators for their shares (#3541 A7).
+    /// <para>The window totals cover EVERY combination that moved, not only the page, so they sit here and not on <see cref="PgIoRow"/>
+    /// where a reader could sum a per-row copy.</para>
+    /// <para><c>WindowTotalReadTimeMs</c> sums stored zeros when <c>track_io_timing</c> is off, and goes null with the other time
+    /// figures.</para>
     /// </summary>
     public sealed record PgIoPage(List<PgIoRow> Rows, long WindowTotalReads, double WindowTotalReadTimeMs);
 
     /// <summary>
-    /// Positive-difference-per-interval, summed over the window — the same rule the statement read uses,
-    /// for the same reason: these are cumulative counters, so a plain last-minus-first goes negative
-    /// whenever <c>pg_stat_reset_shared('io')</c> runs or the server restarts.
-    /// <para><b>The numeric columns DO come back as 0 for an untracked counter, and
-    /// <c>write_counters_tracked</c> is what makes that safe.</b> PostgreSQL uses NULL for "this counter does
-    /// not apply to this combination", and on Aurora the entire write side is NULL because backends there do
-    /// not write data files. Two things then flatten it: <c>GREATEST(NULL, 0)</c> returns <c>0</c> — GREATEST
-    /// ignores NULLs, verified against live Aurora 17.7 — and the outer <c>coalesce(SUM(...), 0)</c> would do
-    /// it anyway. So a caller MUST read <c>write_counters_tracked</c> to tell "no writes happened" from
-    /// "writes are not measured here"; the zero alone cannot distinguish them, and averaging latency over it
-    /// divides by a number that was never measured.</para>
-    /// <para>This comment previously claimed NULL survived the arithmetic. It does not, and the claim was
-    /// worse than useless: it would have licensed someone to drop the tracked flag believing the NULLs were
-    /// carrying the information. The flag is not belt-and-braces — it is the only discriminator.</para>
-    /// <para><b>The engine does not always say NULL</b> (#8092): an Aurora PostgreSQL 16 target reports
-    /// <c>writes = 0</c>, which <c>writes IS NOT NULL</c> reads as tracked. So the flag the SQL derives is
-    /// gated again in <see cref="GetPgIoPageAsync"/> on the registry's engine kind, through
-    /// <see cref="IsAuroraTargetAsync"/>: on an Aurora target <c>WriteCountersTracked</c> is false whatever
-    /// the counter holds, and on any other target the SQL's answer stands, so an idle write side on a stock
-    /// engine is still a measurement.</para>
-    /// <para><b><c>window_total_reads</c> / <c>window_total_read_time_ms</c> are the whole window's figures, on
-    /// every row</b> (#3541 A7). <c>SUM(SUM(d_reads)) OVER ()</c> is a window aggregate over the GROUPED result,
-    /// evaluated after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so it sums every
-    /// combination that moved rather than the ones the cap admitted. The tool used to divide each row by the
-    /// sum of the rows it had fetched, so a three-row page summed to 100% of "total" reads by construction.
-    /// One pass over a result the query has already grouped; no second statement. Appended LAST so the
-    /// positional reader's existing ordinals stand.</para>
+    /// Sums positive differences per interval: the counters are cumulative, so last-minus-first goes negative after
+    /// <c>pg_stat_reset_shared('io')</c> or a restart.
+    /// <para>Untracked counters return 0, so a caller MUST read <c>write_counters_tracked</c> to tell "no writes" from "not measured".
+    /// PostgreSQL uses NULL there, but <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> flattens it.</para>
+    /// <para>Aurora PostgreSQL 16 reports <c>writes = 0</c>, which reads as tracked (#8092), so <see cref="GetPgIoPageAsync"/> gates the
+    /// flag on the registry's engine kind (<see cref="IsAuroraTargetAsync"/>): on Aurora <c>WriteCountersTracked</c> is
+    /// false.</para>
+    /// <para><c>window_total_reads</c> and <c>window_total_read_time_ms</c> sum the grouped result before <c>LIMIT</c>, so they cover the
+    /// whole window (#3541 A7). They are appended LAST so the positional reader's ordinals stand.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap.</para>
     /// </summary>
     public const string PgIoSql = """
@@ -233,12 +211,9 @@ public static class DarlingPgIoReader
     public const string TargetEngineKindSql = "SELECT engine_kind FROM servers WHERE server_id = $1";
 
     /// <summary>
-    /// Whether the registry calls this server Amazon Aurora PostgreSQL (#8092), decoded through
-    /// <see cref="MonitoredEngineKind.IsAurora"/> so an absent or unrecognised token answers false: with no
-    /// claim about the engine, the SQL's own <c>writes IS NOT NULL</c> stands. Aurora backends do not write
-    /// data files, the storage layer does, and the engine reports the write side of <c>pg_stat_io</c> as NULL
-    /// on some majors and as 0 on others; either way it is unmeasured, and this is what the two I/O readers
-    /// gate <c>WriteCountersTracked</c> on beside the column test.
+    /// Whether the registry calls this server Amazon Aurora PostgreSQL (#8092), decoded through <see cref="MonitoredEngineKind.IsAurora"/>, so an
+    /// absent or unrecognised token answers false and the SQL's own <c>writes IS NOT NULL</c> stands. Aurora's storage layer writes the data files, and
+    /// the engine reports the write side of <c>pg_stat_io</c> as NULL on some majors and 0 on others, so it is unmeasured either way.
     /// </summary>
     public static async Task<bool> IsAuroraTargetAsync(NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
     {
@@ -255,10 +230,9 @@ public static class DarlingPgIoReader
     }
 
     /// <summary>
-    /// The rollup route of <see cref="GetPgIoPageAsync"/>: the count guard and the stitched read in one REPEATABLE READ
-    /// transaction. Returns null when the guard returns no span (a window under 6 hours, one the rollup does not cover, or a count
-    /// that differs): an ordinary outcome that costs no exception. A store below V170 (no tables) or any other fault throws, and
-    /// the caller reads raw.
+    /// The rollup route of <see cref="GetPgIoPageAsync"/>: the count guard and the stitched read in one REPEATABLE READ transaction. Returns null
+    /// when the guard returns no span (a window under 6 hours, one the rollup does not cover, or a count that differs). A store below V170 or any
+    /// other fault throws, and the caller reads raw.
     /// </summary>
     private static async Task<PgIoPage?> TryReadFromRollupAsync(
         NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int limit, CancellationToken cancellationToken)
@@ -327,13 +301,8 @@ public static class DarlingPgIoReader
     }
 
     /// <summary>
-    /// What a <c>context</c> value MEANS — the dimension with no SQL Server counterpart, and the one that
-    /// changes what you do about a number rather than just how large it is.
-    ///
-    /// <para>Lives beside the query that produces the value rather than in either front end (#2530): the MCP
-    /// tool and the WPF viewer's I/O tab both print it, and the copy that drifts is never the one being
-    /// read. A context this build has never seen gets an explicit "unrecognized" answer rather than silence,
-    /// because a blank explanation beside a large number reads as "nothing to say about it".</para>
+    /// What a <c>context</c> value MEANS, the dimension with no SQL Server counterpart. Lives beside the query so the MCP tool and the Viewer's
+    /// I/O tab share one copy (#2530). An unseen context gets an explicit "unrecognized" answer, since a blank beside a large number reads as nothing to say.
     /// </summary>
     public static string ContextMeaning(string? context) => context switch
     {

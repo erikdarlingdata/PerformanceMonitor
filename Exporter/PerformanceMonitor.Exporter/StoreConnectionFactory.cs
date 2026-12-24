@@ -5,16 +5,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Builds the Npgsql connection used to read a store. Always read-only, always bounded by a
-/// statement timeout, and the connection string is never logged (it embeds the password).
+/// The read-only, statement-timeout-bounded Npgsql connection to a store. Its string holds the password: never log it.
+/// All-loopback hosts with no SSL mode use <see cref="SslMode.Allow"/>. A hostssl-only loopback pg_hba.conf then logs a
+/// "no pg_hba.conf entry" line per connection before the TLS retry, unless an SSL mode is named.
 /// </summary>
 public static class StoreConnectionFactory
 {
     /// <summary>
-    /// Builds the read-only connection string for a store. `Options` sets
-    /// default_transaction_read_only so a bug can never write to the store, plus a
-    /// statement_timeout and a short lock_timeout so the exporter can't sit behind a lock
-    /// Darling's collector needs.
+    /// Builds the read-only connection string for a store. `Options` sets default_transaction_read_only,
+    /// a statement_timeout and a short lock_timeout. The parts never name an SSL mode.
     /// </summary>
     public static NpgsqlConnectionStringBuilder BuildConnectionStringBuilder(
         ExportOptions options, string password)
@@ -26,20 +25,22 @@ public static class StoreConnectionFactory
             Database = options.PgDatabase,
             Username = options.PgUser,
             Password = password,
-        }, options);
+        }, options, sslModeSetByCaller: false);
     }
 
     /// <summary>
-    /// Builds the connection from a full connection string (config `store.connection_string_env`). The string supplies the
-    /// host, login and anything else, but the read-only, statement_timeout and lock_timeout `Options`, the application
-    /// name and both timeouts are overwritten, so a connection string can never turn a session guard off.
+    /// Builds the connection from a full connection string (config `store.connection_string_env`).
+    /// The read-only, statement_timeout and lock_timeout `Options`, the application name and both timeouts are overwritten.
+    /// An SSL mode the string names (`SSL Mode`, `SslMode`, `sslmode`) is kept, otherwise an all-loopback host gets <see cref="SslMode.Allow"/>.
     /// </summary>
     public static NpgsqlConnectionStringBuilder BuildFromConnectionString(ExportOptions options, string connectionString)
     {
         NpgsqlConnectionStringBuilder builder;
+        bool sslModeSetByCaller;
         try
         {
             builder = new NpgsqlConnectionStringBuilder(connectionString);
+            sslModeSetByCaller = ConnectionStringNamesSslMode(connectionString);
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or NotSupportedException)
         {
@@ -47,7 +48,7 @@ public static class StoreConnectionFactory
             throw new CredentialException("store.connection_string_env: the connection string is not a valid Npgsql connection string");
         }
 
-        return ApplyGuards(builder, options);
+        return ApplyGuards(builder, options, sslModeSetByCaller);
     }
 
     /// <summary>
@@ -67,8 +68,16 @@ public static class StoreConnectionFactory
             : BuildConnectionStringBuilder(options, secret);
     }
 
-    private static NpgsqlConnectionStringBuilder ApplyGuards(NpgsqlConnectionStringBuilder builder, ExportOptions options)
+    private static NpgsqlConnectionStringBuilder ApplyGuards(NpgsqlConnectionStringBuilder builder, ExportOptions options, bool sslModeSetByCaller)
     {
+        // TLS on loopback protects nothing and costs real time on Windows (7.5 s with TLS vs 2.2 s without on a 1M-row read).
+        // Allow, not Disable: Npgsql retries with Require when the plain attempt fails (NpgsqlConnector.OpenCore),
+        // so a hostssl-only pg_hba.conf still connects. PostgresTlsChainPolicy covers that retry.
+        if (!sslModeSetByCaller && AllHostsAreLoopback(builder.Host))
+        {
+            builder.SslMode = SslMode.Allow;
+        }
+
         var statementTimeoutMs = options.StatementTimeoutSeconds * 1000;
         builder.ApplicationName = options.ApplicationName;
         builder.Options = $"-c default_transaction_read_only=on -c statement_timeout={statementTimeoutMs} -c lock_timeout=5000";
@@ -84,11 +93,50 @@ public static class StoreConnectionFactory
         return builder;
     }
 
+    // Npgsql's ContainsKey is true for every known keyword, so read the string's own keys. Npgsql 11 accepts only
+    // `sslmode` and `ssl mode` in any case (it rejects `SSL_Mode` before this runs), so compare with spaces removed.
+    private static bool ConnectionStringNamesSslMode(string connectionString)
+    {
+        var keys = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+        foreach (string key in keys.Keys)
+        {
+            var normalized = key.Replace(" ", "", StringComparison.Ordinal);
+            if (normalized.Equals("sslmode", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     /// <summary>
-    /// Opens a new connection to the store using the given connection string, then applies the session guards.
-    /// A connect timeout on a new connection (NpgsqlException wrapping TimeoutException) is retried once, because a
-    /// one-off stall of the local TCP connect has failed a run on a store whose next run was fine. A stall longer
-    /// than two timeouts still fails the run, and the next run recovers. Nothing else is retried.
+    /// True when <paramref name="host"/> is a non-empty comma-separated list in which every entry (optionally with a
+    /// `:port`, or in `[..]` brackets) is localhost, 127.x.x.x or ::1.
+    /// </summary>
+    internal static bool AllHostsAreLoopback(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        foreach (var raw in host.Split(','))
+        {
+            var entry = raw.Trim();
+            if (entry.StartsWith('['))
+            {
+                var close = entry.IndexOf(']', StringComparison.Ordinal);
+                if (close < 0) return false;
+                entry = entry.Substring(1, close - 1);
+            }
+            else if (entry.IndexOf(':', StringComparison.Ordinal) == entry.LastIndexOf(':') && entry.Contains(':', StringComparison.Ordinal))
+            {
+                entry = entry.Substring(0, entry.IndexOf(':', StringComparison.Ordinal)); // host:port
+            }
+
+            if (entry.Equals("localhost", StringComparison.OrdinalIgnoreCase)) continue;
+            if (System.Net.IPAddress.TryParse(entry, out var ip) && System.Net.IPAddress.IsLoopback(ip)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Opens a connection to the store, then applies the session guards.
+    /// A connect timeout is retried once, because a one-off stall of the local TCP connect failed a run. Nothing else is retried.
     /// </summary>
     public static async Task<NpgsqlConnection> OpenAsync(NpgsqlConnectionStringBuilder builder, CancellationToken ct)
     {
@@ -98,9 +146,11 @@ public static class StoreConnectionFactory
     }
 
     /// <summary>
-    /// The connect step of <see cref="OpenAsync"/>, with the open call as a seam so a test can fail it without a
-    /// server. Retries once, with the same builder, only when the open throws an NpgsqlException whose inner
-    /// exception is a TimeoutException and <paramref name="ct"/> is not cancelled. The second failure propagates.
+    /// The connect step of <see cref="OpenAsync"/>, with open as a test seam. Retries once only for a TimeoutException inside
+    /// NpgsqlException, unless <paramref name="ct"/> is cancelled. Under SslMode.Allow, Npgsql hides the plain attempt's error
+    /// behind the Require retry ("SSL connection requested" on ssl=off), so other non-PostgresException failures reopen once
+    /// with SslMode.Disable to surface the real error. If that throws SQLSTATE 28000 and the first exception has an inner one
+    /// (the failed TLS handshake, as with hostssl-only pg_hba), the first is rethrown.
     /// </summary>
     internal static async Task<NpgsqlConnection> OpenWithConnectRetryAsync(
         NpgsqlConnectionStringBuilder builder,
@@ -117,6 +167,28 @@ public static class StoreConnectionFactory
         {
             await connection.DisposeAsync().ConfigureAwait(false);
             Console.Error.WriteLine($"Warning: store connect timed out after {builder.Timeout} s; retrying once");
+        }
+        catch (NpgsqlException ex) when (builder.SslMode == SslMode.Allow && ex is not PostgresException && !ct.IsCancellationRequested)
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            var plain = new NpgsqlConnectionStringBuilder(builder.ConnectionString) { SslMode = SslMode.Disable };
+            var plainConnection = PostgresTlsChainPolicy.CreateConnection(plain.ConnectionString);
+            try
+            {
+                await open(plainConnection, ct).ConfigureAwait(false);
+                return plainConnection;
+            }
+            catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.InvalidAuthorizationSpecification && ex.InnerException is not null)
+            {
+                await plainConnection.DisposeAsync().ConfigureAwait(false);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+                throw;
+            }
+            catch
+            {
+                await plainConnection.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
         catch
         {
@@ -138,17 +210,9 @@ public static class StoreConnectionFactory
     }
 
     /// <summary>
-    /// Applies the session-level guards after connecting, never in the startup options: `lock_timeout` and
-    /// `application_name` are already set there and stay put. Order matters: `work_mem` and
-    /// `max_parallel_workers_per_gather` first, because no statement of ours needs more than 16MB or a
-    /// parallel worker; `temp_file_limit` last, because it is superuser-only and a non-superuser role must not block
-    /// the run over it. On SQLSTATE 42501 (insufficient_privilege) for `temp_file_limit`, log one warning to stderr
-    /// and continue -- the connection must never fail over a guard that only exists to make a mistake cancel our own
-    /// statement sooner. Before any SET, the current values are read with one combined SHOW (pg_settings), tagged `/*
-    /// darling-export:session_guard */`. A guard already at least as strict as ours (role-level defaults, e.g. a
-    /// dedicated read-only role with `temp_file_limit` set at the role) is left alone: the SET is skipped, so a
-    /// non-superuser role with a role-level `temp_file_limit` never hits the 42501 warning path at all, and no SET
-    /// round trip is spent re-applying a setting that already holds.
+    /// Applies session guards. Order matters: <c>work_mem</c> and <c>max_parallel_workers_per_gather</c> first, superuser-only
+    /// <c>temp_file_limit</c> last: 42501 there warns once and continues, since a guard must never fail the connection.
+    /// A combined SHOW (tagged `/* darling-export:session_guard */`) reads first, and stricter role defaults are not re-SET.
     /// </summary>
     public static async Task ApplySessionGuardsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -211,11 +275,7 @@ public static class StoreConnectionFactory
             }
         }
 
-        // DEBUG-level log line (only with --verbose): lists the session guards actually applied this
-        // connection vs. inherited (already strict enough at the role/session level) so a test can prove
-        // ApplySessionGuardsAsync ran without needing a second session to read pg_settings mid-export (not
-        // possible across sessions). A guard neither applied nor inherited (temp_file_limit denied by 42501)
-        // is simply absent from both lists.
+        // Debug line (--verbose) listing guards applied vs inherited, so a test can prove this ran without a second session.
         ExporterLog.Debug(
             $"session_guard applied: {(appliedGuards.Count > 0 ? string.Join(", ", appliedGuards) : "(none)")}; " +
             $"inherited: {(inheritedGuards.Count > 0 ? string.Join(", ", inheritedGuards) : "(none)")}");
@@ -229,9 +289,7 @@ public static class StoreConnectionFactory
     }
 
     /// <summary>
-    /// One combined SHOW-equivalent round trip (pg_settings, tagged `/* darling-export:session_guard */`) for
-    /// the three guard settings, so checking whether a guard is already inherited never costs more than one
-    /// extra query per connection.
+    /// One combined pg_settings round trip, tagged `/* darling-export:session_guard */`, for the three guard settings.
     /// </summary>
     private static async Task<CurrentGuardSettings> ReadCurrentGuardSettingsAsync(NpgsqlConnection connection, CancellationToken ct)
     {

@@ -16,20 +16,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Turns the three Tier 0 PostgreSQL outage predictors into fired alerts.
-/// <para>Deliberately NOT folded into <see cref="AlertEngine"/>. That class is 1500 lines shared with Lite
-/// and is what SQL Server monitoring alerts through today; adding engine-specific branches inside it would
-/// put the highest-blast-radius file on this branch in the path of every PostgreSQL change. This is a pure
-/// function of (rows, settings) instead — no I/O, no state — so it is exhaustively testable and the host
-/// keeps ownership of delivery and dedup.</para>
-/// <para><b>Thresholds are constants, on purpose, for this first cut</b> — the three outage predictors'
-/// on <see cref="PostgresOutagePredictorThresholds"/> (shared with the analysis scorer, #3542 D9), the
-/// poison-wait ones on <see cref="PoisonWaitEvaluator"/>, aliased here under their original names. Every
-/// one is derived from PostgreSQL's own mechanics rather than picked — see each constant — so there is no obvious knob a user
-/// would set differently, and the product's stated position is to add configuration when it is genuinely
-/// needed rather than speculatively (the same reasoning as having no collection-schedule settings). Making
-/// them configurable means new columns on <c>config_alert_settings</c>, a migration, and Settings-window
-/// work, and that is worth doing once someone wants a different number, not before.</para>
+/// Turns the Tier 0 PostgreSQL outage predictors into fired alerts.
+/// <para>Separate from <see cref="AlertEngine"/>, which carries SQL Server alerting. A pure function of (rows, settings): the
+/// host keeps delivery and dedup.</para>
+/// <para>Thresholds are constants from <see cref="PostgresOutagePredictorThresholds"/> (shared with the analysis scorer,
+/// #3542) and <see cref="PoisonWaitEvaluator"/>. Making them configurable needs <c>config_alert_settings</c> columns.</para>
 /// </summary>
 public static class PostgresAlertEvaluator
 {
@@ -70,10 +61,9 @@ public static class PostgresAlertEvaluator
     public const int XminMinimumObservations = PostgresOutagePredictorThresholds.XminMinimumObservations;
 
     /// <summary>
-    /// The stable subject a horizon-arm fire carries when no single holder owns the incident (#3537). A
-    /// constant, like the metric names above, because the host's per-subject cooldown and history dedup
-    /// key on it: subjecting each parade member in turn would present every rotation as a brand-new
-    /// incident and page once per member for one continuously-pinned horizon.
+    /// The stable subject a horizon-arm fire carries when no single holder owns the incident (#3537). A constant,
+    /// because the host's per-subject cooldown and history dedup key on it: subjecting each parade member in turn would
+    /// page once per member for one continuously pinned horizon.
     /// </summary>
     public const string XminRotatingHoldersSubject = "rotating holders";
 
@@ -110,9 +100,8 @@ public static class PostgresAlertEvaluator
     public const int PoisonWaitWindowMinutes = PoisonWaitEvaluator.WindowMinutes;
 
     /// <summary>
-    /// Warning at one backend continuously stuck across the whole window (600 seconds of wait per 10
-    /// minutes) — shared with SQL Server; both engines' measured margins (~160x here, ~100x there) are on
-    /// <see cref="PoisonWaitEvaluator.WarningAvgWaiters"/>.
+    /// Warning at one backend continuously stuck across the whole window (600 seconds of wait per 10 minutes), shared
+    /// with SQL Server (see <see cref="PoisonWaitEvaluator.WarningAvgWaiters"/>).
     /// </summary>
     public const double PoisonWaitWarningAvgWaiters = PoisonWaitEvaluator.WarningAvgWaiters;
 
@@ -123,54 +112,24 @@ public static class PostgresAlertEvaluator
     public const double PoisonWaitCriticalAvgWaiters = PoisonWaitEvaluator.CriticalAvgWaiters;
 
     /// <summary>
-    /// #3444 (V122): the shipped default for <c>deadlocks.pg_count_threshold</c> — how many distinct
-    /// deadlocks inside the rolling window fire the PostgreSQL Deadlocks alert.
-    ///
-    /// <para><b>1 is the value the alert shipped with as a compile-time constant</b>, restated here as a
-    /// default rather than changed, so a store that upgrades and is never touched fires exactly where it
-    /// did. The knob exists because the number's right value is per-workload; the number itself is not a
-    /// product opinion this change is revising.</para>
-    ///
-    /// <para><b>Its own knob rather than SQL Server's <c>deadlocks.count_threshold</c>.</b> The two
-    /// engines' counts are tuned against different evidence: SQL Server's is captured deadlock GRAPHS, this
-    /// one is distinct deadlocks parsed from the server log, and an operator tuning one should not silently
-    /// move the other (#3444). When V122 shipped this column there was a second reason — a PostgreSQL server
-    /// had no deadlock BAND to agree with, because the fleet card read <c>v_deadlocks</c> and nulled the
-    /// structural zero — and that reason is gone: since #3539 the PostgreSQL card bands its own
-    /// <c>pg_stat_database.deadlocks</c> counter difference through the SAME
-    /// <c>health_bands.deadlock_warn_per_hour</c> tiers. So the #3444 move (raise the fire gate to meet the
-    /// band's Warning bar, so a page and an amber dot describe the same server) is now available on this
-    /// knob too; the knob stays separate so making it is a choice. The <c>enabled</c> switch IS shared,
-    /// matching <see cref="PoisonWaitMetric"/>'s own split: whether the condition is worth alerting on at
-    /// all is one preference, and the volume at which it is worth a page is not.</para>
+    /// #3444 (V122): default for <c>deadlocks.pg_count_threshold</c>, distinct deadlocks in the rolling window that fire the alert.
+    /// <para>Separate from <c>deadlocks.count_threshold</c>: SQL Server counts captured graphs, this counts deadlocks parsed from
+    /// the server log. The <c>health_bands.deadlock_warn_per_hour</c> tiers (#3539) still apply to the PostgreSQL card, and the
+    /// <c>enabled</c> switch is shared.</para>
     /// </summary>
     public const int DeadlockCountThresholdDefault = 1;
 
     /// <summary>
-    /// #3444 (V122): the shipped default for <c>blocking.pg_count_threshold</c> — how many distinct ROOT
-    /// blockers inside the rolling window fire the PostgreSQL Blocking alert. 1 when
-    /// shipped, for the same reproduce-today's-behaviour reason as <see cref="DeadlockCountThresholdDefault"/>;
-    /// 3 since #7083, with the same 15-second worst-wait floor and one-event wait bar as SQL Server
-    /// (<see cref="BlockingPageRule"/>).
-    ///
-    /// <para><b>The denominators differ, which is the second reason this is not SQL Server's
-    /// <c>blocking.count_threshold</c>.</b> That figure counts engine-recorded blocked-process reports and
-    /// DMV snapshot rows. This one counts distinct root blockers found in a PERIODIC SAMPLE of
-    /// <c>pg_stat_activity</c> — PostgreSQL records nothing unless asked, so the same numeral is a bar
-    /// against two different measurement processes.</para>
+    /// #3444 (V122): default for <c>blocking.pg_count_threshold</c>, distinct root blockers in the rolling window, with the same
+    /// 15-second worst-wait floor and one-event bar as SQL Server (<see cref="BlockingPageRule"/>, #7083).
+    /// <para>Separate from <c>blocking.count_threshold</c>, which counts blocked-process reports and DMV rows, not sampled
+    /// <c>pg_stat_activity</c> blockers.</para>
     /// </summary>
     public const int BlockingCountThresholdDefault = 3;
 
     /// <summary>
-    /// The FLOOR both #3444 count knobs clamp to on read, and the lower write bound
-    /// <c>update_alert_settings</c> enforces — one value so a bound the write path ACCEPTS cannot be a
-    /// value the read path then rewrites.
-    ///
-    /// <para><b>It is what keeps the knob a threshold.</b> At 0 the gate's <c>count &gt;= threshold</c>
-    /// test is true for a count of zero, so a store row hand-edited to 0 would fire "Deadlocks Detected"
-    /// on a server with no deadlocks. 1 is the tightest setting that still describes an occurrence. The
-    /// SQL Server twins take the same write bound and have no read-side floor; that asymmetry is named
-    /// rather than copied — see <c>DarlingAlertSettings</c>.</para>
+    /// The floor both #3444 count knobs clamp to on read, and <c>update_alert_settings</c>' lower write bound. At 0 the gate
+    /// <c>count &gt;= threshold</c> fires on a count of zero. The SQL Server twins have no read floor (<c>DarlingAlertSettings</c>).
     /// </summary>
     public const int CountThresholdFloor = 1;
 
@@ -179,24 +138,122 @@ public static class PostgresAlertEvaluator
     public const string XminHorizonMetric = "PostgreSQL Vacuum Horizon Blocked";
     public const string SlotRetentionMetric = "PostgreSQL Replication Slot Retention";
 
+    /// <summary>#12052: a sequence, or the integer key column it feeds, in the critical band.</summary>
+    public const string SequenceExhaustionMetric = "PostgreSQL Sequence Exhaustion";
+
+    /// <summary>#12096: the WAL archiver failed since the last snapshot, or the <c>.ready</c> backlog is over <see cref="ArchiveBacklogReadyFiles"/>.</summary>
+    public const string WalArchivingMetric = "PostgreSQL WAL Archiving Failing";
+
     /// <summary>
-    /// Deliberately the EXACT SQL Server metric string, not a "PostgreSQL "-prefixed one like the Tier 0
-    /// trio above — the same parity reasoning the #2711 Deadlocks/Blocking alerts documented: a mute rule,
-    /// a history filter, or a dashboard built against "Poison Wait" should not have to know which engine a
-    /// server runs, and the shared PoisonWaitEnabled switch already governs both engines' versions.
+    /// #12096: the <c>.ready</c> files in <c>archive_status</c> at or over which the backlog alerts. Each file is one
+    /// 16 MB WAL segment (the default) the archiver has not shipped, so 100 is about 1.6 GB piling up in <c>pg_wal</c>.
+    /// A shipped constant and not a knob: the failure count since the last snapshot needs no tuning, and the backlog
+    /// backstops a stuck archiver that stops counting failures.
+    /// </summary>
+    public const int ArchiveBacklogReadyFiles = 100;
+
+    /// <summary>#12103: a pg_cron job had a failed run inside the alert's lookback. One finding per job, keyed on the job's newest failure.</summary>
+    public const string CronJobFailedMetric = "PostgreSQL pg_cron Job Failed";
+
+    /// <summary>#12274: the connection count at the newest sample is at or over <see cref="ConnectionWarningPercent"/> of the usable ceiling.</summary>
+    public const string ConnectionSaturationMetric = "PostgreSQL Connection Saturation";
+
+    /// <summary>#12274: the percent of the usable ceiling (max_connections less the reserved slots) at which connections warn. Shipped constants like the other PostgreSQL predictors, not knobs.</summary>
+    public const double ConnectionWarningPercent = 80;
+
+    /// <summary>#12274: the percent of the usable ceiling at which connections are Critical: a new connection is minutes from being refused.</summary>
+    public const double ConnectionCriticalPercent = 90;
+
+    /// <summary>
+    /// #12287: consecutive <c>pg_database_stats</c> collections at or over <see cref="ConnectionWarningPercent"/> before
+    /// connection saturation is an incident. Three, as for the other presence-shaped alerts on a one-minute collector
+    /// (<see cref="AlertEngine.TempDbSpaceBreachSamples"/>, <see cref="AlertEngine.BlockingWaitBreachSamples"/>), so a pool
+    /// reconnect storm that crosses the line for one minute is not a flap (#3692). Counted per collection, not per sweep.
+    /// </summary>
+    public const int ConnectionSaturationBreachSamples = AlertEngine.TempDbSpaceBreachSamples;
+
+    /// <summary>
+    /// #12287: consecutive collections under <see cref="ConnectionWarningPercent"/> that close an open connection saturation incident. Two, the High CPU count
+    /// (<see cref="AlertEngine.CpuClearSamples"/>): a count that hovers around the line dips under it for one sample inside a real incident, and a cleared notice on that dip closes a page the next sample reopens.
+    /// </summary>
+    public const int ConnectionSaturationClearSamples = AlertEngine.CpuClearSamples;
+
+    /// <summary>#12274: a session idle in a transaction that holds back the vacuum horizon, for at least <see cref="IdleInTransactionMinutes"/>.</summary>
+    public const string IdleInTransactionMetric = "PostgreSQL Idle In Transaction";
+
+    /// <summary>#12274: how long a session sits idle in its transaction before it warns, and only when it holds the vacuum horizon back. A session that only read under READ COMMITTED holds nothing back and is no finding.</summary>
+    public const int IdleInTransactionMinutes = 15;
+
+    /// <summary>#12274: a standby is behind on WAL bytes AND replay age, or has dropped out of the newest samples. One finding per standby.</summary>
+    public const string ReplicationLagMetric = "PostgreSQL Replication Lag";
+
+    /// <summary>#12274: consecutive collections a standby must stand over the bars (or stay missing) before the alert pages: the <c>PG_STANDBY_STALLED</c> fact's samples (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyPersistSamples"/>), so one sample
+    /// that catches a few bytes of in-flight WAL pages nothing.</summary>
+    public const int ReplicationLagBreachSamples = PostgresOutagePredictorThresholds.StandbyPersistSamples;
+
+    /// <summary>#12274: consecutive collections without the condition before a standing replication lag alert closes: one catch-up between two bad samples closes nothing.</summary>
+    public const int ReplicationLagClearSamples = 2;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="ReplicationLagMetric"/> for a standby.</summary>
+    public const string ReplicationLagClearedTitle = ReplicationLagMetric + " Cleared";
+
+    /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
+    public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
+
+    /// <summary>#12274: the replay age bar, in seconds, of <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c> (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyReplayLagSeconds"/>, which the fact aliases too).
+    /// A standby's <c>recovery_min_apply_delay</c> is added to it, as the stalled fact does.</summary>
+    public const double ReplicationLagSeconds = PostgresOutagePredictorThresholds.StandbyReplayLagSeconds;
+
+    /// <summary>#12303: the lag, in seconds, at or over which an Aurora reader (or the most-lagged reader of a cluster) warns, on its age alone. Aurora replica lag is normally under 100 ms and is
+    /// measured on storage apply, so an idle writer does not grow it and it needs no byte figure; 30 s of stale reads is a real problem.</summary>
+    public const double AuroraReplicaLagSeconds = 30;
+
+    /// <summary>#12274: a volume low on free space, judged on the shared Low Disk bars. One finding per volume.</summary>
+    public const string StorageLowMetric = "PostgreSQL Low Storage";
+
+    /// <summary>#12274: consecutive collections a volume must stand under the bars before the alert pages, so one sample while a vacuum full or an index build holds its temporary files pages nothing.</summary>
+    public const int StorageBreachSamples = 3;
+
+    /// <summary>#12274: consecutive collections over the bars before a standing low storage alert closes.</summary>
+    public const int StorageClearSamples = 2;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="StorageLowMetric"/> for a volume.</summary>
+    public const string StorageLowClearedTitle = StorageLowMetric + " Cleared";
+
+    /// <summary>#12274: the free-space floor, in GB, of an RDS or Aurora volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
+    /// the free space at which RDS storage autoscaling itself starts to grow a volume, so an instance that sits under it has not been able to grow (storage autoscaling is off, or the instance is at its maximum) and
+    /// is close to a read-only database. It is the only bar for an instance with storage autoscaling on and for Aurora's instance-local storage, neither of which has a fixed size to take a percent of.</summary>
+    public const int CloudStorageFloorGb = 10;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
+    public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
+
+    /// <summary>#12274: the title of the notice that closes <see cref="IdleInTransactionMetric"/> for a database once no session there holds the horizon back past the line.</summary>
+    public const string IdleInTransactionClearedTitle = IdleInTransactionMetric + " Cleared";
+
+    /// <summary>
+    /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or
+    /// under 7 days at the recent rate). The warning band is the analysis result and the read, not a page. Shipped bands,
+    /// not a knob.
+    /// </summary>
+    public const string SequenceCriticalBand = "critical";
+
+    /// <summary>
+    /// The exact SQL Server metric string, not a "PostgreSQL "-prefixed one, so a mute rule, history filter or dashboard
+    /// built against "Poison Wait" need not know the engine (the #2711 parity reasoning). The shared PoisonWaitEnabled
+    /// switch governs both.
     /// </summary>
     public const string PoisonWaitMetric = "Poison Wait";
 
     /// <summary>
-    /// One evaluated finding, ready for the host to turn into an <see cref="AlertOutcome"/>. Kept separate
-    /// from AlertOutcome so this library stays free of the host's mute/dedup concerns.
+    /// One evaluated finding for the host to turn into an <see cref="AlertOutcome"/>, keeping mute and dedup in the host.
     /// </summary>
     /// <param name="MetricName">Mute-rule and history key.</param>
     /// <param name="Severity">Graded per condition.</param>
-    /// <param name="Subject">The specific database / holder / slot, for the host's dedup fingerprint.</param>
+    /// <param name="Subject">The database / holder / slot, for the dedup fingerprint.</param>
     /// <param name="CurrentValue">Human-readable current value.</param>
     /// <param name="ThresholdValue">Human-readable threshold breached.</param>
-    /// <param name="ShortMessage">One-line body, server-name prefix excluded, matching the engine's contract.</param>
+    /// <param name="ShortMessage">One-line body without the server-name prefix, matching the engine's contract.</param>
     /// <param name="NumericCurrentValue">For history charting.</param>
     /// <param name="NumericThresholdValue">Numeric twin.</param>
     public sealed record Finding(
@@ -216,7 +273,10 @@ public static class PostgresAlertEvaluator
     public static List<Finding> Evaluate(
         IReadOnlyList<PostgresWraparoundAlertInfo>? wraparound,
         PostgresXminHorizonAlertInfo? xmin,
-        IReadOnlyList<PostgresSlotAlertInfo>? slots)
+        IReadOnlyList<PostgresSlotAlertInfo>? slots,
+        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null,
+        PostgresArchiverAlertInfo? archiver = null,
+        IReadOnlyList<PostgresCronFailureAlertInfo>? cronFailures = null)
     {
         var findings = new List<Finding>();
 
@@ -250,9 +310,357 @@ public static class PostgresAlertEvaluator
             }
         }
 
+        if (sequences is not null)
+        {
+            foreach (var sequence in sequences)
+            {
+                var finding = EvaluateSequence(sequence);
+                if (finding is not null)
+                {
+                    findings.Add(finding);
+                }
+            }
+        }
+
+        var archiverFinding = EvaluateArchiver(archiver);
+        if (archiverFinding is not null)
+        {
+            findings.Add(archiverFinding);
+        }
+
+        if (cronFailures is not null)
+        {
+            foreach (var job in cronFailures)
+            {
+                findings.Add(EvaluateCronFailure(job));
+            }
+        }
+
         findings.Sort((a, b) => b.Severity.CompareTo(a.Severity));
         return findings;
     }
+
+    /// <summary>
+    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog over the line on two snapshots.
+    /// Critical when both, since failing with WAL piling up fills the volume and stops the server. Either alone is Warning. A
+    /// backlog on the newest snapshot alone is a write burst and neither pages nor escalates.
+    /// </summary>
+    public static Finding? EvaluateArchiver(PostgresArchiverAlertInfo? archiver)
+    {
+        if (archiver is null)
+        {
+            return null;
+        }
+
+        var failing = archiver.FailuresSinceLast > 0;
+        var backlogged = archiver.ReadyFiles is long ready && ready >= ArchiveBacklogReadyFiles
+            && archiver.PreviousReadyFiles is long previous && previous >= ArchiveBacklogReadyFiles;
+        if (!failing && !backlogged)
+        {
+            return null;
+        }
+
+        var severity = failing && backlogged ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
+        var failedWal = archiver.LastFailedWal is { Length: > 0 } wal ? $" Last failed segment {wal}." : "";
+        var backlogText = archiver.ReadyFiles is long r
+            ? $"{r.ToString("N0", CultureInfo.InvariantCulture)} WAL files wait to be archived"
+            : "the archive backlog could not be read";
+        var failureText = failing
+            ? $"failed {archiver.FailuresSinceLast.ToString("N0", CultureInfo.InvariantCulture)} time(s) since the last snapshot"
+            : "has not failed since the last snapshot";
+        var body = $"The WAL archiver {failureText}, and {backlogText}.{failedWal} "
+            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.";
+
+        return new Finding(
+            WalArchivingMetric,
+            severity,
+            "archiver",
+            string.Create(CultureInfo.InvariantCulture,
+                $"{archiver.FailuresSinceLast:N0} failures since the last snapshot, {(archiver.ReadyFiles is long rf ? rf.ToString("N0", CultureInfo.InvariantCulture) : "unknown")} files waiting"),
+            string.Create(CultureInfo.InvariantCulture, $"any failure, or {ArchiveBacklogReadyFiles:N0} files waiting on two snapshots in a row"),
+            body,
+            archiver.ReadyFiles ?? archiver.FailuresSinceLast,
+            ArchiveBacklogReadyFiles);
+    }
+
+    /// <summary>
+    /// #12274: connections at the newest sample against the usable ceiling. Warning from <see cref="ConnectionWarningPercent"/>, Critical from <see cref="ConnectionCriticalPercent"/>.
+    /// Null for a read that did not answer (the host freezes a standing alert on that, see <see cref="PostgresReadStatus"/>) and for a ceiling that is not positive, which describes no running server.
+    /// </summary>
+    public static Finding? EvaluateConnectionSaturation(PostgresConnectionSaturationRead? read)
+    {
+        if (read is null || read.Status != PostgresReadStatus.Ok || read.UsableCeiling <= 0 || read.Percent < ConnectionWarningPercent)
+        {
+            return null;
+        }
+
+        var critical = read.Percent >= ConnectionCriticalPercent;
+        var threshold = critical ? ConnectionCriticalPercent : ConnectionWarningPercent;
+        var percentText = read.Percent.ToString("0.#", CultureInfo.InvariantCulture);
+        var body = string.Create(CultureInfo.InvariantCulture,
+            $"{read.Backends:N0} backends of {read.UsableCeiling:N0} usable connections ({percentText}%), where usable is {read.CeilingSource}. ")
+            + "At the ceiling the server refuses new connections from every role that is not reserved. Find what holds the connections (idle sessions, a pool sized past the limit) or raise max_connections, which takes a restart.";
+        return new Finding(
+            ConnectionSaturationMetric,
+            critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+            "connections",
+            string.Create(CultureInfo.InvariantCulture, $"{percentText}% ({read.Backends:N0} of {read.UsableCeiling:N0})"),
+            string.Create(CultureInfo.InvariantCulture, $"{threshold:0}%"),
+            body,
+            read.Percent,
+            threshold);
+    }
+
+    /// <summary>
+    /// #12274: one Warning per database that has a session idle in a transaction for <see cref="IdleInTransactionMinutes"/> or more AND holding back the vacuum horizon (a positive horizon age;
+    /// -1 means the session pins nothing). The finding names the database's worst holder and how many there are. Empty for a read that did not answer.
+    /// </summary>
+    public static List<Finding> EvaluateIdleInTransaction(PostgresIdleInTransactionRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var holder in read.Holders)
+        {
+            if (holder.IdleMinutes < IdleInTransactionMinutes || holder.HorizonAge <= 0 || holder.HolderCount <= 0)
+            {
+                continue;
+            }
+
+            var who = string.Create(CultureInfo.InvariantCulture,
+                $"pid {holder.Pid} ({(string.IsNullOrEmpty(holder.User) ? "unknown login" : holder.User)}, {(string.IsNullOrEmpty(holder.App) ? "no application name" : holder.App)})");
+            var more = holder.HolderCount > 1 ? string.Create(CultureInfo.InvariantCulture, $" {holder.HolderCount - 1:N0} more session(s) in this database hold it back too.") : "";
+            var body = string.Create(CultureInfo.InvariantCulture,
+                $"{who} has been idle in a transaction for {holder.IdleMinutes:N0} minutes in {holder.Database} and holds back the vacuum horizon ({holder.HorizonAge:N0} transactions behind).{more} ")
+                + "Vacuum cannot remove rows newer than its snapshot, so tables bloat until the transaction ends. Have the application commit or roll back, or end the session with pg_terminate_backend, and set idle_in_transaction_session_timeout.";
+            findings.Add(new Finding(
+                IdleInTransactionMetric,
+                AlertSeverityLevel.Warning,
+                holder.Database,
+                string.Create(CultureInfo.InvariantCulture, $"{holder.IdleMinutes:N0} min, pid {holder.Pid}, {holder.HolderCount:N0} holder(s)"),
+                string.Create(CultureInfo.InvariantCulture, $"{IdleInTransactionMinutes} min"),
+                body,
+                holder.IdleMinutes,
+                IdleInTransactionMinutes));
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// #12274: one Warning per standby behind on bytes and age, or missing from the newest samples. Primary and CloudWatch use
+    /// <see cref="ReplicationLagBytes"/> and <see cref="ReplicationLagSeconds"/> plus apply delay. On the standby itself any bytes
+    /// plus the age fire. Age alone is silent there: an idle primary leaves a replay age that only grows. Aurora (#12303) is judged
+    /// on apply lag age alone (<see cref="AuroraReplicaLagSeconds"/>). No Critical band. Empty when the read did not answer.
+    /// </summary>
+    public static List<Finding> EvaluateReplicationLag(PostgresReplicationLagRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var standby in read.Standbys)
+        {
+            if (standby.Missing)
+            {
+                findings.Add(new Finding(
+                    ReplicationLagMetric,
+                    AlertSeverityLevel.Warning,
+                    standby.Standby,
+                    "missing from the newest samples",
+                    "present",
+                    $"{standby.Standby} was seen on this primary recently and is absent from most of the newest samples, so it is stalled or disconnected. Check the standby's WAL receiver and the network between the servers, then pg_stat_replication on the primary. Its replication slot, if it has one, keeps WAL on the primary while it is away.",
+                    1,
+                    0));
+                continue;
+            }
+
+            /* #12303: Aurora's lag is storage apply, which does not grow on an idle writer, and its replicas are not in the writer's pg_replication_stats, so no byte figure exists to pair with. */
+            if (standby.Source is PostgresReplicationLagSources.Aurora or PostgresReplicationLagSources.AuroraCluster)
+            {
+                if (standby.Seconds is { } auroraSeconds && auroraSeconds >= AuroraReplicaLagSeconds)
+                {
+                    var who = string.Equals(standby.Source, PostgresReplicationLagSources.AuroraCluster, StringComparison.Ordinal)
+                        ? $"the most-lagged reader of cluster {standby.Standby}"
+                        : $"Aurora reader {standby.Standby}";
+                    findings.Add(new Finding(
+                        ReplicationLagMetric,
+                        AlertSeverityLevel.Warning,
+                        standby.Standby,
+                        string.Create(CultureInfo.InvariantCulture, $"{auroraSeconds:N0} s replica lag"),
+                        string.Create(CultureInfo.InvariantCulture, $"{AuroraReplicaLagSeconds:0} s"),
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{who} is {auroraSeconds:N0} s behind the writer on each of the newest samples (from the cloud provider's Aurora replica lag, which is normally under 100 ms). ")
+                        + "Reads from a lagging reader are stale by that much. Check the reader's load and long-running queries on it, and the writer's write volume.",
+                        auroraSeconds,
+                        AuroraReplicaLagSeconds));
+                }
+
+                continue;
+            }
+
+            var bytesBar = string.Equals(standby.Source, PostgresReplicationLagSources.Standby, StringComparison.Ordinal) ? 1 : ReplicationLagBytes;
+            var secondsBar = ReplicationLagSeconds + Math.Max(0, standby.ApplyDelaySeconds);
+            if (standby.Bytes is not { } bytes || standby.Seconds is not { } seconds || bytes < bytesBar || seconds <= secondsBar)
+            {
+                continue;
+            }
+
+            var gb = bytes / 1024.0 / 1024.0 / 1024.0;
+            var sourceText = standby.Source switch
+            {
+                PostgresReplicationLagSources.Standby => "from the standby's own replay state",
+                PostgresReplicationLagSources.CloudWatch => "from the cloud provider's replica lag, with the primary's WAL bytes behind as the byte figure",
+                _ => "from the primary's replication view",
+            };
+            findings.Add(new Finding(
+                ReplicationLagMetric,
+                AlertSeverityLevel.Warning,
+                standby.Standby,
+                string.Create(CultureInfo.InvariantCulture, $"{gb:0.#} GB behind, {seconds:N0} s replay age"),
+                string.Create(CultureInfo.InvariantCulture, $"{bytesBar / 1024.0 / 1024.0 / 1024.0:0.#} GB and {secondsBar:0} s"),
+                string.Create(CultureInfo.InvariantCulture,
+                    $"{standby.Standby} is at least {gb:0.#} GB of WAL behind and its last replayed transaction is {seconds:N0} s old on each of the newest samples ({sourceText}). ")
+                + "Unreplayed WAL is held on the primary, so a standby that stays behind fills its disk, and it cannot serve reads or be promoted without waiting. Check the standby's replay (a long query holding back replay, a paused replay, a slow disk) and the network.",
+                bytes,
+                bytesBar));
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// #12274: one finding per volume under the Low Disk bars (<see cref="PostgresStorageBars"/>), after the excluded-volumes list.
+    /// Low when free percent or free GB is under its bar. A volume with no percent (RDS autoscaling, Aurora local storage) is
+    /// judged on GB alone. RDS and Aurora use <see cref="CloudStorageFloorGb"/>.
+    /// </summary>
+    public static List<Finding> EvaluateStorage(PostgresStorageRead? read, PostgresStorageBars bars)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var volume in read.Volumes)
+        {
+            if (VolumeExclusions.IsExcluded(volume.Volume, bars.ExcludedVolumes))
+            {
+                continue;
+            }
+
+            var cloud = volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
+            var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
+            /* A managed volume's warning bar is the fixed floor, but a critical GB bar set above it must still page: the bar is the larger of the two, and a managed volume at or under the critical
+               bars is low whether or not it is under the warning bar, so Critical never needs Warning first (#12314). */
+            var gbBar = cloud ? Math.Max(CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
+            var percentBar = bars.WarningPercent;
+            var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
+                || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical);
+            if (!low)
+            {
+                continue;
+            }
+
+            var thresholdText = volume.FreePercent is null
+                ? string.Create(CultureInfo.InvariantCulture, $"{gbBar} GB")
+                : AlertContextBuilders.FormatLowDiskThreshold(percentBar, gbBar);
+            var valueText = volume.FreePercent is { } pct
+                ? string.Create(CultureInfo.InvariantCulture, $"{volume.Volume} {pct:F0}% free ({freeGb:F1} GB)")
+                : string.Create(CultureInfo.InvariantCulture, $"{volume.Volume} {freeGb:F1} GB free");
+            var what = volume.Source switch
+            {
+                PostgresStorageSources.AuroraLocal =>
+                    "This is the instance's local storage, the temporary space sorts, hash spills and temporary tables use, not the cluster volume, which grows by itself. Running out of it fails the queries that spill, and can restart the instance. ",
+                PostgresStorageSources.Rds =>
+                    "An RDS instance that runs out of storage goes read-only. ",
+                _ => "A PostgreSQL volume that fills stops writes and can crash the server when it is the WAL volume. ",
+            };
+            findings.Add(new Finding(
+                StorageLowMetric,
+                critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+                volume.Volume,
+                valueText,
+                thresholdText,
+                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space.",
+                volume.FreePercent ?? freeGb,
+                volume.FreePercent is null ? gbBar : percentBar));
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// #12103: a pg_cron job whose run failed. Always a Warning: pg_cron has no retry and a failed run is a missed occurrence, which for a job that keeps something
+    /// maintained (a vacuum, a partition roll, a purge) is the start of a problem and not yet an outage. The message is the first line pg_cron stored, which the collector has already cut to 200 characters.
+    /// </summary>
+    public static Finding EvaluateCronFailure(PostgresCronFailureAlertInfo job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+
+        var subject = job.Subject;
+        var message = string.IsNullOrWhiteSpace(job.LastMessage) ? "" : $" Last error: {job.LastMessage}";
+        var count = job.Failures.ToString("N0", CultureInfo.InvariantCulture);
+        return new Finding(
+            CronJobFailedMetric,
+            AlertSeverityLevel.Warning,
+            subject,
+            string.Create(CultureInfo.InvariantCulture, $"{count} failed run(s) of [{subject}], the newest ended {job.LastFailureEndUtc:yyyy-MM-dd HH:mm:ss} UTC"),
+            "any failed run",
+            $"pg_cron job [{subject}] had {count} failed run(s) in the lookback.{message} Read cron.job_run_details on the server for the full error, and the job's command for what it was doing.",
+            job.Failures,
+            1);
+    }
+
+    /// <summary>
+    /// #12052: pages on the critical band only, always at Critical: a key that is 95 percent used, or runs out within a week at its
+    /// recent rate, is a write outage on a date, and the fix (a wider column) is a rewrite that needs the lead time.
+    /// </summary>
+    public static Finding? EvaluateSequence(PostgresSequenceAlertInfo sequence)
+    {
+        ArgumentNullException.ThrowIfNull(sequence);
+
+        if (!string.Equals(sequence.Band, SequenceCriticalBand, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var subject = string.Create(CultureInfo.InvariantCulture,
+            $"{sequence.DatabaseName}.{sequence.SchemaName}.{sequence.SequenceName}");
+        var owner = sequence.OwnerTable is null
+            ? "no owning column"
+            : string.Create(CultureInfo.InvariantCulture, $"feeds {sequence.OwnerTable}.{sequence.OwnerColumn}");
+        var days = sequence.DaysToExhaustion is { } d
+            ? string.Create(CultureInfo.InvariantCulture, $"about {d:N1} days to exhaustion at the recent rate")
+            : "no recent rate to project from";
+        /* #12052: a tie between an int sequence and its int column is both limits, and widening one alone leaves the other as the end. */
+        var limit = sequence.LimitedBy switch
+        {
+            "column" => "The key column's type ends before the sequence does: widen the column to bigint.",
+            "both" => "The sequence and the key column end at the same value: widen the column to bigint and move the sequence with ALTER SEQUENCE ... AS bigint.",
+            _ => "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it, then ALTER SEQUENCE ... MAXVALUE raises it if the type change leaves it at the old bound.",
+        };
+
+        return new Finding(
+            SequenceExhaustionMetric,
+            AlertSeverityLevel.Critical,
+            subject,
+            string.Create(CultureInfo.InvariantCulture, $"{sequence.PercentUsed:N1}% of [{subject}] used"),
+            string.Create(CultureInfo.InvariantCulture, $"{PgSequenceCriticalPercent:N0}% used or under {PgSequenceCriticalDays:N0} days left"),
+            string.Create(CultureInfo.InvariantCulture,
+                $"Sequence [{subject}] ({owner}) is {sequence.PercentUsed:N1}% used, {days}. {limit}"),
+            sequence.PercentUsed,
+            PgSequenceCriticalPercent);
+    }
+
+    public const double PgSequenceCriticalPercent = 95;
+    public const double PgSequenceCriticalDays = 7;
 
     public static Finding? EvaluateWraparound(PostgresWraparoundAlertInfo db)
     {
@@ -357,6 +765,10 @@ public static class PostgresAlertEvaluator
                 + "Confirm autovacuum is actually keeping up rather than merely running.";
         }
 
+        /* #12133: the database's age says how close, not which table to vacuum. The detail names the oldest relation from the newest
+           pg_wraparound_tables capture, or says the list is not collected yet. It is text only: nothing above reads it. */
+        shortMessage += " " + WraparoundTopTableDetail(db.TopTable, db.DatabaseName);
+
         return new Finding(
             WraparoundMetric,
             severity,
@@ -369,15 +781,50 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// Grades one counter against its own setting, then OR-s in the absolute arms. Returns the severity, the
-    /// threshold actually breached, and whether it was one of the absolute ones — so the message can say which.
+    /// #12133: the sentence that names the relation holding a database's wraparound floor: schema.relation, its ages, a temporary relation or the table a TOAST
+    /// relation belongs to when set. Never blank: a missing capture reads as not collected yet.
     /// </summary>
-    /// <param name="freezingIsKeepingUp">#2689: whether this counter has come down from its own recent peak.
-    /// Gates the RELATIVE Warning arm only - a database sitting above its own setting but resetting every
-    /// cycle is the routine sawtooth, not a risk; the absolute arms stay unconditional, same as Critical's.</param>
-    /// <param name="overLineSustained">#10136: whether this counter has stayed at or over its setting for the
-    /// shared sustained time. Also gates the RELATIVE Warning arm only: the first sample over the line is the
-    /// routine forced vacuum starting, and the Warning waits for autovacuum to have had time to win.</param>
+    internal static string WraparoundTopTableDetail(PostgresWraparoundTopTable? top, string databaseName)
+    {
+        if (top is null)
+        {
+            return $"The tables holding [{databaseName}]'s oldest id are not collected yet (no pg_wraparound_tables capture covers this database), so the culprit list is not available.";
+        }
+
+        var name = string.IsNullOrEmpty(top.SchemaName) ? top.RelationName : $"{top.SchemaName}.{top.RelationName}";
+        var ages = new List<string>();
+        if (top.XidAge is { } xid)
+        {
+            ages.Add($"XID age {xid:N0}");
+        }
+
+        if (top.MultiXactAge is { } multi)
+        {
+            ages.Add($"MultiXact age {multi:N0}");
+        }
+
+        var detail = $"Oldest table: {name}" + (ages.Count > 0 ? $" ({string.Join(", ", ages)})" : "");
+        if (top.IsTemp)
+        {
+            detail += ", a temporary table that autovacuum cannot clean (a crashed session's leftover is the usual cause)";
+        }
+
+        if (!string.IsNullOrEmpty(top.OwnerTable))
+        {
+            detail += $", the TOAST table of {(string.IsNullOrEmpty(top.OwnerSchema) ? top.OwnerTable : top.OwnerSchema + "." + top.OwnerTable)}";
+        }
+
+        return detail + $", captured {top.CapturedAtUtc:yyyy-MM-dd HH:mm} UTC.";
+    }
+
+    /// <summary>
+    /// Grades one counter against its own setting, then ORs in the absolute arms. Returns severity, the breached threshold and
+    /// whether it was absolute.
+    /// </summary>
+    /// <param name="freezingIsKeepingUp">#2689: the counter has come down from its recent peak. Gates the relative Warning only,
+    /// since above-setting-but-resetting is the routine sawtooth.</param>
+    /// <param name="overLineSustained">#10136: the counter has stayed at or over its setting for the sustained time. Gates the
+    /// relative Warning only, so autovacuum has time to win.</param>
     private static (AlertSeverityLevel Severity, long Breached, bool ViaCeiling)? Grade(
         long age, long setting, bool freezingIsKeepingUp, bool overLineSustained)
     {
@@ -574,16 +1021,10 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The Postgres Poison Wait analogue (#2711), one finding per wait event over the bar, worst-first.
-    /// <para>Kept OUT of <see cref="Evaluate"/> on purpose: the Tier 0 trio are levels with a fire-only
-    /// delivery loop, while this is an accumulation check whose host needs the Detected/Cleared active
-    /// flag and the #2704 unrefreshed-source-row guard — state that belongs to the host, not here. Pure
-    /// function of the rows, same as everything else in this class.</para>
-    /// <para>PER EVENT, not summed across the poison set: BtreePage (a hot index insert point) and
-    /// BufferIo (backends stacked behind in-flight reads) are different incidents with different remedies,
-    /// and the per-subject cooldown the host keys on (#1140) only works if each is its own finding. The
-    /// conservative consequence — two events each just under the bar do not fire — is accepted: an alert
-    /// neither earns is worse than one arriving a window later.</para>
+    /// The PostgreSQL Poison Wait analogue (#2711), one finding per wait event over the bar, worst first.
+    /// <para>Outside <see cref="Evaluate"/>: this is an accumulation check whose host holds the Detected/Cleared flag and the #2704
+    /// unrefreshed-source-row guard. Per event and not summed: the events have different remedies and the #1140 per-subject
+    /// cooldown needs one finding each.</para>
     /// </summary>
     public static List<Finding> EvaluatePoisonWaits(IReadOnlyList<PostgresPoisonWaitAlertInfo>? waits)
     {
@@ -643,10 +1084,10 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The Warning-level Poison Wait that the two-window hold (#7082) is holding back right now: at or over the
-    /// Warning bar in the current window, under the Critical bar, and the earlier window under the Warning bar. The
-    /// host writes one held (digest) row per episode for it and pages nothing. Null for anything else, so a
-    /// finding <see cref="EvaluatePoisonWait"/> pages is never also held.
+    /// The Warning-level Poison Wait the two-window hold (#7082) is holding back: at or over the Warning bar in the
+    /// current window, under the Critical bar, and the earlier window under the Warning bar. The host writes one held
+    /// (digest) row per episode and pages nothing. Null otherwise, so a finding <see cref="EvaluatePoisonWait"/> pages is
+    /// never also held.
     /// </summary>
     public static Finding? EvaluateHeldPoisonWait(PostgresPoisonWaitAlertInfo wait)
     {
@@ -688,22 +1129,18 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The subject string a poison row alerts under — Postgres's own <c>type:event</c> display convention,
-    /// in the server's stored casing. One definition, because the host matches read rows back to findings
-    /// by this exact string for the #2704 collection-time guard, and a drifted twin would silently
-    /// disconnect the guard from the findings it protects.
+    /// The subject string a poison row alerts under: PostgreSQL's own <c>type:event</c> convention, in the stored casing.
+    /// One definition, because the host matches read rows back to findings by this exact string for the #2704
+    /// collection-time guard, and a drifted twin would disconnect the guard from its findings.
     /// </summary>
     public static string PoisonWaitSubject(PostgresPoisonWaitAlertInfo wait) =>
         $"{wait.WaitType}:{wait.WaitEvent}";
 
     /// <summary>
-    /// The Poison Wait detail text on PostgreSQL (#7082): the top three wait events by average waiting backends
-    /// over the window, then the top three statements seen waiting on the alerting event, so a reader can judge
-    /// the page without opening a tool. Null when the read behind it failed: the alert still pages on its
-    /// figures, and an empty section would claim a quiet window that was never looked at.
-    /// <para>Statement text arrives at the <c>mcp.dataDetail</c> level already (see
-    /// <see cref="PostgresPoisonWaitStatement"/>). It is cut with <see cref="AlertContextBuilders.TruncateStatement"/>
-    /// like every other statement in an alert text.</para>
+    /// The Poison Wait detail text (#7082): the top three wait events by average waiting backends, then the top three statements on
+    /// the alerting event. Null when the read failed, since an empty section would claim a quiet window.
+    /// <para>Statement text arrives at the <c>mcp.dataDetail</c> level and is cut with
+    /// <see cref="AlertContextBuilders.TruncateStatement"/>.</para>
     /// </summary>
     public static string? BuildPoisonWaitDetailText(PostgresPoisonWaitDetail? detail, string subject)
     {
@@ -749,9 +1186,9 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The two poison events present identically as "everything got slow at once" and have completely
-    /// different fixes, so the alert carries the fix — the same reasoning as <see cref="RemedyFor"/>.
-    /// Matched case-insensitively because wait-event name casing differs between Aurora majors.
+    /// The two poison events both present as "everything got slow at once" with different fixes, so the alert carries
+    /// the fix, as <see cref="RemedyFor"/> does. Matched case-insensitively because wait-event casing differs between
+    /// Aurora majors.
     /// </summary>
     public static string PoisonWaitRemedyFor(string? waitEvent) => waitEvent?.ToLowerInvariant() switch
     {

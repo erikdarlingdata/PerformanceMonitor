@@ -26,7 +26,7 @@ on a workflow or script that reads a version from any path but `Directory.Build.
 
 Verify no other files contain hardcoded version strings that need updating.
 
-Right after the release is tagged (step 11), open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
+Make the bump on `release/<version>` (step 10), never on `dev`. Right after the merge-back PR (step 11) has merged, open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
 
 ### 2. CHANGELOG
 
@@ -46,27 +46,31 @@ If the previous version's changelog entry is missing, add that too.
 `CHANGELOG.md` is an **index**: from 3.0.0 on, each released entry is reduced to its bold title and the issues it references, and the prose lives in `docs/changelog/<major>.<minor>.md`. The single file had reached 2,160,009 bytes, which GitHub refuses to render. `[Unreleased]` keeps its full prose because that is where entries are written, so once the heading is renamed to the new version its prose has to move:
 
 ```
-python3 tools/changelog/changelog_archive.py split     # rewrites the index and the archives
-python3 tools/changelog/changelog_archive.py census    # the counts and hashes the CI pin reads
-python3 tools/changelog/changelog_archive.py verify    # counts, reference resolution, size ceilings
-python3 tools/changelog/changelog_archive.py roundtrip # byte identity against the pre-split revision
+python tools/changelog/changelog_archive.py split     # rewrites the index and the archives
+python tools/changelog/changelog_archive.py census    # the counts and hashes the CI pin reads
+python tools/changelog/changelog_archive.py verify    # counts, reference resolution, size ceilings
+python tools/changelog/changelog_archive.py roundtrip # byte identity against the pre-split revision
 ```
+
+This project's machines run `python`, not `python3`, so run them as written.
 
 `split` is idempotent — run it on an already-split tree and only the newly-released version moves. **Regenerating the census is the step to remember**: `ChangelogIndexAndArchiveTests` reads `tools/changelog/archive-census.txt`, so a new archive with no row there fails CI, and so does a row that no longer matches its archive.
 
 Pre-3.0 versions are deliberately **not** archived: those entries carry no prose to move, and an empty file beside them would be one more thing to maintain that says nothing.
 
-### 2b. README Sync
+### 2b. Docs sync
 
-Cross-reference `README.md` against the changelog and ensure all user-facing changes are reflected:
-- **Lite collector table**: New collectors added, count updated
-- **Lite/Darling tab lists**: New tabs listed
-- **Edition comparison table**: Collector counts, feature rows updated
-- **Managed platform support table**: New platform behaviors documented
-- **Permissions section**: Updated if new grants are needed
-- **Deprecation callout**: still accurate about what ships and what doesn't
+`README.md` is an index of the pages in `docs/`, so it holds none of the tables below. Cross-reference the changelog against the page that holds each item, and make sure every user-facing change of the release is reflected there:
+- **Lite collectors**: the "Lite Collectors" table in `docs/lite-guide.md`. New collectors added, count updated.
+- **Tabs**: `docs/tabs.md`. New tabs and columns listed.
+- **Edition comparison**: `docs/editions.md`. Collector counts and feature rows updated.
+- **Managed platform behavior**: `docs/platform-notes.md`. New platform behaviors documented.
+- **Permissions and grants**: `docs/permissions.md`. Updated if new grants are needed.
+- **MCP tools**: `docs/mcp-server.md`. The tool list and every tool count match the code.
+- **A new docs page**: a row in the "Documentation" table in `README.md` and a link in `docs/README.md`.
+- **Deprecation callout**: still accurate about what ships and what doesn't, in `README.md` ("Editions") and `docs/editions.md`.
 
-Do NOT add internal/implementation changes — only user-facing features and behavior.
+Do NOT add internal/implementation changes, only user-facing features and behavior.
 
 ### 2c. Refresh the code map
 
@@ -194,12 +198,14 @@ Do the whole procedure twice: once from the last release, and once from the olde
 - **Set up the old install:** download that release's Darling zip and extract it to the folder that release documented. Early releases (3.3.0 among them) used `C:\PerformanceMonitorDarling`: under `C:\Program Files\` their managed PostgreSQL bootstrap fails with "Access to the path ... pg-runtime is denied". Early releases are also framework-dependent, so install the .NET 10 runtime first on a machine that has none. From an install under `C:\`, `upgrade-darling.ps1` refuses the in-place upgrade and prints the steps that move the install. Follow them, then run the upgrade. Write a `darling.json` that points at one throwaway test instance. Install it the way that release documented: its `install-darling.ps1`, or the manual steps in the README's "Upgrading from a build that predates the script" section when that release has no script. Let it collect for at least two cycles. Before upgrading, record `MAX(version)` from `darling_schema_version` and the account the service runs as. Also record the row counts of two or three `collect.*` tables.
 - **Upgrade:** extract the new release zip to a staging folder under `C:\Program Files\` that only administrators can write to. From an elevated PowerShell, run that copy's `upgrade-darling.ps1 -Source <staging folder>`. On one of the two runs, point `-Source` at the downloaded zip with `-Sha256` from the release page, so the hash path runs too. When the old release predates the script, the new zip's script still runs over it, because it finds the install through the registered service. If the README still tells those users to take the manual procedure, walk that once as well. Record which path worked.
 - **Pass, at the script:** it exits 0 without a refusal. It prints that the SHA256 was verified (zip run), that `darling.json` is byte-identical, that the install manifest was written, and "Service is Running".
-- **Pass, 10 to 15 minutes later:** work the five checks the script prints against the store.
-  1. `MAX(version)` equals the new build's top rung.
-  2. `collect.collection_log` has rows for every configured server in the last 15 minutes.
-  3. The collector count is about 50 (47 to 52 on 3.13.0), not single digits.
-  4. Every non-SUCCESS row since the restart gets read. YIELDED (the lock-timeout guard) and ANALYZED (the `analysis_pass` row, which is on every fresh and upgraded store) are expected. Anything else is a finding.
-  5. One table the release added or changed shows new rows.
+- **Pass, 10 to 15 minutes later:** after "Service is Running." the script prints four steps, and the tester does them. The Viewer shows every monitored server Online. The collector cards show Failing 0. The service log has a "Postgres store ready (schema v<N>" line from this start. Once the checks pass, run the script again with `-MarkVerified`, which marks the newest upgrade run verified in the install's `upgrade-run.json` and does no upgrade. Run it after the five store checks below pass as well.
+
+  The script does not print the five store checks. They are this checklist's own. Run each from psql on the managed store, where the tables are in the `collect` schema, so qualify every name.
+  1. `MAX(version)` equals the new build's top rung: `SELECT MAX(version) FROM collect.darling_schema_version;`
+  2. `collect.collection_log` has rows for every configured server in the last 15 minutes: `SELECT server_name, COUNT(*) FROM collect.collection_log WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes' GROUP BY server_name;`
+  3. The collector count is about 50 (47 to 52 on 3.13.0), not single digits: `SELECT COUNT(DISTINCT collector_name) FROM collect.collection_log WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes';`
+  4. Every non-SUCCESS row since the restart gets read: `SELECT collector_name, status, COUNT(*) FROM collect.collection_log WHERE status <> 'SUCCESS' AND collection_time >= <the restart time, in UTC> GROUP BY collector_name, status;`. YIELDED (the lock-timeout guard) and ANALYZED (the `analysis_pass` row, which is on every fresh and upgraded store) are expected. Any other status is a finding.
+  5. One table the release added or changed shows new rows: `SELECT COUNT(*) FROM collect.<table> WHERE collection_time >= now() AT TIME ZONE 'UTC' - interval '15 minutes';`. Pick a table or column that one of the release's own migration rungs adds, and one that collects on the test target, so an empty result means a failure and not a collector the target cannot run.
 
   The row counts you recorded before the upgrade must still be there, and the service account must be unchanged. A service that is Running but not collecting is a fail.
 - **What the tests already cover:** the `*RungTests` classes in `Darling/Darling.Tests` pin each migration rung's SQL and probes on every build, with no database. `MigrationUpgradeLadderLiveTests` replays the current ladder over each released store on a scratch PostgreSQL, in the `Darling PostgreSQL tests` job. `DarlingStoreUpgradeTests` and `DarlingStoreUpgradeRevertTests` cover the bundled runtime swap and the in-place PostgreSQL upgrade. They use the old and new runtimes that `Darling/tools/new-upgraded-store-fixture.ps1` builds, and the nightly sets that up.
@@ -208,9 +214,9 @@ Do the whole procedure twice: once from the last release, and once from the olde
 
 #### (c) A fresh `install-darling.ps1` run
 
-Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
+Use a machine with no prior install and no `C:\ProgramData\PerformanceMonitorDarling` folder. Extract the release zip to `C:\Program Files\PerformanceMonitorDarling` and copy the zip's own `darling.sample.json` to `darling.json`. Point it at the test instance, and run `install-darling.ps1` from an elevated PowerShell.
 
-Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks hold after 10 to 15 minutes.
+Pass means three things. The pre-flight `--test-connection` shows PASS for each server. The service is created on its virtual account and reaches Running. The same five store checks from (b) hold after 10 to 15 minutes. The install script does not print them, so run them from psql as (b) describes.
 
 Then run `uninstall-darling.ps1`, with `-PurgeData` on a machine you will reuse (it asks for a typed DELETE, so a run that cannot answer the prompt passes `-PurgeData -ConfirmPurge`), and confirm the service is gone. Record the pre-flight lines and the five check results.
 
@@ -238,21 +244,26 @@ Before cutting the release, verify the nightly build has been clean:
 - The nightly's two Linux legs, `Darling suite on Linux (shard 0 to 3)` and `Darling under systemd (linux-x64 tarball)` (`darling-linux-tests.yml`, #9686), are report-only and never turn the nightly red, so open both BY NAME and read a red one as a finding before the cut
 - Confirm no community bug reports against the nightly in the last 24-48 hours
 - If any issues were reported and fixed, wait for a new clean nightly before proceeding
+- Note the `dev` commit that nightly built. Step 10 cuts `release/<version>` from that commit, so the nightly's result is the release branch's result
 
 ### 10. Commit and PR
 
-- Do the version-bump + changelog commits on a branch off `dev` (e.g. `release/v{version}`) — NEVER commit directly to `dev` or `main` (branch protection)
-- Push the branch and merge it into `dev` first (open that PR with base `dev`)
-- Then open the release PR **from `dev` to `main`** — the head MUST be `dev`. `check-pr-branch.yml` rejects any PR to `main` whose head is not `dev`, so a `release/*` → `main` PR fails CI (the "all jobs failed" email)
-- Merge the `dev` to `main` release PR with **Create a merge commit**, never squash. A squash leaves `dev`'s commits out of `main`'s history, so the next release PR conflicts on every file `dev` changed. 3.10.0 was squashed, and the 3.11.0 release PR could merge only after `main` was merged into `dev` with a merge commit (#6485). An admin merge does not get past a conflict.
+The release gets its own branch, `release/<version>` (for example `release/3.16.0`), so `dev` stays open. The flow was first used for 3.16.0. Before it, the release PR was `dev` into `main` and `dev` held still.
+
+- Cut `release/<version>` from the `dev` commit of the clean nightly that step 9 checked: `git fetch origin`, then `git switch -c release/<version> <that sha>`. Push it.
+- The version bump and the CHANGELOG commits (steps 1, 2 and 2a) go on `release/<version>`. NEVER commit directly to `dev` or `main`: branch protection stops it. Do not commit directly to `release/<version>` either. Reach it by pull request with base `release/<version>`.
+- `dev` stays open. PRs keep merging to it during the cut. They are in the next release, not this one.
+- A fix found during the release gates goes to `release/<version>` by PR. Make its branch from `origin/release/<version>` and open the PR with base `release/<version>`. A fix the release needs and `dev` also needs goes in once, to `release/<version>`, and reaches `dev` in the merge-back below.
+- Open the release PR **from `release/<version>` to `main`**. `check-pr-branch.yml` allows a PR to `main` only from `dev` or from a head that matches `release/*`.
+- Merge the release PR with **Create a merge commit**, never squash. A squash leaves the release branch's commits out of `main`'s history, so the next release PR conflicts on every file the release changed. 3.10.0 was squashed, and the 3.11.0 release PR could merge only after `main` was merged into `dev` with a merge commit (#6485). An admin merge does not get past a conflict.
 - The release PR's CI is the full test gate, slow tests included. A pull request whose base is `main` plans every area, so both suites run every class (the `Cost=Slow` classes too), on the tree the release build compiles. The statement filter release gate (step 4) is one of its steps: it runs in that PR's CI, before the tag, and fails the PR's `CI result` while a statement column is pending. Every check that can block the release is green on that PR before you tag. Do not merge a red release PR and plan to look at it later.
-- At release-PR merge time, dev must equal the sha the field validation ran against (or the delta must be explicitly accepted)
+- `release/<version>`'s head must equal the commit the gates ran on (the field validation and the checks above), or the delta must be explicitly accepted. `dev` moving is expected and is not a delta. A fix merged to `release/<version>` after a gate ran makes that gate run again.
 
 ### 11. Tag and Release
 
-Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head. Publishing notifies watchers, so every check that can block the release runs before it.
+Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head, which is the head of `release/<version>`. Publishing notifies watchers, so every check that can block the release runs before it.
 
-After PR is merged to main:
+After the release PR is merged to main:
 ```
 git checkout main && git pull
 git tag v{version}
@@ -267,6 +278,12 @@ gh release create v{version} --title "v{version}" --notes "See CHANGELOG.md for 
 The build workflow will then run, compile all artifacts, sign them (if SignPath is configured), and attach them to the release. It does not re-run the Lite or Darling test suites (#8756): the release PR's CI was that gate, and a test failure that first shows up after publishing is too late to stop anything. It runs no test step: the statement filter gate from step 4 already ran in the release PR's CI before the tag. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
 
 SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on a cold cache (cached across re-releases on the fetch script's content hash). Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
+
+#### Merge back to `dev`
+
+After the tag and the release, open a PR that merges `release/<version>` into `dev`, and merge it with **Create a merge commit**, never squash. It carries the version bump, the CHANGELOG entry and every fix made on the release branch. Its CI runs, but the `claude-review.yml` pass and the test-count check skip it, because its changes already came in through PRs.
+
+A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
 ### 12. Publish the Darling docs to erikdarling.com (after the tag)
 

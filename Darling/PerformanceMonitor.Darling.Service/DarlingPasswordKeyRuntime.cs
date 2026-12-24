@@ -19,9 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// What a caller may replace when it starts the password key runtime. Production passes none of them; tests use them to
-/// point the runtime at a temporary directory, to stand in for the platform, and to see the ring the start produced
-/// without touching the process-wide <see cref="DarlingPasswordKey.Current"/>.
+/// What a caller may replace when it starts the password key runtime. Production passes none. Tests use them to use a
+/// temporary directory, stand in for the platform, and see the ring without touching
+/// <see cref="DarlingPasswordKey.Current"/>.
 /// </summary>
 internal sealed record PasswordKeyStartOptions
 {
@@ -55,9 +55,8 @@ internal sealed record PasswordKeyStartOptions
 
 /// <summary>
 /// The service's password key at run time (#5366). At start it loads the key file, compares it with the key the store
-/// publishes, acts on <see cref="DarlingPasswordKeyState.Decide"/> (use, generate, publish, retire), records the result
-/// in the store, and sets the ring every writer and the resolver seal and open through. On every sweep it checks that
-/// the store still publishes the key the service holds and that the key tables still have all their protection.
+/// publishes, acts on <see cref="DarlingPasswordKeyState.Decide"/>, records the result and sets the ring that every writer
+/// and the resolver use. Each sweep checks the store still publishes the held key and the key tables keep their protection.
 /// </summary>
 internal sealed class DarlingPasswordKeyRuntime
 {
@@ -112,9 +111,8 @@ internal sealed class DarlingPasswordKeyRuntime
     public string? Note { get; }
 
     /// <summary>
-    /// True while the one-time pin step is open and has not been able to run (a failed attempt, or a key table whose
-    /// protection is incomplete), so <see cref="SweepCheckAsync"/> tries it again. False once it ran, or when it is left
-    /// for another machine. The worker hands this to the configuration provider so the re-enter line says to wait.
+    /// True while the one-time pin step is open and has not been able to run (a failure, or a key table with incomplete
+    /// protection), so <see cref="SweepCheckAsync"/> retries it. False once it ran, or when it is left for another machine.
     /// </summary>
     public bool PinsWaiting => _pinsWaiting;
 
@@ -246,11 +244,10 @@ internal sealed class DarlingPasswordKeyRuntime
     }
 
     /// <summary>
-    /// The per-sweep check: one read of the current published key and the key tables' triggers. A key that no longer
-    /// matches the one this service holds, no published key at all (a reset), or a trigger that is missing, extra or not
-    /// enabled in every session state turns the ring to refusing and records <c>mismatch</c>, <c>reset_pending</c> or
-    /// <c>refused</c> once. When the store is as expected again, the ring the start loaded is put back. Does nothing when
-    /// the start did not load a key. Never throws.
+    /// The per-sweep check: one read of the published key and the key tables' triggers. A key that no longer matches the held
+    /// one, no published key (a reset), or a trigger that is missing, extra or not enabled in every session state turns the
+    /// ring to refusing and records <c>mismatch</c>, <c>reset_pending</c> or <c>refused</c> once. When the store is as expected
+    /// again the start's ring is put back. Does nothing when the start loaded no key. Never throws.
     /// </summary>
     public async Task SweepCheckAsync(CancellationToken ct)
     {
@@ -519,9 +516,8 @@ internal sealed class DarlingPasswordKeyRuntime
     }
 
     /// <summary>
-    /// With <c>passwordKey</c> set, says once per start for each key file still in the credentials directory that it is
-    /// not used. The file is only looked at, never read, renamed or retired: the operator removes it once the key from
-    /// the setting is in use.
+    /// With <c>passwordKey</c> set, notes once per start each key file still in the credentials directory as unused. The file
+    /// is only looked at, never read, renamed or retired.
     /// </summary>
     private static void NoteLeftoverKeyFiles(string directory, ILogger logger)
     {
@@ -610,10 +606,9 @@ internal sealed class DarlingPasswordKeyRuntime
     }
 
     /// <summary>
-    /// Runs the one-time pin step (#5387, #5456) and records whether it is still waiting. Only a cancellation escapes: a
-    /// failure, or a key table whose protection is incomplete, leaves the step open and <see cref="PinsWaiting"/> true
-    /// so the next sweep tries again. A step that matches values but opens none on this machine, or one a Linux host left
-    /// open, is not waiting: it stays open for the machine that can.
+    /// Runs the one-time pin step (#5387, #5456) and records whether it is still waiting. Only cancellation escapes. A failure
+    /// or a key table with incomplete protection leaves <see cref="PinsWaiting"/> true so the next sweep retries. A step that
+    /// opens nothing on this machine, or one a Linux host left open, is not waiting: it stays open for the machine that can.
     /// </summary>
     private async Task RunPinStepAsync(int timeoutSeconds, CancellationToken ct)
     {

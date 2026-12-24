@@ -1018,6 +1018,79 @@ END $$", connection) { CommandTimeout = SetupTimeoutSeconds };
         });
     }
 
+    /// <summary>#11622: a store only minutes old holds every raw row in the open hour, so the refill has no closed bucket to write and the
+    /// hourly stays empty. That is not a gap the verb could fill either, so the pass says nothing at Warning and still clears the marker.
+    /// From 00:00 to 00:59 UTC the plan's range, from the source's oldest day to the start of the open hour, is under one bucket, so the plan
+    /// is complete and the floor check, which sits inside the refill's <c>if (!plan.IsComplete)</c> block, never runs: the old code passes then too, and no seed can change that, because a row from an earlier
+    /// day sits in a closed bucket the slices write and the floor reaches. The test separates old code from new at every other hour.</summary>
+    [Fact]
+    public async Task ASourceWhoseRowsAreAllInTheOpenHour_RefillsWithoutAWarning_AndClearsTheMarker()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var hourStart = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            await InsertRawRowAsync(connection, hourStart.AddSeconds(1), 900_001);
+            await InsertRawRowAsync(connection, hourStart.AddSeconds(2), 900_002);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default);
+
+            Assert.Equal(0, summary.Failures);
+            Assert.Equal(0, summary.MarkersLeft);
+            Assert.True(logger.Warnings.Count == 0, $"a source with no closed bucket must not warn; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    /// <summary>#11622: a real gap (the source's oldest row sits in a closed bucket the rollup does not hold after every slice ran) still
+    /// warns, and a rollup left with no rows at all says so instead of printing a null where the floor belongs.</summary>
+    [Fact]
+    public async Task ARollupLeftWithNoRowsAfterEverySlice_WarnsThatItHasNoRows_NotANull()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var oldest = now.AddHours(-RawHours);
+            var emptied = false;
+            var logger = new ListLogger();
+            for (var pass = 1; pass <= 20; pass++)
+            {
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                    afterSlice: (view, from, _) =>
+                    {
+                        if (!emptied && string.Equals(view, Dropped, StringComparison.Ordinal) && from <= oldest)
+                        {
+                            /* The slice that reaches raw's oldest row has run, then the hourly's whole materialization is lost. */
+                            emptied = true;
+                            using var drop = new NpgsqlCommand($@"
+DO $$
+DECLARE mat text;
+BEGIN
+    SELECT format('%I.%I', h.schema_name, h.table_name) INTO mat
+    FROM _timescaledb_catalog.continuous_agg AS ca
+    JOIN _timescaledb_catalog.hypertable AS h ON h.id = ca.mat_hypertable_id
+    WHERE ca.user_view_name = '{Dropped}';
+    EXECUTE format('DELETE FROM %s', mat);
+END $$", connection) { CommandTimeout = SetupTimeoutSeconds };
+                            drop.ExecuteNonQuery();
+                        }
+                    });
+                if (summary.MarkersLeft == 0)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(emptied, "the last slice of the hourly's plan must have run");
+            var said = logger.Warnings.Where(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("after every slice", StringComparison.Ordinal)).ToList();
+            Assert.True(said.Count == 1 && said[0].Contains("has no rows yet", StringComparison.Ordinal) && !said[0].Contains("null", StringComparison.OrdinalIgnoreCase),
+                $"a rollup left with no rows must warn once that it has none; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
     [Fact]
     public async Task OneRollupFailing_TheOthersStillRefill()
     {

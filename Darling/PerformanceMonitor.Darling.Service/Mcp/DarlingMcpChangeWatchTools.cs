@@ -26,10 +26,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6234: <c>get_change_watches</c>, the read of the change watch windows a recorded change opens. It lists a server's watches, open and
-/// closed, newest first, over <see cref="ChangeWatchStore.ListAsync"/>: the changes each watch names, the measures its evaluation read
-/// (the three windows' numbers and whether each moved), and its result (<c>flat</c>, <c>request_opened</c>, <c>moved_no_request</c>,
-/// <c>moved_agent_change</c> or <c>no_data</c>, with the request id when one opened; a watch that failed repeatedly has state and result <c>failed</c>). A read of the monitoring store only; the investigation agent may call it.
+/// #6234: <c>get_change_watches</c>, the change watch windows a recorded change opens, newest first, over <see cref="ChangeWatchStore.ListAsync"/>.
+/// Reads the monitoring store only. The investigation agent may call it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpChangeWatchTools
@@ -47,10 +45,10 @@ public sealed class DarlingMcpChangeWatchTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_change_watches"), Description(
-        "Lists a server's change watches, open and closed, newest first: a recorded change (a configuration, trace flag, plan or " +
-        "extension change) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
-        "duration with the hour before and the same hour a week earlier. Each watch carries its changes, its measures and its result " +
-        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read. <<GUIDE>> " +
+        "Lists a server's change watches, open and closed, newest first: a recorded change (configuration, trace flag, plan or " +
+        "extension) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
+        "duration with the hour before and the same hour a week earlier. Each watch has its changes, measures and result " +
+        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read, with PerfCast applied changes. <<GUIDE>> " +
         "Reads the change watch windows (config.change_watches) for SQL Server and PostgreSQL targets. A SQL Server change is a server, database or " +
         "database-scoped setting, a trace flag, a forced or unforced Query Store plan, a Query Store hint set, changed or cleared (kind query_store_hint, SQL Server 2022 and later), an instance restart (kind restart, dated at the start time and naming the resize when memory or cores moved with it, and a server, database, database-scoped setting or trace flag first captured after a restart is dated at the restart and says so), or an instance resize with no restart (kind resize, dated at the capture that first shows it); a PostgreSQL change is a server setting, a per-database " +
         "or per-role setting, or an extension install, drop or version change. Every change Darling records opens a watch of 60 " +
@@ -105,9 +103,8 @@ public sealed class DarlingMcpChangeWatchTools
         GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset);
 
     /// <summary>
-    /// #8901: the read behind <c>get_change_watches</c>. Under a <paramref name="responseByteBudget"/> the answer is held to it (see
-    /// <see cref="FitToBudget"/>). The web route names no budget and keeps the whole answer, as the other web reads do: the viewer must not be
-    /// shrunk by the MCP cut.
+    /// #8901: the read behind <c>get_change_watches</c>. A <paramref name="responseByteBudget"/> holds the answer to it (see
+    /// <see cref="FitToBudget"/>). The web route names none, so the viewer is not shrunk by the MCP cut.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
@@ -188,35 +185,7 @@ public sealed class DarlingMcpChangeWatchTools
                 server = resolved.DisplayName,
                 state = state ?? "all",
                 watch_count = watches.Count,
-                watches = watches.Select(w =>
-                {
-                    /* #8815: the stored averages are doubles (109.81369347172361); the reply writes them by the one reply rounding rule. */
-                    var detail = McpHelpers.RoundFloatNoise(ParseDetail(w.ResultJson));
-                    return new
-                    {
-                        watch_id = w.WatchId,
-                        state = w.State,
-                        first_change_at = w.FirstChangeUtc.ToString("o"),
-                        last_change_at = w.LastChangeUtc.ToString("o"),
-                        window_ends_at = w.WindowEndsUtc.ToString("o"),
-                        closed_at = w.ClosedUtc?.ToString("o"),
-                        result = w.Result,
-                        request_id = w.RequestId,
-                        changes = w.Changes.Select(c => new
-                        {
-                            change_time = c.ChangeTimeUtc.ToString("o"),
-                            kind = c.Kind,
-                            database = c.DatabaseName,
-                            query_id = c.QueryId,
-                            plan_forcing_type = c.PlanForcingType,
-                            hint_source = c.HintSource,
-                            what = c.Description,
-                        }),
-                        measures = detail?["measures"],
-                        not_measured = detail?["not_measured"],
-                        result_detail = WithoutRepeats(detail),
-                    };
-                }),
+                watches = watches.Select(WatchEntry),
             }, McpHelpers.JsonOptions)!.AsObject();
 
             if (applied is null)
@@ -245,6 +214,41 @@ public sealed class DarlingMcpChangeWatchTools
         }
     }
 
+    /// <summary>
+    /// One watch as the answer writes it. #11216: each instant goes through <see cref="McpHelpers.FormatUtcInstant(DateTime)"/> so it ends in Z
+    /// whatever the DateTime's kind.
+    /// </summary>
+    internal static object WatchEntry(ChangeWatchRow w)
+    {
+        ArgumentNullException.ThrowIfNull(w);
+        /* #8815: the stored averages are doubles (109.81369347172361); the reply writes them by the one reply rounding rule. */
+        var detail = McpHelpers.RoundFloatNoise(ParseDetail(w.ResultJson));
+        return new
+        {
+            watch_id = w.WatchId,
+            state = w.State,
+            first_change_at = McpHelpers.FormatUtcInstant(w.FirstChangeUtc),
+            last_change_at = McpHelpers.FormatUtcInstant(w.LastChangeUtc),
+            window_ends_at = McpHelpers.FormatUtcInstant(w.WindowEndsUtc),
+            closed_at = McpHelpers.FormatUtcInstant(w.ClosedUtc),
+            result = w.Result,
+            request_id = w.RequestId,
+            changes = w.Changes.Select(c => new
+            {
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTimeUtc),
+                kind = c.Kind,
+                database = c.DatabaseName,
+                query_id = c.QueryId,
+                plan_forcing_type = c.PlanForcingType,
+                hint_source = c.HintSource,
+                what = c.Description,
+            }),
+            measures = detail?["measures"],
+            not_measured = detail?["not_measured"],
+            result_detail = WithoutRepeats(detail),
+        };
+    }
+
     /// <summary>The bytes the applied keys add beyond their own object when joined to the watches' answer: a comma, and slack for the object's braces.</summary>
     private const int AppliedJoinBytes = 16;
 
@@ -252,10 +256,8 @@ public sealed class DarlingMcpChangeWatchTools
     private const string WatchesCutRemedy = "Pass watch_id to read one watch in full, or state to list only the watches in one state.";
 
     /// <summary>
-    /// #8901: holds the answer to <paramref name="budgetBytes"/> by the rule the #8568 reads use. Whole watches are kept newest first and the
-    /// rest are left off (<c>budget_truncated</c>, <c>budget_note</c>, and <c>watch_count</c> rewritten to the watches kept). When the newest watch
-    /// is over the budget by itself, it is the only one kept and its <c>changes</c> are cut to the newest that fit: the watch says
-    /// <c>changes_left_out</c>, and the note says how many. A watch's changes are stored oldest first, so the newest are the last ones.
+    /// #8901: holds the answer to <paramref name="budgetBytes"/> by the rule the #8568 reads use. Whole watches are kept newest first. When the
+    /// newest alone is over the budget, its <c>changes</c> are cut to the newest that fit (stored oldest first, so the last ones).
     /// </summary>
     internal static string FitToBudget(JsonObject payload, int budgetBytes)
     {
@@ -279,7 +281,7 @@ public sealed class DarlingMcpChangeWatchTools
             node["watch_count"] = 1;
             node["budget_truncated"] = true;
             var cutText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{leftOut:#,0} of its {changes.Count:#,0} changes were left out and the newest {keptChanges:#,0} are kept.");
+                $"{leftOut:#,0} of its {changes.Count:#,0} changes {CountText.WasOrWere(leftOut)} left out and the newest {CountText.Plural(keptChanges, "change")} {(keptChanges == 1 ? "is" : "are")} kept.");
             node["budget_note"] = inScope > 1
                 ? McpResponseBudget.PageCutNote(inScope, 1, "newest first", "watches", "The newest watch is over the budget by itself, so " + cutText + " " + WatchesCutRemedy)
                 : string.Create(System.Globalization.CultureInfo.InvariantCulture,

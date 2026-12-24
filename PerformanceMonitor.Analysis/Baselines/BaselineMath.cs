@@ -13,12 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// The store-agnostic baseline math shared by the two active providers (Lite <c>BaselineProvider</c>,
-/// Darling <c>PgBaselineProvider</c>): the rolling-window / tier-selection thresholds, the tier
-/// selection with hysteresis (<see cref="SelectBucket"/>), the pooled-statistics collapse
-/// (hour-only / flat), and the bounded-metric dispersion floor. Each provider keeps only the
-/// genuinely dialect-specific part — the per-metric baseline SQL and its parameter binding. Extracted
-/// verbatim so the two apps' baseline behavior cannot drift.
+/// The store-agnostic baseline math shared by Lite <c>BaselineProvider</c> and Darling <c>PgBaselineProvider</c>: tier-selection thresholds, tier selection with
+/// hysteresis (<see cref="SelectBucket"/>), the pooled-statistics collapse and the bounded-metric dispersion floor. Each provider keeps only its dialect-specific
+/// baseline SQL and parameter binding, so the two cannot drift.
 /// </summary>
 public static class BaselineMath
 {
@@ -32,41 +29,11 @@ public static class BaselineMath
     public const int RestoreThreshold = 15;
 
     /// <summary>
-    /// Selects the most specific baseline bucket available for the (hour, day-of-week) coordinate,
-    /// collapsing to less-specific tiers as sample density falls: Full (hour+dow) -> Hour-only ->
-    /// Flat. Hysteresis keeps a Full bucket in the 10-14 sample band (RestoreThreshold vs
-    /// CollapseThreshold) instead of flapping to hour-only. Pure over the precomputed bucket map,
-    /// so it lives here rather than in either store provider.
-    /// <para>#1743: providers that compute exact per-tier robust statistics (GROUPING SETS) store
-    /// the hour-only tier under the sentinel key (hour, -1) and the flat tier under (-1, -1) in the
-    /// SAME map. When a sentinel entry exists it is AUTHORITATIVE over the pooled synthesis below —
-    /// medians cannot be pooled from per-bucket medians, so a synthesized tier would carry
-    /// zeroed robust fields and silently drop the robust path. The pooled fallback remains for
-    /// maps without sentinels (a provider not yet migrated, or a cached pre-#1743 map): its
-    /// buckets read Median=0/Mad=0, which EffectiveRobustSigma reports as zero-activity, and the
-    /// detector's robust path degrades to the classical one rather than misfiring.</para>
-    /// <para>
-    /// #3653 A8 option B: a young target's Full (hour+dow) bucket clears its sample floor (10-14 at a
-    /// 5-minute cadence) on day one, but Full's day floor is 3 DISTINCT same-weekday dates — one per
-    /// calendar week — so <see cref="BaselineBucket.IsTrustworthy"/> stays false for about three weeks
-    /// even though the coarser HourOnly tier (day floor 10, cleared in about 10 days) or Flat (day
-    /// floor 3, cleared in about 3 days) is already trustworthy. Selecting a chosen-but-untrustworthy
-    /// tier routes every z-score detector to the much higher absolute-threshold bar for that whole
-    /// window, so a newly monitored server's z-path is dark for weeks it doesn't need to be.
-    /// <para>
-    /// The fix (narrowed after Lite CI, #3653 A8 option B) walks ONLY coarser tiers than the one
-    /// selected by sample count, and only when that selection is <see cref="BaselineBucket.IsYoung"/>:
-    /// real dispersion and enough samples, but too few distinct days for THIS tier's claim. A
-    /// trustworthy bucket, a zero-history bucket, a zero-dispersion bucket (constant-valued fixtures,
-    /// idle metrics) and a thin bucket (too few samples) are never young, so all four are returned
-    /// unchanged, byte-identical to today — walking a zero-dispersion or thin bucket away from its
-    /// tier was the original bug: three Lite tier-selection tests pinned a coarser tier for fixtures
-    /// that were untrustworthy for those reasons, not for youth. Each coarser tier is built exactly as
-    /// today — the provider's exact (GROUPING SETS) sentinel when present, else the pooled synthesis,
-    /// gated by the same CollapseThreshold / 3 sample floors — and the first one that clears <see
-    /// cref="BaselineBucket.IsTrustworthy"/> is returned. If none is, the original chosen bucket comes
-    /// back unchanged: the absolute-fallback path, and today's low-quality metadata.
-    /// </para>
+    /// The most specific bucket for (hour, day-of-week), collapsing Full, Hour-only, Flat as samples thin, with hysteresis. Stored sentinel
+    /// tiers (hour, -1) and (-1, -1) beat pooled synthesis because medians cannot be pooled (#1743). Only an
+    /// <see cref="BaselineBucket.IsYoung"/> pick
+    /// walks to a trustworthy COARSER tier (#3653): a young Full bucket can lack distinct dates for weeks. Zero-history, thin and
+    /// zero-dispersion buckets stay put.
     /// </summary>
     public static BaselineBucket SelectBucket(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines,
@@ -96,8 +63,7 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Today's tier-by-sample-count selection, unchanged, factored out so <see cref="SelectBucket"/>
-    /// can build the same coarser tiers again for the trustworthy-fallback walk.
+    /// The tier-by-sample-count selection, factored out so <see cref="SelectBucket"/> can build the same coarser tiers for the trustworthy-fallback walk.
     /// </summary>
     private static BaselineBucket SelectBucketBySampleCount(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines,
@@ -140,9 +106,7 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Hour-only tier: the provider's exact (GROUPING SETS) bucket when present, else pooled. Returns
-    /// null when the tier does not clear <see cref="CollapseThreshold"/> samples, exactly as today's
-    /// selection gate.
+    /// Hour-only tier: the provider's exact (GROUPING SETS) bucket when present, else pooled. Null when the tier does not clear <see cref="CollapseThreshold"/> samples.
     /// </summary>
     private static BaselineBucket? BuildHourOnlyTier(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines,
@@ -168,9 +132,7 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Flat tier: the provider's exact (GROUPING SETS) bucket when present, else pooled. Returns null
-    /// when the tier does not clear the 3-sample minimum-viable floor, exactly as today's selection
-    /// gate.
+    /// Flat tier: the provider's exact (GROUPING SETS) bucket when present, else pooled. Null when the tier does not clear the 3-sample minimum-viable floor.
     /// </summary>
     private static BaselineBucket? BuildFlatTier(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines)
@@ -193,11 +155,8 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// #1743: the modified z-score — 0.6745 * (value − median) / (MAD/0.6745-derived sigma), which
-    /// algebraically is (value − Median) / EffectiveRobustSigma with the consistency constant
-    /// already folded into EffectiveRobustSigma's scaling. Returns 0 when the bucket reports
-    /// zero-activity robust dispersion, so callers can gate on <c>&gt; 0</c> exactly as they gate
-    /// the classical z on EffectiveStdDev.
+    /// #1743: the modified z-score, (value - Median) / EffectiveRobustSigma, the 0.6745 consistency constant being folded into EffectiveRobustSigma's scaling.
+    /// Returns 0 when the bucket reports zero-activity robust dispersion, so callers gate on <c>&gt; 0</c> as they do the classical z on EffectiveStdDev.
     /// </summary>
     public static double ModifiedZScore(BaselineBucket bucket, double value)
     {
@@ -207,25 +166,8 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Bounded-metric absolute dispersion floor (see BaselineBucket.AbsStdDevFloor). Server-relative
-    /// metrics have no universal floor and return 0. Tunable — calibrate on the SQL2025/HammerDB box.
-    ///
-    /// <para>#3691: <see cref="MetricNames.PgCpu"/> takes the SQL Server CPU floor by UNIT PARITY, not by
-    /// reuse-by-value. The metric is <c>pg_cpu_utilization.acu_utilization_percent</c> — percent of the
-    /// configured capacity ceiling on Aurora Serverless (never a raw <c>cpu_percent</c>; the target provider's
-    /// arm says so) — and the floor's unit is percentage points of a 0–100 bounded scale, the same unit
-    /// <see cref="MetricNames.Cpu"/> carries. The 5-point floor exists because a bounded percentage that sat
-    /// still for a month has a variance the arithmetic collapses to nothing, and one ordinary point of
-    /// movement then reads as a 25σ event (the <c>SigmaDisplayCap</c> the PostgreSQL buckets leaned on before
-    /// this arm); the floor says "five points is the least a percentage can move and mean something", and
-    /// that statement is about the scale, not the engine. What the floor is NOT: a fleet measurement of
-    /// PostgreSQL CPU dispersion — none exists yet; it is the same engine-defined argument that set 5.0 for
-    /// SQL Server, applied to the same unit. <see cref="MetricNames.PgWaitMsPerSec"/> stays at 0 with the
-    /// SQL Server wait-profile metric: ms of wait per second of wall clock is server-relative (a store class
-    /// idling at 20 ms/s and one saturating at 2,000 ms/s are both healthy), so no universal floor is
-    /// honest; the detector's magnitude floors and the quality gate carry that arm, as they do for SQL Server.
-    /// The other PostgreSQL names (tps, session count, deadlock rate) are server-relative by the same
-    /// argument and fall through.</para>
+    /// Absolute dispersion floor for bounded metrics, 0 for server-relative ones. A flat percentage has near-zero variance, so one ordinary
+    /// point reads as a huge sigma event. PostgreSQL CPU shares the SQL Server floor: same 0-100 unit (#3691).
     /// </summary>
     public static double AbsStdDevFloorFor(string metricName) => metricName switch
     {
@@ -237,8 +179,7 @@ public static class BaselineMath
     };
 
     /// <summary>
-    /// Collapses multiple day-of-week buckets for the same hour into a single
-    /// hour-only bucket using pooled statistics.
+    /// Collapses the day-of-week buckets of one hour into a single hour-only bucket using pooled statistics.
     /// </summary>
     private static BaselineBucket CollapseToHourOnly(List<BaselineBucket> hourBuckets)
     {
@@ -286,18 +227,9 @@ public static class BaselineMath
             Mean = weightedMean,
             StdDev = Math.Sqrt(pooledVariance),
             SampleCount = totalSamples,
-            // A calendar day recurs across the 24 hour buckets, so summing would double-count;
-            // MAX is a ~5 ceiling (each (hour, dow) bucket holds at most ~5 same-weekday dates in a
-            // 30-day window) — a cheap proxy that avoids an extra global DISTINCT-days query.
-            //
-            // #3859: THIS admission is the one that matters downstream, and a comment cannot travel.
-            // The number is stamped as baseline_distinct_days on every z-family fact and surfaced
-            // through get_analysis_facts, where an operator reading a Flat-tier fact sees a ceiling
-            // and has no way to tell it from a count. So the three AddBaselineContext bodies stamp
-            // baseline_distinct_days_is_proxy = 1 beside it on the Flat tier — keyed on this Tier,
-            // which is why the stamp is conditional there rather than unconditional. If the proxy is
-            // ever replaced by a real global DISTINCT-days read, that stamp goes with it; the three
-            // are held in agreement by the delegation-equality census in SharedBaselineModelPinTests.
+            // A calendar day recurs across the 24 hour buckets, so summing would double-count. MAX is a ~5 ceiling (each (hour, dow) bucket holds at most ~5 same-weekday
+            // dates in 30 days), a cheap proxy that avoids a global DISTINCT-days query. #3859: the three AddBaselineContext bodies stamp baseline_distinct_days_is_proxy = 1
+            // on the Flat tier beside it, and go with this proxy if it is replaced by a real read. SharedBaselineModelPinTests holds the three in agreement.
             DistinctDays = allBuckets.Max(b => b.DistinctDays),
             AbsStdDevFloor = allBuckets[0].AbsStdDevFloor,
             Tier = BaselineTier.Flat
@@ -305,8 +237,7 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Computes pooled variance from multiple buckets, accounting for both
-    /// within-bucket variance and between-bucket mean differences.
+    /// Pooled variance from several buckets, covering within-bucket variance and between-bucket mean differences.
     /// </summary>
     private static double PoolVariance(List<BaselineBucket> buckets, double grandMean)
     {

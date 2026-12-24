@@ -22,10 +22,8 @@ public enum ServerOverviewSortMode
 }
 
 /// <summary>
-/// Single source of truth for ordering the Overview server tiles in both apps. Pure, deterministic,
-/// and a TOTAL order, so re-applying it every refresh on the same data yields the identical sequence —
-/// tiles never jitter. Parameterised by selectors because each app binds its own unrelated
-/// ServerSummaryItem type; there is deliberately no shared row interface.
+/// Ordering for the Overview server tiles in both apps. Pure and a TOTAL order, so re-applying it every refresh on the same
+/// data yields the same sequence. Parameterised by selectors because each app binds its own ServerSummaryItem type.
 /// </summary>
 public static class ServerOverviewSort
 {

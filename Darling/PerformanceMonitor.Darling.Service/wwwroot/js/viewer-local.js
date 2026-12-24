@@ -36,9 +36,21 @@ export const KEY_VIEW_GROUPS = "darling.local.viewGroups.v1";
 /** The PostgreSQL servers this browser has opened (#8554), as hashes of the route's server name (a name is never stored): the server page
  *  starts a server's first reads before its fleet card arrives, on the SQL Server tabs, unless the server is in this set. */
 export const KEY_PG_SERVERS = "darling.local.pgServers.v1";
+/** The servers whose last fleet card drew a reason sentence in the page header (#12394), as hashes of the route's server name (a name is never stored). Only a
+ *  server that needs attention has a reason, so the header's placeholder holds that line only for a server in this set. */
+export const KEY_REASON_SERVERS = "darling.local.reasonServers.v1";
+/** The height in pixels the server header's band (tiles and reason line) last drew for each server this browser has opened (#12486), by hash of the
+ *  route's server name (a name is never stored). The header holds that height while its fleet card loads. */
+export const KEY_HEADER_HEIGHTS = "darling.local.headerHeights.v1";
+/** The height in pixels the server page's tab note last drew for each tab and engine (#12588), under a key of the engine and the tab id. The tab slot holds that
+ *  height while the fleet card loads. */
+export const KEY_NOTE_HEIGHTS = "darling.local.tabNoteHeights.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
+/** The engine edition a fleet card gave each server this browser has opened (#12569), by hash of the route's server name (a name is never stored).
+ *  The server page draws a loading stat panel's tiles from it before the card arrives. */
+export const KEY_ENGINE_EDITIONS = "darling.local.engineEditions.v1";
 /** The collapsed sidebar groups of ONE store at a front door (#6840), under this key plus "/" and the store's name. A tag id is
  *  handed out by each store on its own, so tag 5 in one store is not tag 5 in another. Server ids are not scoped this way: they
  *  are a hash of the server's name, the same server has the same id in every store, and favourites, acknowledgements and the
@@ -54,7 +66,17 @@ export const MAX_DB_NAME_LENGTH = 128;
 export const MAX_DB_QUERY_BYTES = 4096;
 const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
+const MAX_REASON_SERVERS = 500;
+const MAX_HEADER_HEIGHTS = 1000;
+/** The tallest height a stored value may name, for a header band or a page head: either is a few rows, well under it, so a larger number is not one this code wrote. */
+export const MAX_HEADER_HEIGHT_PX = 600;
+/** The widest page, in pixels, a stored page head height may name: a larger number is not one a browser window gave. */
+export const MAX_HEADER_WIDTH_PX = 20000;
+const MAX_NOTE_HEIGHTS = 100;
+/** The tallest tab note height a stored value may name: a note of several lines is well under it, so a larger number is not one this code wrote. */
+export const MAX_NOTE_HEIGHT_PX = 400;
 const MAX_SERVER_IDS = 500;
+const MAX_ENGINE_EDITIONS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
 export const SEVERITIES = ["critical", "warning", "info"];
@@ -88,7 +110,11 @@ let dbFilters = new Map(); // server_id -> the chosen database names (1 to MAX_D
 let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "my", or "folder:" + the folder's name
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
+let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
+let headerHeights = new Map(); // hash of the route's server name (band, #12486) or its page head's key (#12734) -> { height in pixels last drawn, page width it was drawn at (a head only, else null) }, oldest first
+let noteHeights = new Map(); // note key (engine and id) -> the height in pixels the note last drew (#12588), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
+let engineEditions = new Map(); // hash of the route's server name -> the engine edition its fleet card gave (#12569), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
 const listeners = new Set();
@@ -186,11 +212,38 @@ export function reload() {
   const pg = readJson(KEY_PG_SERVERS);
   pgServers = new Set(pg && Array.isArray(pg.hashes) ? pg.hashes.filter(Number.isInteger).slice(-MAX_PG_SERVERS) : []);
 
+  const rs = readJson(KEY_REASON_SERVERS);
+  reasonServers = new Set(rs && Array.isArray(rs.hashes) ? rs.hashes.filter(Number.isInteger).slice(-MAX_REASON_SERVERS) : []);
+
+  headerHeights = new Map();
+  const hh = readJson(KEY_HEADER_HEIGHTS);
+  if (hh && Array.isArray(hh.heights)) {
+    for (const pair of hh.heights.slice(-MAX_HEADER_HEIGHTS)) {
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isHeaderHeight(pair[1])) headerHeights.set(pair[0], { height: pair[1], width: isHeaderWidth(pair[2]) ? pair[2] : null });
+    }
+  }
+
+  noteHeights = new Map();
+  const nh = readJson(KEY_NOTE_HEIGHTS);
+  if (nh && Array.isArray(nh.heights)) {
+    for (const pair of nh.heights.slice(-MAX_NOTE_HEIGHTS)) {
+      if (Array.isArray(pair) && isNoteKey(pair[0]) && isNoteHeight(pair[1])) noteHeights.set(pair[0], pair[1]);
+    }
+  }
+
   serverIds = new Map();
   const si = readJson(KEY_SERVER_IDS);
   if (si && Array.isArray(si.ids)) {
     for (const pair of si.ids.slice(-MAX_SERVER_IDS)) {
       if (Array.isArray(pair) && Number.isInteger(pair[0]) && isServerId(pair[1])) serverIds.set(pair[0], pair[1]);
+    }
+  }
+
+  engineEditions = new Map();
+  const ee = readJson(KEY_ENGINE_EDITIONS);
+  if (ee && Array.isArray(ee.editions)) {
+    for (const pair of ee.editions.slice(-MAX_ENGINE_EDITIONS)) {
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isEngineEdition(pair[1])) engineEditions.set(pair[0], pair[1]);
     }
   }
 
@@ -345,8 +398,8 @@ export function hasDatabaseFilter() {
 
 /* ─────────────────────────── PostgreSQL servers seen (#8554) ─────────────────────────── */
 
-/** FNV-1a over the route's server name: a number to remember, never the name itself. A collision only makes the page skip an early
- *  start for one server (or make one early start that the card then replaces), neither of which shows. */
+/** FNV-1a over the route's server name: a number to remember, never the name itself. A collision can skip or add an early start, hold the wrong
+ *  reason line or hold the wrong band height for one server, which shifts the layout and nothing else. */
 function nameHash(name) {
   let h = 0x811c9dc5;
   const text = String(name);
@@ -375,6 +428,111 @@ export function rememberEngine(routeName, isPostgres) {
   writeJson(KEY_PG_SERVERS, { hashes: [...pgServers] });
 }
 
+/** True when the last fleet card this browser drew for the server named by the route had a reason sentence under the title (#12394). */
+export function isRememberedReason(routeName) {
+  return reasonServers.has(nameHash(routeName));
+}
+
+/** Notes whether the card just drawn for the server named by the route had a reason sentence: one that did adds it to the set, one that did not takes it out. */
+export function rememberReason(routeName, hasReason) {
+  const h = nameHash(routeName);
+  if (reasonServers.has(h) === (hasReason === true)) return;
+  if (hasReason === true) {
+    reasonServers.add(h);
+    if (reasonServers.size > MAX_REASON_SERVERS) reasonServers.delete(reasonServers.values().next().value);
+  } else {
+    reasonServers.delete(h);
+  }
+  writeJson(KEY_REASON_SERVERS, { hashes: [...reasonServers] });
+}
+
+/** True for a height this code could have stored: a whole number of pixels from 1 to MAX_HEADER_HEIGHT_PX. */
+export function isHeaderHeight(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_HEADER_HEIGHT_PX;
+}
+
+/** True for a page width this code could have stored beside a page head's height: a whole number of pixels from 1 to MAX_HEADER_WIDTH_PX. */
+export function isHeaderWidth(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_HEADER_WIDTH_PX;
+}
+
+/** The height in pixels the header band last drew for the server named by the route in this browser (#12486), or null when none is remembered. */
+export function rememberedHeaderHeight(routeName) {
+  const entry = headerHeights.get(nameHash(routeName));
+  return entry === undefined ? null : entry.height;
+}
+
+/** The height the page head last drew at this page width (#12734), or null when none is remembered, it was drawn at another width, or it was stored with no width. */
+export function rememberedHeaderHeightAt(routeName, width) {
+  const entry = headerHeights.get(nameHash(routeName));
+  return entry !== undefined && isHeaderWidth(width) && entry.width === width ? entry.height : null;
+}
+
+/** Notes the height the header band just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
+ *  Every call moves the server to the newest end, so the entry dropped at the cap is the server opened longest ago. */
+export function rememberHeaderHeight(routeName, px) {
+  setHeaderHeight(routeName, px, null);
+}
+
+/** Notes the height the page head just drew with the page width it drew it at (#12734), replacing the pair held. A height or a width that is not one leaves what was there. */
+export function rememberHeaderHeightAt(routeName, px, width) {
+  if (isHeaderWidth(width)) setHeaderHeight(routeName, px, width);
+}
+
+function setHeaderHeight(routeName, px, width) {
+  const height = typeof px === "number" ? Math.round(px) : NaN;
+  if (!isHeaderHeight(height)) return;
+  const h = nameHash(routeName);
+  headerHeights.delete(h);
+  headerHeights.set(h, { height, width });
+  if (headerHeights.size > MAX_HEADER_HEIGHTS) headerHeights.delete(headerHeights.keys().next().value);
+  writeHeaderHeights();
+}
+
+/** Drops the height remembered for the server named by the route, so its next visit holds none. */
+export function forgetHeaderHeight(routeName) {
+  if (!headerHeights.delete(nameHash(routeName))) return;
+  writeHeaderHeights();
+}
+
+/** A band's entry is [hash, height]; a page head's is [hash, height, width]. */
+function writeHeaderHeights() {
+  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights].map(([h, v]) => (v.width === null ? [h, v.height] : [h, v.height, v.width])) });
+}
+
+/** True for a tab note key this code could have stored: the engine, a slash and a tab id (#12588). */
+export function isNoteKey(key) {
+  return typeof key === "string" && /^(postgres|sqlserver)\/[a-z0-9_-]{1,40}$/.test(key);
+}
+
+/** True for a height this code could have stored: a whole number of pixels from 1 to MAX_NOTE_HEIGHT_PX. */
+export function isNoteHeight(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_NOTE_HEIGHT_PX;
+}
+
+/** The height in pixels the tab note last drew for the engine and tab in this browser (#12588), or null when none is remembered. */
+export function rememberedNoteHeight(key) {
+  const h = noteHeights.get(key);
+  return h === undefined ? null : h;
+}
+
+/** Notes the height the tab note just drew, in whole pixels, replacing the one remembered. A key or value this code would not store leaves what was there.
+ *  A changed height moves the tab to the newest end, so the entry dropped at the cap is the one changed longest ago. */
+export function rememberNoteHeight(key, px) {
+  const height = typeof px === "number" ? Math.round(px) : NaN;
+  if (!isNoteKey(key) || !isNoteHeight(height) || noteHeights.get(key) === height) return;
+  noteHeights.delete(key);
+  noteHeights.set(key, height);
+  if (noteHeights.size > MAX_NOTE_HEIGHTS) noteHeights.delete(noteHeights.keys().next().value);
+  writeJson(KEY_NOTE_HEIGHTS, { heights: [...noteHeights] });
+}
+
+/** Drops the height remembered for the engine and tab, so its next visit reserves one note line. */
+export function forgetNoteHeight(key) {
+  if (!noteHeights.delete(key)) return;
+  writeJson(KEY_NOTE_HEIGHTS, { heights: [...noteHeights] });
+}
+
 /** The server id a fleet card gave the server named by the route when this browser last saw one, or null. */
 export function rememberedServerId(routeName) {
   const id = serverIds.get(nameHash(routeName));
@@ -390,6 +548,28 @@ export function rememberServerId(routeName, serverId) {
   serverIds.set(h, serverId);
   if (serverIds.size > MAX_SERVER_IDS) serverIds.delete(serverIds.keys().next().value);
   writeJson(KEY_SERVER_IDS, { ids: [...serverIds] });
+}
+
+/** True for an engine edition a fleet card names (#12569): a whole number above 0. A SQL Server that never connected reports 0, which is no edition. */
+export function isEngineEdition(n) {
+  return Number.isInteger(n) && n > 0;
+}
+
+/** The engine edition a fleet card gave the server named by the route when this browser last saw one, or null. */
+export function rememberedEngineEdition(routeName) {
+  const e = engineEditions.get(nameHash(routeName));
+  return e === undefined ? null : e;
+}
+
+/** Notes the engine edition a fleet card gave the server named by the route (#12569). A card with none, or with 0, leaves what was there. */
+export function rememberEngineEdition(routeName, edition) {
+  if (!isEngineEdition(edition)) return;
+  const h = nameHash(routeName);
+  if (engineEditions.get(h) === edition) return;
+  engineEditions.delete(h);
+  engineEditions.set(h, edition);
+  if (engineEditions.size > MAX_ENGINE_EDITIONS) engineEditions.delete(engineEditions.keys().next().value);
+  writeJson(KEY_ENGINE_EDITIONS, { editions: [...engineEditions] });
 }
 
 /* ─────────────────────────── alert count and acknowledgement ─────────────────────────── */

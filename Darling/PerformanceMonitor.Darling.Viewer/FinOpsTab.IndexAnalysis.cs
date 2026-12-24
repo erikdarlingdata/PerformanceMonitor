@@ -17,28 +17,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Index Analysis sub-tab (Stage 3) — the monitor-side reproduction of Erik's sp_IndexCleanup, run in
-/// the viewer over the latest collected <c>v_index_object_stats</c> snapshot (parse-on-read, like the System
-/// Events tab; NO live proc, NO "install the proc" prompt). <see cref="ViewerDataService.GetIndexAnalysisAsync"/>
-/// reads + maps the snapshot, derives the edition/uptime options from <c>server_properties</c>, and runs the
-/// pure Common <c>IndexCleanupAnalyzer</c> off the UI thread. This partial projects the result into the
-/// reclaimable-space rollup grid (overall + per database) and the recommendations detail grid (DISABLE / MAKE
-/// UNIQUE / MERGE / DROP CONSTRAINT / COMPRESS / REVIEW — REVIEW rows carry no destructive script), and surfaces
-/// the analyzer's <c>UptimeWarning</c> / <c>DedupeOnlyApplied</c> flags + <c>Notes</c> (its stated limitations)
-/// as banners. Load-on-view + a Refresh button, mirroring the other FinOps sub-tabs.
+/// FinOps Index Analysis sub-tab: runs the shared <c>IndexCleanupAnalyzer</c> over the latest collected
+/// <c>v_index_object_stats</c> snapshot (no live proc) and shows the rollup grid, the recommendations grid and the
+/// analyzer's warning and notes banners. REVIEW rows carry no destructive script.
 /// </summary>
 public partial class FinOpsTab
 {
     /// <summary>
-    /// Runs the analysis over the latest collected snapshot and repaints the rollup + detail grids and the
-    /// banners. When no index statistics have been collected yet (no rollups), shows the empty hint and clears
-    /// the grids/banners.
-    /// </summary>
-    /// <summary>
-    /// The two Index Analysis grids and their section titles show only while a read has rows. Before a read, or after one that
-    /// finds nothing, they stay collapsed and the one message over them (Grid.RowSpan 4) is the whole empty state, instead of a
-    /// message under a bare rollup grid (#8621). The horizontal scroll bar follows the same rule: the grids are wider than the
-    /// page, so it is right only while they hold rows.
+    /// Runs the analysis over the latest snapshot and repaints the grids and banners. With no index statistics collected,
+    /// shows the empty hint instead. The grids and their titles show only while a read has rows, so the one message over
+    /// them (Grid.RowSpan 4) is the whole empty state (#8621). The grids are wider than the page, so the horizontal scroll
+    /// bar follows the same rule.
     /// </summary>
     private void IndexAnalysisGridsHoldRows(bool hasRows)
     {

@@ -70,6 +70,11 @@ public sealed class DarlingCurrentWaitsTrendTests
 
             /* ── sampled, but everything outside the window: a genuine all-clear ── */
             await SeedWaitAsync(connection, ct, HoursAgo(48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
+            for (var minutes = 5; minutes <= 65; minutes += 10)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
+
             await RecordRunAsync(connection, ct, "waiting_tasks");
 
             var clear = await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 1, null);
@@ -159,9 +164,12 @@ public sealed class DarlingCurrentWaitsTrendTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
 
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(30), "SUCCESS", null);
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(5), "SUCCESS", null);
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
 
             var healthy = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
             Assert.Equal("empty", healthy.RootElement.GetProperty("status").GetString());
@@ -349,9 +357,56 @@ public sealed class DarlingCurrentWaitsTrendTests
     }
 
     /// <summary>
+    /// #11474: the engine's health-diagnostics task (sp_server_diagnostics) waits all the time by design, so a sample of it spans days and dwarfs every
+    /// workload wait. The trend leaves out any wait type with SP_SERVER_DIAGNOSTICS in its name and every type the wait statistics reads ignore, and
+    /// keeps a real wait seeded beside them.
+    /// </summary>
+    [Fact]
+    public async Task TheHealthDiagnosticsBackgroundWait_AndTheIgnoredIdleWaits_AreNotListed_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live current-waits trend test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            var sampled = MinutesAgo(10);
+            await SeedWaitAsync(connection, ct, sampled, "PAGEIOLATCH_SH", 250, blockingSessionId: 0, database: "AppDb");
+            await SeedWaitAsync(connection, ct, sampled, "PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000, blockingSessionId: 0, database: "AppDb");
+            await SeedWaitAsync(connection, ct, sampled, "SP_SERVER_DIAGNOSTICS_SLEEP", 900_000_000, blockingSessionId: 0, database: "AppDb");
+            /* A type on the shared ignore list that is stored anyway (a row from before the list held it, or a Lite-style override). */
+            var ignored = IgnoredWaitDefaults.All.First(w => !w.Contains("SP_SERVER_DIAGNOSTICS", StringComparison.Ordinal));
+            await SeedWaitAsync(connection, ct, sampled, ignored, 900_000_000, blockingSessionId: 0, database: "AppDb");
+
+            var root = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null)).RootElement;
+            var types = root.GetProperty("waiting_tasks").EnumerateArray().Select(p => p.GetProperty("wait_type").GetString()).ToArray();
+            Assert.Equal(new[] { "PAGEIOLATCH_SH" }, types);
+            Assert.Contains("SP_SERVER_DIAGNOSTICS", root.GetProperty("note").GetString()!, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
     /// #7877 review: this read has no hours_back ceiling, and the shared ladder gives up at its widest rung (one day). A 30-day window holding
     /// 8 wait types and a database is 31 day-buckets x 9 series = 279 points: over the 200 target, inside the 1,500 cap, so the widest rung is
-    /// served and the note says the target was missed. With 50 wait types it is 1,581 points, over the cap at every width, so both the automatic
+    /// served. The reply holds 9 of them, so the note does not say the target was missed (#12988). With 50 wait types it is 1,581 points, over the cap at every width, so both the automatic
     /// path and an explicit width are refused, and the refusal names the window, never a width that is itself refused.
     /// </summary>
     [Fact]
@@ -386,8 +441,9 @@ public sealed class DarlingCurrentWaitsTrendTests
             Assert.Equal(9, points);
             var note = missed.GetProperty("aggregate_note").GetString()!;
             Assert.Contains("widest bucket", note, StringComparison.Ordinal);
-            Assert.Contains("could not bring this answer near 200 points", note, StringComparison.Ordinal);
-            Assert.Contains("it serves 279", note, StringComparison.Ordinal);
+            /* #12988: 279 is the bound for the window; the reply holds 9 points, under the target. */
+            Assert.DoesNotContain("could not bring", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("279", note, StringComparison.Ordinal);
             Assert.DoesNotContain("chosen to keep this answer near", note, StringComparison.Ordinal);
 
             /* The same window at the width the caller names is served, and says the width is theirs. */

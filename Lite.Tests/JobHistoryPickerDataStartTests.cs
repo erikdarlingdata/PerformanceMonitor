@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -171,6 +172,29 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
             var note = Note(tab.RangePicker);
             Assert.Equal(Visibility.Visible, note.Visibility);
             Assert.StartsWith("Data starts ", note.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task AReadCutAtTheCap_SaysTheNewestRunsAreShown()
+    {
+        var (service, seeded) = await StoreAsync();
+        using (var connection = new DuckDBConnection($"Data Source={Path.Combine(_tempDir, "test.duckdb")}"))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var rows = string.Join(", ", Enumerable.Range(0, 2000).Select(i => Run(100 + i, ServerA, seeded.HotA.AddSeconds(i))));
+            await ExecuteAsync(connection, $"INSERT INTO job_history {JobColumns} VALUES {rows}");
+        }
+
+        StaTestThread.Run(async () =>
+        {
+            var tab = Tab(service);
+            tab.RangePicker.Value = TimeRangePresets.Find("1w")!;
+
+            await LoadAsync(tab);
+
+            var count = Assert.IsType<TextBlock>(tab.FindName("JobCountIndicator"));
+            Assert.Equal("2,000 runs (showing the newest 2,000)", count.Text);
         });
     }
 

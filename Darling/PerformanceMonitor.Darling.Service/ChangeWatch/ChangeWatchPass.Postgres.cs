@@ -17,12 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234, the PostgreSQL pass: the change sources of a PostgreSQL target. Server-wide settings and per-database or per-role
-/// overrides are the SAME statements <c>get_pg_config_changes</c> reads (<see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>,
-/// <see cref="DarlingPgServerConfigReader.ScopedConfigChangesSql"/>, through <see cref="DarlingPgServerConfigReader.GetConfigChangesAsync"/>);
-/// extension installs, drops and version moves come from the daily extension snapshots (<c>pg_extension_availability</c>), diffed per
-/// database and extension. Each source has its own mark (<see cref="ChangeWatchStore.PostgresMarkSources"/>) and reads only snapshots
-/// from the newest one at or before the mark, so a tick costs the new rows.
+/// #6234, the PostgreSQL pass: the change sources of a PostgreSQL target. Settings and per-database or per-role overrides use
+/// the same statements <c>get_pg_config_changes</c> reads (<see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>,
+/// <see cref="DarlingPgServerConfigReader.ScopedConfigChangesSql"/>). Extension installs, drops and version moves come from the
+/// daily <c>pg_extension_availability</c> snapshots, diffed per database and extension. Each source has its own mark
+/// (<see cref="ChangeWatchStore.PostgresMarkSources"/>) and reads only snapshots from the newest one at or before it.
 /// </summary>
 public sealed partial class ChangeWatchPass
 {
@@ -59,9 +58,9 @@ WHERE rn > 1 AND collection_time > $4 AND installed_version IS DISTINCT FROM pre
         var scopedMark = Naive(marks["pg_scoped_config"]);
         var configBaseline = await NewestAtOrBeforeAsync(ConfigBaselineSql, serverId, Earlier(serverMark, scopedMark), TimeSpan.FromDays(2), cancellationToken);
 
-        /* One reader call serves both statements. Each row is kept only when it is newer than ITS source's mark. */
+        /* The baseline is found above, so the reader looks no further back. One reader call serves both statements. Each row is kept only when it is newer than ITS source's mark. */
         foreach (var row in await DarlingPgServerConfigReader.GetConfigChangesAsync(
-                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, cancellationToken))
+                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, TimeSpan.Zero, cancellationToken))
         {
             var time = Naive(row.ChangedAtUtc);
             var scoped = row.DatabaseName is not null || row.RoleName is not null;

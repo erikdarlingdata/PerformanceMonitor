@@ -12,9 +12,8 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// #8146: the measurements of one item, held until the host lands or drops the item (<see cref="CollectorContext.StagedItemMeasurements"/>).
-/// Same label rules as <see cref="CollectorContext.Measure"/>, checked when a value is staged, so a bad label fails where it is
-/// written. Landing keeps each method's meaning: <see cref="Measure"/> adds to the run's count, <see cref="MeasureMax"/> keeps the
-/// larger value.
+/// Labels are checked when a value is staged, so a bad label fails where it is written. <see cref="Measure"/> adds to the run's
+/// count and <see cref="MeasureMax"/> keeps the larger value.
 /// </summary>
 public sealed class StagedMeasurements
 {

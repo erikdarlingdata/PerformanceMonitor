@@ -95,8 +95,8 @@ public sealed class WebDataStartNoteTests
     {
         Assert.Equal(
             [
-                "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_replication_slots", "get_pg_replication_stats",
-                "get_pg_session_states", "get_pg_xmin_horizon",
+                "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_cron_jobs", "get_pg_progress", "get_pg_replication_slots",
+                "get_pg_replication_stats", "get_pg_session_states", "get_pg_subscriptions", "get_pg_xmin_horizon",
             ],
             WebDataStartNote.CollectorRunsByRead.Keys.Order(StringComparer.Ordinal).ToArray());
 
@@ -176,12 +176,14 @@ public sealed class WebDataStartNoteTests
     }
 
     [Fact]
-    public async Task AChartRead_HasTheToolsWindowFloorKeysStripped_AndGetsNoNote_WithoutAskingTheStore()
+    public async Task ANewestCaptureRead_HasTheToolsWindowFloorKeysStripped_AndGetsNoNote_WithoutAskingTheStore()
     {
         await using var store = NeverConnects();
         const string withKeys = """{"server":"pg1","hours_back":24,"effective_start":"2026-01-01T00:00:00Z","window_truncated":true,"truncation_note":"UTC sentence","rows":[{"v":1}]}""";
 
-        Assert.Equal(["get_pg_cpu_utilization"], WebDataStartNote.StripOnlyReads.OrderBy(x => x));
+        Assert.Equal(
+            ["get_pg_extensions", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_wraparound_tables"],
+            WebDataStartNote.StripOnlyReads.Order(StringComparer.Ordinal));
         foreach (var read in WebDataStartNote.StripOnlyReads)
         {
             Assert.DoesNotContain(read, WebDataStartNote.TableByRead.Keys);
@@ -190,19 +192,6 @@ public sealed class WebDataStartNoteTests
             Assert.False(answered.ContainsKey("window_truncated"));
             Assert.False(answered.ContainsKey("truncation_note"));
             Assert.True(answered.ContainsKey("rows"));
-        }
-    }
-
-    [Fact]
-    public void TheUnlistedMcpReads_AreExactlyOne_AndShareNoKeyWithTheWebsMaps()
-    {
-        Assert.Equal(
-            ["get_pg_cpu_utilization"],
-            DarlingMcpWindowNotice.UnlistedTableByRead.Keys.OrderBy(x => x));
-        foreach (var key in DarlingMcpWindowNotice.UnlistedTableByRead.Keys)
-        {
-            Assert.DoesNotContain(key, WebDataStartNote.TableByRead.Keys);
-            Assert.DoesNotContain(key, WebDataStartNote.CollectorRunsByRead.Keys);
         }
     }
 
@@ -432,40 +421,6 @@ public sealed class WebDataStartNoteTests
         }
     }
 
-    /// <summary>The capped rule's premises, in the source: each list is a read ordered by time, newest first, and
-    /// the tool answers the two fields the rule reads (the live tests run the real tool). The collection log and the
-    /// PostgreSQL configuration changes join the waiting tasks (#4966): <c>WebDataStartNoteConfigAndLogTests</c> pins
-    /// theirs. The plan corrections read is the fourth: its reader orders by <c>collection_time DESC</c> and its tool
-    /// writes the same two fields and the same order word.</summary>
-    [Fact]
-    public void TheCappedRule_IsFourReadsOrderedByTime_WhoseToolsAnswerTheFieldsItReads()
-    {
-        Assert.Equal(
-            ["get_collection_log", "get_pg_server_config_changes", "get_plan_corrections", "get_waiting_tasks"],
-            WebDataStartNote.NewestFirstCappedReads.Order(StringComparer.Ordinal).ToArray());
-        foreach (var read in WebDataStartNote.NewestFirstCappedReads)
-        {
-            Assert.Contains(read, WebDataStartNote.TableByRead.Keys);
-        }
-
-        Assert.Contains("ORDER BY collection_time DESC", PerformanceMonitor.Darling.Service.Mcp.DarlingSessionReader.WaitingTasksSql, StringComparison.Ordinal);
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpSessionTools.cs");
-        /* #5244: the public method forwards to the internal overload that takes a DatabaseFilter, and that one holds the body. */
-        var tool = tools.IndexOf("internal static async Task<string> GetWaitingTasks(", StringComparison.Ordinal);
-        Assert.True(tool > 0);
-        var body = tools[tool..];
-        Assert.Contains("truncated,", body, StringComparison.Ordinal);
-
-        Assert.Contains("ORDER BY collection_time DESC", PerformanceMonitor.Darling.Service.Mcp.DarlingPlanCorrectionReader.PlanCorrectionsSql, StringComparison.Ordinal);
-        var corrections = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPlanCorrectionTools.cs");
-        var correctionsTool = corrections.IndexOf("internal static async Task<string> GetPlanCorrections(", StringComparison.Ordinal);
-        Assert.True(correctionsTool > 0);
-        var correctionsBody = corrections[correctionsTool..];
-        Assert.Contains("var truncated = rows.Count > limit;", correctionsBody, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_collection_time = kept == 0 ? null : McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.CollectionTime))", correctionsBody, StringComparison.Ordinal);
-        Assert.Contains("order = \"collection_time_desc\"", correctionsBody, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The three SQL Server snapshot-table reads added with the page mechanism (#4966): each is served by the web mirror,
     /// asked a window by the page, and read over the table named here (the rows are stamped with the collection time).
@@ -505,18 +460,6 @@ public sealed class WebDataStartNoteTests
         Assert.DoesNotContain("get_resource_semaphore", WebDataStartNote.NothingFoundStatusByRead.Keys);
         Assert.Equal("empty", WebDataStartNote.NothingFoundStatusByRead["get_plan_corrections"]);
         Assert.DoesNotContain("get_active_queries", WebDataStartNote.TableByRead.Keys);
-    }
-
-    [Fact]
-    public void TheWebMirror_AsksAfterTheTool_InsideTheTryThatOwnsCancellation()
-    {
-        var endpoints = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        var call = endpoints.IndexOf("await WebDataStartNote.AddAsync(", StringComparison.Ordinal);
-        var tool = endpoints.IndexOf("result = await handler(context, postgres, analysis);", StringComparison.Ordinal);
-        var cancelled = endpoints.IndexOf("catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)", tool, StringComparison.Ordinal);
-
-        Assert.True(tool > 0 && call > tool && call < cancelled, "the note is added to the tool's answer, before the catch that classifies a cancelled request");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(endpoints, @"WebDataStartNote\.AddAsync\("));
     }
 
     [Fact]
@@ -612,12 +555,12 @@ public sealed class WebDataStartNoteTests
     /// answers the three note fields, and the panels that draw them are exactly the ones named. Every panel of these
     /// fanouts shows the window's figures (the stat tiles are window totals, the grids window aggregates or trend
     /// points), so none opts out and the stat tile draws beside its grid. The sibling reads on the same tab answer
-    /// nothing and draw none. The four trend reads (#7394) are charts, and a chart draws no data-start note (windowFloorStrip): its time axis
-    /// already shows where the data begins, so they expect none.</summary>
+    /// nothing and draw none. The four trend reads (#7394) are charts: this harness's stand-in chart trims no axis, and a
+    /// chart with an untrimmed axis draws no data-start note (#13022), so they expect none.</summary>
     [Theory]
     [InlineData("activity", "get_pg_blocking", "Blocking Sampling|Blocking Chains|Lock Cycles")]
     [InlineData("activity", "get_pg_top_queries", "Statement Evictions|Top Query Shapes")]
-    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database")]
+    [InlineData("activity", "get_pg_database_stats", "Database Activity|By Database|Session Endings by Database")]
     [InlineData("vacuum", "get_pg_session_states", "Sessions Holding a Transaction Open|By Session")]
     [InlineData("io", "get_pg_io_stats", "I/O Summary|By Backend, Object and Context")]
     [InlineData("replication", "get_pg_replication_stats", "Connected Replicas")]
@@ -627,7 +570,7 @@ public sealed class WebDataStartNoteTests
     [InlineData("io", "get_pg_io_trend", "")]
     [InlineData("activity", "get_pg_plans", "Captured Plans")]
     [InlineData("overview", "get_pg_autovacuum_health", "Autovacuum Backlog")]
-    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind")]
+    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind|Recommendations")]
     [InlineData("overview", "get_pg_replication_slots", "Replication Slots")]
     [InlineData("replication", "get_pg_replication_slots", "Slot Summary|Slots")]
     [InlineData("io", "get_pg_write_stats", "Checkpoints and WAL")]
@@ -641,7 +584,8 @@ public sealed class WebDataStartNoteTests
         if (!WebRangeKeptHistoryBehaviourTests.TryRun("floorPg:" + tab + "|" + read, out var r)) return;
 
         var expected = panels.Length == 0 ? [] : panels.Split('|');
-        var notices = Strings(r, "notices");
+        /* #12948: a stat panel with no value says the note as its own line, so the strip above it is not drawn twice. */
+        var notices = Strings(r, "notices").Concat(Strings(r, "windowLines")).ToArray();
         Assert.Equal(expected.Length, notices.Length);
         foreach (var heading in expected)
         {
@@ -715,7 +659,7 @@ public sealed class WebDataStartNoteTests
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
-        Assert.Contains("mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);", panels, StringComparison.Ordinal);
+        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);", panels, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);

@@ -17,11 +17,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The generic webhook signing key columns (#5998, V193). They are written by their own statements, never by the Settings
-/// upsert or the route update, which leave them alone. A key is sealed under the signing slot for the row, the settings row's
-/// generic proxy and the stored generic URL text; the write is guarded on that URL and proxy still being what was read, so a
-/// key can not be stored for a destination that changed under it. Reading needs the admin seat: the read roles are denied these
-/// columns, so a read-only seat sees no key block.
+/// The generic webhook signing key columns (#5998, V193), written by their own statements and left alone by the Settings upsert and the route update.
+/// A key is sealed under the signing slot for the row, the settings row's generic proxy and the stored generic URL text.
+/// The write is guarded on that URL and proxy still being what was read, so a key cannot be stored for a destination that changed under it.
+/// Reading needs the admin seat: the read roles are denied these columns, so a read-only seat sees no key block.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -42,11 +41,10 @@ UPDATE config_notification SET
     signing_key = $1
 WHERE id = 1 AND generic_url = $2 AND generic_proxy = $3";
 
-    /// <summary>The route form of <see cref="SettingsSigningKeyWriteSql"/>; $5 is the route id, $3 the settings row's generic proxy.
-    /// The proxy subquery takes FOR SHARE on the settings row (#5998), so this waits for a Settings save that holds that row and then
-    /// reads the proxy the save committed. A plain subquery read its pre-commit snapshot and let a key sealed for the old proxy land
-    /// on a keyless route, which the save's own route locks (only routes that already hold a key) do not cover. Both paths take the
-    /// settings row before any route row.</summary>
+    /// <summary>The route form of <see cref="SettingsSigningKeyWriteSql"/>: $5 is the route id, $3 the settings row's generic proxy.
+    /// The proxy subquery takes FOR SHARE on the settings row (#5998), so this waits for a Settings save that holds that row and reads the proxy the save committed.
+    /// A plain subquery reads a pre-commit snapshot and lets a key sealed for the old proxy land on a keyless route, which the save's own route locks
+    /// (only routes that already hold a key) do not cover. Both paths take the settings row before any route row.</summary>
     public const string RouteSigningKeyWriteSql = @"
 UPDATE config_notification_routes SET
     previous_signing_key = signing_key,

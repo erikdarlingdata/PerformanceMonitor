@@ -18,22 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores deadlock reports fetched from the RDS log API into <c>collect.pg_deadlocks</c> — the
-/// managed-PostgreSQL half of deadlock capture, and <see cref="RdsPlanIngestor"/>'s sibling.
-///
-/// <para><b>Its own <see cref="RdsLogSource"/>, not a shared one.</b> <see cref="RdsLogSource"/> keeps an
-/// in-memory resume marker per (instance, file), consumed on every read. Sharing one instance with plan
-/// capture would mean whichever of the two ingestors runs second in a cycle sees only the portion the first
-/// one already consumed — starved, not merely redundant. <see cref="PgDeadlocksCollector"/>'s own SQL route
-/// already reads "the same bounded tail of the same file as plan capture" independently at the database
-/// level; this mirrors that at the RDS-API level rather than inventing a shared-cursor scheme neither route
-/// uses.</para>
-///
-/// <para><b>What it deliberately does NOT duplicate.</b> Parsing and hashing come from
-/// <c>PgDeadlockLogParser</c>, shared with the <c>pg_read_file</c> route via its <c>Extract</c> entry point
-/// — the same reason <c>PgPlanLogParser</c> is shared by <see cref="RdsPlanIngestor"/>. The WRITE goes
-/// through <c>PgCollectorRowWriter</c> and <c>PgDeadlocksCollector</c>'s own definition, so the column order
-/// and the COPY command are the collector's rather than a second opinion about them.</para>
+/// Stores RDS log API deadlock reports into <c>collect.pg_deadlocks</c>, the managed-PostgreSQL sibling of <see cref="RdsPlanIngestor"/>.
+/// Owns its <see cref="RdsLogSource"/>: the source keeps a consumed resume marker per (instance, file), so sharing one with plan
+/// capture would starve whichever runs second. Parsing is <c>PgDeadlockLogParser.Extract</c>, shared with the <c>pg_read_file</c>
+/// route. Writes go through <c>PgDeadlocksCollector</c>'s definition.
 /// </summary>
 public sealed class RdsDeadlockIngestor
 {
@@ -45,11 +33,7 @@ public sealed class RdsDeadlockIngestor
     /// them in memory only (a test that does not need a store).</summary>
     private readonly RdsResumeStore? _resume;
 
-    /// <summary>
-    /// The csvlog partial-record carry (#4053 part c2), the same <see cref="RdsCsvlogCarryBook"/>
-    /// <see cref="RdsLogEventIngestor"/> keeps — this ingestor's own book, never shared with another, for
-    /// the reason <see cref="RdsLogSource"/>'s own marker remark gives.
-    /// </summary>
+    /// <summary>The csvlog partial-record carry (#4053 part c2). This ingestor's own book, never shared (see <see cref="RdsLogSource"/>).</summary>
     private readonly RdsCsvlogCarryBook _csvCarry = new();
 
     /// <summary>
@@ -58,11 +42,7 @@ public sealed class RdsDeadlockIngestor
     /// </summary>
     private readonly RdsDeadlockCarryBook _reportCarry = new();
 
-    /// <summary>
-    /// Where the parsed rows go: null is the real COPY into the store (<see cref="WriteAsync"/>). A test that has no
-    /// store sets it, so a report that is stored can be counted, and the marker save that follows it observed, without
-    /// one (#4735). Nothing in the service sets it.
-    /// </summary>
+    /// <summary>Test seam: null writes to the store (<see cref="WriteAsync"/>). A test sets it to count stored reports without a store (#4735).</summary>
     internal Func<IReadOnlyList<PgDeadlocksCollector.Row>, CancellationToken, Task<int>>? RowWriter { get; init; }
 
     /// <summary>
@@ -79,23 +59,14 @@ public sealed class RdsDeadlockIngestor
         _resume = resume;
     }
 
-    /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// to that target — it uses the <c>pg_read_file</c> route instead — and the outcome says so rather than
-    /// reporting an empty log (#3017).</param>
-    /// <returns>Rows stored and whether the log was reached at all. Reaching it and finding nothing is a
-    /// real statement about the log; not reaching it is not, and
-    /// <see cref="RdsIngestOutcome.SourceReached"/> is what keeps the runner from making one.</returns>
-    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone, so its
-    /// timestamps are local and nothing in it can be stored (#2993). Propagated for the same reason
-    /// <see cref="RdsLogUnavailableException"/> is: the runner classifies it and names the setting, where
-    /// swallowing it would return zero rows and be recorded as a log that was read and held no
-    /// deadlocks.</exception>
-    /// <param name="pgLogUsesCsvlog">#4053 part c2: whether the target's <c>log_destination</c> includes
-    /// <c>csvlog</c>, read by the caller the same way <see cref="RdsLogEventIngestor"/>'s own
-    /// <c>pgLogUsesCsvlog</c> parameter is (#4053 part c1) — this ingestor reaches the log through the AWS
-    /// API, so it has no connection of its own to probe with. True reads the newest <c>.csv</c> file through
-    /// the shared <see cref="RdsCsvlogCarry"/> carry instead of the stderr file; false is today's stderr
-    /// route, unchanged.</param>
+    /// <param name="host">A non-RDS host means this transport does not apply (the <c>pg_read_file</c> route is used), and the
+    /// outcome says so instead of reporting an empty log (#3017).</param>
+    /// <returns>Rows stored and whether the log was reached (<see cref="RdsIngestOutcome.SourceReached"/>, so an unread log is not
+    /// claimed empty).</returns>
+    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993), so the runner can name the
+    /// setting.</exception>
+    /// <param name="pgLogUsesCsvlog">#4053: <c>log_destination</c> includes <c>csvlog</c> (the caller probes it). True reads the newest
+    /// <c>.csv</c> file through <see cref="RdsCsvlogCarry"/> instead of the stderr file.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -118,7 +89,8 @@ public sealed class RdsDeadlockIngestor
 
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
-        var outcome = await RdsLogSource.RunPassesAsync(
+        var outcome = await _logs.RunPassesAsync(
+            nameof(RdsDeadlockIngestor), serverId, host,
             () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, loginConnectionString, role, zoneCheck, store, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
@@ -197,7 +169,7 @@ public sealed class RdsDeadlockIngestor
 
         var (carry, carryKey, droppedByRotation, currentFileName) = pgLogUsesCsvlog
             ? _csvCarry.CarryFor(chunk.Value.Resume.Key, chunk.Value.StartsAtFileStart)
-            : (RdsCsvlogCarry.CsvCarry.Empty, null, 0, null);
+            : (RdsCsvlogCarry.CsvCarry.Empty, null, default(CsvDiscardCounts), null);
 
         var (heldReport, reportKey, reportFileName, abandonedReport) = pgLogUsesCsvlog
             ? (string.Empty, null, null, string.Empty)
@@ -207,7 +179,7 @@ public sealed class RdsDeadlockIngestor
            it ends inside can never be finished. */
         var moreCanArrive = !chunk.Value.ReadAgain || chunk.Value.MoreAvailable;
 
-        var (written, foreignZoneLines, csvRecordsDiscarded, raiseShapedSkipped, nextCarry, nextReport) = await StoreAsync(
+        var (written, foreignZoneLines, portionDiscards, raiseShapedSkipped, nextCarry, nextReport) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog,
             carry, chunk.Value.MoreAvailable, heldReport, abandonedReport, moreCanArrive, zoneCheck, store, cancellationToken);
 
@@ -224,14 +196,18 @@ public sealed class RdsDeadlockIngestor
 
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        if (carryKey is not null && resumeAdvanced)
+        var csvDiscards = default(CsvDiscardCounts);
+
+        /* A chunk that moved the position to the next file is never read again, so its csvlog carry commits with it (#12520).
+           The portion's discards and the rotation drop count only with that commit (#12603). */
+        if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
-            csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
+            csvDiscards = portionDiscards.Plus(_csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation));
         }
 
-        /* The held report moves with the marker for the same reason, and only when it advanced: on a replay the same
+        /* The held report moves with the position for the same reason, and only when it moved: on a replay the same
            chunk comes back, and holding its tail twice would glue it onto itself. */
-        if (reportKey is not null && resumeAdvanced)
+        if (reportKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _reportCarry.Commit(reportKey, reportFileName, nextReport);
         }
@@ -251,17 +227,15 @@ public sealed class RdsDeadlockIngestor
             await store.TimeAsync(() => _resume.SaveAsync(serverId, kind, chunk.Value.Resume, cancellationToken));
         }
 
-        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvRecordsDiscarded, raiseShapedSkipped: raiseShapedSkipped,
-            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing), chunk.Value.ReadAgain);
+        return (RdsIngestOutcome.Read(written, foreignZoneLines, csvDiscards.Total, raiseShapedSkipped: raiseShapedSkipped,
+            filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing, csvDiscards: csvDiscards), chunk.Value.ReadAgain);
     }
 
     /// <summary>
-    /// Parse a chunk and store what it held, or throw. Split out so the resume marker has exactly one
-    /// commit point above it: every way this can decline to store rows — empty text, a slab with no
-    /// deadlocks in it — is a legitimate zero that loses nothing, and every way it can FAIL leaves via an
-    /// exception rather than a zero the caller would have to tell apart from those.
+    /// Parse a chunk and store what it held, or throw. The resume marker has one commit point above this: an
+    /// empty chunk or one with no deadlocks is a legitimate zero, and every failure leaves via an exception.
     /// </summary>
-    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, int RaiseShapedSkipped, RdsCsvlogCarry.CsvCarry NextCarry, string NextReport)> StoreAsync(
+    private async Task<(int Written, int ForeignZoneLines, CsvDiscardCounts CsvDiscards, int RaiseShapedSkipped, RdsCsvlogCarry.CsvCarry NextCarry, string NextReport)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -278,7 +252,7 @@ public sealed class RdsDeadlockIngestor
     {
         List<PgDeadlockLogParser.ParsedDeadlock> deadlocks;
         int foreignZoneLines;
-        var csvRecordsDiscarded = 0;
+        var csvDiscards = default(CsvDiscardCounts);
         var raiseShapedSkipped = 0;
         var nextCarry = RdsCsvlogCarry.CsvCarry.Empty;
         var nextReport = string.Empty;
@@ -287,12 +261,12 @@ public sealed class RdsDeadlockIngestor
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, 0, carry, nextReport);
+                return (0, 0, default, 0, carry, nextReport);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
             var entries = portion.Entries;
-            csvRecordsDiscarded = portion.RecordsDiscarded;
+            csvDiscards = portion.Discards;
             nextCarry = portion.Next;
 
             /* The SAME foreign-zone rule the stderr path applies below — PgLogEventsCollector's own,
@@ -334,7 +308,7 @@ public sealed class RdsDeadlockIngestor
                 /* Nothing new and nothing held: nothing to store. A held report goes through Step even when the chunk
                    is empty, because the last chunk of a rotated file is often empty and that is the report's last
                    chance to be stored (#4735). */
-                return (0, 0, 0, 0, nextCarry, nextReport);
+                return (0, 0, default, 0, nextCarry, nextReport);
             }
 
             /* Not inside IngestAsync's tolerant catch, which covers the AWS FETCH. A parse refusal is a
@@ -380,7 +354,7 @@ public sealed class RdsDeadlockIngestor
         if (deadlocks.Count == 0)
         {
             /* A log slab with no deadlocks in it is the ordinary case. Not worth a log line every cycle. */
-            return (0, foreignZoneLines, csvRecordsDiscarded, raiseShapedSkipped, nextCarry, nextReport);
+            return (0, foreignZoneLines, csvDiscards, raiseShapedSkipped, nextCarry, nextReport);
         }
 
         var rows = new List<PgDeadlocksCollector.Row>(deadlocks.Count);
@@ -402,7 +376,7 @@ public sealed class RdsDeadlockIngestor
             await store.TimeAsync(() => RowWriter is { } writeRows
                 ? writeRows(rows, cancellationToken)
                 : WriteAsync(serverId, storageName, rows, cancellationToken)),
-            foreignZoneLines, csvRecordsDiscarded, raiseShapedSkipped, nextCarry, nextReport);
+            foreignZoneLines, csvDiscards, raiseShapedSkipped, nextCarry, nextReport);
     }
 
     /// <summary>

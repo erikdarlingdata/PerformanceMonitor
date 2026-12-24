@@ -128,13 +128,10 @@ ORDER BY lower(database_name), database_name";
 
 
     /// <summary>
-    /// Gets the latest per-database Query Store health snapshot (#2319 — the Query Store grid).
+    /// Gets the latest per-database Query Store health snapshot (#2319).
     ///
-    /// <para>Column order is the collector's payload order — the original nine, then the two v64 capture
-    /// modes (#3796) — with the snapshot stamp <c>capture_time</c> kept LAST, so the modes are ordinals 10
-    /// and 11 and the stamp moves from 10 to 12. The v64 rung appended the columns to the table and the
-    /// archive view is <c>SELECT *</c>, so a migrated database answers both; the MCP tool publishes them as
-    /// its two trailing fields in this order, and the grid shows them as its two trailing columns.</para>
+    /// <para>Columns follow the collector's payload order, with the two v64 capture modes (#3796) before the trailing <c>capture_time</c>.
+    /// The archive view is <c>SELECT *</c>, so a migrated database answers both.</para>
     /// </summary>
     public async Task<List<QueryStoreHealthRow>> GetLatestQueryStoreHealthAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
@@ -216,18 +213,11 @@ ORDER BY lower(database_name), database_name, lower(configuration_name), configu
     }
 
     /// <summary>
-    /// Gets the latest trace flags snapshot.
-    ///
-    /// <para>#3999: anchored on the trace_flags collector's newest SUCCESSFUL run, not the newest row - the
-    /// Darling twin of this read (<c>DarlingCurrentConfigReader.TraceFlagsSql</c> /
-    /// <c>ViewerDataService.Config.TraceFlagsSql</c>) carries the same fix, and the reasoning there applies
-    /// verbatim: a capture that finds every flag off writes ZERO rows, so a plain
-    /// <c>capture_time = MAX(capture_time)</c> falls back to an older capture that still had a flag on. The
-    /// second <c>AND</c> decides on the ROW COUNT of the newest SUCCESS this collector logged in
-    /// <c>v_collection_log</c>: every capture writes the full list of flags that are on, so 0 rows means
-    /// every flag was off and the read reports none. Not on timestamps: Lite stamps collection_log when a run
-    /// STARTS and Darling when it ENDS, so no timestamp comparison means the same thing on both. No SUCCESS
-    /// row, or a NULL count, keeps the pre-fix reading.</para>
+    /// The latest trace flags snapshot, anchored on the newest SUCCESSFUL trace_flags run, not the newest row (#3999): every
+    /// flag off writes zero rows, so <c>MAX(capture_time)</c> alone would show an older capture with a flag on. The newest
+    /// SUCCESS's row count in <c>v_collection_log</c> decides (0 means all off), not timestamps (Lite stamps at run start,
+    /// Darling at end). No SUCCESS row or a NULL count keeps the newest-row reading.
+    /// Twin: <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and <c>ViewerDataService.Config.TraceFlagsSql</c>.
     /// </summary>
     public async Task<List<TraceFlagRow>> GetLatestTraceFlagsAsync(int serverId)
     {
@@ -344,23 +334,12 @@ public class DatabaseConfigRow
 
 
 /// <summary>
-/// One database's Query Store health row (#2319) — the latest collected
-/// sys.database_query_store_options snapshot. <see cref="StateDisplay"/> folds the classic silent
-/// failure into one glanceable cell: actual and desired agreeing shows one state; disagreeing shows
-/// both, because desired READ_WRITE with actual READ_ONLY is precisely the condition this collector
-/// exists to surface. <see cref="ReadonlyReasonDisplay"/> decodes the bitmask values an operator
-/// actually meets; unknown bits fall back to the raw number rather than guessing.
-///
-/// <para>v64 (#3796) added the two capture modes as the row's trailing pair. <see cref="QueryCaptureMode"/>
-/// is the one option on this row that names a plan-churn factory: <c>ALL</c> captures every query the engine
-/// compiles, one-off ad hoc statements included, so on an ad hoc workload each distinct text is a new query
-/// with a new plan and the store fills toward its cap; <c>AUTO</c> (the engine default since 2019) skips
-/// insignificant queries; <c>CUSTOM</c> (2019+) is <c>AUTO</c> with operator-set thresholds; <c>NONE</c> stops
-/// capturing new queries. <see cref="WaitStatsCaptureMode"/> <c>ON</c> / <c>OFF</c> is whether per-plan wait
-/// statistics are recorded into every runtime interval. Both are the DMV's <c>*_desc</c> spelling verbatim and
-/// both are nullable, because NULL is a real state here — the row predates the rung, or (wait stats) the engine
-/// is SQL Server 2016, where the column does not exist — and the two <c>*Display</c> properties render it as the
-/// grid's absence glyph rather than as a blank that reads like a value.</para>
+/// One database's Query Store health row (#2319), the latest sys.database_query_store_options snapshot.
+/// <see cref="StateDisplay"/> shows both states when they disagree: desired READ_WRITE with actual READ_ONLY is the silent
+/// failure. <see cref="ReadonlyReasonDisplay"/> decodes known bits and shows the raw number for unknown ones.
+/// <para>v64 (#3796) capture modes are the DMV's <c>*_desc</c> text, NULL when the row predates v64 or (wait stats) on SQL
+/// Server 2016. <see cref="QueryCaptureMode"/> <c>ALL</c> captures one-off ad hoc statements and fills the store to its cap.
+/// <c>*Display</c> renders NULL as the absence glyph.</para>
 /// </summary>
 public class QueryStoreHealthRow
 {

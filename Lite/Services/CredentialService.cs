@@ -15,14 +15,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Secure credential storage service using Windows Credential Manager.
-/// Credentials are encrypted by Windows using DPAPI and stored per-user.
-/// NEVER stores passwords in plain text.
-///
-/// Thin adapter over the shared <see cref="CredentialStore"/>. The
-/// <c>"PerformanceMonitorLite_"</c> prefix keeps Lite credentials isolated from
-/// Dashboard's (<c>"PerformanceMonitor_"</c>) in Windows Credential Manager — it MUST
-/// stay distinct.
+/// Credential storage in Windows Credential Manager (DPAPI, per user). Never stores plain text. Thin adapter over
+/// <see cref="CredentialStore"/>. The <c>"PerformanceMonitorLite_"</c> prefix keeps Lite credentials apart from
+/// Dashboard's and MUST stay distinct.
 /// </summary>
 public class CredentialService
 {
@@ -43,9 +38,8 @@ public class CredentialService
     }
 
     /// <summary>
-    /// #8754: until the returned scope is disposed, a <c>new CredentialService()</c> made in this async flow (and the flows it starts)
-    /// reads and writes <paramref name="store"/> instead of Windows Credential Manager. The override is per flow, so tests that
-    /// run in parallel never share a store. Only tests call it; the app never does.
+    /// #8754: until the scope is disposed, a <c>new CredentialService()</c> made in this async flow uses
+    /// <paramref name="store"/> instead of Credential Manager. Per flow, so parallel tests never share a store. Tests only.
     /// </summary>
     internal static IDisposable UseStoreForCurrentTest(ICredentialStore store)
     {
@@ -115,6 +109,33 @@ public class CredentialService
     /// </summary>
     public bool UpdateCredential(string serverId, string username, string password)
         => _store.UpdateCredential(serverId, username, password);
+
+    /// <summary>
+    /// Reads the entry and returns the action that puts it back after a failed save (#12972). An entry that could not be read is
+    /// left alone. The action never throws, so the save's own error reaches the caller.
+    /// </summary>
+    internal Action UndoFor(string serverId)
+    {
+        var outcome = TryReadCredential(serverId, out var earlier, out _);
+        return () =>
+        {
+            try
+            {
+                if (outcome == CredentialReadOutcome.NotFound)
+                {
+                    DeleteCredential(serverId);
+                }
+                else if (outcome == CredentialReadOutcome.Found && earlier is { } kept && GetCredential(serverId) != earlier)
+                {
+                    TrySaveCredential(serverId, kept.Username, kept.Password);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                /* The store logs its own failures. */
+            }
+        };
+    }
 
     /// <summary>
     /// Lists the keys of the stored credentials that start with <paramref name="keyPrefix"/>, without the

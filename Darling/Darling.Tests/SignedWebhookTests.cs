@@ -456,37 +456,45 @@ public sealed class SignedWebhookSendTests
 
                 using (client)
                 {
-                    var stream = client.GetStream();
-                    var buffer = new MemoryStream();
-                    var chunk = new byte[8192];
-                    int headEnd = -1, length = 0;
-                    while (true)
+                    try
                     {
-                        var read = await stream.ReadAsync(chunk, _stop.Token);
-                        if (read == 0)
+                        var stream = client.GetStream();
+                        var buffer = new MemoryStream();
+                        var chunk = new byte[8192];
+                        int headEnd = -1, length = 0;
+                        while (true)
                         {
-                            break;
-                        }
-
-                        buffer.Write(chunk, 0, read);
-                        var all = buffer.ToArray();
-                        if (headEnd < 0)
-                        {
-                            headEnd = IndexOf(all, "\r\n\r\n"u8.ToArray());
-                            if (headEnd >= 0)
+                            var read = await stream.ReadAsync(chunk, _stop.Token);
+                            if (read == 0)
                             {
-                                var head = Encoding.ASCII.GetString(all, 0, headEnd);
-                                var line = head.Split("\r\n").FirstOrDefault(l => l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
-                                length = line is null ? 0 : int.Parse(line[15..].Trim(), CultureInfo.InvariantCulture);
+                                break;
+                            }
+
+                            buffer.Write(chunk, 0, read);
+                            var all = buffer.ToArray();
+                            if (headEnd < 0)
+                            {
+                                headEnd = IndexOf(all, "\r\n\r\n"u8.ToArray());
+                                if (headEnd >= 0)
+                                {
+                                    var head = Encoding.ASCII.GetString(all, 0, headEnd);
+                                    var line = head.Split("\r\n").FirstOrDefault(l => l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                                    length = line is null ? 0 : int.Parse(line[15..].Trim(), CultureInfo.InvariantCulture);
+                                }
+                            }
+
+                            if (headEnd >= 0 && all.Length >= headEnd + 4 + length)
+                            {
+                                _requests.Enqueue(new Captured(Encoding.ASCII.GetString(all, 0, headEnd), all.AsSpan(headEnd + 4, length).ToArray()));
+                                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), _stop.Token);
+                                break;
                             }
                         }
-
-                        if (headEnd >= 0 && all.Length >= headEnd + 4 + length)
-                        {
-                            _requests.Enqueue(new Captured(Encoding.ASCII.GetString(all, 0, headEnd), all.AsSpan(headEnd + 4, length).ToArray()));
-                            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), _stop.Token);
-                            break;
-                        }
+                    }
+                    catch (IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                           accept, as a real receiver does, so a later post to this endpoint is still answered. */
                     }
                 }
             }

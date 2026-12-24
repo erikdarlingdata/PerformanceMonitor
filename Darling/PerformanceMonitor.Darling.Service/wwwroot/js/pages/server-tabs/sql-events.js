@@ -112,6 +112,13 @@ export const MEMORY_CONDITION_COLUMNS = [
    desktop grid's order in three toggles, with the process memory figures on at first. */
 export const MEMORY_CONDITION_GROUPS = { groups: ["Process memory", "Pressure flags", "Allocation detail"], defaultGroups: ["Process memory"] };
 
+/* The broker reads carry 8 KB pages; the cell, the sort, the filters and the export all use MB to one decimal. */
+const pagesAsMb = (key) => {
+  const mb = (row) => (row[key] == null ? null : Math.round((row[key] / 128) * 10) / 10);
+  const shown = (row) => (row[key] == null ? "\u2014" : mb(row).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+  return { align: "right", display: shown, sortValue: mb, copyValue: mb };
+};
+
 export const MEMORY_BROKER_COLUMNS = [
   { key: "event_time", label: "Event Time", format: "time" },
   { key: "broker_id", label: "Broker ID", format: "id" },
@@ -120,12 +127,12 @@ export const MEMORY_BROKER_COLUMNS = [
   { key: "pool_metadata_id", label: "Pool Meta ID", format: "int" },
   { key: "delta_time", label: "Delta Time", format: "int" },
   { key: "memory_ratio", label: "Mem Ratio", format: "int" },
-  { key: "new_target", label: "New Target", format: "int" },
-  { key: "overall", label: "Overall", format: "int" },
+  { key: "new_target", label: "New Target (MB)", ...pagesAsMb("new_target") },
+  { key: "overall", label: "Overall (MB)", ...pagesAsMb("overall") },
   { key: "rate", label: "Rate", format: "int" },
-  { key: "currently_predicated", label: "Predicated", format: "int" },
-  { key: "currently_allocated", label: "Allocated", format: "int" },
-  { key: "previously_allocated", label: "Prev Allocated", format: "int" },
+  { key: "currently_predicated", label: "Predicated (MB)", ...pagesAsMb("currently_predicated") },
+  { key: "currently_allocated", label: "Allocated (MB)", ...pagesAsMb("currently_allocated") },
+  { key: "previously_allocated", label: "Prev Allocated (MB)", ...pagesAsMb("previously_allocated") },
 ];
 
 /* #2484: the Significant Waits grid. Signal duration sits beside the total on purpose -- both are

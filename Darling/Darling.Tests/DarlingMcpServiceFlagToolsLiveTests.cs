@@ -372,24 +372,29 @@ public sealed class DarlingMcpServiceFlagToolsLiveTests
         await transaction.CommitAsync(ct);
     }
 
-    private static async Task<string> PlanFormatAsync(NpgsqlConnection owner, string plan, CancellationToken ct)
+    /// <summary>The two content columns of a plan, read where its content is: through the routed read every plan reader uses (the stamp's
+    /// <c>content_day</c> names the <c>collect.plan_content</c> partition, a stamp with no day or no stamp reads <c>collect.query_plan_dim</c>).</summary>
+    private static async Task<(string? Xml, byte[]? Gz)> RoutedContentAsync(NpgsqlConnection owner, string plan, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
-            $"SELECT CASE WHEN query_plan_gz IS NOT NULL AND query_plan_xml IS NULL THEN 'gz' WHEN query_plan_xml IS NOT NULL AND query_plan_gz IS NULL THEN 'text' ELSE 'other' END FROM {PayloadDimensions.CompressedContentDimTable} WHERE digest = $1", owner);
+            "SELECT c.query_plan_xml, c.query_plan_gz FROM (SELECT $1::bytea AS digest) AS u"
+            + PayloadDimensions.RoutedPlanContentLateral("s", "u.digest"), owner);
         command.Parameters.AddWithValue(PayloadDimensions.Digest(plan));
-        return (string)(await command.ExecuteScalarAsync(ct))!;
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), "the routed read answers one row per digest");
+        return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : (byte[])reader[1]);
+    }
+
+    private static async Task<string> PlanFormatAsync(NpgsqlConnection owner, string plan, CancellationToken ct)
+    {
+        var (xml, gz) = await RoutedContentAsync(owner, plan, ct);
+        return gz is not null && xml is null ? "gz" : xml is not null && gz is null ? "text" : "other";
     }
 
     private static async Task<string?> ReadPlanAsync(NpgsqlConnection owner, string plan, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(
-            $"SELECT query_plan_xml, query_plan_gz FROM {PayloadDimensions.CompressedContentDimTable} WHERE digest = $1", owner);
-        command.Parameters.AddWithValue(PayloadDimensions.Digest(plan));
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct), "the plan dim row must exist");
-        return PayloadDimensions.ResolveContent(
-            reader.IsDBNull(0) ? null : reader.GetString(0),
-            reader.IsDBNull(1) ? null : (byte[])reader[1]);
+        var (xml, gz) = await RoutedContentAsync(owner, plan, ct);
+        return PayloadDimensions.ResolveContent(xml, gz);
     }
 
     [Fact]

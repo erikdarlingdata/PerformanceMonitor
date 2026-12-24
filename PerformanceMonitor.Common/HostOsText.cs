@@ -12,10 +12,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Host OS cell (#7699 item 3). SQL Server 2016 has no <c>sys.dm_os_host_info</c>, so the collector keeps the text after
-/// <c>on</c> in <c>@@VERSION</c>: <c>Windows Server 2016 Datacenter 10.0 &lt;X64&gt; (Build 14393: ) (Hypervisor)</c>. Every other
-/// version reports only the product name. The collector now cuts the text before it is stored, and every read passes the stored
-/// value through <see cref="Clean"/> so rows stored earlier print the same way.
+/// The Host OS cell (#7699). SQL Server 2016 has no <c>sys.dm_os_host_info</c>, so the collector keeps the text after
+/// <c>on</c> in <c>@@VERSION</c> (<c>Windows Server 2016 Datacenter 10.0 &lt;X64&gt; (Build 14393: ) (Hypervisor)</c>).
+/// Every read passes the stored value through <see cref="Clean"/>, so rows stored with the full text print the same way.
 /// </summary>
 public static class HostOsText
 {

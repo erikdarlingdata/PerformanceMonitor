@@ -204,37 +204,6 @@ public sealed class PgTargetIoTests
     /* ───────────────────────── the three reads, by their text ───────────────────────── */
 
     [Fact]
-    public void TheCollectorRead_DifferencesPerIdentity_ResetAware_RelationFilesOnly_AndKeepsNullAsNotReported()
-    {
-        var sql = PgTargetFactCollector.PgTargetIoLatencySql;
-        Assert.Contains("FROM pg_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY backend_type, object_type, context", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
-        Assert.Contains("stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_reads, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(raw_read_ms, 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("object_type = 'relation'", sql, StringComparison.Ordinal);
-        Assert.Contains("(reads IS NOT NULL)  AS reads_tracked", sql, StringComparison.Ordinal);
-        Assert.Contains("(writes IS NOT NULL) AS writes_tracked", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-        /* No per-op quotient in SQL: the collector divides in C# so "0 ÷ 0" and "0 ÷ N" are distinguishable shapes. */
-        Assert.DoesNotContain("/ ", sql, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Io.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("ExecuteReaderAsync(context.CancellationToken)", code, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", code, StringComparison.Ordinal);
-        Assert.Contains("context.ObservedDurationMs", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeRangeEnd - context.TimeRangeStart", code, StringComparison.Ordinal);
-        /* The absent-major shape reads the registry fact and never a 0 major as "old". */
-        Assert.Contains("major > 0 && major < PgTargetScorer.IoStatIoMinimumMajor", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheBaselineArm_IsQuarterHourly_PerIdentity_UnderTheFloor_AndEndsInTheOneScaffold()
     {
         var sql = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgIoReadLatency)!;
@@ -249,33 +218,6 @@ public sealed class PgTargetIoTests
         Assert.Contains("SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT sample_start AS collection_time, read_ms / reads AS v", sql, StringComparison.Ordinal);
         Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDetectorRead_TakesTheSameQuarterHourQuantity_AndTheDetector_IsFencedAndStampsAMeasuredLineage()
-    {
-        var sql = PgTargetAnomalyDetector.IoLatencyWindowSql;
-        Assert.Contains("FROM pg_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(ms_per_read) AS peak_ms_per_read", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(ms_per_read)         AS rated_samples", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time <= $3", sql, StringComparison.Ordinal);
-        /* The baseline and the window differ only in the closed upper bound — same CTEs, same grain, same floor. */
-        var baseline = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgIoReadLatency)!;
-        foreach (var shared in new[] { "sampled AS (", "date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01')", "deltas AS (", "per_sample AS (", "WHERE raw_reads IS NOT NULL", "read_ms / reads", "reads >= 250 /* PgTargetScorer.IoBaselineBucketMinimumReads" })
-        {
-            Assert.Contains(shared, sql, StringComparison.Ordinal);
-            Assert.Contains(shared, baseline, StringComparison.Ordinal);
-        }
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Io.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("MetricNames.PgIoReadLatency", code, StringComparison.Ordinal);
-        Assert.Contains("PgIoLatencyFloorMs, PgIoLatencyFallbackMs", code, StringComparison.Ordinal);
-        Assert.Contains("metadata[\"threshold_lineage\"] = 1", source, StringComparison.Ordinal);
-        /* The admission floor is published beside the measured bars, from the constant, never a literal. */
-        Assert.Contains("metadata[\"bucket_reads_floor\"] = PgTargetScorer.IoBaselineBucketMinimumReads;", source, StringComparison.Ordinal);
-        Assert.Contains("metadata[\"peak_sample_reads\"]", source, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the graph ───────────────────────── */

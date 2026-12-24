@@ -26,13 +26,11 @@ public enum CollectorScheduleColumn
 }
 
 /// <summary>
-/// The write statements for <c>config.config_collector_schedules</c>'s frequency and retention (#6227), kept in Storage so the
-/// Viewer's schedule editor and the service's command plane (and so the MCP tools) run the same SQL. The sparse table's two
-/// partial unique indexes (V17) are the ON CONFLICT arbiters: a primary key cannot span the nullable <c>server_id</c>.
-///
-/// <para>The Viewer writes a whole scope at a time (delete the scope's rows, insert them again: <see cref="FleetRowUpsert"/> and
-/// <see cref="ServerRowUpsert"/>). The single-column statements here touch ONE column and leave the rest of the row alone, so a
-/// change to a collector's frequency keeps its enabled flag, retention and database scope.</para>
+/// The write statements for <c>config.config_collector_schedules</c>'s frequency and retention (#6227), in Storage so the Viewer's schedule
+/// editor and the service's command plane (the MCP tools) run the same SQL. The table's two partial unique indexes (V17) are the ON CONFLICT
+/// arbiters, because a primary key cannot span the nullable <c>server_id</c>.
+/// <para>The Viewer writes a whole scope at a time (<see cref="FleetRowUpsert"/> and <see cref="ServerRowUpsert"/>). The single-column statements
+/// here touch ONE column, so a frequency change keeps the enabled flag, retention and database scope.</para>
 /// </summary>
 public static class CollectorScheduleSql
 {
@@ -62,11 +60,10 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         column == CollectorScheduleColumn.FrequencyMinutes ? "frequency_minutes" : "retention_days";
 
     /// <summary>
-    /// Sets one column on the fleet-wide row, creating the row when there is none. A NEW row stores <c>enabled</c> as NULL
-    /// ("inherit": V206), so setting a frequency on a collector that ships OFF does not switch it on, and a later fleet-wide enable or
-    /// disable still decides it. An existing row keeps its enabled flag and every other column. The row is found the way the resolver
-    /// finds it, ignoring the case of the collector name, because the unique index does not: a row an older writer left as
-    /// <c>Wait_Stats</c> is the one updated, not a second row beside it. $1 collector_name, $2 the value.
+    /// Sets one column on the fleet-wide row, creating the row when there is none. A NEW row stores <c>enabled</c> as NULL ("inherit", V206), so
+    /// setting a frequency on a collector that ships OFF does not switch it on. An existing row keeps its other columns. The row is found
+    /// case-insensitively, as the resolver does (the unique index is not), so a row an older writer left as <c>Wait_Stats</c> is updated, not
+    /// duplicated. $1 collector_name, $2 the value.
     /// </summary>
     public static string SetFleetColumn(CollectorScheduleColumn column) =>
         "WITH changed AS (UPDATE config.config_collector_schedules SET " + Name(column) + " = $2::int " +
@@ -76,10 +73,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         "ON CONFLICT (collector_name) WHERE server_id IS NULL DO UPDATE SET " + Name(column) + " = EXCLUDED." + Name(column);
 
     /// <summary>
-    /// Sets one column on one server's row, creating the row when there is none. A NEW row stores <c>enabled</c> as NULL ("inherit":
-    /// V206): it changes no collector's on/off state, and a later fleet-wide disable still reaches this server. The row is found the way
-    /// the resolver finds it, ignoring the case of the collector name (see <see cref="SetFleetColumn"/>). $1 server_id, $2 collector_name,
-    /// $3 the value.
+    /// Sets one column on one server's row, creating the row when there is none. A NEW row stores <c>enabled</c> as NULL ("inherit", V206), so it
+    /// changes no on/off state and a later fleet-wide disable still reaches this server. The name matches case-insensitively (see
+    /// <see cref="SetFleetColumn"/>). $1 server_id, $2 collector_name, $3 the value.
     /// </summary>
     public static string SetServerColumn(CollectorScheduleColumn column) =>
         "WITH changed AS (UPDATE config.config_collector_schedules SET " + Name(column) + " = $3::int " +
@@ -107,17 +103,15 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
         "UPDATE config.config_collector_schedules SET enabled = NULL WHERE server_id IS NULL AND lower(collector_name) = lower($1)";
 
     /// <summary>
-    /// Puts one server's row's <c>enabled</c> back to NULL ("inherit": the fleet-wide row's value, else the shipped default), so a
-    /// later fleet-wide enable or disable reaches this server again. A row that is not there is left alone. The name is matched ignoring
-    /// case. $1 server_id, $2 collector_name.
+    /// Puts one server row's <c>enabled</c> back to NULL ("inherit": the fleet-wide value, else the shipped default). A missing row is left alone.
+    /// The name matches case-insensitively. $1 server_id, $2 collector_name.
     /// </summary>
     public const string InheritServerEnabled =
         "UPDATE config.config_collector_schedules SET enabled = NULL WHERE server_id = $1 AND lower(collector_name) = lower($2)";
 
     /// <summary>
-    /// #6396: sets the V125 <c>databases</c> allow-list on the fleet-wide row, creating the row when there is none (a NEW row stores
-    /// <c>enabled</c> as NULL, "inherit", like <see cref="SetFleetColumn"/>). Every other column of an existing row is kept. The name is
-    /// matched ignoring case. $1 collector_name, $2 the names (text[]).
+    /// #6396: sets the V125 <c>databases</c> allow-list on the fleet-wide row, creating it when there is none (a NEW row stores <c>enabled</c> as
+    /// NULL, like <see cref="SetFleetColumn"/>). The name matches case-insensitively. $1 collector_name, $2 the names (text[]).
     /// </summary>
     public const string SetFleetDatabases =
         "WITH changed AS (UPDATE config.config_collector_schedules SET databases = $2::text[] " +
@@ -162,9 +156,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     public const string RunTimeTableExists = "SELECT to_regclass('config.config_collector_run_times') IS NOT NULL";
 
     /// <summary>
-    /// #6396: the Viewer's "Reset to Defaults" (fleet scope) and "Use default schedule" (one server) as one transaction: the scope's
-    /// schedule rows go, then the scope's run times (a reset means the shipped defaults, which have no fixed time), and no other scope is
-    /// touched. A store below V160 has no run-time table, which is no run times to remove. Returns the rows removed from each table.
+    /// #6396: the Viewer's "Reset to Defaults" (fleet scope) and "Use default schedule" (one server) as one transaction: the scope's schedule rows
+    /// go, then its run times (the shipped defaults have no fixed time). No other scope is touched. A store below V160 has no run-time table.
+    /// Returns the rows removed from each table.
     /// </summary>
     public static async Task<(int ScheduleRows, int RunTimes)> ResetScopeAsync(
         NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -210,9 +204,9 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     }
 
     /// <summary>
-    /// #6454: the statements both server-removal paths (the MCP <c>remove_server</c> tool and the Viewer's Remove) run in the removal's own
-    /// transaction to clear a removed server's collector overrides and run times. One server's rows by id ($1 server_id), never the fleet-wide
-    /// ones (server_id NULL). Left behind, a set override would come back when the server is re-added (the id is a hash of the name).
+    /// #6454: the statements both server-removal paths (the MCP <c>remove_server</c> tool and the Viewer's Remove) run in the removal's
+    /// transaction to clear a removed server's collector overrides and run times. They go by server id ($1), never the fleet-wide rows. A left-behind
+    /// override would return when the server is re-added (the id is a hash of the name).
     /// </summary>
     public static readonly string[] ClearForServerSqls =
     {

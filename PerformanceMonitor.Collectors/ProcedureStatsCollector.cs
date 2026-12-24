@@ -18,33 +18,16 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Procedure/trigger/function statistics from sys.dm_exec_procedure_stats and friends.
-/// Extracted verbatim from Lite's RemoteCollectorService.ProcedureStats.cs: the standard path is
-/// dynamic SQL (spills columns don't exist in dm_exec_function_stats, so @spills_cols splices per
-/// branch, and the exclusion filter interpolates as double-escaped literals because @sql is itself
-/// a quoted string); Azure SQL DB skips plan_attributes (it reports dbid=1 for all plans) and has
-/// no trigger/function branches. Seven delta groups keyed on plan_handle (falling back to
-/// db.schema.object) to prevent cross-plan contamination.
-///
-/// <para><b>#5449: every candidate with work, plans for at most <see cref="MaxPlansPerRun"/>.</b> The main query
-/// returns numbers only (ordinals 0-26) for every module that ran in the last ten minutes, up to
-/// <see cref="MaxCandidateRows"/>. It used to take the top 150 by lifetime elapsed time, which stored about one
-/// candidate in four or five and let the rest vanish from the totals. A module's plan and identity are no longer
-/// part of that query: <see cref="BuildPlanPhaseQuery"/> renders them in a second query over the first
-/// <see cref="MaxPlansPerRun"/> kept rows, by the rank <see cref="ReadAsync"/> returns them in.</para>
-///
-/// <para><b>The idle skip, and why it runs in <see cref="ReadAsync"/>.</b> A row whose seven counters all equal their
-/// cached baselines did no work since the last run, and storing it adds a row and no CPU, reads or duration. A
-/// row like that is dropped here, in one step: the calculator is called for it, which advances the baseline's
-/// timestamp (the value is unchanged) and reports (0, interval). That is lossless: nothing moved, so no slice of work
-/// is hidden. Every other row (a counter moved, or no baseline yet) is left for <see cref="WritePayload"/>, exactly as
-/// before. Computing every row's delta at read time instead, as <c>PgStatementStatsCollector</c> does, would move the
-/// baseline of a row that is then never stored: the host abandons a cycle that blows its wall-clock budget (#2673)
-/// after the read and ships nothing, and it relies on the NEXT cycle to cover that slice, so a baseline moved at read
-/// time would lose it. An unchanged counter loses nothing when it advances; a moved one is advanced only by the
-/// write. A gap past the delta policy returns (0, 0) for an unchanged row: that row is kept (the (0, 0) pair is
-/// information, not idleness) and carries its computed deltas so the write does not call the calculator a second time.
-/// Every fetched row still calls the calculator exactly once per run.</para>
+/// Procedure, trigger and function statistics from <c>sys.dm_exec_procedure_stats</c> and friends. The standard path is
+/// dynamic SQL: <c>dm_exec_function_stats</c> has no spills columns, so <c>@spills_cols</c> splices per branch and the
+/// exclusion filter is double-escaped. Azure SQL DB skips <c>plan_attributes</c> (dbid=1 for all) and has no
+/// trigger or function branches. Deltas key on <c>plan_handle</c> (else db.schema.object) to avoid cross-plan mixing.
+/// <para>#5449: the main query returns numbers only, up to <see cref="MaxCandidateRows"/>;
+/// <see cref="BuildPlanPhaseQuery"/> renders plans for the first <see cref="MaxPlansPerRun"/> kept rows.</para>
+/// <para><see cref="ReadAsync"/> drops rows whose counters equal their baselines after calling the calculator, which
+/// advances the baseline timestamp. Other rows' deltas are left to <see cref="WritePayload"/>: computing them at read
+/// time would move baselines of rows never stored if the host abandons the cycle (#2673). An unchanged row past the delta
+/// policy's gap returns (0, 0), is kept and carries its deltas. Every fetched row calls the calculator once per run.</para>
 /// </summary>
 public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureStatsCollector.Row>
 {
@@ -91,14 +74,9 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
         long? QueryPlanXmlBytes)
     {
         /// <summary>
-        /// #5158: the digest the host's store already holds for this module's plan, set by a host that defers
-        /// the plan fetch and recognizes the plan from an earlier commit. When set, the writer stores the
-        /// digest instead of the content (<see cref="ICollectorRowWriter.PayloadOrDigest"/>). Null by
-        /// default, so a row writes its <see cref="QueryPlanXml"/> as it always has. Init-only rather than
-        /// positional so existing <c>new Row(...)</c> call sites are untouched. A known identity whose plan is
-        /// over the capture cap has no digest; the host sets <see cref="QueryPlanXmlBytes"/> from its cache for
-        /// it, as <c>query_stats</c> does, so the size column and the oversized backlog both see it. The host
-        /// must clear this digest when it measures a new size for the row.
+        /// #5158: the stored digest of this module's plan, set by a host that defers the plan fetch; the writer stores it instead
+        /// of the content. A known identity whose plan is over the capture cap has no digest, so the host sets
+        /// <see cref="QueryPlanXmlBytes"/> from its cache. The host clears this when it measures a new size.
         /// </summary>
         public string? KnownPlanDigest { get; init; }
 
@@ -115,24 +93,22 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
         public long? PlanGenerationSum { get; init; }
 
         /// <summary>
-        /// #5449: the seven deltas and the interval <see cref="ReadAsync"/> already computed for this row, set only
-        /// for a row it kept because its counters were unchanged but no interval was knowable (a gap past the delta
-        /// policy). <see cref="WritePayload"/> writes them instead of calling the calculator a second time. Null for
-        /// every other row, which takes the write's own delta path.
+        /// #5449: the seven deltas and the interval <see cref="ReadAsync"/> already computed, set only for a row kept because its
+        /// counters were unchanged but no interval was knowable (a gap past the delta policy). <see cref="WritePayload"/> writes
+        /// them instead of calling the calculator again.
         /// </summary>
         public ReadTimeDeltas? Precomputed { get; init; }
 
         /// <summary>
-        /// #5449: true for a row the plan phase did not cover (it fell outside the first
-        /// <see cref="MaxPlansPerRun"/> kept rows, or the phase failed). Such a row has no plan and no identity, and
-        /// the plan reuse pass must skip it rather than count it as a miss.
+        /// #5449: true for a row the plan phase did not cover (outside the first <see cref="MaxPlansPerRun"/> kept rows, or the phase
+        /// failed). It has no plan and no identity, and the plan reuse pass must skip it and not count a miss.
         /// </summary>
         public bool PlanPhaseSkipped { get; init; }
 
         /// <summary>
-        /// #6009: the module's <c>modify_date</c>, in UTC, set only by the module phase and only for a module a pending deploy
-        /// follow-up watches. Null for every other row. The Darling store writer stamps it onto the stored row after the COPY
-        /// (<c>collect.procedure_stats.module_modify_date</c>); <see cref="WritePayload"/> never writes it, so Lite's row is unchanged.
+        /// #6009: the module's <c>modify_date</c>, in UTC, set only by the module phase for a module a pending deploy follow-up
+        /// watches. The Darling store writer stamps it after the COPY (<c>collect.procedure_stats.module_modify_date</c>).
+        /// <see cref="WritePayload"/> never writes it.
         /// </summary>
         public DateTime? ModuleModifyDate { get; init; }
     }
@@ -145,8 +121,7 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
     public readonly record struct PlanPhaseResult(
         string? PlanXml, long? PlanBytes, long? StatementCount, DateTime? LastStatementCompile, long? GenerationSum);
 
-    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site, because the
-       DeltaFamilySeedingCensusTests census reads the groups a collector passes from its source text; these constants
+    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site; these constants
        are what the idle skip PEEKS, and ProcedureStatsIdleSkipTests fails if a name here drifts from a call site. */
     private const string ExecGroup = "proc_stats_exec";
     private const string WorkerGroup = "proc_stats_worker";
@@ -156,19 +131,19 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
     private const string PhysReadsGroup = "proc_stats_phys_reads";
     private const string SpillsGroup = "proc_stats_spills";
 
+    /* #12625: each key's cached_time, so a plan cached again is not subtracted from its earlier counters. */
+    private const string SeriesGroup = "proc_stats_series";
+
     /// <summary>
-    /// #5449: the safety cap on the main query's candidate rows. The query keeps EVERY module that ran in the last
-    /// ten minutes, newest first by <c>last_execution_time</c>, so a cap that bites drops the stalest rows (the least
-    /// likely to have moved) and not the busiest. Measured on four busy primaries, a ten-minute window holds about
-    /// 700 to 800 rows; this is several times that and exists only to bound a pathological cache. It was 150, which
-    /// kept one candidate row in four or five and dropped the rest by lifetime elapsed time.
+    /// #5449: the safety cap on the main query's candidate rows. The query keeps EVERY module that ran in the last ten minutes,
+    /// newest first by <c>last_execution_time</c>, so a cap that bites drops the stalest rows (least likely to have moved). It
+    /// only bounds a pathological cache, since a ten-minute window on a busy primary holds far fewer rows.
     /// </summary>
     public const int MaxCandidateRows = 5000;
 
     /// <summary>
-    /// #5449: the most modules one run renders a plan (and an identity) for, the first this many of the kept rows in
-    /// <see cref="ReadAsync"/>'s rank order. It sits beside <see cref="MaxCandidateRows"/> because the two used to be
-    /// the same number (150) and are now independent: the main query is no longer what bounds the plan work.
+    /// #5449: the most modules one run renders a plan (and an identity) for, the first this many kept rows in
+    /// <see cref="ReadAsync"/>'s rank order. Independent of <see cref="MaxCandidateRows"/>.
     /// </summary>
     public const int MaxPlansPerRun = 150;
 
@@ -398,12 +373,9 @@ OPTION(RECOMPILE);";
     query_plan_xml_bytes = DATALENGTH(tqp.query_plan)";
 
     /// <summary>
-    /// The plan fetch's start offset for this collector: the documented "beginning of batch" literal. The
-    /// three module-level DMVs aggregate at the whole-object grain and expose no
-    /// <c>statement_start_offset</c>, so there is nothing per-row to pass.
-    ///
-    /// <para>Named rather than inlined because #3392's deferred fetch has to pass the SAME pair to get the
-    /// SAME document back, and two copies of a literal are how those quietly stop agreeing.</para>
+    /// The plan fetch's start offset: the documented "beginning of batch" literal. The module-level DMVs aggregate at whole-object
+    /// grain and expose no <c>statement_start_offset</c>. Named because #3392's deferred fetch must pass the SAME pair to get the
+    /// SAME document back.
     /// </summary>
     public const int ModuleStatementStartOffset = 0;
 
@@ -416,11 +388,10 @@ OUTER APPLY sys.dm_exec_text_query_plan(CONVERT(varbinary(64), ranked.plan_handl
         + ModuleStatementStartOffset + ", " + ModuleStatementEndOffset + @") AS tqp";
 
     /// <summary>
-    /// #5158: the identity columns the plan phase reads (#5449) for a host that defers the plan fetch (INSTEAD of the
-    /// plan columns) or asks for them with <see cref="CollectorContext.PlanIdentityColumns"/>. A module's plan XML changes in place when one statement recompiles, while
-    /// <c>plan_handle</c> and <c>cached_time</c> stay put (measured: adding cached_time to the key changed the
-    /// distinct count by zero), so the handle alone cannot say whether a cached digest is still current.
-    /// These three aggregates over the module's statements move when any statement recompiles or first compiles.
+    /// #5158: the identity columns the plan phase reads (#5449) for a host that defers the plan fetch or asks for them with
+    /// <see cref="CollectorContext.PlanIdentityColumns"/>. A module's plan XML changes in place when one statement recompiles
+    /// while <c>plan_handle</c> and <c>cached_time</c> stay put, so the handle alone cannot say whether a cached digest is
+    /// current. These three aggregates over the module's statements move when any statement recompiles or first compiles.
     /// </summary>
     private const string PlanIdentitySelectFragment = @",
     plan_statement_count = pfp.plan_statement_count,
@@ -451,9 +422,8 @@ OUTER APPLY
         context.CapturePlanXml && !context.DeferPlanXmlFetch;
 
     /// <summary>
-    /// True when the plan phase carries the identity columns: the host defers the fetch
-    /// (they stand in for the plan columns) or the host asks for them with
-    /// <see cref="CollectorContext.PlanIdentityColumns"/> (alone, or after the plan columns).
+    /// True when the plan phase carries the identity columns: the host defers the fetch, or asks for them with
+    /// <see cref="CollectorContext.PlanIdentityColumns"/>.
     /// </summary>
     private static bool DeferredPlanIdentity(CollectorContext context) =>
         context.PlanIdentityColumns || (context.CapturePlanXml && context.DeferPlanXmlFetch);
@@ -466,9 +436,9 @@ OUTER APPLY
         InlinePlanCapture(context) || DeferredPlanIdentity(context);
 
     /// <summary>
-    /// True when this run's plan phase renders plan XML, and false when it reads only the plan identities. Rendering a
-    /// plan waits on the schema locks of the objects the plan references, so a host bounds the phase's commands when
-    /// this is true (#9535). The identity read is aggregates over <c>sys.dm_exec_query_stats</c> and takes no such lock.
+    /// True when this run's plan phase renders plan XML, false when it reads only identities. Rendering a plan waits on the
+    /// schema locks of the referenced objects, so a host bounds the phase's commands when this is true (#9535). The identity
+    /// read takes no such lock.
     /// </summary>
     public static bool PlanPhaseRendersPlans(CollectorContext context) => InlinePlanCapture(context);
 
@@ -476,11 +446,9 @@ OUTER APPLY
     private static int IdentityOrdinal(CollectorContext context) => InlinePlanCapture(context) ? 3 : 1;
 
     /// <summary>
-    /// #5158: the second target query for a host that defers the plan fetch. Takes plan handles, not
-    /// <see cref="QueryStatsCollector.PlanFetchKey"/>s, so the offsets are always
-    /// (<see cref="ModuleStatementStartOffset"/>, <see cref="ModuleStatementEndOffset"/>): a caller cannot pass
-    /// a statement grain this collector does not have. It is query_stats' fetch query for those keys, one SQL.
-    /// Read the result with <see cref="QueryStatsCollector.ReadPlanFetchAsync"/>.
+    /// #5158: the second target query for a host that defers the plan fetch. It takes plan handles, so the offsets are always
+    /// (<see cref="ModuleStatementStartOffset"/>, <see cref="ModuleStatementEndOffset"/>) and a caller cannot pass a statement
+    /// grain this collector does not have. Read the result with <see cref="QueryStatsCollector.ReadPlanFetchAsync"/>.
     /// </summary>
     public static CollectorQuery BuildPlanFetchQuery(CollectorContext context, IReadOnlyList<byte[]> planHandles)
     {
@@ -496,9 +464,8 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// Parses the shipped <c>plan_handle</c> text (<c>0x</c> and 2 to 128 hex digits) to 1 to 64 bytes. False
-    /// for null, empty, a bare <c>0x</c>, an odd digit count, more than 64 bytes or a non-hex character, so
-    /// such a row is never fetched and ships no plan, as an aged-out handle does.
+    /// Parses the shipped <c>plan_handle</c> text (<c>0x</c> and 2 to 128 hex digits) to 1 to 64 bytes. False for anything else,
+    /// so such a row is never fetched and ships no plan, as an aged-out handle does.
     /// </summary>
     public static bool TryParsePlanHandle(string? hex, out byte[] bytes)
     {
@@ -521,9 +488,9 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// #5449: the rows the plan phase covers, as indexes into <paramref name="rows"/>: the first
-    /// <see cref="MaxPlansPerRun"/> rows (in the order <see cref="ReadAsync"/> returned them, which is rank order)
-    /// whose handle parses. <paramref name="handles"/> receives each one's bytes, in the same order.
+    /// #5449: the rows the plan phase covers, as indexes into <paramref name="rows"/>: the first <see cref="MaxPlansPerRun"/>
+    /// rows in <see cref="ReadAsync"/>'s rank order whose handle parses. <paramref name="handles"/> receives their bytes in the
+    /// same order.
     /// </summary>
     public static List<int> SelectPlanPhaseRows(IReadOnlyList<Row> rows, out List<byte[]> handles)
     {
@@ -544,14 +511,9 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// #5449: the plan phase, the second target query: renders the plan and/or the identity for at most
-    /// <see cref="MaxPlansPerRun"/> handles, on the same connection as the main read and inside the same budget. It
-    /// applies the EXISTING <see cref="PlanApplyFragment"/> (the host captures plans and has not deferred them: Off and
-    /// Shadow) and <see cref="PlanIdentityApplyFragment"/> (Shadow and On) unchanged, over a <c>VALUES</c> list aliased
-    /// <c>ranked</c> whose <c>plan_handle</c> is the same varchar hex the main query used to ship, so the fragments'
-    /// <c>CONVERT(varbinary(64), ranked.plan_handle, 1)</c> reads it as before. Row <c>ord</c> is the handle's position
-    /// in <paramref name="handles"/>. The handles are rendered host-side from bytes (hex only), never from operator input.
-    /// Read the result with <see cref="ReadPlanPhaseAsync"/>.
+    /// #5449: the second target query: plans and/or identities for at most <see cref="MaxPlansPerRun"/> handles, on the main
+    /// read's connection and budget, over a <c>VALUES</c> list aliased <c>ranked</c>. Row <c>ord</c> is the position in
+    /// <paramref name="handles"/>. Handles are rendered host-side as hex from bytes, never from operator input.
     /// </summary>
     /// <exception cref="InvalidOperationException">The run asks for neither plans nor identity, or the handle list is
     /// empty, longer than <see cref="MaxPlansPerRun"/>, or holds one that is not 1 to 64 bytes.</exception>
@@ -614,10 +576,9 @@ OPTION(RECOMPILE);");
     }
 
     /// <summary>
-    /// #5449: reads <see cref="BuildPlanPhaseQuery"/>'s result into <c>ord</c> -> <see cref="PlanPhaseResult"/>. An inline
-    /// plan passes through the host's statement filter session here, where it first enters a row (#4348). The
-    /// columns follow the run's mode: <c>ord</c>, then the plan and its size when the phase renders plans, then the
-    /// three identity aggregates when it reads identities.
+    /// #5449: reads <see cref="BuildPlanPhaseQuery"/>'s result into <c>ord</c> -> <see cref="PlanPhaseResult"/>. An inline plan
+    /// passes through the host's statement filter session here, where it first enters a row (#4348). The columns follow the
+    /// run's mode: <c>ord</c>, then the plan and its size when rendering plans, then the identity aggregates when reading them.
     /// </summary>
     public static async ValueTask<Dictionary<int, PlanPhaseResult>> ReadPlanPhaseAsync(
         DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -649,10 +610,9 @@ OPTION(RECOMPILE);");
     }
 
     /// <summary>
-    /// #5449: puts the plan phase's results onto <paramref name="rows"/>. A row at <paramref name="indexes"/>[ord] takes
-    /// result <c>ord</c> (its plan, its size and its identity, as the run's mode carries them); every other row is
-    /// marked <see cref="Row.PlanPhaseSkipped"/>, so the plan reuse pass skips it. Pass a null
-    /// <paramref name="results"/> when the phase failed: no row gets a plan and all are marked skipped.
+    /// #5449: puts the plan phase's results onto <paramref name="rows"/>. A row at <paramref name="indexes"/>[ord] takes result
+    /// <c>ord</c>, and every other row is marked <see cref="Row.PlanPhaseSkipped"/> so the plan reuse pass skips it. A null
+    /// <paramref name="results"/> means the phase failed: no row gets a plan and all are marked skipped.
     /// </summary>
     public static void ApplyPlanPhase(
         List<Row> rows, IReadOnlyList<int> indexes, IReadOnlyDictionary<int, PlanPhaseResult>? results)
@@ -700,9 +660,8 @@ OPTION(RECOMPILE);");
     public readonly record struct ModulePhaseResult(string SchemaName, string ObjectName, DateTime ModifyDate);
 
     /// <summary>
-    /// #6009: the modules to look up, by database, for this collection: the watched modules that appear in <paramref name="rows"/>,
-    /// each once, at most <see cref="MaxWatchedModulesPerDatabase"/> per database. Empty when nothing is watched or no watched
-    /// module ran in the window, and an empty result means the host sends no module query at all.
+    /// #6009: the modules to look up, by database: the watched modules that appear in <paramref name="rows"/>, each once, at most
+    /// <see cref="MaxWatchedModulesPerDatabase"/> per database. Empty means the host sends no module query.
     /// </summary>
     public static Dictionary<string, List<WatchedModule>> SelectWatchedModules(
         IReadOnlyList<Row> rows, IReadOnlyCollection<WatchedModule> watched)
@@ -757,13 +716,9 @@ OPTION(RECOMPILE);");
     }
 
     /// <summary>
-    /// #6009: the module phase, a small second query that reads <c>modify_date</c> for the watched modules of ONE database and nothing
-    /// else: <c>sys.objects</c> joined to <c>sys.schemas</c>, for exactly those names. The names are bound as parameters
-    /// (<c>@s0</c>, <c>@o0</c>, ...); the database name is bound as <c>@db</c> and quoted with <c>QUOTENAME</c> inside dynamic SQL on
-    /// a server that reads other databases by name. On Azure SQL Database the connection is already that database, which does not
-    /// accept a cross-database name, so the query reads the local catalog. <c>modify_date</c> is the server's local time; it is
-    /// returned as UTC by the server's current offset, so it compares with the store's UTC <c>reported_at</c>.
-    /// Read the result with <see cref="ReadModulePhaseAsync"/>.
+    /// #6009: reads <c>modify_date</c> for the watched modules of one database. Names are bound as parameters and the database
+    /// name is <c>QUOTENAME</c>d in dynamic SQL; Azure SQL Database rejects cross-database names, so it reads the local
+    /// catalog. <c>modify_date</c> is server-local and returned as UTC by the current offset.
     /// </summary>
     /// <exception cref="InvalidOperationException">The list is empty or longer than <see cref="MaxWatchedModulesPerDatabase"/>.</exception>
     public static CollectorQuery BuildModulePhaseQuery(CollectorContext context, string databaseName, IReadOnlyList<WatchedModule> modules)
@@ -877,9 +832,9 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     }
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (the spill columns of sys.dm_exec_procedure_stats), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Whole-collector version floor (#9099): the SQL reads columns that SQL Server 2014 and older lack (the spill columns of
+    /// sys.dm_exec_procedure_stats), so below the supported floor the collector reads as not collected and does not fail every
+    /// cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
@@ -889,23 +844,17 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     public override string TargetTable => "procedure_stats";
 
     /// <summary>
-    /// #1833: on Azure SQL Database this collector must run per database, like query_stats and the
-    /// other database-scoped collectors already do. Without the override it ran once on the server
-    /// entry's own connection — whose catalog defaults to master when the Database field is blank —
-    /// and the Azure variant's <c>WHERE s.database_id = DB_ID()</c> then filtered to master's
-    /// procedures: zero user rows, logged SUCCESS, and an empty Top Procedures grid that looked
-    /// healthy. The per-database connection makes <c>DB_ID()</c> each user database in turn, which
-    /// is exactly what that predicate was written for.
+    /// #1833: on Azure SQL Database this collector runs per database, like query_stats. Without the override it ran once on the
+    /// server entry's connection (catalog master when the Database field is blank), and <c>WHERE s.database_id = DB_ID()</c>
+    /// filtered to master's procedures: zero user rows, logged SUCCESS, an empty Top Procedures grid that looked healthy.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
     /// <summary>
-    /// #2673: bound the per-server wall-clock (execute + DRAIN), so a large procedure cache can't make this
-    /// collector run minutes on a monitored server — the profile that makes us stick out in that server's
-    /// own monitoring. The 60s per-command timeout covers only execution, not the drain. Measured tail
-    /// before the bound: 176s on one prod server (avg 6s). On on-prem/RDS the whole collection is one
-    /// server-scoped item; on Azure SQL DB it applies per database. A cycle that blows the budget ships
-    /// nothing and retries next — eventual consistency, the same tolerance the query_store fetch relies on.
+    /// #2673: bounds the per-server wall-clock (execute + DRAIN) so a large procedure cache cannot make this collector run
+    /// minutes on a monitored server. The 60s per-command timeout covers only execution, not the drain. On on-prem/RDS the whole
+    /// collection is one server-scoped item, and on Azure SQL DB it applies per database. A cycle that blows the budget ships
+    /// nothing and retries next, the same tolerance the query_store fetch relies on.
     /// </summary>
     public override TimeSpan? PerItemWallClockBudget => TimeSpan.FromSeconds(120);
 
@@ -1027,15 +976,32 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     }
 
     /// <summary>
-    /// #5449: the idle skip and the rank (see the class remarks). Drops a row whose seven counters all equal their cached
-    /// baselines when the calculator then reports seven zero deltas over a measured interval; keeps every other row;
-    /// returns the kept rows by in-interval elapsed time (descending), ties by plan_handle. A calculator that peeks no
-    /// baselines (a test double, a first run) drops nothing and ranks by lifetime elapsed time.
+    /// #5449: the idle skip and the rank (see the class remarks). Drops a row whose counters all equal their cached baselines
+    /// when the calculator then reports zero deltas over a measured interval, keeps every other row, and returns the kept rows by
+    /// in-interval elapsed time (descending), ties by plan_handle. A calculator that peeks no baselines (a test double, a first
+    /// run) drops nothing and ranks by lifetime elapsed time.
     /// </summary>
     internal static List<Row> SkipIdleAndRank(List<Row> fetched, CollectorContext context)
     {
         var deltas = context.Deltas;
         var serverId = context.ServerId;
+
+        /* Every fetched key, captured before anything below or WritePayload advances it, so a store write that fails
+           before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
+        var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
+        rows.CaptureKeys(fetched.Select(DeltaKey));
+
+        /* #12625: before the peek, so a plan cached again is compared with zero. */
+        deltas.NoteWindowedRead(serverId, BaselineGroups, context.CurrentDatabaseName,
+            fetched.Count >= MaxCandidateRows - 100, context.CollectionTime);
+        foreach (var row in fetched)
+        {
+            if (row.CachedTime is { } cached)
+            {
+                deltas.NoteSeries(serverId, BaselineGroups, SeriesGroup, DeltaKey(row), cached, context.CollectionTime);
+            }
+        }
+
         var exec = deltas.PeekBaselines(serverId, ExecGroup);
         var worker = deltas.PeekBaselines(serverId, WorkerGroup);
         var elapsed = deltas.PeekBaselines(serverId, ElapsedGroup);
@@ -1043,11 +1009,6 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         var writes = deltas.PeekBaselines(serverId, WritesGroup);
         var physReads = deltas.PeekBaselines(serverId, PhysReadsGroup);
         var spills = deltas.PeekBaselines(serverId, SpillsGroup);
-
-        /* Every fetched key, captured before the loop below or WritePayload advances any of them, so a store write that fails
-           before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
-        var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
-        rows.CaptureKeys(fetched.Select(DeltaKey));
 
         var kept = new List<(Row Row, long Rank)>(fetched.Count);
         foreach (var row in fetched)
@@ -1092,7 +1053,7 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     }
 
     /* The seven delta groups the read and WritePayload advance for each row. */
-    private static readonly string[] BaselineGroups = { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, SpillsGroup };
+    private static readonly string[] BaselineGroups = { ExecGroup, WorkerGroup, ElapsedGroup, ReadsGroup, WritesGroup, PhysReadsGroup, SpillsGroup, SeriesGroup };
 
     /// <summary>The delta key: plan_handle to prevent cross-contamination when multiple plans exist for the
     /// same object; the db.schema.object fallback and the seven group names are the parity contract.</summary>
@@ -1187,10 +1148,9 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     }
 
     /// <summary>
-    /// #3392: this row is a backlog candidate when its plan measured over the cap and both cache handles are
-    /// present. The offsets handed back are <see cref="ModuleStatementStartOffset"/> /
-    /// <see cref="ModuleStatementEndOffset"/> — the same pair <see cref="PlanApplyFragment"/> passes — so the
-    /// deferred fetch re-issues the identical module-grain call rather than a plausible-looking variant of it.
+    /// #3392: this row is a backlog candidate when its plan measured over the cap and both cache handles are present. The
+    /// offsets are the pair <see cref="PlanApplyFragment"/> passes (<see cref="ModuleStatementStartOffset"/> /
+    /// <see cref="ModuleStatementEndOffset"/>), so the deferred fetch re-issues the identical module-grain call.
     /// </summary>
     public override OversizedPlanObservation? DescribeOversizedPlan(Row row)
     {

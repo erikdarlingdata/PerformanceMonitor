@@ -11,13 +11,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The pure Session Stats summary-strip projection shared by Lite and the Darling viewer (previously the
-/// byte-identical <c>FormatSessionSummary</c> in each app's Session Stats tab, itself the Dashboard's
-/// <c>UpdateSessionStatsSummary</c> shaping). Given the latest server-wide session-summary snapshot it shapes
-/// the three non-chartable attribution fields: Top Application / Top Host render as "<c>name (count)</c>" when
-/// the snapshot names one and "N/A" otherwise; Databases is the distinct-databases count. A null point (no data
-/// in the window) yields "N/A" for all three. WPF-free and static so the shaping is unit-testable without a
-/// WpfPlot; each app keeps its own named-TextBlock setter that consumes this tuple.
+/// The Session Stats summary-strip projection shared by Lite and the Darling viewer. Top Application and
+/// Top Host render as "<c>name (count)</c>" when the snapshot names one and "N/A" otherwise. A null point
+/// yields "N/A" for all three fields. WPF-free so it is unit-testable.
 /// </summary>
 public static class SessionStatsSummary
 {

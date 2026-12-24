@@ -16,19 +16,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The #1912 Query Store slice repair's own record of what it did (#9352): the completion marker and the attempt
-/// history, kept in <c>query-store-slice-repair.json</c> at the data root beside the store.
-///
-/// <para><b>Why a file and not the store's tables.</b> The repair is meant to run once per install. Its marker used to
-/// live in <c>monitor.duckdb</c>, and the size reset deletes that file and builds a fresh one
-/// (<c>ArchiveService.ArchiveAllAndResetAsync</c>), so the marker went with the old store. The next launch found no marker
-/// and no attempts and surveyed the whole store and every archive file again. This is the same shape as
-/// <see cref="StoreHousekeepingHistory"/> (#8788): a file beside the store is not touched by the reset, and the reset's
-/// fixed list of restored tables (<c>ArchiveService.PreservedConfigTables</c>) stays as it is.</para>
-///
-/// <para>Best effort, like that history: a read of a missing or damaged file is an empty state, and a write that fails is
-/// logged and dropped. The in-store tables are still written beside it, so a failed write leaves the repair exactly as
-/// protected as it was before this file existed, until the next reset.</para>
+/// Record of the #1912 Query Store slice repair (#9352): the completion marker and attempt history, in <c>query-store-slice-repair.json</c> at the data root.
+/// A file and not store tables, because the size reset deletes <c>monitor.duckdb</c> and a marker kept there would send the repair over the whole store again
+/// (same shape as <see cref="StoreHousekeepingHistory"/>, #8788).
+/// Best effort: a missing or damaged file reads as empty state, and a failed write is logged and dropped.
 /// </summary>
 public sealed class QueryStoreSliceRepairState
 {

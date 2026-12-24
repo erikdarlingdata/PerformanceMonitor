@@ -332,8 +332,6 @@ public sealed class CollectorRunTimeCliVerbLiveTests
         return await command.ExecuteScalarAsync(ct);
     }
 
-    private static string Scope(int? serverId) => serverId is int id ? $"server_id = {id}" : "server_id IS NULL";
-
     /// <summary>Every stored run time as one text: <c>fleet/collector=minute</c> or <c>serverId/collector=minute</c>.</summary>
     private static async Task<string> RunTimesAsync(NpgsqlConnection connection, CancellationToken ct) =>
         (string)(await ScalarAsync(connection,

@@ -16,17 +16,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The ambient scope one recorded read runs inside (#5097). A recorder (the MCP tool filter, the
-/// <c>/api/read/*</c> loop, the composed-panel runner) opens it around the read; a reader that quietly falls
-/// back to raw calls <see cref="NoteFallback"/>; the recorder then resolves the measured outcome through
-/// <see cref="Resolve"/> so an otherwise-<c>Ok</c> read is recorded as <c>fallback_raw</c> / <c>gate_failed</c>.
-/// The scope also carries the recorder's logger, so a fallback reaches the service log instead of a Trace
-/// listener the service never wires.
+/// The ambient scope one recorded read runs inside (#5097). A recorder opens it, a reader that falls back to raw calls
+/// <see cref="NoteFallback"/>, and <see cref="Resolve"/> turns an <c>Ok</c> read into <c>fallback_raw</c> or
+/// <c>gate_failed</c>. It carries the recorder's logger so a fallback reaches the service log.
 ///
-/// <para>The <see cref="AsyncLocal{T}"/> holds a mutable object, not a value: a child async method's
-/// assignment to an AsyncLocal never flows back to its caller, but a mutation of the object the caller placed
-/// there does. <see cref="Open"/> restores the previous scope on dispose, so nesting is safe (the inner scope
-/// wins while it is open).</para>
+/// <para>The <see cref="AsyncLocal{T}"/> holds a mutable object because a child async method's assignment does not flow
+/// back to its caller, but a mutation does. <see cref="Open"/> restores the previous scope on dispose, so nesting is safe.</para>
 /// </summary>
 internal sealed class ReadScope
 {
@@ -121,11 +116,10 @@ internal sealed class ReadScope
     internal bool IsCounted => Volatile.Read(ref _counting) == 1;
 
     /// <summary>
-    /// #5506 part 3: admits a read with this flow's scope uncounted while it waits. A read that queues for an admission
-    /// slot is not running, so it leaves <see cref="InFlight"/> until the slot is granted (or refused, or the caller
-    /// leaves), and its <see cref="InFlightAtStart"/> is taken again then: <c>max_in_flight</c> counts reads running,
-    /// as it did before admission existed. Not async itself: <see cref="ReadAdmission.AdmitAsync"/> sets its nesting
-    /// marker in the caller's flow, and an async wrapper would undo that marker on return.
+    /// #5506 part 3: admits a read with this flow's scope uncounted while it waits. A read queued for a slot is not running, so it
+    /// leaves <see cref="InFlight"/> until the slot is granted, refused or the caller leaves, and its
+    /// <see cref="InFlightAtStart"/> is taken again then, keeping <c>max_in_flight</c> a count of reads running. Not async itself:
+    /// <see cref="ReadAdmission.AdmitAsync"/> sets its nesting marker in the caller's flow, and an async wrapper would undo it on return.
     /// </summary>
     internal static Task<ReadAdmissionTicket> AdmitAsync(ReadAdmission admission, ReadSurface surface, string route, string? band,
         CancellationToken cancellationToken)
@@ -165,11 +159,10 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// #5506 part 3 (round 2, L3): this flow's outermost scope stops counting in <see cref="InFlight"/> for the rest of its
-    /// life. A caller answered from the read cache, or one that joined a read another caller runs, runs no read of its
-    /// own, so it must not count in <c>max_in_flight</c> or in another read's <see cref="InFlightAtStart"/> while it waits
-    /// (round 1, L7: reads running only), as a read waiting for an admission slot does not (<see cref="AdmitAsync"/>).
-    /// Exchanged, so the scope is uncounted exactly once whatever else uncounts it.
+    /// #5506 part 3: this flow's outermost scope stops counting in <see cref="InFlight"/> for the rest of its life. A caller answered
+    /// from the read cache, or one that joined another caller's read, runs no read of its own, so it must not count in
+    /// <c>max_in_flight</c> or another read's <see cref="InFlightAtStart"/> while it waits, as with a read waiting for an admission
+    /// slot (<see cref="AdmitAsync"/>). Exchanged, so the scope is uncounted exactly once.
     /// </summary>
     internal void Uncount()
     {
@@ -252,10 +245,9 @@ internal sealed class ReadScope
 
     /// <summary>
     /// Notes that the read answered with something left out for time (#9879): an on-demand analysis pass whose family, detector,
-    /// drill-down, compare or pass-end budget stopped a stage. The read is a normal answer, so its outcome stays ok, and it can be
-    /// quick (each stage ends at its budget, a few seconds), so the slow-read record keeps a marked read whatever its length
-    /// (<see cref="SlowReadLog.ShouldRecord(ReadOutcome, long, ReadScope?)"/>), with its statements, to show what the pass spent its time on.
-    /// Reaches the scope of the calling async flow, the way <see cref="NoteServer"/> does, and is ignored outside a scope.
+    /// drill-down, compare or pass-end budget stopped a stage. The outcome stays ok, and the read can be quick, so the slow-read record
+    /// keeps a marked read whatever its length (<see cref="SlowReadLog.ShouldRecord(ReadOutcome, long, ReadScope?)"/>) with its
+    /// statements. Reaches the calling flow's scope as <see cref="NoteServer"/> does, and is ignored outside a scope.
     /// </summary>
     internal static void NoteLeftOutForTime()
     {
@@ -275,11 +267,9 @@ internal sealed class ReadScope
     internal bool NotedNoWindow { get { lock (_gate) { return _noWindow; } } }
 
     /// <summary>
-    /// Notes the window a read ran with (#5814): the window after the tool resolved its arguments, so a defaulted
-    /// <c>hours_back</c> is noted as the 24 hours it read, and a route whose window is fixed in code notes that window.
-    /// The slow-read row records it in place of a window lifted from the arguments. Ignored outside a scope, and for an
-    /// empty or inverted window. The first window noted stays: a tool notes its own window before any reader it calls
-    /// can note one.
+    /// Notes the window a read ran with (#5814), after the tool resolved its arguments (a defaulted <c>hours_back</c> is noted as the
+    /// 24 hours it read). The slow-read row records it in place of a window lifted from the arguments. Ignored outside a scope and
+    /// for an empty or inverted window. The first window noted stays, since a tool notes its own before any reader it calls.
     /// </summary>
     internal static void NoteWindow(DateTime startUtc, DateTime endUtc)
     {
@@ -309,10 +299,9 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// Notes that the read ran with no window (#5844): a read of one request by id spans its whole history, so the
-    /// slow-read row records no window, not one lifted from an <c>hours_back</c> the caller sent and the read ignored.
-    /// Silence still means "fall back to the arguments" for every read that notes nothing. Ignored outside a scope; like
-    /// <see cref="NoteWindow(DateTime, DateTime)"/>, the first note stays.
+    /// Notes that the read ran with no window (#5844): a read of one request by id spans its whole history, so the slow-read row
+    /// records no window rather than one from an <c>hours_back</c> the read ignored. Silence still means "fall back to the
+    /// arguments". Ignored outside a scope. As with <see cref="NoteWindow(DateTime, DateTime)"/>, the first note stays.
     /// </summary>
     internal static void NoteNoWindow()
     {
@@ -380,10 +369,10 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// Starts taking this flow's source notes apart from the current scope (#11137) and returns the capture they go to. Called first
-    /// inside an async method that runs one part of a read beside others: the assignment stays in that method's flow and the work it
-    /// starts, and never reaches its caller. The caller then notes the one source it keeps with <see cref="NoteSource"/>. Outside a
-    /// scope the capture takes nothing, as <see cref="NoteSource"/> notes nothing there.
+    /// Starts taking this flow's source notes apart from the current scope (#11137) and returns the capture they go to. Call it first
+    /// inside an async method that runs one part of a read beside others: the assignment stays in that method's flow and never
+    /// reaches its caller. The caller then notes the one source it keeps with <see cref="NoteSource"/>. Outside a scope the capture
+    /// takes nothing.
     /// </summary>
     internal static SourceCapture CaptureSources()
     {
@@ -402,15 +391,10 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// Adds one statement timing (#6795). The scope keeps the slowest <see cref="MaxStatements"/> by time, each with its arrival
-    /// ordinal, and counts the rest: a read that opens with many small statements keeps the big ones that come later. This runs
-    /// for every statement of every read, so a statement too fast to stay is counted and dropped under one short lock and its
-    /// text is never labelled or hashed. A statement that stays takes the lock twice: once to take its ordinal and see whether
-    /// it beats the fastest kept one, and once, after its text is labelled and hashed outside the lock, to join the kept set,
-    /// where the bound is enforced again because other statements may have arrived between the two. A tie keeps the earlier
-    /// statement. The statement's start is kept as an offset from <see cref="StartedUtc"/> (#10446): from
-    /// <paramref name="startedUtc"/> when the caller has the statement's own start, else one duration before now, since a
-    /// statement is noted as it ends.
+    /// Adds one statement timing (#6795), keeping the slowest <see cref="MaxStatements"/> whatever order they ran in, and
+    /// counting the rest. It runs for every statement, so one too fast to stay is dropped without labelling or hashing its text,
+    /// and one that stays is labelled outside the lock, the bound enforced again. A tie keeps the earlier statement. The start
+    /// is an offset from <see cref="StartedUtc"/> (#10446): <paramref name="startedUtc"/>, else one duration before now.
     /// </summary>
     internal void AddStatement(string? sql, double durationMs, long? rows, DateTime? startedUtc = null)
     {
@@ -426,7 +410,7 @@ internal sealed class ReadScope
 
         /* #10446: a clock step between the scope's start and the statement's can make the difference negative; an offset is never before the scope. */
         var startMs = Math.Max(0, ((startedUtc ?? DateTime.UtcNow.AddMilliseconds(-durationMs)) - StartedUtc).TotalMilliseconds);
-        var timing = new StatementTiming(ordinal, StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
+        var timing = new StatementTiming(ordinal, s_stepLabel.Value ?? StatementLabel.Label(sql), StatementLabel.Hash(sql), durationMs, rows, startMs);
         lock (_statementGate)
         {
             _statements.Enqueue(timing, (durationMs, -ordinal));
@@ -438,9 +422,9 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// Notes one physical connection open the read caused (#9923). An open is not a statement: it takes no slot among the kept
-    /// statements and does not move <see cref="StatementTotal"/>, so two reads that run the same statements count the same
-    /// whether the pool had an idle connection or not. The count and the total time are kept on their own.
+    /// Notes one physical connection open the read caused (#9923). An open takes no slot among the kept statements and does not move
+    /// <see cref="StatementTotal"/>, so two reads running the same statements count the same whether the pool had an idle connection.
+    /// The count and total time are kept on their own.
     /// </summary>
     internal void AddConnectionOpen(double durationMs)
     {
@@ -507,6 +491,27 @@ internal sealed class ReadScope
     /// <summary>The scope the calling async flow runs inside, or null outside any recorder.</summary>
     internal static ReadScope? Current => s_current.Value;
 
+    private static readonly AsyncLocal<string?> s_stepLabel = new();
+
+    /// <summary>
+    /// #12020: names the statements the calling flow runs until the returned value is disposed. A statement noted while a step is
+    /// open carries <paramref name="label"/> in place of its first line, which for a read built from many <c>SELECT</c> statements
+    /// says nothing about which ran. The label is a fixed name from the code, never statement text, a server name or a parameter.
+    /// Steps do not nest: the innermost name wins and the outer one returns when it ends.
+    /// </summary>
+    internal static StepScope Step(string label)
+    {
+        var previous = s_stepLabel.Value;
+        s_stepLabel.Value = label;
+        return new StepScope(previous);
+    }
+
+    /// <summary>Ends a <see cref="Step"/>, restoring the name that was open before it.</summary>
+    internal readonly struct StepScope(string? previous) : IDisposable
+    {
+        public void Dispose() => s_stepLabel.Value = previous;
+    }
+
     /// <summary>Takes the calling async flow out of every scope (#9882). For work started with <c>Task.Run</c> that goes on after
     /// the read that started it has answered: called first inside the started task, it keeps that work's statements, connection
     /// waits and notes out of a scope whose record may already be written. The started task then opens a scope of its own
@@ -514,10 +519,10 @@ internal sealed class ReadScope
     internal static void Detach() => s_current.Value = null;
 
     /// <summary>Opens the scope of a read that the read in <paramref name="starter"/> started with <c>Task.Run</c> and that goes on
-    /// after it has answered (#9882). Called in the started task after <see cref="Detach"/>, it is an outermost scope: it counts in
-    /// <see cref="InFlight"/> and keeps its own statements, connection waits and notes, so the read stays visible on its own. It
-    /// takes the starter's logger, statement capture, slow-read log, surface and caller, so <see cref="OfferSlow"/> writes where the
-    /// starter's recorder writes. With no starter it uses <paramref name="logger"/> and records no row.</summary>
+    /// after it answered (#9882). Called in the started task after <see cref="Detach"/>, it is an outermost scope that counts in
+    /// <see cref="InFlight"/> and keeps its own statements, connection waits and notes. It takes the starter's logger, statement
+    /// capture, slow-read log, surface and caller, so <see cref="OfferSlow"/> writes where the starter's recorder does. With no
+    /// starter it uses <paramref name="logger"/> and records no row.</summary>
     internal static Opened OpenStartedBy(ReadScope? starter, ILogger? logger)
     {
         var opened = Open(starter?.Logger ?? logger);

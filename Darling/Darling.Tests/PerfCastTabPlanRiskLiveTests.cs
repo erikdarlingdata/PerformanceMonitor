@@ -88,6 +88,29 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task APlanRiskLaterRead_AnswersWhilePlanRiskIsHeld_AndCancelStillReachesIt()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.PlanRiskBeforePlansReadOverride = token => held.Task.WaitAsync(token);
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query() with { PlanRiskLater = true }, ct).WaitAsync(TimeSpan.FromSeconds(20), ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.NotNull(read.PendingPlanRisk);
+            Assert.False(read.PendingPlanRisk.IsCompleted);
+            held.SetResult();
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, (await read.PendingPlanRisk).State);
+
+            using var pick = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stopped = await viewer.ReadPerfCastCpuAsync(Query() with { PlanRiskLater = true }, pick.Token);
+            await pick.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped.PendingPlanRisk!.WaitAsync(TimeSpan.FromSeconds(20), ct));
+        });
+    }
+
+    [Fact]
     public async Task TheTabsRead_ListsTheQueriesTheToolsPlanRiskSectionLists()
     {
         await WithStoreAsync(async (postgres, viewer, ct) =>
@@ -258,6 +281,55 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         return false;
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task OnAPoolOfN_TheCpuReadOpensNoMoreStatementsThanItHoldsPermitsFor_AndThePickAnswers(int poolSize)
+    {
+        /* #11404: the CPU read runs hours, counts, properties and load statements, each on a pooled connection. It takes as many gate
+           permits as it runs statements at once, the pool's size below 4, so the gate counts every connection it opens. Its first
+           statement is held until the four have asked for a slot, and at that moment as many are open as the pool allows, and
+           never more through the whole pick. At a pool of 1 the statements run one after another. */
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            viewer.PerfCastPoolSizeOverride = poolSize;
+            var counter = new HeadroomSlotCounter(asked: 4, open: poolSize);
+            var gaveUp = false;
+            DarlingHeadroomReader.TestOnlyStatementPhase.Value = counter.On;
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (sql, token) =>
+            {
+                if (string.Equals(sql, DarlingHeadroomReader.CpuHoursSql, StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        await counter.Reached.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+                    }
+                    catch (TimeoutException)
+                    {
+                        gaveUp = true;
+                    }
+                }
+            };
+
+            ViewerPerfCastRead read;
+            try
+            {
+                read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyStatementPhase.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
+            }
+
+            Assert.False(gaveUp, "the CPU read's four statements did not all ask for a slot while its first was held");
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.Equal(poolSize, counter.OpenAtReached);
+            Assert.True(counter.MaxOpen <= poolSize, $"{counter.MaxOpen} CPU read statements were open at once on a pool of {poolSize}");
+        });
+    }
+
     [Fact]
     public async Task APoolOfTwo_RunsAtMostTwoOfThePicksReadsAtOnce_AndThePickCompletes()
     {
@@ -265,8 +337,8 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         {
             /* #11075: the pick's gate is sized for a pool of 2 connections (the seam stands in for the data source's pool, since a viewer
                built on a 2-connection string would publish that pool size to every other test). Every read that gets its permits is held
-               on the hook, so when the pick has started its reads, only as many as the pool allows are past the gate. Released, the pick
-               runs all five and completes. */
+               on the hook, so when the pick has started its reads, only as many as the pool allows are past the gate: the CPU read, which
+               holds both permits for the two statements it runs at once (#11404). Released, the pick runs all five and completes. */
             viewer.PerfCastPoolSizeOverride = 2;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var permitted = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -277,7 +349,7 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
             };
 
             var pending = viewer.ReadPerfCastCpuAsync(Query(), ct);
-            Assert.Equal(2, permitted.Count);
+            Assert.Equal(["perfcast cpu read"], permitted.ToArray());
 
             release.SetResult();
             var read = await pending;
@@ -293,15 +365,16 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     {
         await WithStoreAsync(async (_, viewer, ct) =>
         {
-            /* #11075: two reads hold the gate's two permits on the hook. While they are held, only they are on the clock: the queued reads'
-               phases have not started. Released, the queued reads book their gate wait as its own phase. */
+            /* #11075: the CPU read holds the gate's two permits on the hook (#11404: the two statements it runs at once). While it is held,
+               only it is on the clock: the queued reads' phases have not started. Released, the queued reads book their gate wait as its
+               own phase. */
             viewer.PerfCastPoolSizeOverride = 2;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             viewer.PerfCastReadPermittedOverride = (_, token) => release.Task.WaitAsync(token);
             var timer = new ViewerLoadTimer(0);
 
             var pending = viewer.ReadPerfCastCpuAsync(Query() with { Timer = timer }, ct);
-            Assert.Equal(["perfcast cpu read", "perfcast guardrail read"], timer.TrackedNames);
+            Assert.Equal(["perfcast cpu read"], timer.TrackedNames);
 
             release.SetResult();
             var read = await pending;
@@ -357,7 +430,8 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     {
         await WithStoreAsync(async (_, viewer, ct) =>
         {
-            /* #11075: the gate is the data service's, so a second pick started while the first holds both permits gets none. */
+            /* #11075: the gate is the data service's, so a second pick started while the first holds both permits gets none. The first pick's
+               CPU read holds both for its two statements (#11404), so it is the only read past the gate. */
             viewer.PerfCastPoolSizeOverride = 2;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var permitted = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -369,7 +443,7 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
 
             var first = viewer.ReadPerfCastCpuAsync(Query(), ct);
             var second = viewer.ReadPerfCastCpuAsync(Query(), ct);
-            Assert.Equal(2, permitted.Count);
+            Assert.Equal(["perfcast cpu read"], permitted.ToArray());
 
             release.SetResult();
             var reads = await Task.WhenAll(first, second);

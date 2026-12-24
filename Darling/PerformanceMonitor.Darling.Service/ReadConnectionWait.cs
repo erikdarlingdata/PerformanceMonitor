@@ -14,13 +14,10 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The time a read waits for a store connection, apart from its run time (#5506). Npgsql has no per-open wait value, and
-/// most reads never call <c>OpenAsync</c> themselves (a data-source command takes its connection inside the execute), so
-/// the wait is taken from the two measurements Npgsql's pool reports on the caller's own async flow: the pending-request
-/// counter (+1 when an open starts waiting for a pooled connection, -1 when it stops) and the physical connection create
-/// time. A <see cref="MeterListener"/> receives both synchronously, on the flow that is waiting, so the wait lands in that
-/// flow's <see cref="ReadScope"/>. A create that happens inside a pending wait is already part of that wait and is not
-/// added twice. Outside a read scope (collectors, the worker) nothing is recorded. The callbacks never throw.
+/// A read's wait for a store connection, apart from its run time (#5506). Npgsql has no per-open wait value, so it is built from the
+/// pool's pending-request counter and physical connection create time, which a <see cref="MeterListener"/> receives on the waiting
+/// flow into its <see cref="ReadScope"/>. A create inside a pending wait is not added twice. Outside a scope nothing is recorded,
+/// and the callbacks never throw.
 /// </summary>
 internal static class ReadConnectionWait
 {

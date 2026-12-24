@@ -297,6 +297,181 @@ public sealed class XeShredGateLiveSqlTests
         }
     }
 
+    /* #12812: the session carries a batch event under the blocked-process session's name, so its count moves without a blocked process. */
+    [Fact]
+    public async Task BlockedProcessBatch_SameCount_SkipsOnlyInTheSameSession()
+    {
+        var connectionString = ConnectionString("pm-12812-gate-live-test");
+        Assert.SkipWhen(connectionString is null, SkipMessage);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(
+            await BlockedProcessThresholdAsync(connectionString!, ct) == 0,
+            "This server's 'blocked process threshold (s)' is 0 in use, so the blocked-process batch does not reach the gate.");
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var sessionName = AlwaysOnXeSessions.OwnNameFor(
+            LongQueryCompletionsCollector.DarlingProduct, suffix, AlwaysOnXeSessionKind.BlockedProcess);
+        var applicationName = "pm-12812-events-" + suffix;
+
+        async Task<(long Gated, IReadOnlyDictionary<string, string> State)> CollectAsync(IReadOnlyDictionary<string, string> state)
+        {
+            var context = MakeContext(sessionName, state);
+            var query = BlockedProcessReportCollector.Instance.BuildQuery(context);
+
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(ct);
+            await using var command = SqlServerTargetProvider.Instance.CreateCommand(query, connection, 60);
+            await using DbDataReader reader = await command.ExecuteReaderAsync(ct);
+            await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, ct);
+
+            return (context.Measurements.Single(m => m.Label == BlockedProcessReportCollector.ShredGatedMeasurement).Value, context.StagedItemState);
+        }
+
+        var created = false;
+        try
+        {
+            await ExecuteAsync(connectionString!,
+                CreateSql(sessionName, "sqlserver.sql_batch_completed (WHERE sqlserver.client_app_name = N'" + applicationName + "')"), ct);
+            created = true;
+            await ExecuteAsync(ConnectionString(applicationName)!, "SELECT 1;", ct);
+
+            var countKey = XeShredGate.KeyFor(null);
+            var positionKey = RingBufferLossAccounting.KeyFor(null);
+            var first = await CollectAsync(CollectorContext.NoState);
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (XeShredGate.ReadLast(first.State, null) is null or 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                first = await CollectAsync(CollectorContext.NoState);
+            }
+
+            var state = new Dictionary<string, string> { [countKey] = first.State[countKey], [positionKey] = first.State[positionKey] };
+            Assert.Equal(1, (await CollectAsync(state)).Gated);
+
+            var position = RingBufferLoss.TryParseState(state[positionKey])!.Value;
+            state[positionKey] = RingBufferLoss.ToStateValue(position with { Created = position.Created.AddMinutes(-5) });
+            Assert.Equal(0, (await CollectAsync(state)).Gated);
+
+            state.Remove(positionKey);
+            Assert.Equal(0, (await CollectAsync(state)).Gated);
+        }
+        finally
+        {
+            if (created)
+            {
+                await ExecuteAsync(connectionString!, "DROP EVENT SESSION [" + sessionName + "] ON SERVER;", CancellationToken.None);
+            }
+        }
+    }
+
+    /* #12802: the session captures only this test's application name, so the collector's own reads add no event. */
+    [Fact]
+    public async Task LongQueryBatch_NothingNew_ReadsNoRows_AndTheNextEventIsReadWithItsColumns()
+    {
+        var connectionString = ConnectionString("pm-12802-long-query-read");
+        Assert.SkipWhen(connectionString is null, SkipMessage);
+        var ct = TestContext.Current.CancellationToken;
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var sessionName = LongQueryCompletionsCollector.XeSessionNameFor(LongQueryCompletionsCollector.DarlingProduct, suffix);
+        var applicationName = "pm-12802-events-" + suffix;
+        var events = ConnectionString(applicationName)!;
+        var watermark = DateTime.UtcNow.AddMinutes(-10);
+        var positionKey = RingBufferLossAccounting.KeyFor(null);
+        var countKey = XeShredGate.KeyFor(null);
+
+        async Task<(List<LongQueryCompletionsCollector.Row> Rows, IReadOnlyDictionary<string, string> State)> CollectAsync(
+            IReadOnlyDictionary<string, string> state)
+        {
+            var context = new CollectorContext
+            {
+                ServerId = 1,
+                ServerName = "live-sql",
+                CollectionTime = DateTime.UtcNow,
+                Deltas = null!,
+                State = state,
+                LongQuerySessionName = sessionName,
+                Watermark = watermark,
+            };
+            var query = LongQueryCompletionsCollector.Instance.BuildQuery(context);
+
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(ct);
+            await using var command = SqlServerTargetProvider.Instance.CreateCommand(query, connection, 60);
+            await using DbDataReader reader = await command.ExecuteReaderAsync(ct);
+            var rows = await LongQueryCompletionsCollector.Instance.ReadAsync(reader, context, ct);
+            context.LandStagedItemState();
+            return (rows, new Dictionary<string, string>(context.PendingState));
+        }
+
+        /* The ring buffer gets an event up to MAX_DISPATCH_LATENCY after the batch ends. */
+        async Task<(List<LongQueryCompletionsCollector.Row> Rows, IReadOnlyDictionary<string, string> State)> CollectUntilAsync(
+            IReadOnlyDictionary<string, string> state, string marker)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (true)
+            {
+                var read = await CollectAsync(state);
+                if (read.Rows.Any(r => r.StatementText?.Contains(marker, StringComparison.Ordinal) == true) || DateTime.UtcNow > deadline)
+                {
+                    return read;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            }
+        }
+
+        var created = false;
+        try
+        {
+            await ExecuteAsync(
+                connectionString!,
+                "CREATE EVENT SESSION [" + sessionName + "] ON SERVER ADD EVENT sqlserver.sql_batch_completed (SET collect_batch_text = 1"
+                + " ACTION (sqlserver.client_app_name, sqlserver.database_name, sqlserver.session_id)"
+                + " WHERE sqlserver.client_app_name = N'" + applicationName + "')"
+                + " ADD TARGET package0.ring_buffer (SET max_memory = 4096)"
+                + " WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, STARTUP_STATE = OFF);",
+                ct);
+            created = true;
+            await ExecuteAsync(connectionString!, "ALTER EVENT SESSION [" + sessionName + "] ON SERVER STATE = START;", ct);
+
+            await ExecuteAsync(events, "SELECT N'first-event';", ct);
+            var first = await CollectUntilAsync(CollectorContext.NoState, "first-event");
+            Assert.Single(first.Rows);
+
+            /* One more read, so the stored count is the one the target holds after the event arrived. */
+            var settled = await CollectAsync(first.State);
+            var quiet = await CollectAsync(settled.State);
+            Assert.Empty(quiet.Rows);
+            Assert.Equal(settled.State[countKey], quiet.State[countKey]);
+            var before = RingBufferLoss.TryParseState(settled.State[positionKey])!.Value;
+            var after = RingBufferLoss.TryParseState(quiet.State[positionKey])!.Value;
+            Assert.Equal((before.Total, before.Held, before.Truncated), (after.Total, after.Held, after.Truncated));
+
+            /* The same count from a session created at another time is another session's count, so it reads. */
+            var otherSession = new Dictionary<string, string>(quiet.State)
+            {
+                [positionKey] = RingBufferLoss.ToStateValue(after with { Created = after.Created.AddHours(-1) }),
+            };
+            Assert.Single((await CollectAsync(otherSession)).Rows);
+
+            await ExecuteAsync(events, "SELECT N'second-event';", ct);
+            var next = await CollectUntilAsync(quiet.State, "second-event");
+            var row = Assert.Single(next.Rows, r => r.StatementText?.Contains("second-event", StringComparison.Ordinal) == true);
+            Assert.Equal(LongQueryCompletionsCollector.SqlBatchCompletedEvent, row.EventType);
+            Assert.Equal(applicationName, row.ClientAppName);
+            Assert.Equal("master", row.DatabaseName);
+            Assert.True(row.SessionId > 0);
+            Assert.NotNull(row.EventTime);
+            Assert.NotNull(row.DurationMicroseconds);
+        }
+        finally
+        {
+            if (created)
+            {
+                await ExecuteAsync(connectionString!, "DROP EVENT SESSION [" + sessionName + "] ON SERVER;", CancellationToken.None);
+            }
+        }
+    }
+
     [Fact]
     public async Task DeadlocksBatch_CountZeroAgainstPriorZero_Shreds()
     {

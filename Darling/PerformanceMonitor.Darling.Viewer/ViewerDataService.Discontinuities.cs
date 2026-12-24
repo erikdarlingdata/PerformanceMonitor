@@ -16,19 +16,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's read of the identity-epoch markers a window holds (#3653 A5) — the Storage-side
-/// <see cref="BaselineDiscontinuityReader"/> the service's trend tools also run, so the Performance Trends
-/// charts mark exactly the instants <c>get_query_duration_trend</c> lists under <c>discontinuities[]</c>, and a
-/// user reading the chart and an agent reading the payload are told the same thing. Lite's twin is
+/// The viewer's read of the identity-epoch markers a window holds (#3653), through the Storage-side
+/// <see cref="BaselineDiscontinuityReader"/> the service's trend tools also run, so the Performance Trends charts mark the
+/// instants <c>get_query_duration_trend</c> lists under <c>discontinuities[]</c>. Lite's twin is
 /// <c>LocalDataService.GetBaselineDiscontinuitiesAsync</c>.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
     /// The baseline discontinuities for <paramref name="serverId"/> inside [<paramref name="startUtc"/>,
-    /// <paramref name="endUtc"/>] (naive UTC, the chart's own window), oldest first; empty when none. One read
-    /// per Performance Trends load, shared by the four charts, because the markers are a fact about the window
-    /// and not about any one series on it.
+    /// <paramref name="endUtc"/>] (naive UTC), oldest first, empty when none. One read per Performance Trends load serves the
+    /// four charts, because the markers belong to the window and not to one series.
     /// </summary>
     public Task<IReadOnlyList<BaselineDiscontinuity>> GetBaselineDiscontinuitiesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

@@ -15,17 +15,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_kernel_stats</c> — the kernel's own CPU and disk figures per query (#2603).
-///
-/// <para>Deltas, because the counters are cumulative. A reset is detected the same way
-/// <c>DarlingPgWaitSamplingReader</c> does it, with one improvement this table can afford: the extension
-/// reports <c>stats_since</c>, so a reset is a RECORDED FACT rather than an inference from a counter that
-/// moved backwards. Both signals are used — the stamp changing is authoritative, and the backwards check
-/// still catches a wraparound the stamp would not.</para>
-///
-/// <para>Ranked by CPU. That is the figure this table exists to add: elapsed time already lives in
-/// <c>pg_statement_stats</c>, and ranking by bytes would answer a different question than the one the
-/// panel asks.</para>
+/// Reads <c>collect.pg_kernel_stats</c>, the kernel's own CPU and disk figures per query (#2603).
+/// <para>Deltas, because the counters are cumulative. A reset is detected as <c>DarlingPgWaitSamplingReader</c> does, plus <c>stats_since</c>
+/// changing (authoritative). The backwards check still catches a wraparound the stamp would not.</para>
+/// <para>Ranked by CPU, the figure this table adds. Elapsed time lives in <c>pg_statement_stats</c>.</para>
 /// </summary>
 public static class DarlingPgKernelStatsReader
 {
@@ -33,11 +26,9 @@ public static class DarlingPgKernelStatsReader
     /// <param name="ExecReadBytes">Bytes that reached the DEVICE. Zero means the page cache served the
     /// read, not that nothing was read.</param>
     /// <param name="CounterReset">The extension's counters were reset inside the window, so the figures
-    /// cover only the time since. Detected from <c>stats_since</c> moving, or from a counter going
-    /// backwards.</param>
-    /// <param name="QueryText">#7428: the statement text captured for <see cref="QueryId"/> in
-    /// <c>collect.pg_statement_text</c>, or null when the hourly capture has not reached that id yet (and for
-    /// id 0, which names no statement). Never an empty string standing in for "none".</param>
+    /// cover only the time since. Detected from <c>stats_since</c> moving or a counter going backwards.</param>
+    /// <param name="QueryText">#7428: the statement text for <see cref="QueryId"/> in <c>collect.pg_statement_text</c>, or null when the
+    /// hourly capture has not reached that id (and for id 0). Never an empty string standing in for "none".</param>
     public sealed record PgKernelStatRow(
         string? DatabaseName,
         long QueryId,
@@ -53,10 +44,8 @@ public static class DarlingPgKernelStatsReader
 
     /// <summary>
     /// One page of per-query CPU plus the denominator its shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the
-    /// window, not across the rows on the page. Off the same statement as the rows, as a window aggregate
-    /// over the differenced result before <c>LIMIT</c>, so it cannot drift from them. On the page rather than
-    /// on <see cref="PgKernelStatRow"/>: a fact about the window, not a statement.</para>
+    /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the window, not the page. It comes off the same
+    /// statement as a window aggregate before <c>LIMIT</c>, and sits on the page and not on <see cref="PgKernelStatRow"/> because it is a fact about the window.</para>
     /// </summary>
     public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double WindowTotalCpuMs);
 
@@ -86,8 +75,9 @@ public static class DarlingPgKernelStatsReader
        rows look anything up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY KEY
        (#2219), so the join is an index lookup per row on every store and cannot multiply a row, including when
        one query id appears under two databases: both rows carry the same text. */
-    public const string PgKernelStatsSql = """
-        WITH newest AS (
+    /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
+    private const string DifferencedCtes = """
+        newest AS (
             SELECT DISTINCT ON (database_name, query_id)
                    database_name, query_id, exec_user_time_ms, exec_system_time_ms,
                    exec_read_bytes, exec_write_bytes, major_faults, stats_since, collection_time
@@ -141,7 +131,26 @@ public static class DarlingPgKernelStatsReader
                 counter_reset,
                 collection_time
             FROM paired
-        ),
+        )
+        """;
+
+    private static string BuildPgKernelStatsSql(string rankedCte) => $"""
+        WITH {DifferencedCtes},
+        {rankedCte}
+        SELECT
+            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
+            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
+            t.query_text
+        FROM ranked AS r
+        LEFT JOIN collect.pg_statement_text AS t
+               ON  t.server_id = $1
+               AND t.queryid   = r.query_id
+        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
+        LIMIT $4
+        """;
+
+    /// <summary>The kernel read as it has always run: the window's first <c>$4</c> series by CPU. $1 server_id, $2/$3 window, $4 row cap.</summary>
+    public static readonly string PgKernelStatsSql = BuildPgKernelStatsSql("""
         ranked AS (
             SELECT
                 database_name,
@@ -158,16 +167,65 @@ public static class DarlingPgKernelStatsReader
             ORDER BY user_ms + system_ms DESC, database_name, query_id
             LIMIT $4
         )
+        """);
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$5</c>, one row per database that ran it. The pin sits after the window aggregate and before
+    /// the cap, so the id is returned even when it ranks below <c>$4</c> and <c>window_total_cpu_ms</c> stays the whole window's CPU. A separate
+    /// statement so the unpinned read keeps its plan.
+    /// </summary>
+    public static readonly string PgKernelStatsPinnedSql = BuildPgKernelStatsSql("""
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                user_ms,
+                system_ms,
+                read_bytes,
+                write_bytes,
+                major_faults,
+                counter_reset,
+                collection_time,
+                window_total_cpu_ms
+            FROM (
+                SELECT
+                    database_name,
+                    query_id,
+                    user_ms,
+                    system_ms,
+                    read_bytes,
+                    write_bytes,
+                    major_faults,
+                    counter_reset,
+                    collection_time,
+                    SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms
+                FROM differenced
+            ) AS windowed
+            WHERE query_id = $5
+            ORDER BY user_ms + system_ms DESC, database_name, query_id
+            LIMIT $4
+        )
+        """);
+
+    /// <summary>
+    /// #12291: the single-query page's kernel read as ONE row of sums over every database that ran <c>$4</c> (narrowed to <c>$5</c> when not NULL,
+    /// $1 server_id, $2/$3 window), summed in SQL so no per-database row or statement text reaches the service. A NULL <c>database_name</c> is out under a filter.
+    /// </summary>
+    public static readonly string PgKernelStatsSummarySql = $"""
+        WITH {DifferencedCtes},
+        pinned AS (
+            SELECT user_ms, system_ms, read_bytes, write_bytes
+            FROM differenced
+            WHERE query_id = $4
+            AND   ($5::text IS NULL OR database_name = $5)
+        )
         SELECT
-            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
-            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
-            t.query_text
-        FROM ranked AS r
-        LEFT JOIN collect.pg_statement_text AS t
-               ON  t.server_id = $1
-               AND t.queryid   = r.query_id
-        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
-        LIMIT $4
+            CAST(coalesce(SUM(user_ms), 0) AS double precision),
+            CAST(coalesce(SUM(system_ms), 0) AS double precision),
+            CAST(coalesce(SUM(read_bytes), 0) AS bigint),
+            CAST(coalesce(SUM(write_bytes), 0) AS bigint),
+            CAST(COUNT(*) AS integer)
+        FROM pinned
         """;
 
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window total.</summary>
@@ -180,15 +238,24 @@ public static class DarlingPgKernelStatsReader
     /// The paged read: <paramref name="limit"/> rows, most CPU first, and the whole window's CPU beside them.
     /// The MCP tool asks for <c>limit + 1</c> so it can OBSERVE truncation rather than infer it.
     /// </summary>
+    public static Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, limit, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads what the overload above reads). A pinned read returns that id, one row
+    /// per database, even when it ranks below <paramref name="limit"/>, and the page total stays the whole window's CPU.
+    /// </summary>
     public static async Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        long? queryId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var rows = new List<PgKernelStatRow>();
         double windowTotalCpuMs = 0;
-        await using var command = postgres.CreateCommand(PgKernelStatsSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgKernelStatsSql : PgKernelStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified) at the BIND — see any sibling reader: Npgsql infers timestamptz from
@@ -197,6 +264,8 @@ public static class DarlingPgKernelStatsReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -223,5 +292,29 @@ public static class DarlingPgKernelStatsReader
         }
 
         return new PgKernelStatsPage(rows, windowTotalCpuMs);
+    }
+
+    /// <summary>The sums of one queryid's kernel figures over the databases that ran it, and how many they are (#12291). Zero databases is the all-zero summary.</summary>
+    public sealed record PgKernelStatsSummary(double ExecUserTimeMs, double ExecSystemTimeMs, long ExecReadBytes, long ExecWriteBytes, int Databases);
+
+    /// <summary>#12291: one row of <see cref="PgKernelStatsSummarySql"/>. Nothing but the five sums crosses to the service.</summary>
+    public static async Task<PgKernelStatsSummary> GetPgKernelStatsSummaryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string? database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgKernelStatsSummarySql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new PgKernelStatsSummary(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt32(4))
+            : new PgKernelStatsSummary(0, 0, 0, 0, 0);
     }
 }

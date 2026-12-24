@@ -106,9 +106,6 @@ public sealed class ReleaseStatementGateWorkflowTests
         return steps;
     }
 
-    private static bool IsPackaging(Step s) =>
-        Regex.IsMatch(s.Text, @"dotnet publish |Compress-Archive|\bvpk\b");
-
     private static bool SetsTheGate(Step s) =>
         Regex.IsMatch(s.Text, @"DARLING_RELEASE_CUT\s*:\s*['""]?1['""]?\s*$", RegexOptions.Multiline);
 

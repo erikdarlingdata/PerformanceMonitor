@@ -11,9 +11,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
@@ -152,6 +155,85 @@ public sealed class ReadLockWaitLogTests : IDisposable
         await QueryStoreTop();
 
         Assert.Empty(Lines("Query Store top read took"));
+    }
+
+    /// <summary>#11245: one regressed query (a baseline run 40 hours back, a slower recent run), so the call goes on to the recent-plan lookup and the live plan fetch.</summary>
+    private async Task SeedRegressedQueryAsync(long queryId)
+    {
+        var now = DateTime.UtcNow;
+        await SeedQueryStoreRowAsync(now.AddHours(-40), queryId, 9, 100, 1000);
+        await SeedQueryStoreRowAsync(now.AddHours(-1), queryId, 10, 1000, 4000);
+    }
+
+    private async Task SeedQueryStoreRowAsync(DateTime collectionTime, long queryId, long planId, long executions, long avgCpuUs)
+    {
+        var collectionId = collectionTime.Ticks;
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
+     runtime_stats_interval_id, query_text, query_plan_text, last_execution_time)
+VALUES ($1, $2, $3, $4, 'AppDb', $5, $6, 'Regular', $7, $8, $8, 100, $9, '(@p1 int)SELECT * FROM dbo.Widgets WHERE Id = @p1', NULL, $2)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = collectionId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = planId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = executions });
+        cmd.Parameters.Add(new DuckDBParameter { Value = avgCpuUs });
+        cmd.Parameters.Add(new DuckDBParameter { Value = planId });
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>The call over the seeded query, past the recent-plan lookup and with a live fetch that answers at once (this host has no monitored instance to wait on).</summary>
+    private async Task<string> QueryStoreRegressionsAsync()
+    {
+        LiveQueryStorePlanFetch instant = (_, _, _) => Task.FromResult(new LiveQueryStorePlans(
+            new Dictionary<(string DatabaseName, long PlanId), string>(), new Dictionary<string, string>()));
+        var json = await McpQueryTools.GetQueryStoreRegressionsAsync(
+            _service, _serverManager, ServerName, 24, null, 30, false, null, McpDataDetail.Full, instant, TimeSpan.FromSeconds(3),
+            () => Task.FromResult(new Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>
+            {
+                [("AppDb", 11)] = new LocalDataService.RecentQueryStorePlan(10, ""),
+            }));
+        Assert.Equal(1, JsonDocument.Parse(json).RootElement.GetProperty("regression_count").GetInt32());
+        return json;
+    }
+
+    /// <summary>#11245: a slow get_query_store_regressions call logs one line with the lock wait, the connection count and each phase it ran.</summary>
+    [Fact]
+    public async Task SlowQueryStoreRegressionsRead_BehindAWriter_LogsTheLockWaitAndTheConnectionCount()
+    {
+        await SeedRegressedQueryAsync(11);
+        var expected = await ConnectionsAsync(QueryStoreRegressionsAsync);
+        Assert.True(expected >= 1);
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+
+        await RunBehindAWriterAsync(QueryStoreRegressionsAsync);
+
+        var line = Assert.Single(Lines("Query Store regressions read took"));
+        var (waitMs, connections) = LockWait(line);
+        Assert.True(waitMs >= HeldAtLeast.TotalMilliseconds, line);
+        Assert.Equal(expected, connections);
+        Assert.Matches(@"dropped databases \d+ ms, window floor \d+ ms, regressions read \d+ ms, window notice \d+ ms, recent plans \d+ ms, live plan fetch \d+ ms, other \d+ ms", line);
+    }
+
+    [Fact]
+    public async Task FastQueryStoreRegressionsRead_LogsNothing()
+    {
+        await SeedRegressedQueryAsync(11);
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.MaxValue;
+        AppLogger.DrainBufferedLines();
+
+        await QueryStoreRegressionsAsync();
+
+        Assert.Empty(Lines("Query Store regressions read took"));
     }
 
     [Fact]

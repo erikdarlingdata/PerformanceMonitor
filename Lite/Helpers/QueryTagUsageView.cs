@@ -26,9 +26,8 @@ public sealed record QueryTagUsageTable(
 public sealed record QueryTagUsageResult(string? Message, IReadOnlyList<QueryTagUsageTable> Tables);
 
 /// <summary>
-/// #5993 part B: the "Resource use by tag" view's model. It shapes what <see cref="QueryTagRollup"/> returns (the same roll-up
-/// <c>get_resource_use_by_tag</c> answers from) into one table per section, with the tag rows' own figures, the <c>untagged</c> row and
-/// the section's total. It never adds one section to another.
+/// #5993 part B: the "Resource use by tag" view's model. It shapes what <see cref="QueryTagRollup"/> returns (the roll-up <c>get_resource_use_by_tag</c> answers from)
+/// into one table per section: the tag rows, the <c>untagged</c> row and the section's total. It never adds one section to another.
 /// </summary>
 public static class QueryTagUsageView
 {
@@ -55,12 +54,12 @@ public static class QueryTagUsageView
             anyData |= facts.Any(f => QueryTagRollup.IsUnderTag(f.TagId, data.Tags, tagFilter));
             data.Unavailable.TryGetValue(section.Name, out var why);
             if (why is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} is unavailable: {why}");
-            Add(tables, QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), section);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), scope, allServers, data.Unwatched), section);
         }
 
         data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
         if (deadlockWhy is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
-        Add(tables, QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), QueryTagRollupSection.Deadlocks);
+        Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), scope, allServers, data.Unwatched), QueryTagRollupSection.Deadlocks);
 
         string? message = null;
         if (tagFilter is int id && !anyData && anyUnfiltered)
@@ -94,7 +93,7 @@ public static class QueryTagUsageView
                 var columns = Columns(section);
                 tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), columns,
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Total (all servers)" + (block.GetValueOrDefault("fleet_total_note") is string measured ? $", {measured}" : ""), Cells(figures, section))]));
             }
 
             return;

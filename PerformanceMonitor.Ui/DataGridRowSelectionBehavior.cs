@@ -14,13 +14,9 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Makes right-clicking a DataGrid select the row AND make the cell under the cursor current. WPF's
-/// DataGrid does neither on right-click by default, so context-menu actions that read
-/// <c>SelectedItem</c>/<c>CurrentItem</c> (e.g. "View Plan", "Copy Row") or <c>CurrentCell</c>
-/// (e.g. "Copy Cell") silently do nothing on a bare right-click — and any prior left-click selection
-/// is most commonly cleared by a background auto-refresh re-binding <c>ItemsSource</c>. Setting both
-/// the selected row and the current cell under the cursor makes every context-menu item act on what
-/// the user actually clicked, regardless of how the grid attaches its menu (row-level or grid-level).
+/// Makes right-clicking a DataGrid select the row AND make the cell under the cursor current. WPF does neither on right-click,
+/// so context-menu actions that read <c>SelectedItem</c>/<c>CurrentItem</c> ("View Plan", "Copy Row") or <c>CurrentCell</c>
+/// ("Copy Cell") silently do nothing, and a background refresh re-binding <c>ItemsSource</c> clears any earlier selection.
 /// Call <see cref="Enable"/> once at application startup to apply this app-wide.
 /// </summary>
 public static class DataGridRowSelectionBehavior

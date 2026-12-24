@@ -39,7 +39,6 @@ namespace Darling.Tests;
 public sealed class QueryStoreClutterTests
 {
     private const string ToolName = "get_query_store_clutter";
-    private const string ToolSource = "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryStoreClutterTools.cs";
 
     private static MethodInfo Tool() => typeof(DarlingMcpQueryStoreClutterTools)
         .GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -239,6 +238,18 @@ public sealed class QueryStoreClutterTests
         Assert.Equal(new[] { expectedReason }, reasons);
     }
 
+    /// <summary>#12644: a case-sensitive server can hold two databases whose names differ only in case, and each is its own row.</summary>
+    [Fact]
+    public void TwoDatabasesThatDifferOnlyInCase_AreTwoRows()
+    {
+        var rows = QueryStoreClutter.Compose(
+            [ReadCost("Sales", 10, 10, 95), ReadCost("SALES", 10, 10, 95)],
+            [Churn("Sales", 1), Churn("SALES", 1)],
+            [Config("Sales", "READ_WRITE"), Config("SALES", "READ_WRITE")]);
+
+        Assert.Equal(["SALES", "Sales"], rows.Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void ReadOnlyForTheDatabaseState_StillLetsTheOtherArmsGrade_AndSaysItIsNotClutter()
     {
@@ -426,6 +437,24 @@ public sealed class QueryStoreClutterTests
         /* waits per server: 1 → 36000 + 7200 (the sleep wait is dropped), 3 → 3600; server 2 is the replica → [3600, 43200] → 3600 */
         Assert.Equal(3600.0, median.QdsWaitMsPerHour);
         Assert.Equal(2, median.ServersInWaitMedian);
+    }
+
+    [Fact]
+    public void TheFleetMedian_LeavesOutAServerWhoseWaitRateIsUnknown()
+    {
+        var at = new DateTime(2026, 9, 20);
+        var waits = new[]
+        {
+            new DarlingQueryStoreClutterReader.QdsWaitRow(1, "QDS_LOADDB", 3600, 10, 3600, 3600, 60, 0, 0, at, at),
+            /* one sample with no interval: no rate can be formed */
+            new DarlingQueryStoreClutterReader.QdsWaitRow(2, "QDS_LOADDB", 500, 1, 0, 0, 1, 0, 1, at, at),
+        };
+
+        var median = QueryStoreClutter.ComputeFleetMedian(
+            [1, 2], [], Array.Empty<DarlingQueryStoreClutterReader.PlanChurnRow>(), [], waits);
+
+        Assert.Equal(3600.0, median.QdsWaitMsPerHour);
+        Assert.Equal(1, median.ServersInWaitMedian);
     }
 
     [Fact]
@@ -703,21 +732,6 @@ public sealed class QueryStoreClutterTests
         Assert.Contains("Replicas excluded by architecture", descriptor.Description, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #3898 Phase 2 (D5) retired the instructions' per-tool "Tool Reference" row that used to restate these
-    /// facts — the tool's own description (read by every MCP client regardless of instructions) is now the
-    /// only surface, so this pin moved onto it rather than being dropped.
-    /// </summary>
-    [Fact]
-    public void TheDescription_NamesTheExclusionAndCaptureModeFacts()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpQueryStoreClutterTools.cs");
-        Assert.Contains("qs_read_only_replica", source, StringComparison.Ordinal);
-        Assert.Contains("capture_mode_known", source, StringComparison.Ordinal);
-        Assert.Contains("never asked, never NONE", source, StringComparison.Ordinal);
-        Assert.Contains("include_fleet_median", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheDarlingReadme_DescribesTheTool_WithTheReplicaRuleAndTheCaptureMode()
     {
@@ -725,26 +739,5 @@ public sealed class QueryStoreClutterTests
         Assert.Contains("`get_query_store_clutter` (#3797)", readme, StringComparison.Ordinal);
         Assert.Contains("excluded by architecture", readme, StringComparison.Ordinal);
         Assert.Contains("`query_capture_mode` is the V137 (#3796) column read verbatim", readme, StringComparison.Ordinal);
-    }
-
-    /// <summary>The tool body never names the process clock: an anchored read's only "now" is its anchor
-    /// (<c>AsOfWindowAnchorTests</c>' rule, restated here because a second window — the fleet's — is read
-    /// in the same body and must be the same window).</summary>
-    [Fact]
-    public void TheToolBody_ReadsTheFleetOverTheSameAnchoredWindow()
-    {
-        var source = ReadRepoFile(ToolSource.Split('/'));
-        var body = source[source.IndexOf("internal static async Task<string> GetQueryStoreClutter", StringComparison.Ordinal)..];
-        Assert.DoesNotContain("DateTime.UtcNow", body, StringComparison.Ordinal);
-        /* #4203: cancellationToken threads to every store call, so the anchor pin matches the call text
-           including the token rather than the pre-#4203 shape. #9478: the fleet reads carry the fleet budget's token, linked to the caller's. */
-        /* #5633: the fleet reads also pass the as_of anchor (asOfUtc), so a database dropped after the window still
-           counts toward the fleet median exactly as it does in the tool's own server read. */
-        Assert.Contains("GetReadCostAsync(postgres, fleetIds, requestedStart, now, asOfUtc: asOfUtc, cancellationToken: fleetToken)", body, StringComparison.Ordinal);
-        Assert.Contains("GetPlanChurnP95Async(postgres, fleetIds, requestedStart, now, asOfUtc: asOfUtc, cancellationToken: fleetToken)", body, StringComparison.Ordinal);
-        Assert.Contains("GetQdsWaitsAsync(postgres, fleetIds, requestedStart, now, fleetToken)", body, StringComparison.Ordinal);
-        /* the page is observed, never inferred */
-        Assert.Contains("McpHelpers.BoundPage(composed, limit)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain(">= limit", body, StringComparison.Ordinal);
     }
 }

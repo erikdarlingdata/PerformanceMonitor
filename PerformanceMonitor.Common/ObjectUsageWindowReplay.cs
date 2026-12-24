@@ -45,22 +45,23 @@ internal readonly record struct ObjectUsageRun(
 internal readonly record struct ObjectUsageDeltaTotals(int ObjectId, long Reads, long Writes, DateTime? LastRead, DateTime? LastWrite);
 
 /// <summary>
-/// The window replay of the persisted object usage chain (#9349): what <see cref="ObjectUsageWindow"/> would have decided for each snapshot of the
-/// window, worked out from per-snapshot facts only, with no index rows. It runs the node layer of the shared stepper over the stored facts and, for
-/// each step after the baseline, proves that the chain's step IS the window's step (same compared snapshot, same restart decision). A step the
-/// window cannot take from the chain is a boundary step, recomputed from its raw rows. Anything the replay cannot prove sets
-/// <see cref="FallbackReason"/>: the caller then takes the full fold, so the answer never differs from it.
+/// The window replay of the persisted object usage chain (#9349): what <see cref="ObjectUsageWindow"/> would decide for each
+/// snapshot, worked out from per-snapshot facts with no index rows. After the baseline it proves each chain step IS the window's
+/// step (same compared snapshot, same restart decision). A step it cannot take from the chain is a boundary step, recomputed from
+/// raw rows. Anything it cannot prove sets <see cref="FallbackReason"/> and the caller takes the full fold.
 /// </summary>
 internal sealed class ObjectUsageWindowReplay
 {
     private readonly List<ObjectUsageReset> _resets = new();
     private readonly List<ObjectUsageBoundaryStep> _boundaries = new();
     private readonly List<string> _servers = new();
+    private ObjectUsageFoldPrefix? _prefix;
 
-    private ObjectUsageWindowReplay(DateTime coveredFrom, DateTime coveredTo)
+    private ObjectUsageWindowReplay(DateTime coveredFrom, DateTime coveredTo, DateTime chainFrom)
     {
         CoveredFrom = coveredFrom;
         CoveredTo = coveredTo;
+        ChainFrom = chainFrom;
     }
 
     /// <summary>Why the window cannot be answered from the chain; null when it can.</summary>
@@ -71,6 +72,10 @@ internal sealed class ObjectUsageWindowReplay
 
     /// <summary>The newest raw snapshot.</summary>
     public DateTime CoveredTo { get; }
+
+    /// <summary>The snapshot the chain's stored rows are read from: the baseline, or with a fold prefix (#11909) the first snapshot that has a
+    /// facts row. The deltas and runs are read from here, and the raw rows of it recheck the runs.</summary>
+    public DateTime ChainFrom { get; }
 
     /// <summary>How many snapshots the window holds, the baseline included.</summary>
     public int SnapshotCount { get; private set; }
@@ -91,22 +96,24 @@ internal sealed class ObjectUsageWindowReplay
     /// <summary>Every answering instance named, in the order first seen.</summary>
     public IReadOnlyList<string> AnsweringServerNames => _servers;
 
-    /// <summary>The collection times to read raw: the baseline and each boundary step.</summary>
-    public IReadOnlyList<DateTime> RawTimes => new[] { CoveredFrom }.Concat(_boundaries.Select(b => b.Time)).ToList();
+    /// <summary>The collection times to read raw: the chain's first snapshot and each boundary step.</summary>
+    public IReadOnlyList<DateTime> RawTimes => new[] { ChainFrom }.Concat(_boundaries.Select(b => b.Time)).ToList();
 
-    /// <summary>
-    /// Replays the window over the stored facts.
-    /// </summary>
+    /// <summary>Replays the window over the stored facts.</summary>
     /// <param name="facts">The pair's facts from the baseline to the newest raw snapshot, oldest first.</param>
     /// <param name="baseline">The baseline snapshot the full fold would start from.</param>
     /// <param name="newest">The newest raw snapshot.</param>
     /// <param name="currentVersion">The chain version the reader accepts.</param>
-    public static ObjectUsageWindowReplay Run(IReadOnlyList<ObjectUsageSnapshotFact> facts, DateTime baseline, DateTime newest, short currentVersion)
+    /// <param name="prefix">Set when the chain's first facts row is after the baseline (#11909): the fold from the baseline
+    /// through that row. The facts start at the snapshot the fold ended on.</param>
+    public static ObjectUsageWindowReplay Run(
+        IReadOnlyList<ObjectUsageSnapshotFact> facts, DateTime baseline, DateTime newest, short currentVersion, ObjectUsageFoldPrefix? prefix = null)
     {
         ArgumentNullException.ThrowIfNull(facts);
 
-        var replay = new ObjectUsageWindowReplay(baseline, newest);
-        if (facts.Count == 0 || facts[0].CollectionTime != baseline)
+        var chainFrom = prefix?.Result.CoveredTo ?? baseline;
+        var replay = new ObjectUsageWindowReplay(baseline, newest, chainFrom);
+        if (facts.Count == 0 || facts[0].CollectionTime != chainFrom)
         {
             replay.FallbackReason = "no facts row at the baseline";
             return replay;
@@ -124,8 +131,19 @@ internal sealed class ObjectUsageWindowReplay
             return replay;
         }
 
-        var tracker = new ObjectUsageNodeTracker();
-        foreach (var fact in facts)
+        /* With a prefix, the fold has already taken the first facts row's snapshot, and its tracker knows every instance the stretch saw. */
+        var tracker = prefix?.Nodes ?? new ObjectUsageNodeTracker();
+        if (prefix is not null)
+        {
+            replay._prefix = prefix;
+            replay.SnapshotCount = prefix.Result.SnapshotCount;
+            replay.LargestGap = prefix.Result.LargestGap;
+            replay.IndexResets = prefix.Result.IndexResets;
+            replay._resets.AddRange(prefix.Result.Resets);
+            replay._servers.AddRange(prefix.Result.AnsweringServerNames);
+        }
+
+        foreach (var fact in prefix is null ? facts : facts.Skip(1))
         {
             var step = tracker.Resolve(fact.CollectionTime, new ObjectUsageSnapshotFacts(fact.AnsweringServerName, fact.SqlServerStartTime));
             replay.SnapshotCount++;
@@ -181,13 +199,13 @@ internal sealed class ObjectUsageWindowReplay
     }
 
     /// <summary>
-    /// Puts the window's answer together from the three stored sums and the raw rows of the baseline and the boundary steps. Null, with a reason,
+    /// Builds the window's answer from the stored sums and the raw rows of the baseline and boundary steps. Null, with a reason,
     /// when the stored rows do not cover an object that has use.
     /// </summary>
     /// <param name="deltas">The stored deltas summed per object, boundary steps and the baseline left out.</param>
     /// <param name="runs">The pair's runs that overlap the window.</param>
     /// <param name="raw">The raw rows of <see cref="RawTimes"/>.</param>
-    /// <param name="fallbackReason">Why the answer cannot be built; null when it can.</param>
+    /// <param name="fallbackReason">Why the answer cannot be built, null when it can.</param>
     public ObjectUsageWindowResult? Assemble(
         IReadOnlyList<ObjectUsageDeltaTotals> deltas, IReadOnlyList<ObjectUsageRun> runs, IReadOnlyList<ObjectUsageSample> raw, out string? fallbackReason)
     {
@@ -284,6 +302,36 @@ internal sealed class ObjectUsageWindowReplay
                         acc.Writes += counters.Updates;
                     }
                 }
+            }
+        }
+
+        if (_prefix is { } prefix)
+        {
+            /* The fold's stretch (#11909): its sums, its stamps and its index ids join the stored rows' for the same object, and an object seen
+               only before the chain's first snapshot comes from the fold alone. */
+            foreach (var before in prefix.Result.Objects)
+            {
+                if (!objects.TryGetValue(before.ObjectId, out var acc))
+                {
+                    acc = new Accumulator
+                    {
+                        SchemaName = before.SchemaName,
+                        ObjectName = before.ObjectName,
+                        IsIndexedView = before.IsIndexedView,
+                        FirstSnapshot = before.FirstSnapshot,
+                        LastSnapshot = before.LastSnapshot,
+                    };
+                    objects.Add(before.ObjectId, acc);
+                }
+
+                acc.IsMemoryOptimized ??= before.IsMemoryOptimized;
+                acc.FirstSnapshot = before.FirstSnapshot < acc.FirstSnapshot ? before.FirstSnapshot : acc.FirstSnapshot;
+                acc.LastSnapshot = before.LastSnapshot > acc.LastSnapshot ? before.LastSnapshot : acc.LastSnapshot;
+                acc.IndexIds.UnionWith(prefix.IndexIds[before.ObjectId]);
+                acc.Reads += before.Reads;
+                acc.Writes += before.Writes;
+                acc.LastRead = ObjectUsageWindow.Newest(acc.LastRead, before.LastRead);
+                acc.LastWrite = ObjectUsageWindow.Newest(acc.LastWrite, before.LastWrite);
             }
         }
 

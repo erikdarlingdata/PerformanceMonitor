@@ -92,7 +92,7 @@ INSERT INTO config.config_notification_routes (metric_match, teams_url) VALUES (
         Assert.Equal(183, await ProbedVersionAsync(connection, ct));
 
         /* V184 and the rung above it (V185, #5812) both apply. */
-        Assert.Equal(StorageVersion.SchemaVersion - 183, await PgMigrations.MigrateAsync(connection, ct));
+        Assert.Equal(LadderCounts.Above(183), await PgMigrations.MigrateAsync(connection, ct));
         await AssertMigratedAsync(connection, ct);
 
         await ExecAsync(connection, Rung.Sql, ct);
@@ -111,7 +111,7 @@ INSERT INTO config.investigation_journal (event, actor, once_key) VALUES ('limit
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("1|1|20|100|15|240", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE agent_level IS NULL) || '|' || max(agent_max_per_hour) || '|' || max(agent_max_per_day)
        || '|' || max(agent_lease_minutes) || '|' || max(agent_expiry_minutes)

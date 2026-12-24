@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
@@ -47,7 +48,7 @@ public sealed class PgDeadlocksPlanCaptureResumeTests
     public void BothCollectors_DeclareTheResumeStateKey()
     {
         Assert.Equal(PgServerLogTail.ResumeStateKeys, PgDeadlocksCollector.Instance.StateKeys);
-        Assert.Equal(PgServerLogTail.ResumeStateKeys, PgPlanCaptureCollector.Instance.StateKeys);
+        Assert.Subset(PgPlanCaptureCollector.Instance.StateKeys.ToHashSet(), PgServerLogTail.ResumeStateKeys.ToHashSet());
     }
 
     [Theory]

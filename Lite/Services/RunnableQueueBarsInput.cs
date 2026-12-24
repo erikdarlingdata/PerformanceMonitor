@@ -12,12 +12,10 @@ using System.Globalization;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Validates the Settings window's two Runnable Queue boxes (#5641) as a PAIR. The rules are the ones
-/// <c>RunnableQueueEvaluator.ClampBars</c> applies when the engine reads the settings (each bar a whole number of at
-/// least 1, Critical never below Warning), but the window refuses a bad pair with a message instead of clamping it
-/// silently, so the stored bars are the bars the operator typed. Both bars change together or neither does: a
-/// half-applied pair would save a Critical the Warning no longer sits under. Pure, so the rules are testable without
-/// a WPF window.
+/// Validates the Settings window's two Runnable Queue boxes (#5641) as a pair, by the rules of
+/// <c>RunnableQueueEvaluator.ClampBars</c> (each bar a whole number of at least 1, Critical never below Warning). The
+/// window refuses a bad pair instead of clamping it, so the stored bars are the ones typed, and both change together or
+/// neither does.
 /// </summary>
 internal static class RunnableQueueBarsInput
 {

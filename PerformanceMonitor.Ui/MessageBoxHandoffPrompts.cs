@@ -11,11 +11,9 @@ using System.Windows;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Shared WPF <see cref="MessageBox"/>-based <see cref="IHandoffPrompts"/> so both apps show the
-    /// same upgrade-handoff dialogs (parity), parameterized by the app's display name. Runs early in
-    /// <c>App.OnStartup</c> (before the main window exists); an ownerless MessageBox is used because a
-    /// freshly-launched process's dialog comes up foreground, and an off-screen owner would mis-place
-    /// the box. (Guaranteed-topmost is a possible refinement, not correctness.)
+    /// Shared WPF <see cref="MessageBox"/>-based <see cref="IHandoffPrompts"/>, parameterized by the app's display name.
+    /// Runs early in <c>App.OnStartup</c>, before the main window exists, so the MessageBox is ownerless (an off-screen
+    /// owner would mis-place it).
     /// </summary>
     public sealed class MessageBoxHandoffPrompts : IHandoffPrompts
     {
@@ -41,9 +39,8 @@ namespace PerformanceMonitor.Ui
                 MessageBoxImage.Warning) == MessageBoxResult.Yes;
 
         /// <summary>
-        /// #9197: the one dialog for a start that failed because the single-instance mutex could not be created or opened
-        /// and no other instance is running. Both apps show it, so a person at the screen sees why the app did not open
-        /// instead of watching it close with nothing said.
+        /// #9197: the dialog for a start that failed because the single-instance mutex could not be created or opened
+        /// and no other instance is running.
         /// </summary>
         public static void ShowStartFailed(string appName, string reason) =>
             MessageBox.Show(
@@ -52,6 +49,14 @@ namespace PerformanceMonitor.Ui
                 $"{appName} — Start failed",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+
+        public void ShowStillStarting(string oldVersion) =>
+            MessageBox.Show(
+                $"A previous version ({oldVersion}) of {_appName} is still starting, so it can't be closed yet.\n\n" +
+                "Wait for it to finish starting, then open this version again. If it does not finish, close it first.",
+                $"{_appName} — Update",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
 
         public void ShowMustCloseElevatedManually(string oldVersion) =>
             MessageBox.Show(

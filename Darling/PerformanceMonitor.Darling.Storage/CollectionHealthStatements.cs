@@ -11,10 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-server 7-day collection-health statements (#5810), moved out of the service's reader (#6384) so the viewer's
-/// Sweep Pressure and Heaviest Collectors panels run the SAME statement the web's <c>get_collection_health</c> does, not
-/// a second copy. The service's <c>DarlingDataReader.CollectionHealthComposedSql</c> and the viewer's sweep read both
-/// point here.
+/// The per-server 7-day collection-health statements (#5810, #6384). The viewer's Sweep Pressure and Heaviest Collectors panels run the SAME
+/// statement as the web's <c>get_collection_health</c>, not a second copy. The service's
+/// <c>DarlingDataReader.CollectionHealthComposedSql</c> and the viewer's sweep read both point here.
 /// </summary>
 public static class CollectionHealthStatements
 {
@@ -244,26 +243,13 @@ public static class CollectionHealthStatements
         """;
 
     /// <summary>
-    /// The 7-day health read served from the hourly rollup (V186, #5810): the production statement behind
-    /// <c>GetCollectionHealthAsync</c>. Same parameters, columns, order and types as <c>CollectionHealthSql</c>;
-    /// every column but <c>p95_duration_ms</c> has the same value.
-    ///
-    /// <para><b>Where each hour comes from.</b> A closed hour the rollup holds for this server, from the window's first
-    /// whole hour on, is read from <c>collect.collection_log_hourly</c> (about 168 rows per collector for the week). Every
-    /// other part of the window is read from the raw log: the partial first hour, any closed hour the table does not hold
-    /// (the first passes after the upgrade, which backfill a day at a time, or passes that failed), and everything after
-    /// the newest rolled hour, the open hour included. Those slices are found as ranges of consecutive hours, so the raw
-    /// read is a few range scans, not a filter over the week, and an empty table reads the whole window raw. The raw
-    /// slices are aggregated with <c>CollectionLogHourly.AggregatesSql</c>, the expressions the writer uses, and the
-    /// parts are merged per collector: counts and sums add, maxima and instants take the MAX, and the average is
-    /// <c>sum::numeric / count</c>, which is what <c>AVG(integer)</c> computes. The keyed LATERAL lookups (#4955) and
-    /// the final column list are <c>FinalSelectSql</c>, the text <c>CollectionHealthSql</c> ends with, so they stay on the raw log.</para>
-    ///
-    /// <para><b>p95 is bucketed.</b> An exact percentile cannot be rebuilt from hourly rows, so the read sums the
-    /// duration histograms and reports the upper bound of the slot that holds the run at position <c>ceil(0.95 n)</c>
-    /// (<c>CollectionLogHourly.DurationBucketBounds</c>, within 47% of the exact value), capped at the window's
-    /// maximum duration so p95 never exceeds the max. The slot above an hour has no upper bound and reads the maximum.
-    /// NULL for a collector with no timed run, as before.</para>
+    /// The 7-day health read behind <c>GetCollectionHealthAsync</c>, from the hourly rollup (V186, #5810), matching
+    /// <c>CollectionHealthSql</c> except <c>p95_duration_ms</c>.
+    /// <para>Rolled closed hours come from <c>collect.collection_log_hourly</c>. The partial first hour, missing hours and the
+    /// tail come from the raw log using <c>CollectionLogHourly.AggregatesSql</c>. <c>FinalSelectSql</c> keeps the keyed
+    /// LATERAL lookups (#4955) on the raw log.</para>
+    /// <para>p95 is bucketed from duration histograms (<c>CollectionLogHourly.DurationBucketBounds</c>, within 47%), capped
+    /// at the maximum. The slot above an hour reads the maximum. NULL with no timed run.</para>
     /// </summary>
     public static readonly string ComposedSql = ComposeCollectionHealthSql();
 

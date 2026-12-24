@@ -9,10 +9,8 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// What the password key tools (#9644) need from the config the service started with: the folder that holds its active password
-/// key file, and whether <c>passwordKey</c> is set. The worker publishes them once, right after it loads darling.json at start.
-/// The tools read them here and never load the file again, because a load publishes the process-wide owned-secrets set, and
-/// that set follows the file the service started with until the next start.
+/// What the password key tools (#9644) need from the config the service started with: the folder of its active password key file and
+/// whether <c>passwordKey</c> is set. The tools read these and never reload the file, because a load republishes the process-wide owned-secrets set.
 /// </summary>
 public sealed class PasswordKeyStartupFacts
 {

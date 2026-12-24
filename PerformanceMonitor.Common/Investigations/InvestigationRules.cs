@@ -14,9 +14,8 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The rules every Level 1 investigation store and tool shares (#5632 Phase A; #5820 moved them here from Darling's
-/// <c>InvestigationRequestStore</c> and <c>DarlingMcpInvestigationTools</c> so Lite reads the same values): the grouping
-/// window, the claim limit, the agent id rule and the agent journal cap.
+/// The rules every Level 1 investigation store and tool shares (#5632, #5820): the grouping window, the claim limit, the
+/// agent id rule and the agent journal cap. Shared so Lite reads the same values.
 /// </summary>
 public static class InvestigationRules
 {
@@ -41,8 +40,7 @@ public static class InvestigationRules
 
     /// <summary>
     /// True when <paramref name="agentId"/> is 1 to <see cref="MaxAgentIdLength"/> characters from <c>[A-Za-z0-9._:-]</c>
-    /// (#5632 review round 2, L4; V184's check constraint), so it cannot carry a separator, a person's prefix with spaces,
-    /// or markup into the journal.
+    /// (V184's check constraint), so it cannot carry a separator, a person's prefix with spaces, or markup into the journal.
     /// </summary>
     public static bool IsValidAgentId(string? agentId) =>
         !string.IsNullOrEmpty(agentId) && agentId.Length <= MaxAgentIdLength
@@ -62,9 +60,9 @@ public static class InvestigationRules
 
     /// <summary>
     /// The Level 2 action tools (#5915): write tools an agent may call under the investigations arm, each through the one
-    /// gate with an <c>agent_action</c>. The ONE definition (#3684): the service's write policy builds its served set from
-    /// it and the brief composer names these in <c>allowed_actions</c>, so a tool added here (#5916) is both served and
-    /// named with no second edit. Mutes, custom alert rules and per-server threshold overrides (#5916), on the request's server only.
+    /// gate with an <c>agent_action</c>. The ONE definition (#3684): the service's write policy builds its served set from it
+    /// and the brief composer names these in <c>allowed_actions</c>. Mutes, custom alert rules and per-server threshold
+    /// overrides (#5916), on the request's server only.
     /// </summary>
     public static readonly IReadOnlyList<string> AgentActionToolNames = new[]
     {

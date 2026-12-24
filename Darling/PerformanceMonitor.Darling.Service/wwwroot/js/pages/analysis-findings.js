@@ -31,7 +31,8 @@
  */
 
 import { getSession, peekSession } from "../views-api.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash } from "../util.js";
+import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {
@@ -300,9 +301,17 @@ export function readableStory(key) {
   return words ? words[0].toUpperCase() + words.slice(1) : "";
 }
 
-/** The finding's own headline; a story key in words when it has none. Never the raw key. */
+const BAD_ACTOR_KEY = /^BAD_ACTOR_(.+)$/;
+
+/**
+ * The finding's own headline; a story key in words when it has none. Never the raw key. A per-query finding adds its query hash (#13056),
+ * because several of them share one headline. RecommendationCardCore.TitleFor also adds the database: this read returns none, and the card's text names it.
+ */
 export function findingTitle(f) {
-  return (f.advice && f.advice.headline) || readableStory(f.story_path) || f.category_name || f.category || "Finding";
+  const headline = f.advice && f.advice.headline;
+  const query = BAD_ACTOR_KEY.exec(rootKeyOf(f) || pathSegments(f)[0] || "");
+  if (headline && query) return headline + ": query " + query[1];
+  return headline || readableStory(f.story_path) || f.category_name || f.category || "Finding";
 }
 
 /* ─────────────────────────── state ─────────────────────────── */
@@ -517,6 +526,12 @@ function card(server, f, showTitle) {
   if (tab) {
     actions.push(el("a", { class: "btn small", href: storeHash("#/server/") + encodeURIComponent(server) + "/" + tab.id, text: "Open " + tab.label + " tab" }));
   }
+  /* #12273: a bad-actor finding names its statement in the root fact key, PG_BAD_ACTOR_<queryid>; the id opens that statement's page. */
+  const badActor = badActorQueryId(rootKeyOf(f) || String(f.story_path || "").split("→")[0]);
+  if (badActor) actions.push(el("span", { class: "muted" }, ["Statement ", pgQueryIdLink(server, badActor, null)]));
+  /* #12275 part 3: a plan regression's advice names the two plans it compares; the link opens that compare on the statement's page. */
+  const compare = planCompareCall(advice.remediation);
+  if (compare) actions.push(el("a", { class: "btn small", href: pgQueryHref(server, compare.queryid, null, compare.plan, compare.vs), text: "Compare plans" }));
   if (actions.length) kids.push(el("div", { class: "reco-actions" }, actions));
   return el("div", { class: "card reco-card" }, kids);
 }
@@ -540,7 +555,7 @@ export function renderFindings(server, res) {
   const groups = groupFindings(data.findings);
   /* #5558: databases left out because this node holds only a secondary copy of them in an availability group. */
   const replicaNote = typeof data.secondary_replica_note === "string" && data.secondary_replica_note ? noticeStrip(data.secondary_replica_note) : null;
-  if (!groups.length) return [keptWindowStrip(res), replicaNote, emptyStrip("No findings in this window.")];
+  if (!groups.length) return [keptWindowStrip(res), replicaNote, dataClaimStrip(data) || emptyStrip("No findings in this window.")];
   return [
     keptWindowStrip(res),
     replicaNote,

@@ -23,27 +23,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Lite Recommendations surface (WS1c). Renders the advise-only
-/// <see cref="LiteRecommendationItem"/> list from <see cref="LiteRecommendationsReader"/> as a
-/// card list grouped into collapsible Critical / Warning / Info sections — mirroring the
-/// Dashboard's Recommendations tab UX, but ADVISE-ONLY.
-///
-/// <para>
-/// Lite is local-DuckDB, so there is NO Apply button and NO privileged execution path here, and there
-/// permanently will not be (#2138): a per-workstation store cannot hold a shared audit trail of writes
-/// to a server, which is what a remediation journal has to be. Each card offers "Ask AI" (copies an
-/// MCP investigation prompt); cards whose finding carries a derivable copy-paste statement also
-/// offer "Copy fix". The Dashboard's "Open in Active Queries" deep-link is omitted: the Lite
-/// surface is a shared tab with a server selector, not a per-server tab that owns an Active Queries
-/// view.
-/// </para>
-///
-/// <para>
-/// "Refresh" re-reads the latest persisted finding batch (advise-only — Lite does not persist the
-/// drill-down detail the SQL generators need, so copy-paste SQL is usually absent on this path).
-/// "Generate now" runs an on-demand analysis and maps the freshly-enriched in-memory findings
-/// directly, so copy-paste SQL IS populated for that pass.
-/// </para>
+/// Lite's advise-only Recommendations tab. No Apply button or privileged execution path, permanently (#2138): a per-workstation store
+/// cannot hold a shared audit trail of writes. It is a shared tab, so no "Open in Active Queries" link. "Refresh"
+/// re-reads the persisted batch, which
+/// lacks the drill-down the SQL generators need, so copy-paste SQL is usually absent. "Generate now" populates it.
 /// </summary>
 public partial class RecommendationsTab : UserControl
 {
@@ -80,15 +63,12 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with required dependencies. <paramref name="duckDb"/> is the shared
-    /// DuckDB handle (for the finding-store read + Generate now); <paramref name="serverManager"/>
-    /// provides the server list and connection strings (Generate now). Mirrors the FinOps/Alerts
-    /// tabs' Initialize-from-MainWindow contract.
+    /// <paramref name="duckDb"/> serves the finding-store read and Generate now, <paramref name="serverManager"/> the server list and
+    /// connections.
     /// </summary>
-    /// <param name="scheduleManager">Supplies each collector's cadence on the selected server (#3896). May be null:
-    /// null bounds every read by the shipped default cadence.</param>
-    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when that server
-    /// has no tab open. The second place a card's clock comes from, after the server's own collected one
+    /// <param name="scheduleManager">Each collector's cadence on the selected server (#3896). Null bounds every read by the default
+    /// cadence.</param>
+    /// <param name="openTabClock">The open server tab's clock for a server id, or null (#4766). Second to the collected one
     /// (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
     public void Initialize(
         DuckDbInitializer duckDb, ServerManager serverManager, ScheduleManager? scheduleManager,
@@ -101,7 +81,11 @@ public partial class RecommendationsTab : UserControl
 
         _findingStore = new FindingStore(_duckDb);
         _reader = new LiteRecommendationsReader(_findingStore);
-        _dataService = new LocalDataService(_duckDb);
+        _dataService = new LocalDataService(_duckDb)
+        {
+            RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(serverManager, serverId),
+            EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(serverManager, serverId, collector),
+        };
         _historyProbe = new AnalysisService(_duckDb);
 
         PopulateServerSelector();
@@ -152,9 +136,8 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Re-reads recommendations for the selected server and re-renders. Read-only: surfaces the
-    /// Loaded or all-clear Empty state, or the insufficient-data state when there are no findings and the
-    /// server has not collected the history the analysis needs (<see cref="AnalysisHistoryGate"/>).
+    /// Re-reads recommendations for the selected server and re-renders. Read-only. Shows the insufficient-data state when there are
+    /// no findings and the server lacks the history the analysis needs (<see cref="AnalysisHistoryGate"/>).
     /// </summary>
     public async Task RefreshDataAsync()
     {
@@ -210,15 +193,16 @@ public partial class RecommendationsTab : UserControl
                 var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
                 var replicaNote = await ReadReplicaNoteAsync(serverId);
-                ApplyViewModel(LiteRecommendationsViewModel.FromItems(items, serverClock).WithReplicaNote(replicaNote));
+                var unwatched = items.Count == 0 ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) : null;
+                ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, unwatched, replicaNote));
             }
             while (_reloadRequested);
         }
         catch (Exception ex)
         {
             AppLogger.Error("Recommendations", $"Failed to load recommendations: {ex.Message}", ex);
-            // Fall back to the empty state rather than leaving the spinner up.
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
+            // The failed notice replaces the spinner. The empty state is the all-clear, which a failed read cannot give (#11994).
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
         finally
         {
@@ -226,14 +210,28 @@ public partial class RecommendationsTab : UserControl
         }
     }
 
+    /// <summary>The hours one analysis pass looks back, on this tab and in the background.</summary>
+    private const int AnalysisHours = 4;
+
     /// <summary>
-    /// The clock the cards of the server with <paramref name="serverId"/> convert on (#4766): that server's own
-    /// collected clock, else the clock of that server's own open tab (<paramref name="openTabClock"/>), else the
-    /// machine's (see <see cref="LiteRecommendationsViewModel.CardClock"/>). The read goes through the data service
-    /// directly and not through <c>McpServerLocalWindow.ClockForAsync</c>, whose UTC fallback is the MCP tools' and
-    /// not the desktop's: a server with no <c>server_properties</c> row yet is shown in UTC there and at the connect
-    /// probe's offset on its own tab. The tab's clock is asked for before the read, on the caller's (UI) thread,
-    /// because the open tabs are UI objects.
+    /// Why an empty list is not "All clear" (#12948): what the waits collector, which measures a pass's coverage, watched of the last
+    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite stores no result of a pass that found nothing, so a
+    /// reload asks the run history.
+    /// </summary>
+    internal static async Task<string?> UnwatchedNoteAsync(LocalDataService dataService, int serverId, ServerClock clock)
+    {
+        var end = DateTime.UtcNow;
+        var zone = ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock);
+        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "wait_stats", end.AddHours(-AnalysisHours), end,
+            t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm"), overRows: true));
+        return verdict.Sentence;
+    }
+
+    /// <summary>
+    /// The clock the cards of the server with <paramref name="serverId"/> convert on (#4766): its collected clock, else its open
+    /// tab's (<paramref name="openTabClock"/>), else the machine's (<see cref="LiteRecommendationsViewModel.CardClock"/>).
+    /// It does not use <c>McpServerLocalWindow.ClockForAsync</c>, whose UTC fallback is the MCP tools' and not the desktop's.
+    /// The tab's clock is asked for on the caller's (UI) thread because open tabs are UI objects.
     /// </summary>
     private static async Task<ServerClock> ReadCardClockAsync(
         LocalDataService dataService, int serverId, Func<int, ServerClock?> openTabClock)
@@ -244,13 +242,10 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Runs an on-demand analysis for the selected server (same construction path the background
-    /// collector uses), then renders the freshly-enriched in-memory findings directly — which, unlike
-    /// the stored-finding read path, carry drill-down detail, so copy-paste SQL is populated. If the
-    /// engine reports insufficient collected history, surfaces the insufficient-data state; if it
-    /// reports an empty analysis window (#3524/#3551 — the span gate passed on lifetime history but
-    /// the window itself collected nothing, a dead-collector shape), surfaces the window-empty
-    /// notice instead of the false all-clear an empty findings list would render as.
+    /// Runs an on-demand analysis for the selected server (the background collector's construction path) and renders the
+    /// freshly-enriched in-memory findings, which carry drill-down detail, so copy-paste SQL is populated. Insufficient collected
+    /// history shows the insufficient-data state. An empty analysis window (#3524, #3551: the span gate passed on lifetime
+    /// history but the window collected nothing) shows the window-empty notice, not a false all-clear.
     /// </summary>
     private async void GenerateNowButton_Click(object sender, RoutedEventArgs e)
     {
@@ -290,12 +285,21 @@ public partial class RecommendationsTab : UserControl
                 /* #3941: the store's shared baseline tier, which the scheduled passes keep warm. */
                 BaselineCache.For(_duckDb));
 
-            var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4));
+            var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: AnalysisHours));
 
             if (analysisService.InsufficientDataMessage is { Length: > 0 } message)
             {
                 StatusText.Text = string.Empty;
                 ApplyViewModel(LiteRecommendationsViewModel.InsufficientData(message));
+                return;
+            }
+
+            /* #11994: a pass that ended on a fault returned no finding, so mapping the empty list below would render the all-clear.
+               The failed notice takes the spinner's place. */
+            if (analysisService.LastPassFaulted)
+            {
+                StatusText.Text = "Generate failed. See log.";
+                ApplyViewModel(LiteRecommendationsViewModel.Failed());
                 return;
             }
 
@@ -308,6 +312,9 @@ public partial class RecommendationsTab : UserControl
                 return;
             }
 
+            var notAllClear = WindowCoverage.NotAllClearNote(
+                analysisService.LastWindowCoverage,
+                CollectionCaveats.Describe(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount));
             StatusText.Text = string.Empty;
             /* #8542: the cards of a fresh analysis follow the store's forcing state the way the stored load's do. */
             var items = await Task.Run(() => LiteRecommendationsReader.MapWithForcePlanStateAsync(
@@ -318,13 +325,18 @@ public partial class RecommendationsTab : UserControl
             var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
             var replicaNote = await ReadReplicaNoteAsync(serverId);
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(items, serverClock).WithReplicaNote(replicaNote));
+            if (items.Count == 0)
+            {
+                notAllClear ??= await UnwatchedNoteAsync(_dataService, serverId, serverClock);
+            }
+
+            ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, notAllClear, replicaNote));
         }
         catch (Exception ex)
         {
             AppLogger.Error("Recommendations", $"Failed to generate recommendations: {ex.Message}", ex);
             StatusText.Text = "Generate failed. See log.";
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
         finally
         {
@@ -422,6 +434,7 @@ public partial class RecommendationsTab : UserControl
         var replicaNote = vm.State is LiteRecommendationsState.Loaded or LiteRecommendationsState.Empty ? vm.ReplicaNote : null;
         ReplicaNoteText.Text = replicaNote ?? string.Empty;
         ReplicaNoteText.Visibility = replicaNote is null ? Visibility.Collapsed : Visibility.Visible;
+        FailedMessage.Visibility = vm.State is LiteRecommendationsState.Failed ? Visibility.Visible : Visibility.Collapsed;
 
         switch (vm.State)
         {
@@ -449,6 +462,14 @@ public partial class RecommendationsTab : UserControl
                 InsufficientDataMessage.Visibility = Visibility.Collapsed;
                 WindowEmptyMessage.Text = vm.WindowEmptyMessage;
                 WindowEmptyMessage.Visibility = Visibility.Visible;
+                break;
+
+            case LiteRecommendationsState.Failed:
+                LoadingOverlay.IsLoading = false;
+                SectionsScroll.Visibility = Visibility.Collapsed;
+                EmptyMessage.Visibility = Visibility.Collapsed;
+                InsufficientDataMessage.Visibility = Visibility.Collapsed;
+                WindowEmptyMessage.Visibility = Visibility.Collapsed;
                 break;
 
             case LiteRecommendationsState.Empty:

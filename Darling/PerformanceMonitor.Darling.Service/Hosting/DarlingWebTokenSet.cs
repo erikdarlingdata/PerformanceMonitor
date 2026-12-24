@@ -15,8 +15,7 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
 /// The named web dashboard tokens one web host start serves (#7735), the twin of <c>DarlingMcpTokenSet</c>: each entry of
-/// <c>web.network.tokens</c> that <see cref="Check"/> passes, with its role. The shared token is not in here: it stays required,
-/// the sign-in leg compares it first, and it keeps its edit seat. With no named token this class changes nothing.
+/// <c>web.network.tokens</c> that <see cref="Check"/> passes, with its role. The shared token is not in here: it stays required and keeps its edit seat.
 /// </summary>
 internal sealed class DarlingWebTokenSet
 {
@@ -90,11 +89,10 @@ internal sealed class DarlingWebTokenSet
 
     /// <summary>
     /// What is wrong with <c>web.network.tokens</c>, one sentence per problem, never a token value. <paramref name="resolve"/> reads an
-    /// entry's token and the reason it could not be read. <paramref name="sharedToken"/> is the resolved shared web token, empty when
-    /// none; <paramref name="mcpTokens"/> every MCP token value, served or not (#6265: a holder of an MCP token must not sign in to the web
-    /// as a person). <paramref name="usable"/> receives the entries that may be served: an entry with a bad name or role, a token that
-    /// could not be read, one under the length floor, one that shares its value or its name with another token, or one whose value an
-    /// MCP token has, is not served.
+    /// entry's token and the reason it could not be read. <paramref name="sharedToken"/> is the resolved shared web token, empty when none.
+    /// <paramref name="mcpTokens"/> is every MCP token value, served or not (#6265: an MCP token holder must not sign in to the web as a person).
+    /// <paramref name="usable"/> receives the entries that may be served. Not served: a bad name or role, an unreadable token, one under the
+    /// length floor, one sharing a value or name with another token, or one whose value an MCP token has.
     /// </summary>
     internal static List<string> Check(
         WebNetworkConfig? network, string sharedToken, IReadOnlyList<string>? mcpTokens,

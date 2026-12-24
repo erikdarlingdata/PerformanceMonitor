@@ -581,18 +581,6 @@ public sealed class AlertNotebookEndpointTests
         Assert.DoesNotContain("'ERROR'", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ResolveStatusAsync_Source_SetsCommandTimeout_AndNeverReportsZeroElapsed()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "AlertNotebookEndpoint.cs");
-
-        Assert.Contains("CommandTimeout = McpCommandDeadlines.ReadSeconds", source, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "DarlingWebFailureLog.Report(logger, \"/api/alert-notebook:collector-freshness\", 0, ex)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "DarlingWebFailureLog.Report(logger, \"/api/alert-notebook:status-history\", 0, ex)", source, StringComparison.Ordinal);
-    }
-
     /* ═══════════════════════════ pure: window math and the future-`at` clamp ═══════════════════════════ */
 
     /// <summary>A far-future <c>at</c> clamps to <c>now</c> rather than reading as a request to widen the

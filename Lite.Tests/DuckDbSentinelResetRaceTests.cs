@@ -65,21 +65,37 @@ public class DuckDbSentinelResetRaceTests : IDisposable
             GetCollectorStateAsync(serverId, collector, CancellationToken.None);
     }
 
+    /// <summary>How long the test waits for the racing write to put its first row in the table before it fails
+    /// the run. The write takes its lock and writes that row within milliseconds of starting, so this is a hang
+    /// bound only.</summary>
+    private static readonly TimeSpan WriteStartGuard = TimeSpan.FromSeconds(30);
+
+    private static long RacerRowCount(DuckDB.NET.Data.DuckDBConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM collector_state WHERE collector_name = 'racer'";
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
     /// <summary>
     /// #4343's core claim for the collection-write sites: a reset that starts while a collection-cycle
     /// write holds its connection must wait for it rather than race it, and the next cycle's write must
     /// land in the file the reset actually produced.
     ///
-    /// <para><b>Why a head start, not a synchronization point.</b> On the fixed shape the outcome does not
-    /// depend on timing at all — <see cref="RemoteCollectorService.SaveCollectorStateAsync"/> and
-    /// <see cref="DuckDbInitializer.ResetDatabaseAsync"/> both take <c>s_dbLock</c>, so
-    /// <see cref="ReaderWriterLockSlim"/>'s own exclusivity serializes them regardless of exactly when
-    /// either starts — there is no CI-timing-dependent way for this test to go red on correct code. The
-    /// 25ms head start and the 4,000-entry state dict exist only to give the BROKEN shape (the write with
-    /// no lock at all) a realistic chance of still having its connection open when the reset's
-    /// <c>ReleaseSentinel()</c>/<c>File.Delete</c> runs — the exact precondition #4343 exists to make safe.
-    /// Confirmed empirically: reverting <c>SaveCollectorStateAsync</c>'s <c>AcquireWriteLock()</c> call
-    /// turns this test red (see the PR body for the run).</para>
+    /// <para><b>Why the reset starts on a signal, not after a delay (#12125).</b> The exclusivity of
+    /// <see cref="ReaderWriterLockSlim"/> serializes <see cref="RemoteCollectorService.SaveCollectorStateAsync"/>
+    /// and <see cref="DuckDbInitializer.ResetDatabaseAsync"/> (both take <c>s_dbLock</c>), but it does not choose
+    /// which one goes first. This test's claim is about the order write first, reset second, so the reset must
+    /// not start until the write has provably begun. A fixed 25 ms head start did not prove that: a loaded runner
+    /// can take longer than that to run the write's first line, the reset then took the lock first, and the whole
+    /// write landed in the fresh file afterwards (the "found 1000 key(s)" failure). The test now waits until the
+    /// write's first row is visible from a second, lock-free connection. A row exists only after the write took its
+    /// lock (the fixed shape), opened its connection and ran a statement, so the reset starts while the
+    /// write still holds its connection whatever the runner's speed. The 1,000-entry state dict keeps the write in
+    /// its loop for a real slice of wall-clock time, which is what lets the BROKEN shape (the write with no lock at
+    /// all) still have its connection open when the reset's <c>ReleaseSentinel()</c>/<c>File.Delete</c> runs, the
+    /// exact precondition #4343 exists to make safe. Reverting <c>SaveCollectorStateAsync</c>'s
+    /// <c>AcquireWriteLock()</c> call turns this test red.</para>
     /// </summary>
     [Fact]
     public async Task ResetDatabaseAsync_StartingWhileACollectionCycleWriteHoldsItsConnection_WaitsAndTheNextWriteLandsInTheNewFile()
@@ -103,9 +119,18 @@ public class DuckDbSentinelResetRaceTests : IDisposable
 
         var writeTask = Task.Run(() => writer.SaveAsync(serverId: 1, "racer", racingState));
 
-        /* A head start: long enough that the writer has entered its lock and begun the loop before the
-           reset even attempts to start, on either shape. */
-        await Task.Delay(25);
+        /* The reset starts only once the write is inside its loop with its connection open (#12125). The poll
+           reads through a connection of its own that takes no lock, so it neither waits behind the writer's
+           lock nor takes part in it, and it is closed again before the reset runs: an open connection here
+           would keep the instance alive across the reset's file delete, which is the thing under test. The
+           guard bounds a write that never starts, it is not a wait the test relies on. */
+        using (var probe = initializer.CreateConnection())
+        {
+            probe.Open();
+            Assert.True(
+                SpinWait.SpinUntil(() => RacerRowCount(probe) > 0, WriteStartGuard),
+                "The collection-cycle write never wrote its first row, so the reset was not started against it.");
+        }
 
         var resetTask = Task.Run(() => initializer.ResetDatabaseAsync());
 

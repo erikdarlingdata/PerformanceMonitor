@@ -387,6 +387,78 @@ public sealed class PgTargetTileBehaviourWalKernelSampledTests
         }
     }
 
+    private const string CpuFallbackServerName = "darling-pg-tile-cpu-burn-fallback";
+    private static readonly int CpuFallbackServerId = ServerIdHelper.GetDeterministicHashCode(CpuFallbackServerName);
+
+    /// <summary>The fallback names the top statement of the hour with the highest peak, not the largest id.</summary>
+    [Fact]
+    public async Task CpuBurn_UnderMinTileSamplesEveryTile_NamesTheBusiestHoursTopStatement_Exactly()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the tile behaviour tests.");
+
+        const long busyHourId = -9_223_372_036_854_775_797L;
+        const long quietHourId = 8_123_456_789_012_345_679L;
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteCpuBurnRowsAsync(connection, CpuFallbackServerId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, CpuFallbackServerId, CpuFallbackServerName, MonitoredEngineKind.Postgres, 18, ct);
+            await PlantCanaryDatabaseStatsRowAsync(connection, CpuFallbackServerId, CpuFallbackServerName, WindowStartT, ct);
+            await PlantCpuBurnHistoryAsync(connection, CpuFallbackServerId, CpuFallbackServerName, WindowStartT, 4, CpuBaseCores, ct);
+
+            /* Two collections per hour: every tile is under MinTileSamples. Hour 2 is the busiest (5 cores against 2)
+               and busyHourId leads it; quietHourId, the larger number, leads the other three. */
+            const string sql = @"
+WITH s AS (
+    SELECT h, h * 60 + i * 20 AS m,
+           CASE WHEN h = 2 THEN 5.0 ELSE 2.0 END * 60000 * (CASE WHEN i = 0 THEN 40 ELSE 20 END) AS cpu_ms
+    FROM generate_series(0, 3) AS h CROSS JOIN generate_series(0, 1) AS i
+),
+inc AS (
+    SELECT m, $5::bigint AS query_id, cpu_ms * CASE WHEN h = 2 THEN 0.8 ELSE 0.2 END AS user_inc FROM s
+    UNION ALL
+    SELECT m, $6::bigint, cpu_ms * CASE WHEN h = 2 THEN 0.2 ELSE 0.8 END FROM s
+)
+INSERT INTO pg_kernel_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id,
+     exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since)
+SELECT $1 + m, $2 + (m * interval '1 minute'), $3, $4, 'app', query_id,
+       SUM(user_inc) OVER (PARTITION BY query_id ORDER BY m), 0, 0, 0, 0, 0, 0, $2 - interval '1 day'
+FROM inc";
+            using (var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 60 })
+            {
+                command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 27_000_000L);
+                command.Parameters.AddWithValue(WindowStartT);
+                command.Parameters.AddWithValue(CpuFallbackServerId);
+                command.Parameters.AddWithValue(CpuFallbackServerName);
+                command.Parameters.AddWithValue(busyHourId);
+                command.Parameters.AddWithValue(quietHourId);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            var detector = new PgTargetAnomalyDetector(postgres, new PgTargetBaselineProvider(postgres));
+            var facts = await detector.DetectAnomaliesAsync(FourHourContext(CpuFallbackServerId, CpuFallbackServerName));
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AnomalyCpuBurn);
+
+            Assert.False(fact.Metadata.ContainsKey("tile_local_hour"), "under MinTileSamples in every tile, the fallback fact must not carry tile keys");
+            Assert.Equal(busyHourId, fact.QueryId);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteCpuBurnRowsAsync(cleanup, CpuFallbackServerId, cleanupCt));
+        }
+    }
+
     /* ───────────────────────── sampled waits: scenario 1 only (robust arm) ───────────────────────── */
 
     private const string SampledWaitShiftServerName = "darling-pg-tile-sampled-wait-shift-4h";

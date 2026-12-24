@@ -18,10 +18,8 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Deadlocks deadlock-graph viewer (W1e) — copied from Lite's <c>ServerTab.Deadlock.cs</c>. The row
-/// already carries the graph XML (fetched with the grid), so there is no second fetch; the shared
-/// <see cref="DeadlockGraphParser"/> parse runs off the UI thread (CPU-bound XML walk) and only the render
-/// touches the UI. Reuses the shared .Ui <see cref="DeadlockGraphControl"/> + <see cref="GraphViewerWindow"/>.
+/// The deadlock-graph viewer, copied from Lite's <c>ServerTab.Deadlock.cs</c>. The row already carries the graph XML.
+/// The <see cref="DeadlockGraphParser"/> parse runs off the UI thread and only the render touches it.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -35,13 +33,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "View Victim Plan" on a deadlock row: opens the BEST-EFFORT victim plan the deadlock carries
-    /// (deadlocks.victim_query_plan_xml, #1368 / V7 — one plan per deadlock, threaded onto every process
-    /// row) in the shared Plan Viewer host — NO live SQL, the same stored-plan surface Top Queries uses.
-    /// The context item is gated per row on <see cref="DeadlockProcessDetail.HasVictimQueryPlan"/> (a NULL
-    /// plan — the common case, and always so under Lite — shows it disabled), so this only fires with a
-    /// captured plan; the guard here is belt-and-braces. Lite's "Get Actual Plan" (live) has no viewer
-    /// equivalent and is omitted everywhere.
+    /// "View Victim Plan": opens the best-effort victim plan the deadlock carries (deadlocks.victim_query_plan_xml, #1368)
+    /// in the Plan Viewer. The context item is gated on <see cref="DeadlockProcessDetail.HasVictimQueryPlan"/>, so the guard here is a backstop.
     /// </summary>
     private void ViewVictimQueryPlan_Click(object sender, RoutedEventArgs e)
     {

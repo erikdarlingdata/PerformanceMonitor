@@ -12,8 +12,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// What stays usable while the full-window store/config failure message shows (#4648). The message covers
-/// only the content column; the sidebar entries that read no store stay usable, the rest are disabled.
-/// Pure, so the rule is pinned without a window.
+/// only the content column, so sidebar entries that read no store stay usable and the rest are disabled.
 /// </summary>
 internal static class StoreUnavailableShell
 {

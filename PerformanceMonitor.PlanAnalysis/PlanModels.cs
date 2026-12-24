@@ -12,10 +12,8 @@ public class ParsedPlan
     public List<PlanBatch> Batches { get; set; } = new();
 
     /// <summary>
-    /// Set when the tree walk in <see cref="ShowPlanParser.Parse"/> throws (including its own
-    /// recursion-depth and size guards against hostile plan XML). Callers get a plan object
-    /// with an empty or partial <see cref="Batches"/> list and this message, instead of the
-    /// exception itself.
+    /// Set when the tree walk in <see cref="ShowPlanParser.Parse"/> throws (including its recursion-depth
+    /// and size guards against hostile XML). The plan then has an empty or partial <see cref="Batches"/>.
     /// </summary>
     public string? ParseError { get; set; }
 
@@ -26,30 +24,23 @@ public class ParsedPlan
     public bool ExceedsParseLimit { get; set; }
 
     /// <summary>
-    /// True when the text is a ShowPlan document: XML whose root element is <c>ShowPlanXML</c> in the showplan namespace.
-    /// Set before the tree walk, so a plan the walk refuses for its depth, or fails on, is still known to be a plan. False
-    /// for text that is not XML, for XML that is something else, and for text over the parser's character limit, which is
-    /// not read (<see cref="ExceedsParseLimit"/>).
+    /// True when the text is a ShowPlan document (root <c>ShowPlanXML</c> in the showplan namespace).
+    /// Set before the tree walk, so a plan refused for depth is still known to be a plan. False for
+    /// non-XML, other XML, and text over the character limit (<see cref="ExceedsParseLimit"/>).
     /// </summary>
     public bool IsShowPlanXml { get; set; }
 
     /// <summary>
-    /// #4514: descends into stored procedure and UDF bodies via the shared
-    /// <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/> walk, so an EXEC &lt;procedure&gt;
-    /// plan whose only missing-index suggestions live in the body is no longer reported as
-    /// having none.
+    /// Descends into procedure and UDF bodies via <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/>,
+    /// so an EXEC plan whose missing indexes live in the body still reports them (#4514).
     /// </summary>
     public List<MissingIndex> AllMissingIndexes => PlanStatements.EnumerateAll(this)
         .SelectMany(s => s.MissingIndexes)
         .ToList();
 
     /// <summary>
-    /// Every plan warning across all statements — statement-level (added by PlanAnalyzer) plus
-    /// per-operator (parsed onto PlanNode.Warnings) — gathered by walking each statement's node
-    /// tree, including stored procedure and UDF bodies (#4514) via the shared
-    /// <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/> walk. Mirrors the manual gather the
-    /// drill-down does, centralized here so the WS4 fact collector and the drill-down enrichment
-    /// share a single definition.
+    /// Every plan warning, statement-level (PlanAnalyzer) plus per-operator (<c>PlanNode.Warnings</c>),
+    /// including procedure and UDF bodies via <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/> (#4514).
     /// </summary>
     public List<PlanWarning> AllWarnings => PlanStatements.EnumerateAll(this)
         .SelectMany(s => s.PlanWarnings.Concat(NodeWarnings(s.RootNode)))
@@ -75,19 +66,16 @@ public class PlanBatch
 public class PlanStatement
 {
     /// <summary>
-    /// SQL Server caps StatementText at 4,000 characters when it writes showplan XML, so a
-    /// statement at or near that length is almost certainly missing its tail. The few characters
-    /// of margin absorb the trimming the server does around the boundary.
+    /// SQL Server caps StatementText at 4,000 characters in showplan XML. The margin absorbs the
+    /// trimming the server does around the boundary.
     /// </summary>
     public const int TruncationLengthThreshold = 3990;
 
     public string StatementText { get; set; } = "";
 
     /// <summary>
-    /// True when <see cref="StatementText"/> looks like it hit the showplan cap. The plan carries
-    /// no marker for this, so length is the only signal there is — and the consequence is not
-    /// cosmetic: a statement cut mid-token is not valid T-SQL, so anything that tries to re-run or
-    /// format it fails for reasons that look unrelated to the plan.
+    /// True when <see cref="StatementText"/> looks like it hit the showplan cap. The plan has no marker,
+    /// so length is the only signal. A statement cut mid-token is not valid T-SQL and fails to re-run or format.
     /// </summary>
     public bool IsTextTruncated => StatementText.Length >= TruncationLengthThreshold;
 
@@ -223,9 +211,8 @@ public class PlanNode
     public double EstimateRebinds { get; set; }
     public double EstimateRewinds { get; set; }
     /// <summary>
-    /// The RelOp EstimateExecutions attribute when the plan carries it, else 0. Builds such as 2022 CU28
-    /// and 2025 CU11 do not write it; <see cref="RowEstimateHelper.GetEstimatedExecutions"/> then
-    /// falls back to rebinds + rewinds + 1.
+    /// The RelOp EstimateExecutions attribute, else 0. Some builds (2022 CU28, 2025 CU11) omit it, and
+    /// <see cref="RowEstimateHelper.GetEstimatedExecutions"/> falls back to rebinds + rewinds + 1.
     /// </summary>
     public double EstimateExecutions { get; set; }
     public int EstimatedRowSize { get; set; }
@@ -256,9 +243,8 @@ public class PlanNode
     public bool IsExpensive => CostPercent >= 25;
 
     /// <summary>
-    /// True when SQL Server lowered this operator's subtree cost to the statement cost: a node at the
-    /// statement cost that costs more than its parent. Its real cost is unknown and larger, so
-    /// <see cref="EstimatedOperatorCost"/> and <see cref="CostPercent"/> are 0 and stay out of rankings.
+    /// True when SQL Server lowered this operator's subtree cost to the statement cost. Its real cost is
+    /// unknown, so <see cref="EstimatedOperatorCost"/> and <see cref="CostPercent"/> are 0 and stay out of rankings.
     /// </summary>
     public bool CostCapped { get; set; }
 
@@ -469,34 +455,24 @@ public class PlanWarning
     public SpillDetail? SpillDetails { get; set; }
 
     /// <summary>
-    /// Who says so — SQL Server itself, or the analyzer. Defaults to <see cref="PlanWarningSource.Analyzer"/>
-    /// because the analyzer builds the large majority of warnings. Everything the parser lifts out of
-    /// the plan's own &lt;Warnings&gt; element is stamped <see cref="PlanWarningSource.SqlServer"/> in one
-    /// place, at the single return of ShowPlanParser.ParseWarningsFromElement, so a new engine warning
-    /// cannot be added and forgotten. A warning the engine wrote into the plan is a record of what
-    /// happened when the query ran; an analyzer rule is an inference from plan shape, and an inference
-    /// can be wrong about a particular plan in a way the engine's own record cannot be.
+    /// Who says so: SQL Server or the analyzer. Defaults to <see cref="PlanWarningSource.Analyzer"/>.
+    /// <c>ShowPlanParser.ParseWarningsFromElement</c> stamps every warning from the plan's own
+    /// &lt;Warnings&gt; element <see cref="PlanWarningSource.SqlServer"/> at its single return. An engine
+    /// warning records what happened at run time, an analyzer rule infers from plan shape and can be wrong.
     /// </summary>
     public PlanWarningSource Source { get; set; } = PlanWarningSource.Analyzer;
 
     /// <summary>
-    /// The analyzer rule that produced this finding, set where the rule emits it (#4535). Ported
-    /// from erikdarlingdata/PerformanceStudio dev (85492a1) commit dcc06db,
-    /// <c>src/PlanViewer.Core/Models/PlanModels.cs:412-423</c>. Null for anything no numbered rule
-    /// produced: the engine's own warnings and the wait-stats findings. This step adds the field
-    /// only; no rule stamps it yet.
+    /// The analyzer rule that produced this finding (#4535). Null for the engine's own warnings and the
+    /// wait-stats findings. Ported from erikdarlingdata/PerformanceStudio dev (85492a1) commit dcc06db.
     /// </summary>
     public int? RuleNumber { get; set; }
 
     /// <summary>
-    /// The operators this finding actually came from, so a reader can be taken to them (#4534).
-    ///
-    /// <para>A list rather than a single id, because the honest answers are genuinely different.
-    /// A key lookup came from exactly one operator. A table variable warning came from every
-    /// operator that touched one, which on a big plan is several. And some findings have no
-    /// operator at all — "High Compile CPU" happened before a single row was read, and
-    /// "UDF Execution" is reported by SQL Server at the statement level only. Those keep this
-    /// empty, so a consumer offers no navigation rather than picking somewhere arbitrary.</para>
+    /// The operators this finding came from, so a reader can navigate to them (#4534). A key lookup has
+    /// one, a table variable warning has every operator that touched one. Findings with no operator
+    /// ("High Compile CPU", "UDF Execution", reported at statement level) leave it empty, so a consumer
+    /// offers no navigation.
     /// </summary>
     public List<int> OriginNodeIds { get; set; } = new();
 
@@ -512,12 +488,9 @@ public class PlanWarning
     public string? ActionableFix { get; set; }
 
     /// <summary>
-    /// True for rules that predate the benefit-scoring framework and haven't been folded into
-    /// A/B/C/D categorization yet, so reviewers know which findings to hold to a higher bar vs
-    /// which are known-legacy. Ported from erikdarlingdata/PerformanceStudio dev (85492a1)
-    /// commit aabbaa2, <c>src/PlanViewer.Core/Models/PlanModels.cs:459</c>. Set by
-    /// <see cref="PlanAnalyzer"/>'s legacy-marking pass, never on the engine's own warnings
-    /// (<see cref="PlanWarningSource.SqlServer"/>).
+    /// True for rules not yet folded into the A/B/C/D benefit categories, so reviewers hold them to a
+    /// higher bar. Ported from erikdarlingdata/PerformanceStudio dev (85492a1) commit aabbaa2. Set by
+    /// <see cref="PlanAnalyzer"/>'s legacy-marking pass, never on <see cref="PlanWarningSource.SqlServer"/> warnings.
     /// </summary>
     public bool IsLegacy { get; set; }
 }
@@ -544,10 +517,9 @@ public class MemoryGrantInfo
     public long GrantedMemoryKB { get; set; }
     public long MaxUsedMemoryKB { get; set; }
     /// <summary>
-    /// True when the plan XML carried a MaxUsedMemory attribute. An actual plan does, and there 0
-    /// means the query used none of its grant. An estimated plan, or a plan with no runtime grant
-    /// info, does not, and there <see cref="MaxUsedMemoryKB"/> is 0 only because nothing was
-    /// reported. A rule that acts on "used nothing" must check this first.
+    /// True when the plan XML carried a MaxUsedMemory attribute. An estimated plan or one with no runtime
+    /// grant info lacks it and <see cref="MaxUsedMemoryKB"/> is 0 only because nothing was reported, so
+    /// a rule that acts on "used nothing" checks this first.
     /// </summary>
     public bool HasMaxUsedMemory { get; set; }
     public long GrantWaitTimeMs { get; set; }

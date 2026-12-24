@@ -13,15 +13,9 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// #10366: the read side of <see cref="DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement"/>.
-/// The collector keeps the newest 50 sub-second tempdb auto-grows per cycle and records the rest only as that
-/// count in <c>collection_log.error_message</c>, so <c>get_default_trace_events</c> (Darling and Lite) sums it
-/// over the window and returns it beside <c>by_event</c>. Without it a caller reads 50 stored grows per cycle as
-/// the whole count during an auto-growth storm.
-///
-/// <para>One SQL definition, over the relation each store reads (PostgreSQL and DuckDB take the same <c>$n</c>
-/// parameters): <see cref="Sql"/> over Darling's <c>collection_log</c> and <see cref="SqlWithArchive"/> over Lite's
-/// <c>v_collection_log</c>. The sum is in C# through <see cref="CollectorMeasurementNote.TryReadCount"/>, which is the
-/// grammar's own inverse and reads a whole token only.</para>
+/// The collector keeps the newest 50 sub-second tempdb auto-grows per cycle and records the rest only as a count in
+/// <c>collection_log.error_message</c>. This sums that count over a window so <c>get_default_trace_events</c> returns it.
+/// <see cref="Sql"/> reads Darling's <c>collection_log</c>, <see cref="SqlWithArchive"/> Lite's <c>v_collection_log</c>.
 /// </summary>
 public static class TempDbAutoGrowsDropped
 {
@@ -33,24 +27,16 @@ public static class TempDbAutoGrowsDropped
         "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. tempdb_autogrows_dropped is how many the cap dropped in the collection cycles stamped inside this window, so add it to the stored tempdb auto-grows for the full count. A cycle is stamped after its events, so the dropped grows of a cycle at either edge can belong to the neighbouring window. by_event counts every database, so read it with database_name = tempdb for the stored tempdb figure.";
 
     /// <summary>
-    /// The notes of the cycles in a window that dropped tempdb auto-grows, read from the hot <c>collection_log</c>
-    /// table: Darling's text, whose table holds every cycle until retention deletes it. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> the window on <c>collection_time</c> (naive UTC, start exclusive and end inclusive, the window
-    /// edge every instant-row read here keeps, so a cycle stamped exactly on the start is counted once across
-    /// back-to-back windows). The collector name is the whole of the key's prefix, so on Darling
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves the range. The window
-    /// is the cycle's own collection time, not the event time: a cycle runs after its events, so an event on the
-    /// window's edge is counted with the cycle that read it. <see cref="SqlWithArchive"/> is the same text over Lite's
-    /// archive view.
+    /// Notes of the cycles in a window that dropped tempdb auto-grows, from the hot <c>collection_log</c> table.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> the window on <c>collection_time</c> (naive UTC, start exclusive, end
+    /// inclusive). The window is the cycle's collection time, not the event time, so an event on the edge is counted
+    /// with the cycle that read it. Served by <c>idx_collection_log_watermark</c>.
     /// </summary>
     public static readonly string Sql = SqlOver("collection_log");
 
     /// <summary>
-    /// The same read as <see cref="Sql"/> over <c>v_collection_log</c>, Lite's hot-plus-archive view. Lite archives
-    /// <c>collection_log</c> to Parquet after 7 days, and all of it on the size-triggered reset, while the stored trace
-    /// rows beside the count come from <c>v_default_trace_events</c>: a read of the hot table alone answered 0 for an
-    /// archived window. The server, collector and window predicates stay, so the view's scan is bounded the way
-    /// the other <c>v_collection_log</c> reads are.
+    /// The same read over <c>v_collection_log</c>, Lite's hot-plus-archive view: the hot table alone answers 0 for an
+    /// archived window. The server, collector and window predicates stay so the view's scan is bounded.
     /// </summary>
     public static readonly string SqlWithArchive = SqlOver("v_collection_log");
 
@@ -83,9 +69,8 @@ public static class TempDbAutoGrowsDropped
     }
 
     /// <summary>
-    /// Whether a database selection reaches tempdb, the only database the cap drops rows for. A selection of
-    /// other databases did not drop anything, so its answer carries no count. <paramref name="chosen"/> empty or
-    /// null is every database, minus <paramref name="excluded"/>.
+    /// Whether a database selection reaches tempdb, the only database the cap drops rows for.
+    /// <paramref name="chosen"/> empty or null is every database, minus <paramref name="excluded"/>.
     /// </summary>
     public static bool CoversTempDb(IReadOnlyCollection<string>? chosen, IReadOnlyCollection<string>? excluded)
     {

@@ -45,18 +45,13 @@ public sealed class McpMemoryTools
     }
 
     /// <summary>
-    /// The <c>get_memory_stats</c> payload for one snapshot, built from the row and the ONE engine edition the tool read for this
-    /// answer (<see cref="McpEngineCapability.EngineEditionAsync"/>; <see cref="CollectorEngineCapability.UnknownEngineEdition"/>
-    /// when the store has none). <c>engine_edition</c> (null when the edition is unknown), <c>memory_note</c> and the memory-state
-    /// pair all follow that one value. The row carries no edition.
+    /// The <c>get_memory_stats</c> payload for one snapshot and the engine edition the tool read
+    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> if none). Darling's tool emits the same shape
+    /// and words.
     ///
-    /// <para>On an Azure SQL Database (engine edition 5) <c>total_physical_memory_mb</c> is the database's memory limit and
-    /// <c>available_physical_memory_mb</c> the room left under it, not the host's RAM, and a utilization near 100% is normal there.
-    /// The keys keep their names on every edition, so the payload gains a <c>memory_note</c>, last, that says so. The collector
-    /// stores the constant "Available" as the memory state there, which is not a reading, so <c>system_memory_state</c> is null and
-    /// <c>system_memory_state_note</c> says why (<see cref="ServerHardwareScope.MemoryStateOrNull"/>). Every other edition keeps the
-    /// stored state and no <c>memory_note</c>, and its <c>system_memory_state_note</c> is null. Darling's tool emits the same
-    /// shape in the same words.</para>
+    /// <para>On Azure SQL Database (edition 5) <c>total_physical_memory_mb</c> is the database's memory limit, so a
+    /// last <c>memory_note</c> is added. The stored memory state there is a constant "Available", so
+    /// <c>system_memory_state</c> is null with a note (<see cref="ServerHardwareScope.MemoryStateOrNull"/>).</para>
     /// </summary>
     internal static string MemoryStatsPayload(string serverName, MemoryStatsRow stats, int engineEdition)
     {
@@ -64,7 +59,7 @@ public sealed class McpMemoryTools
         {
             server = serverName,
             /* #3541 A10: the one stamp every latest-snapshot read publishes, under the one name. */
-            captured_at = stats.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(stats.CollectionTime),
             total_physical_memory_mb = stats.TotalPhysicalMemoryMb,
             available_physical_memory_mb = stats.AvailablePhysicalMemoryMb,
             memory_utilization_pct = Math.Round(stats.MemoryUtilizationPercent, 1),
@@ -85,7 +80,7 @@ public sealed class McpMemoryTools
         return ServerHardwareScope.WithMemoryNote(scoped).ToJsonString(McpHelpers.JsonOptions);
     }
 
-    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail. A reply over the 32,768-byte response budget keeps the newest whole points: budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, narrow hours_back, or pass a wider bucket_minutes when the note offers one)." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetMemoryTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -132,14 +127,15 @@ public sealed class McpMemoryTools
                     return precondition;
                 }
 
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
-                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats", $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."))
+                        McpQueryTools.QuietWindowMessage(emptyNotice, $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No memory stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: the memory_stats collector has stored nothing at all for this server. Check that collection is running and that the server is enabled; get_memory_stats will be equally empty until it does."),
-                    dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
             }
 
             /* Joined from the memory-grant series (#3548), SUM(granted_memory_mb) across pools per snapshot — the
@@ -152,10 +148,19 @@ public sealed class McpMemoryTools
                both SKUs — see BaselineDiscontinuities; Darling's DarlingMcpTrendTools carries the same block. */
             var discontinuities = await dataService.GetBaselineDiscontinuitiesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.MemoryTrend(
+            var trendReply = await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.MemoryTrend(
                 resolved.DisplayName, hours_back, points, grants, bucketMinutes, bucket_minutes is not null,
                 budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
                 dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
+
+            /* #11243: a week of memory points ran past the 32,768-byte response budget with no word of it. The newest whole points that fit are
+               kept and the reply says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
+               width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
+               the note offers a wider bucket_minutes and the caller passes it. Darling's twin. */
+            return McpResponseBudget.CapArrayInReply(
+                trendReply, "trend", "newest points kept, oldest first", "points",
+                kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes, keepNewest: true);
         }
         catch (Exception ex)
         {
@@ -202,7 +207,7 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 /* Every row shares this stamp by construction (the read is every clerk at MAX(collection_time)). */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 clerks = result
             }, McpHelpers.JsonOptions);
         }
@@ -212,7 +217,7 @@ public sealed class McpMemoryTools
         }
     }
 
-    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> A reply past the 32 KB budget drops the oldest events and says so (budget_truncated, budget_note). Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetMemoryPressureEvents(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -243,7 +248,7 @@ public sealed class McpMemoryTools
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No memory pressure events found in the requested time range.",
                         (await McpQueryTools.WindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
-                            windowEnd.AddHours(-hours_back), windowEnd, "memory_pressure_events", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                            windowEnd.AddHours(-hours_back), windowEnd, "memory_pressure_events", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["memory_pressure_events"]);
             }
 
             /* #4966: where this server's memory_pressure_events data starts for the window. The list is windowed on sample_time,
@@ -255,7 +260,10 @@ public sealed class McpMemoryTools
                 () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, requestedStart, windowEnd),
                 requestedStart, windowEnd, "memory_pressure_events");
 
-            return JsonSerializer.Serialize(new
+            string? rowCapNote = page.Truncated
+                ? McpEventListBudget.RowCapLimitNote(page.ShownEvents, page.TotalEvents, limit, McpHelpers.MaxTop)
+                : null;
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -274,9 +282,7 @@ public sealed class McpMemoryTools
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -290,13 +296,42 @@ public sealed class McpMemoryTools
                 },
                 events = rows.Select(r => new
                 {
-                    sample_time = r.SampleTime.ToString("o"),
+                    sample_time = McpHelpers.FormatUtcInstant(r.SampleTime),
                     memory_notification = r.MemoryNotification,
                     memory_indicators_process = r.MemoryIndicatorsProcess,
                     memory_indicators_system = r.MemoryIndicatorsSystem,
                     memory_node_id = r.MemoryNodeId
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #13021: rows with no event at medium or worse read as "no pressure", so the reply says how much of the range was watched. Darling's twin does the same. */
+            if (page.MediumOrWorseEvents == 0)
+            {
+                reply = McpHelpers.WithWatchVerdict(
+                    reply, await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "memory_pressure_events", requestedStart, windowEnd, overRows: true), windowEnd);
+            }
+
+            /* #11243: the page above is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the
+               32,768-byte response budget with no word of it. The newest events that fit are kept, whole events only, still oldest first
+               (the page is the newest limit rows, so it is the oldest that go). budget_truncated and budget_note say so beside the
+               limit_note, which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept.
+               Darling's twin does the same. */
+            return McpResponseBudget.CapArrayInReply(
+                reply, "events", "newest events kept, oldest first", "events",
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
+                onKept: (payload, kept) =>
+                {
+                    var keptRows = rows.Skip(rows.Count - kept).ToList();
+                    var shownEvents = LocalDataService.CountMemoryPressureEvents(keptRows);
+                    payload["events_returned"] = shownEvents;
+                    /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every measured size
+                       sets the note, so the uncut size gets the row cap's own back. */
+                    payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
+                    payload["rows_returned"] = kept;
+                    payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
+                },
+                keepNewest: true);
         }
         catch (Exception ex)
         {
@@ -305,7 +340,7 @@ public sealed class McpMemoryTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
-    [McpServerTool(Name = "get_resource_semaphore"), Description("Resource semaphore stats: granted/available memory vs target/max-target ceiling, waiters, timeout/forced pressure, window ends at as_of. TWO READS, per semaphore+pool: grants[] is the NEWEST snapshot (moment: captured_at/age_seconds); window[] aggregates EVERY snapshot (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (not_collected first). sample_interval_seconds/interval_known null/false on a restart-marker or pre-column row; its zero deltas aren't 'no timeouts'. <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory against the target/max-target ceiling, waiter counts, and timeout/forced grant pressure indicators. High waiter counts or rising timeout/forced deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per resource semaphore and pool), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per (resource_semaphore_id, pool_id): peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting for a grant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). Each grants[] row also carries sample_interval_seconds, the measured seconds its two deltas accrued over; it is null with interval_known false when the row is a restart marker (no delta was knowable, so the zero deltas beside it are not 'no timeouts') or predates the column. interval_seconds is the interval these deltas cover, null when it can't be known - the same name the latch and spinlock tools use; sample_interval_seconds carries the same value and is kept for existing readers. " + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
+    [McpServerTool(Name = "get_resource_semaphore"), Description("Same snapshots as get_memory_grants, per semaphore+pool, plus target/max-target ceilings its grants[]/window[] omit. Granted/available memory, waiters, timeout/forced pressure, window ends at as_of. TWO READS: grants[] is the NEWEST snapshot (moment: captured_at/age_seconds); window[] aggregates EVERY snapshot (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (not_collected first). interval_known false (restart marker or pre-column): zero deltas aren't 'no timeouts'. <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory against the target/max-target ceiling, waiter counts, and timeout/forced grant pressure indicators. High waiter counts or rising timeout/forced deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per resource semaphore and pool), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per (resource_semaphore_id, pool_id): peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting for a grant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). Each grants[] row also carries sample_interval_seconds, the measured seconds its two deltas accrued over; it is null with interval_known false when the row is a restart marker (no delta was knowable, so the zero deltas beside it are not 'no timeouts') or predates the column. interval_seconds is the interval these deltas cover, null when it can't be known - the same name the latch and spinlock tools use; sample_interval_seconds carries the same value and is kept for existing readers. " + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static async Task<string> GetResourceSemaphore(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -338,7 +373,7 @@ public sealed class McpMemoryTools
 
             var result = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 resource_semaphore_id = r.ResourceSemaphoreId,
                 pool_id = r.PoolId,
                 target_memory_mb = Math.Round(r.TargetMemoryMb, 2),
@@ -370,9 +405,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -387,7 +422,7 @@ public sealed class McpMemoryTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Windowed)]
-    [McpServerTool(Name = "get_memory_grants"), Description("Gets resource semaphore stats: granted vs available workspace memory per resource pool, waiters, timeout/forced grant deltas, over a window ending at as_of (default 1h). TWO READS: grants[] is the NEWEST snapshot in the window (a moment: captured_at/age_seconds), one row per pool; window[] aggregates EVERY snapshot in it, per pool (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (or not_collected first). <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory per resource pool, waiter counts, and timeout/forced grant deltas. High waiter counts or rising timeout deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per pool, summed across its semaphores), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per pool: peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting on the pool at one instant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
+    [McpServerTool(Name = "get_memory_grants"), Description("Per-pool read of the snapshots get_resource_semaphore keeps per semaphore (it adds the target/max-target ceilings). Granted vs available workspace memory, waiters, timeout/forced grant deltas, over a window ending at as_of (default 1h). TWO READS: grants[] is the NEWEST snapshot in the window (a moment: captured_at/age_seconds); window[] aggregates EVERY snapshot in it, per pool (peak waiters+when, peak/min memory, summed timeout/forced deltas). Read window[] for 'was there pressure', grants[] for 'is there pressure now'. No rows: unavailable (or not_collected first). <<GUIDE>> Gets resource semaphore statistics showing granted vs available workspace memory per resource pool, waiter counts, and timeout/forced grant deltas. High waiter counts or rising timeout deltas indicate memory grant pressure affecting query performance. TWO READS UNDER ONE WINDOW: grants[] is the NEWEST snapshot in the window (one row per pool, summed across its semaphores), stamped once as captured_at with age_seconds against the window's end - it is a moment, not the window. window[] aggregates EVERY snapshot in the window per pool: peak_waiter_count and peak_waiters_at (the most sessions ever seen waiting on the pool at one instant and when), peak_granted_memory_mb and peak_granted_at (the largest granted memory and when - not the time of peak waiters), min_available_memory_mb, and timeout_errors_in_window / forced_grants_in_window (the SUM of the per-interval deltas across the window). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.MemoryGrantWindowReadOrder)]
     public static async Task<string> GetMemoryGrants(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -423,7 +458,7 @@ public sealed class McpMemoryTools
 
             var result = latest.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 pool_id = r.PoolId,
                 available_memory_mb = Math.Round(r.AvailableMemoryMb, 2),
                 granted_memory_mb = Math.Round(r.GrantedMemoryMb, 2),
@@ -438,9 +473,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = latestTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(latestTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(latestTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -461,22 +496,21 @@ public sealed class McpMemoryTools
         "window[] peaks are sampled once per collection interval and can miss a wait or grant shorter than it; a peak of 0 does not rule out grant pressure (check RESOURCE_SEMAPHORE in get_wait_stats). A peak of 0 has a null *_at.";
 
     /// <summary>
-    /// The window half's payload shape, shared by both lenses so the same key set describes a semaphore's
-    /// window and a pool's window (the pool lens carries a null <c>resource_semaphore_id</c>, which
-    /// <see cref="McpHelpers.JsonOptions"/> writes rather than drops — the key is present on both so a caller
-    /// can read one shape). Twin of Darling's <c>DarlingMcpMemoryGrantTools.WindowShape</c>.
+    /// The window half's payload shape, shared by both lenses. The pool lens carries a null <c>resource_semaphore_id</c>, which
+    /// <see cref="McpHelpers.JsonOptions"/> writes, so the key set is the same on both. Twin of Darling's
+    /// <c>DarlingMcpMemoryGrantTools.WindowShape</c>.
     /// </summary>
     internal static object WindowShape(MemoryGrantWindowRow w) => new
     {
         resource_semaphore_id = w.ResourceSemaphoreId,
         pool_id = w.PoolId,
         snapshots_in_window = w.SnapshotsInWindow,
-        first_snapshot_at = w.FirstSnapshotAt.ToString("o"),
-        last_snapshot_at = w.LastSnapshotAt.ToString("o"),
+        first_snapshot_at = McpHelpers.FormatUtcInstant(w.FirstSnapshotAt),
+        last_snapshot_at = McpHelpers.FormatUtcInstant(w.LastSnapshotAt),
         peak_waiter_count = w.PeakWaiterCount,
-        peak_waiters_at = w.PeakWaiterCount > 0 ? w.PeakWaitersAt.ToString("o") : null,
+        peak_waiters_at = w.PeakWaiterCount > 0 ? McpHelpers.FormatUtcInstant(w.PeakWaitersAt) : null,
         peak_granted_memory_mb = Math.Round(w.PeakGrantedMemoryMb, 2),
-        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? w.PeakGrantedAt.ToString("o") : null,
+        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? McpHelpers.FormatUtcInstant(w.PeakGrantedAt) : null,
         min_available_memory_mb = Math.Round(w.MinAvailableMemoryMb, 2),
         timeout_errors_in_window = w.TimeoutErrorsInWindow,
         forced_grants_in_window = w.ForcedGrantsInWindow

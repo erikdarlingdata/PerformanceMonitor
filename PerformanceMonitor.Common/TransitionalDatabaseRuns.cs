@@ -13,9 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #9270: the one place that knows how a database in a transitional state (RESTORING, RECOVERING, RECOVERY_PENDING: the minutes
-/// after a restart or failover, or a standby that stays restoring) is treated by <c>database_config</c> capture. Both products read it:
-/// the early recapture of the collector and the change diff (<see cref="ConfigChangeDiff.DiffDatabaseConfigChanges"/>).
+/// How a database in a transitional state (RESTORING, RECOVERING, RECOVERY_PENDING: minutes after a restart or
+/// failover, or a standby that stays restoring) is treated by <c>database_config</c> capture (#9270). Both products
+/// read it: the collector's early recapture and the change diff (<see cref="ConfigChangeDiff.DiffDatabaseConfigChanges"/>).
 /// </summary>
 public static class TransitionalDatabaseRuns
 {
@@ -32,9 +32,9 @@ public static class TransitionalDatabaseRuns
     public const int MaxRecaptures = 6;
 
     /// <summary>
-    /// A run of transitional captures of one database is stuck once it holds a capture this long after the run's first. One step short
-    /// of the full hour of early recaptures, so the last early recapture always counts even with scheduling jitter. A run that ends
-    /// before this (a restart or failover) is not a state change worth a row; a stuck one is.
+    /// A run of transitional captures of one database is stuck once it holds a capture this long after the run's first.
+    /// One step short of the full hour of early recaptures, so scheduling jitter cannot skip the last one. A run that ends
+    /// before this (a restart or failover) is not a state change worth a row. A stuck one is.
     /// </summary>
     public static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(RecaptureMinutes * (MaxRecaptures - 1));
 
@@ -42,11 +42,10 @@ public static class TransitionalDatabaseRuns
     public sealed record Capture(DateTime Time, string Database, string? State);
 
     /// <summary>
-    /// The stateless early-recapture rule, read from the server's own stored captures (all of them; the run lengths come from the data, so a
-    /// restart of either product changes nothing). True when some database in the server's newest capture has all three of: a transitional
-    /// state in that capture, a settled capture before its current run of transitional captures, and fewer than
-    /// <c>1 + <see cref="MaxRecaptures"/></c> captures in that run. A database transitional since it was first seen (a standby)
-    /// has no settled capture before its run, and a stuck one has used its repeats, so neither holds the collector at ten minutes.
+    /// The stateless early-recapture rule, read from the server's stored captures (run lengths come from the data, so a
+    /// restart of either product changes nothing). True when a database in the newest capture has a transitional state,
+    /// a settled capture before its current run, and fewer than <c>1 + <see cref="MaxRecaptures"/></c> captures in that run.
+    /// A database transitional since first seen (a standby) has no settled capture, and a stuck one has used its repeats.
     /// A database missing from the newest capture (dropped) does not count.
     /// </summary>
     public static bool RecaptureIsDue(IEnumerable<Capture> captures)

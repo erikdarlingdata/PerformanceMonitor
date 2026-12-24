@@ -20,13 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Custom Views manager (#6390 S5), <see cref="KnownPatternsWindow"/>'s shape: the stored views grouped by folder, New /
-/// Rename / Move to folder / Delete / Import JSON / Export JSON, and a JSON editor with Validate and Save. Every read and write goes
-/// through <see cref="ViewerDataService"/> (<see cref="CustomViewStore"/> and <see cref="CustomViewValidation"/> in Storage), so a view saved
-/// here is the view the web shows and a definition the web would refuse gets the same sentence. A save carries the version it loaded,
-/// and a stale one is refused with the store's own text. Each write button is on only when the store login holds that privilege on the
-/// views table (not <see cref="ViewerDataService.IsReadOnly"/>, which the narrow <c>viewer</c> grant does not follow), and the window says
-/// which privilege is missing.
+/// The viewer's Custom Views manager (#6390 S5): the stored views grouped by folder, with a JSON editor. Reads and writes go
+/// through <see cref="ViewerDataService"/>, so a view saved here is the view the web shows. A save carries the version it
+/// loaded, and a stale one is refused with the store's own text. Each write button is on only when the store login holds that
+/// privilege on the views table (not <see cref="ViewerDataService.IsReadOnly"/>, which the narrow <c>viewer</c> grant does not
+/// follow).
 /// </summary>
 public partial class CustomViewsWindow : Window
 {

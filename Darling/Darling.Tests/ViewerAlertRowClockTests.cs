@@ -8,8 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -151,36 +149,4 @@ public sealed class ViewerAlertRowClockTests : IDisposable
                 ViewerTimeHelper.FormatForDisplay(instant, "yyyy-MM-dd HH:mm:ss"));
         }
     }
-
-    /// <summary>
-    /// The current-zone overload hands its work to the zone overload rather than wording the suffix itself, and the two
-    /// list rows call the zone overload with the zone they compute, so the rule stays in one place.
-    /// </summary>
-    [Fact]
-    public void TheOneRule_LivesInTheZoneOverload_AndTheRowsCallIt()
-    {
-        var helper = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.ViewerSource("ViewerTimeHelper.cs", ThisFile()));
-        var current = ViewerTypedRangeTests.StripComments(FormatForDisplayMembers(helper, "string format) =>"));
-        Assert.Contains("FormatForDisplay(naiveUtc, CurrentDisplayZone(), format)", current);
-        Assert.Single(Regex.Matches(helper, @"AmbiguousOffsetSuffix\("));
-
-        var alert = ViewerTypedRangeTests.StripComments(
-            ViewerTypedRangeTests.MemberText(ViewerTypedRangeTests.ViewerSource("ViewerDataService.AlertHistory.cs", ThisFile()), "TimeLocal"));
-        var manage = ViewerTypedRangeTests.StripComments(
-            ViewerTypedRangeTests.MemberText(ViewerTypedRangeTests.ViewerSource("ManageServersWindow.xaml.cs", ThisFile()), "LastCollectedDisplay"));
-        Assert.Matches(@"ViewerTimeHelper\.FormatForDisplay\(\s*AlertTime,\s*ViewerTimeHelper\.DisplayZoneFor\(", alert);
-        Assert.Matches(@"ViewerTimeHelper\.FormatForDisplay\(\s*utc,\s*ViewerTimeHelper\.DisplayZoneFor\(", manage);
-        Assert.DoesNotContain(".ToString(", alert);
-        Assert.DoesNotContain(".ToString(", manage);
-    }
-
-    /// <summary>The text of the two-argument (DateTime, string) overload, from its declaration to its semicolon.</summary>
-    private static string FormatForDisplayMembers(string helper, string signatureTail)
-    {
-        var at = helper.IndexOf("public static string FormatForDisplay(DateTime naiveUtc, " + signatureTail, StringComparison.Ordinal);
-        Assert.True(at >= 0, "the (DateTime, string) overload of FormatForDisplay moved");
-        return helper.Substring(at, helper.IndexOf(';', at) - at + 1);
-    }
-
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }

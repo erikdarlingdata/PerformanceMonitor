@@ -16,36 +16,20 @@ using ScottPlot.Panels;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: sizes the legend panel for the width it will really be drawn at, in the same render. #8086: a right-edge legend is
-/// sized to its own widest entry instead, and <see cref="Spare"/> adds the room a chart group keeps for its neighbors' wider legends.
-/// #8220: the engine also decides, on every size it is asked to lay out, where the legend goes.
+/// Sizes the legend panel at the width it is drawn, in the same render (#7385). A right-edge legend is sized to its
+/// widest entry plus <see cref="Spare"/> room for neighbors' wider legends (#8086). It also decides placement (#8220).
 /// </summary>
 /// <remarks>
-/// <para>
-/// ScottPlot's <c>LegendPanel.Measure</c> reads <c>Legend.LastRenderSize</c>, which is the PREVIOUS render's size, and on the
-/// first render it measures the legend with no width limit (one line). A horizontal legend that wraps would then be drawn
-/// into a panel one line tall, and grow by about one padding per later render, so the first frames clip it.
-/// </para>
-/// <para>
-/// This engine wraps <see cref="Automatic"/>. The first pass fixes the data rectangle's width, which the legend wraps to and
-/// which does not depend on the legend's height. The legend is laid out at that width, the panel is locked to the height that
-/// needs, and a second pass places everything. A render whose legend already has its height pays for one pass.
-/// </para>
-/// <para>
-/// The one legend rule (#8220), applied to the chart's size at layout time, so a window resize moves the legend and the first
-/// draw needs no size: (1) the legend sits beside the plot when that leaves the plot at least <see cref="MinSidePlotShare"/> of
-/// the chart's width and the whole column fits the plot's height; (2) otherwise it goes under the plot; (3) when under the plot
-/// would leave the plot less than <see cref="MinPlotHeight"/> DIPs, the legend shrinks to ONE row of whole entries, ending in a
-/// "+N more" entry that says how many were left out (the hover still names every series). An entry is never cut. The choice
-/// is remembered per chart size and entry list, so a hover or a pan does not re-decide it.
-/// </para>
-/// <para>
-/// #8540: an entry wider than the row under the plot (a sentence, such as the restart marker's, on a narrow chart) is fitted to that row
-/// before the rule above places the entries. It is broken across lines at its spaces, so the whole entry shows. When those lines would
-/// take the plot under <see cref="MinPlotHeight"/> and one line per entry would not, the entry keeps one line and ends in an ellipsis.
-/// A word wider than the row is cut the same way. The hover shows the whole text of an entry that ends in an ellipsis.
-/// While an entry is on more than one line the legend's rows take their own heights (<see cref="RowHeightLegendLayout"/>).
-/// </para>
+/// ScottPlot's <c>LegendPanel.Measure</c> reads the PREVIOUS render's <c>LastRenderSize</c>, so this wraps
+/// <see cref="Automatic"/> with two passes: fix the data width, lay out the legend at it, lock the panel height, then
+/// place everything.
+/// Placement runs at layout time so a resize moves the legend: (1) beside the plot when it keeps
+/// <see cref="MinSidePlotShare"/> of the width and the column fits, (2) else under, (3) if that leaves the plot under
+/// <see cref="MinPlotHeight"/>, ONE row of whole entries ending in "+N more". The choice is remembered per size and
+/// entry list so hover or pan does not re-decide.
+/// #8540: an entry wider than the row under the plot wraps at spaces, or keeps one line with an ellipsis when wrapping
+/// would cross <see cref="MinPlotHeight"/>. An overlong word is cut the same way and hover shows the whole text. While
+/// an entry spans lines rows take their own heights (<see cref="RowHeightLegendLayout"/>).
 /// </remarks>
 internal sealed class WrappedLegendLayout : ILayoutEngine
 {
@@ -98,9 +82,8 @@ internal sealed class WrappedLegendLayout : ILayoutEngine
     internal float Spare { get; set; }
 
     /// <summary>
-    /// #8220: set by <see cref="ChartGroupAligner"/> when the charts of a group would not agree on a side (one legend beside the plot,
-    /// another under it, or a legend with a wide empty strip beside it): every legend of the group goes under its plot, so the plots
-    /// share one rectangle and no strip is left empty.
+    /// #8220: set by <see cref="ChartGroupAligner"/> when the group's charts would not agree on a side (one legend beside its
+    /// plot, another under, or a wide empty strip beside one): every legend of the group goes under its plot.
     /// </summary>
     internal bool ForceBottom { get; set; }
 
@@ -206,9 +189,9 @@ internal sealed class WrappedLegendLayout : ILayoutEngine
     }
 
     /// <summary>
-    /// Fits every entry wider than <paramref name="width"/> to it and remembers the fitted text for the layouts that follow. The entry is
-    /// broken across lines at its spaces; with <paramref name="oneLine"/> it keeps one line, cut to the width and ending in an ellipsis.
-    /// A single word wider than the legend keeps a line of its own, cut to the width and ending in an ellipsis. True when an entry was fitted.
+    /// Fits every entry wider than <paramref name="width"/> and remembers the fitted text for later layouts. The entry is broken
+    /// at its spaces, or with <paramref name="oneLine"/> keeps one line cut to the width and ending in an ellipsis. A single word
+    /// wider than the legend is cut the same way. True when an entry was fitted.
     /// </summary>
     private bool FitWideEntries(float width, Paint paint, bool oneLine)
     {
@@ -418,9 +401,8 @@ internal sealed class WrappedLegendLayout : ILayoutEngine
 }
 
 /// <summary>
-/// #8540: ScottPlot's wrapping legend gives every row the height of the tallest entry, so one entry on two lines makes every row two
-/// lines tall. This layout takes ScottPlot's and gives each row the height of its own tallest entry, moving the rows below it up.
-/// A legend whose rows are all one height comes back as ScottPlot laid it out.
+/// #8540: ScottPlot's wrapping legend gives every row the height of the tallest entry, so one two-line entry makes every row
+/// two lines tall. This layout gives each row the height of its own tallest entry and moves the rows below it up.
 /// </summary>
 internal sealed class RowHeightLegendLayout : ILegendLayout
 {

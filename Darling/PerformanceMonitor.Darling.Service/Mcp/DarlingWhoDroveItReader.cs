@@ -19,9 +19,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store reads behind the "who drove it" tools (#6072): <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and <c>get_query_pileups</c>.
-/// All three are STORE-ONLY and read-only: they read what the collectors already wrote and never connect to the monitored server. Every command
-/// carries <see cref="McpCommandDeadlines.ReadSeconds"/>. Windows are naive UTC, bound through <see cref="DarlingMcpReadParameters"/>.
+/// The store reads behind <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and <c>get_query_pileups</c> (#6072). Store-only and
+/// read-only, with <see cref="McpCommandDeadlines.ReadSeconds"/>. Windows are naive UTC, bound through <see cref="DarlingMcpReadParameters"/>.
 /// </summary>
 internal static class DarlingWhoDroveItReader
 {
@@ -34,12 +33,10 @@ internal static class DarlingWhoDroveItReader
     internal sealed record DatabaseProcedureRow(string DatabaseName, double CpuUs, long Executions, string? TopProcedure, double? TopProcedureCpuUs);
 
     /// <summary>
-    /// CPU per database over the statement stats, grouped (database, query_hash) first and summed second, so a statement that ran
-    /// under several plans is one statement. $1 server_id, $2/$3 window (naive UTC), $4 cap on databases, $5 the hourly rollup's
-    /// materialisation ceiling (only when <paramref name="ceiling"/>). The server total is a window function over every database
-    /// BEFORE the cap, so a share is a share of the server and not of the page.
+    /// CPU per database over the statement stats, grouped (database, query_hash) first so a statement that ran under several plans is one
+    /// statement. The server total is a window function over every database before the cap, so a share is of the server and not of the page.
     /// </summary>
-    internal static string StatementCpuSql(bool hourly, bool ceiling)
+    internal static string StatementCpuSql(bool hourly, bool ceiling, bool mid = false)
     {
         var table = hourly ? "collect.query_stats_io_hourly" : "collect.query_stats";
         var time = hourly ? "bucket" : "collection_time";
@@ -51,8 +48,7 @@ internal static class DarlingWhoDroveItReader
         var tail = hourly
             ? (ceiling ? " AND q.bucket < $5" : string.Empty)
             : $" AND q.{TimescaleSupport.IntervalHonestSourceFilter}";
-        return $"""
-            WITH per_hash AS (
+        var perHash = $"""
                 SELECT COALESCE(q.database_name, '') AS database_name,
                        q.query_hash AS query_hash,
                        SUM(q.{cpu}) AS cpu_us,
@@ -63,6 +59,46 @@ internal static class DarlingWhoDroveItReader
                 AND   q.{time} {lower} $2
                 AND   q.{time} {upper} $3{tail}
                 GROUP BY COALESCE(q.database_name, ''), q.query_hash
+            """;
+        if (mid)
+        {
+            /* #11775: a raw window reads the io hourly rollup for its whole hours <c>[$5, $6)</c> and the raw rows around them: the head
+               (the window's start, $5) and the tail ($6, the window's end). The three ranges do not overlap and together are the raw route's
+               (start, end], and the rollup sums the same deltas under the same interval-honest filter the raw arms apply. */
+            perHash = $"""
+                SELECT database_name, query_hash, SUM(cpu_us) AS cpu_us, SUM(elapsed_us) AS elapsed_us, SUM(executions) AS executions
+                FROM (
+                    SELECT COALESCE(h.database_name, '') AS database_name, h.query_hash AS query_hash,
+                           SUM(h.worker_time_sum) AS cpu_us, SUM(h.elapsed_time_sum) AS elapsed_us, SUM(h.execution_count_sum) AS executions
+                    FROM collect.query_stats_io_hourly AS h
+                    WHERE h.server_id = $1
+                    AND   h.bucket >= $5
+                    AND   h.bucket < $6
+                    GROUP BY COALESCE(h.database_name, ''), h.query_hash
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), q.query_hash, SUM(q.delta_worker_time), SUM(q.delta_elapsed_time), SUM(q.delta_execution_count)
+                    FROM collect.query_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time > $2
+                    AND   q.collection_time < $5
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    GROUP BY COALESCE(q.database_name, ''), q.query_hash
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), q.query_hash, SUM(q.delta_worker_time), SUM(q.delta_elapsed_time), SUM(q.delta_execution_count)
+                    FROM collect.query_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time >= $6
+                    AND   q.collection_time <= $3
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    GROUP BY COALESCE(q.database_name, ''), q.query_hash
+                ) AS u
+                GROUP BY database_name, query_hash
+            """;
+        }
+
+        return $"""
+            WITH per_hash AS (
+            {perHash}
             ),
             per_db AS (
                 SELECT database_name,
@@ -98,7 +134,7 @@ internal static class DarlingWhoDroveItReader
     /// CPU per database over the procedure stats, for the databases on the page ($5, <c>text[]</c>; '' is a NULL database), with each
     /// database's heaviest procedure. $1..$4 as <see cref="StatementCpuSql"/> ($4 is unused here and kept so one binder serves both), $6 ceiling.
     /// </summary>
-    internal static string ProcedureCpuSql(bool hourly, bool ceiling)
+    internal static string ProcedureCpuSql(bool hourly, bool ceiling, bool mid = false)
     {
         var table = hourly ? "collect.procedure_stats_io_hourly" : "collect.procedure_stats";
         var time = hourly ? "bucket" : "collection_time";
@@ -109,8 +145,7 @@ internal static class DarlingWhoDroveItReader
         var tail = hourly
             ? (ceiling ? " AND q.bucket < $6" : string.Empty)
             : $" AND q.{TimescaleSupport.IntervalHonestSourceFilter}";
-        return $"""
-            WITH per_proc AS (
+        var perProc = $"""
                 SELECT COALESCE(q.database_name, '') AS database_name,
                        COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '') AS procedure_name,
                        SUM(q.{cpu}) AS cpu_us,
@@ -121,6 +156,50 @@ internal static class DarlingWhoDroveItReader
                 AND   q.{time} {upper} $3{tail}
                 AND   COALESCE(q.database_name, '') = ANY($5)
                 GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+            """;
+        if (mid)
+        {
+            /* #11775: the procedure rollup's whole hours <c>[$6, $7)</c> and the raw rows around them, as <see cref="StatementCpuSql"/> reads them. */
+            perProc = $"""
+                SELECT database_name, procedure_name, SUM(cpu_us) AS cpu_us, SUM(executions) AS executions
+                FROM (
+                    SELECT COALESCE(h.database_name, '') AS database_name,
+                           COALESCE(h.schema_name, '') || '.' || COALESCE(h.object_name, '') AS procedure_name,
+                           SUM(h.worker_time_sum) AS cpu_us, SUM(h.execution_count_sum) AS executions
+                    FROM collect.procedure_stats_io_hourly AS h
+                    WHERE h.server_id = $1
+                    AND   h.bucket >= $6
+                    AND   h.bucket < $7
+                    AND   COALESCE(h.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(h.database_name, ''), COALESCE(h.schema_name, '') || '.' || COALESCE(h.object_name, '')
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, ''),
+                           SUM(q.delta_worker_time), SUM(q.delta_execution_count)
+                    FROM collect.procedure_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time > $2
+                    AND   q.collection_time < $6
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    AND   COALESCE(q.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+                    UNION ALL
+                    SELECT COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, ''),
+                           SUM(q.delta_worker_time), SUM(q.delta_execution_count)
+                    FROM collect.procedure_stats AS q
+                    WHERE q.server_id = $1
+                    AND   q.collection_time >= $7
+                    AND   q.collection_time <= $3
+                    AND   q.{TimescaleSupport.IntervalHonestSourceFilter}
+                    AND   COALESCE(q.database_name, '') = ANY($5)
+                    GROUP BY COALESCE(q.database_name, ''), COALESCE(q.schema_name, '') || '.' || COALESCE(q.object_name, '')
+                ) AS u
+                GROUP BY database_name, procedure_name
+            """;
+        }
+
+        return $"""
+            WITH per_proc AS (
+            {perProc}
             ),
             per_db AS (
                 SELECT database_name, SUM(cpu_us) AS cpu_us, SUM(executions) AS executions
@@ -142,20 +221,53 @@ internal static class DarlingWhoDroveItReader
             """;
     }
 
-    /// <summary>The newest raw text of each statement on the page, by hash (the window's range scan on <c>idx_query_stats_time</c>). $1 server_id, $2/$3 window, $4 hashes.</summary>
+    /// <summary>
+    /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). <c>probe</c> adds a NULL-database twin of an
+    /// empty-name pair because the page keys NULL and empty together and the reader keeps the later row (NULL sorts last), so the final
+    /// <c>ORDER BY</c> stays. The digest test is a correlated primary key probe: an EXISTS would be hashed over the whole dimension.
+    /// </summary>
     internal const string StatementTextSql = """
-        SELECT DISTINCT ON (q.database_name, q.query_hash)
-               COALESCE(q.database_name, '') AS database_name,
-               q.query_hash AS query_hash,
-               COALESCE(q.query_text, d.query_text) AS query_text
-        FROM collect.query_stats AS q
-        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
-        WHERE q.server_id = $1
-        AND   q.query_hash = ANY($4)
-        AND   q.collection_time > $2
-        AND   q.collection_time <= $3
-        AND   (q.query_text IS NOT NULL OR d.query_text IS NOT NULL)
-        ORDER BY q.database_name, q.query_hash, q.collection_time DESC, q.collection_id DESC
+        WITH probe AS (
+            SELECT p.database_name, p.query_hash
+            FROM unnest($5::text[], $4::text[]) AS p(database_name, query_hash)
+            UNION ALL
+            SELECT NULL::text, p.query_hash
+            FROM unnest($5::text[], $4::text[]) AS p(database_name, query_hash)
+            WHERE p.database_name = ''
+        ),
+        winners AS (
+            SELECT p.database_name, p.query_hash, n.collection_time, n.collection_id, n.query_text_digest
+            FROM probe AS p
+            CROSS JOIN LATERAL (
+                SELECT q.collection_time, q.collection_id, q.query_text_digest
+                FROM collect.query_stats AS q
+                WHERE q.server_id = $1
+                AND   q.query_hash = p.query_hash
+                AND   q.database_name IS NOT DISTINCT FROM p.database_name
+                AND   q.collection_time > $2
+                AND   q.collection_time <= $3
+                AND   (q.query_text IS NOT NULL
+                       OR (SELECT dn.query_text IS NOT NULL FROM query_text_dim AS dn WHERE dn.digest = q.query_text_digest))
+                ORDER BY q.collection_time DESC, q.collection_id DESC
+                LIMIT 1
+            ) AS n
+        )
+        SELECT COALESCE(w.database_name, '') AS database_name,
+               w.query_hash AS query_hash,
+               COALESCE(t.query_text, d.query_text) AS query_text
+        FROM winners AS w
+        LEFT JOIN LATERAL (
+            SELECT q.query_text
+            FROM collect.query_stats AS q
+            WHERE q.server_id = $1
+            AND   q.query_hash = w.query_hash
+            AND   q.collection_time = w.collection_time
+            AND   q.collection_id = w.collection_id
+            AND   q.database_name IS NOT DISTINCT FROM w.database_name
+            LIMIT 1
+        ) AS t ON TRUE
+        LEFT JOIN query_text_dim AS d ON d.digest = w.query_text_digest
+        ORDER BY w.database_name, w.query_hash
         """;
 
     private static NpgsqlCommand WindowCommand(NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc)
@@ -168,16 +280,95 @@ internal static class DarlingWhoDroveItReader
 
     private static double Dbl(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? 0 : Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
 
-    /// <summary>The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe a cut).</summary>
-    internal static async Task<List<DatabaseCpuRow>> ReadStatementCpuAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling, CancellationToken cancellationToken)
+    /// <summary>#11775: the whole hours <c>[From, To)</c> of a raw window that an io hourly rollup serves. Both are on the hour and <c>From &lt; To</c>.</summary>
+    internal sealed record HourlyMid(DateTime From, DateTime To);
+
+    /// <summary>
+    /// #11775: the whole hours of a raw window the io hourly rollup <paramref name="view"/> can stand in for. Null unless the rollup has a
+    /// measured floor and ceiling with a whole hour between them. Raw counts <c>(start, end]</c>, so unbuilt buckets and a raw row at an
+    /// hour-aligned end stay raw. The query and procedure rollups are built an hour apart, so each has its own ceiling.
+    /// </summary>
+    internal static HourlyMid? PlanHourlyMid(RollupCoverage coverage, string view, DateTime startUtc, DateTime endUtc)
+    {
+        if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var afterStart = HourAtOrBefore(startUtc).AddHours(1);
+        var atFloor = HourAtOrBefore(floor) == floor ? floor : HourAtOrBefore(floor).AddHours(1);
+        var fromHour = afterStart > atFloor ? afterStart : atFloor;
+        var toHour = HourAtOrBefore(endUtc < ceiling ? endUtc : ceiling);
+        return toHour > fromHour ? new HourlyMid(fromHour, toHour) : null;
+    }
+
+    private static DateTime HourAtOrBefore(DateTime instant) =>
+        new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerHour), DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// #11775: the mid <see cref="PlanHourlyMid"/> plans, kept only when no hour in <c>[From, To)</c> is a hole for this server (the rollup
+    /// lacks a bucket where raw holds this server's rows). Null means raw answers alone.
+    /// </summary>
+    private static async Task<HourlyMid?> ChooseMidAsync(
+        NpgsqlDataSource postgres, RollupCoverage? coverage, string view, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        if (coverage is null || RawOnlyForTests.Value || PlanHourlyMid(coverage, view, startUtc, endUtc) is not { } mid)
+        {
+            return null;
+        }
+
+        return await TimescaleSupport.RollupServerHoleFreeAsync(postgres, view, serverId, mid.From, mid.To, fromRawFloor: false, cancellationToken)
+            ? mid
+            : null;
+    }
+
+    /// <summary>
+    /// #11775: test seam. The reads of the current async flow that took a mid, "statements" or "procedures", appended when the read starts. Null
+    /// (nothing recorded) outside a test that sets it.
+    /// </summary>
+    internal static readonly AsyncLocal<List<string>?> MidReadsForTests = new();
+
+    /// <summary>#11775: test seam. True in the current async flow makes every read take the raw rows alone, the reference a mid read is compared with.</summary>
+    internal static readonly AsyncLocal<bool> RawOnlyForTests = new();
+
+    private static void NoteMid(string read)
+    {
+        if (MidReadsForTests.Value is { } served)
+        {
+            lock (served)
+            {
+                served.Add(read);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The databases ranked by statement CPU, the first <paramref name="limit"/> (pass the cap plus one to observe a cut). A raw read takes the
+    /// whole hours from the io hourly rollup when <paramref name="midCoverage"/> is given and it serves them (#11775). <c>Mid</c> is not in the
+    /// reply: the window-floor notice needs its first hour, because the rollup counts hours whose raw rows are gone (#11808).
+    /// </summary>
+    internal static async Task<(List<DatabaseCpuRow> Rows, HourlyMid? Mid)> ReadStatementCpuAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling,
+        RollupCoverage? midCoverage, CancellationToken cancellationToken)
     {
         var useCeiling = hourly && ceiling is not null;
-        await using var command = WindowCommand(postgres, StatementCpuSql(hourly, useCeiling), serverId, startUtc, endUtc);
+        var mid = hourly ? null : await ChooseMidAsync(postgres, midCoverage, TimescaleSupport.QueryStatsIoHourlyView, serverId, startUtc, endUtc, cancellationToken);
+        if (mid is not null)
+        {
+            NoteMid("statements");
+        }
+
+        await using var command = WindowCommand(postgres, StatementCpuSql(hourly, useCeiling, mid is not null), serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddInt(command, limit);
         if (useCeiling)
         {
             DarlingMcpReadParameters.AddTimestamp(command, ceiling!.Value);
+        }
+
+        if (mid is not null)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, mid.From);
+            DarlingMcpReadParameters.AddTimestamp(command, mid.To);
         }
 
         var rows = new List<DatabaseCpuRow>();
@@ -191,20 +382,33 @@ internal static class DarlingWhoDroveItReader
                 reader.IsDBNull(8) ? null : reader.GetInt64(8)));
         }
 
-        return rows;
+        return (rows, mid);
     }
 
-    /// <summary>Procedure CPU for the named databases ('' = the NULL database).</summary>
+    /// <summary>Procedure CPU for the named databases ('' = the NULL database). A raw read takes its whole hours from the procedure io hourly rollup as <see cref="ReadStatementCpuAsync"/> does (#11775).</summary>
     internal static async Task<Dictionary<string, DatabaseProcedureRow>> ReadProcedureCpuAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] databases, bool hourly, DateTime? ceiling, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] databases, bool hourly, DateTime? ceiling,
+        RollupCoverage? midCoverage, CancellationToken cancellationToken)
     {
         var useCeiling = hourly && ceiling is not null;
-        await using var command = WindowCommand(postgres, ProcedureCpuSql(hourly, useCeiling), serverId, startUtc, endUtc);
+        var mid = hourly ? null : await ChooseMidAsync(postgres, midCoverage, TimescaleSupport.ProcedureStatsIoHourlyView, serverId, startUtc, endUtc, cancellationToken);
+        if (mid is not null)
+        {
+            NoteMid("procedures");
+        }
+
+        await using var command = WindowCommand(postgres, ProcedureCpuSql(hourly, useCeiling, mid is not null), serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddInt(command, databases.Length);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
         if (useCeiling)
         {
             DarlingMcpReadParameters.AddTimestamp(command, ceiling!.Value);
+        }
+
+        if (mid is not null)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, mid.From);
+            DarlingMcpReadParameters.AddTimestamp(command, mid.To);
         }
 
         var rows = new Dictionary<string, DatabaseProcedureRow>(StringComparer.Ordinal);
@@ -221,18 +425,19 @@ internal static class DarlingWhoDroveItReader
         return rows;
     }
 
-    /// <summary>The newest raw statement text per (database, hash), for the hashes asked; a hash the raw tier no longer holds has none.</summary>
+    /// <summary>The newest raw statement text per (database, hash), for the pairs asked (database '' for a NULL one); a pair the raw tier no longer holds has none.</summary>
     internal static async Task<Dictionary<(string Database, string Hash), string>> ReadStatementTextAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string[] hashes, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, (string Database, string Hash)[] pairs, CancellationToken cancellationToken)
     {
         var texts = new Dictionary<(string, string), string>();
-        if (hashes.Length == 0)
+        if (pairs.Length == 0)
         {
             return texts;
         }
 
         await using var command = WindowCommand(postgres, StatementTextSql, serverId, startUtc, endUtc);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashes });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Hash).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Database).ToArray() });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -256,24 +461,14 @@ internal static class DarlingWhoDroveItReader
     internal sealed record CallerStatement(string QueryHash, long Samples, long Requests, double CpuMs, string? QueryText);
 
     /// <summary>
-    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id,
-    /// $2/$3 window (naive UTC), $4 groups on the page, $5 statements per group. A sampled request carries its CUMULATIVE cpu_time_ms and
-    /// total_elapsed_time_ms at each capture, so each request is counted ONCE: its largest figure over its captures, and the groups sum those.
-    /// A request is a session_id plus its start, collection_time minus total_elapsed_time_ms (the table has no request start column), cut to
-    /// the second with date_trunc. The start is re-derived at every capture from two clocks, so it jitters by a few milliseconds: cutting to the
-    /// second keeps nearly every capture of one request together. A start that lands within that jitter of a second boundary can fall into two
-    /// buckets, and the request is then counted twice (an overcount of one request, never a loss), the price of a key with no request id.
-    /// A session that runs two requests one after the other has two starts, so they count as two. The figure is what the captures saw: a request
-    /// that began before the window or ran on after it counts only the captures inside, and one shorter than the capture interval may not be seen at all.
-    /// <c>elapsed_ms</c> is cut to the window at each capture (#8090): the lesser of the cumulative figure and the time from the window start to the
-    /// capture, so a request that began before the window counts only the elapsed inside it, never its whole lifetime (the start key is still
-    /// derived from the uncut figure). A request that runs several statements adds its figure to each statement's per-hash total, so the per-statement
-    /// figures can add up to more than the caller's. The WAITFOR shells get_active_queries drops are dropped here too, and so is the
-    /// sp_server_diagnostics session (#8090), the health-check request that runs for the life of the instance, matched as the long-running-query
-    /// alert matches it, on the wait type (it usually sits in SP_SERVER_DIAGNOSTICS_SLEEP) and on the statement text (it also does Extended Events
-    /// work, where the wait alone misses it): left in, its elapsed is days wide at every capture and takes the whole of <c>total_elapsed_ms</c>. The totals are window functions over every
-    /// group BEFORE the cap, so a share is a share of the window. Statement text is fetched in the same pass, for the top statements only.
-    /// Reads query_snapshots by (server_id, collection_time) range; no index is added.
+    /// The window's active-query snapshots grouped by (host_name, program_name, login_name), ranked by cpu_ms. A request carries cumulative
+    /// times, so each counts once at its largest figure. Its identity is session_id plus start time cut to the second, so millisecond
+    /// jitter near a boundary can count it twice (an overcount, never a loss). <c>elapsed_ms</c> is cut to the window
+    /// at each capture (#8090), the start key is not. A multi-statement request adds its figure to each, so statement
+    /// figures can sum above the caller's. WAITFOR shells are dropped as get_active_queries drops them. So is
+    /// sp_server_diagnostics (#8090), which runs for the life of the instance. It is matched by wait type and statement
+    /// text as the long-running-query alert does, because it also does Extended Events work. Totals are window
+    /// functions over every group before the cap.
     /// </summary>
     internal const string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (
@@ -416,9 +611,8 @@ internal static class DarlingWhoDroveItReader
         List<(string WaitType, long Sessions)> Waits);
 
     /// <summary>
-    /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once, most sessions first, newest first among
-    /// equals, $5 of them. $1 server_id, $2/$3 window. The waits of each pile-up come from the same rows, so the counts add up to its sessions
-    /// (a session with no wait has a NULL wait_type row). Reads query_snapshots by (server_id, collection_time) range; no index is added.
+    /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once. The waits of each pile-up come from
+    /// the same rows, so the counts add up to its sessions (a session with no wait has a NULL wait_type row).
     /// </summary>
     internal const string PileupsSql = $"""
         WITH snap AS MATERIALIZED (
@@ -489,9 +683,8 @@ internal static class DarlingWhoDroveItReader
         string? BlockingSql, string? Database);
 
     /// <summary>
-    /// For each time in $4 (<c>timestamp[]</c>), the DMV blocking snapshot nearest to it within $5 seconds, either side; ties go to the earlier
-    /// snapshot. $1 server_id. Returns (asked time, snapshot time). The probe is a range scan on (server_id, collection_time) over 2 x $3 seconds
-    /// per time, and the snapshot collector writes rows only while something is blocked.
+    /// For each time in $4, the DMV blocking snapshot nearest to it within $5 seconds either side, ties to the earlier. The collector
+    /// writes rows only while something is blocked.
     /// </summary>
     internal const string NearestBlockingSnapshotSql = """
         SELECT t.at AS asked, n.collection_time AS found

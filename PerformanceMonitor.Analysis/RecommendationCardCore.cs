@@ -14,9 +14,9 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The three severity bands a Recommendations card shows (#10486). The ordinals match Lite's
-/// <c>LiteRecommendationSeverity</c> and the Viewer's <c>RecommendationSeverity</c> (Info &lt; Warning &lt; Critical), so each app
-/// casts the band onto its own enum and a descending sort on either matches a descending sort on severity.
+/// The three severity bands a Recommendations card shows (#10486). Ordinals match Lite's <c>LiteRecommendationSeverity</c> and
+/// the Viewer's <c>RecommendationSeverity</c> (Info &lt; Warning &lt; Critical), so a descending sort on either is a
+/// descending sort on severity.
 /// </summary>
 public enum RecommendationSeverityBand
 {
@@ -26,11 +26,9 @@ public enum RecommendationSeverityBand
 }
 
 /// <summary>
-/// What a Recommendations card shows, for Lite's card and the Darling Viewer's card alike (#10486): the severity label and glyph,
-/// the title, the database line, the advice, the copy-fix text, the "Not paged" line and the Ask-AI prompt with its window. Each
-/// app's card wraps one of these and adds only what is its own (the Viewer's deep link). Pure: no WPF, no store, no clock of its
-/// own, so a card's text is unit-testable. The static members are the parts both apps compute the same way before a card exists:
-/// the severity band, the advice composition, the co-fired line, the incident header and the two default state messages.
+/// What a Recommendations card shows, for Lite's card and the Darling Viewer's card alike (#10486). Pure: no WPF, no store, no
+/// clock. The static members are the parts both apps compute the same way before a card exists: the severity band, advice
+/// composition, co-fired line, incident header and the two default state messages.
 /// </summary>
 public sealed class RecommendationCardCore
 {
@@ -65,22 +63,17 @@ public sealed class RecommendationCardCore
     private readonly ServerClock _serverClock;
 
     /// <param name="severity">The finding's band.</param>
-    /// <param name="title">The card heading, already in the words the app shows.</param>
-    /// <param name="database">The affected database, or null or empty for a server-scoped finding.</param>
+    /// <param name="title">The card heading, as the app shows it.</param>
+    /// <param name="database">The affected database, or null or empty if server-scoped.</param>
     /// <param name="adviceText">The advice prose, or null.</param>
     /// <param name="copyPasteSql">The copy-paste fix, or null.</param>
-    /// <param name="notPagedReason">
-    /// #3712: the routing gate's reason this finding was kept off email, the webhooks and the tray, or null when it paged, was below
-    /// the notify floor, or no routing was judged.
-    /// </param>
+    /// <param name="notPagedReason">#3712: why routing kept this off email, webhooks and tray, or null.</param>
     /// <param name="serverName">The monitored server's name, for the Ask-AI prompt.</param>
     /// <param name="windowStartUtc">UTC start of the finding's window, or null.</param>
     /// <param name="windowEndUtc">UTC end of the finding's window, or null.</param>
-    /// <param name="serverClock">The monitored server's clock (#4766), for the Ask-AI window. Null reads the window in UTC.</param>
-    /// <param name="notPagedRouteAssumed">
-    /// #10486: true when the uncorroborated route behind <paramref name="notPagedReason"/> was the shipped default the reader took,
-    /// not a value it read. The line then says so.
-    /// </param>
+    /// <param name="serverClock">The server's clock (#4766) for the Ask-AI window. Null reads it in UTC.</param>
+    /// <param name="notPagedRouteAssumed">#10486: the route behind <paramref name="notPagedReason"/> was the shipped default, not
+    /// read.</param>
     public RecommendationCardCore(
         RecommendationSeverityBand severity, string title, string? database, string? adviceText, string? copyPasteSql,
         string? notPagedReason, string serverName, DateTime? windowStartUtc, DateTime? windowEndUtc, ServerClock? serverClock = null,
@@ -207,13 +200,39 @@ public sealed class RecommendationCardCore
     }
 
     /// <summary>
-    /// The card heading for a finding before it is put in words: the advice headline, else the root fact key.
+    /// The card heading for a finding: the advice headline, else the root fact key. A per-query finding adds its query hash and
+    /// database (#13056), because several of them share one headline. The headline itself stays without them: notifications print it.
     /// </summary>
     public static string TitleFor(AnalysisFinding finding)
     {
         ArgumentNullException.ThrowIfNull(finding);
         var advice = FactAdvice.GetComposedForFinding(finding);
-        return !string.IsNullOrEmpty(advice?.Headline) ? advice!.Headline : finding.RootFactKey;
+        if (string.IsNullOrEmpty(advice?.Headline))
+            return finding.RootFactKey;
+
+        return advice.Headline + QueryLabel(finding);
+    }
+
+    /// <summary>
+    /// The title without the query <see cref="TitleFor"/> added, for <see cref="AppendCoFired"/>: findings about several queries count once there,
+    /// so they do not push the other findings out of its three names.
+    /// </summary>
+    public static string CoFiredTitleFor(AnalysisFinding finding, string title)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        ArgumentNullException.ThrowIfNull(title);
+        var label = QueryLabel(finding);
+        return label.Length > 0 && title.EndsWith(label, StringComparison.Ordinal) ? title[..^label.Length] : title;
+    }
+
+    private static string QueryLabel(AnalysisFinding finding)
+    {
+        var key = finding.RootFactKey ?? string.Empty;
+        if (!key.StartsWith(FactIdentity.SqlServerBadActorPrefix, StringComparison.Ordinal) || key.Length == FactIdentity.SqlServerBadActorPrefix.Length)
+            return string.Empty;
+
+        var query = $": query {key[FactIdentity.SqlServerBadActorPrefix.Length..]}";
+        return string.IsNullOrEmpty(finding.DatabaseName) ? query : $"{query} in {finding.DatabaseName}";
     }
 
     /// <summary>

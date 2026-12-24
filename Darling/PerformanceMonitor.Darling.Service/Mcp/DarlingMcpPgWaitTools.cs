@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgWaitTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_wait_stats"), Description("Top PostgreSQL wait events aggregated over a period, Aurora only - the engine_cumulative tier, the finest of three wait instruments (stock targets are served by get_pg_wait_sampling instead). Background-worker and idle waits are already excluded, so every row is real work. Values are milliseconds. THE PAGE IS BOUNDED BY limit: wait_events_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait divides by total_wait_time_ms, not the page sum. Empty can mean no Aurora wait data yet, or a non-Aurora target - check list_servers. <<GUIDE>> Gets the top PostgreSQL wait events aggregated over a time period, for Amazon Aurora PostgreSQL targets - the engine_cumulative tier, the finest of the three PostgreSQL wait instruments (Aurora native > pg_wait_sampling extension > service sampler; stock targets take one of the other two and get_pg_wait_sampling serves them, disclosing which). Waits reveal what the database spends time waiting on: IO events point at storage or cache misses, Lock events at blocking between sessions, LWLock at internal contention, and LSN is Aurora's storage-durability wait. Background-worker and client-idle waits are already excluded by the collector, so every row here is real work. Note this is a separate tool from get_wait_stats, which covers SQL Server: PostgreSQL has a two-level type/event taxonomy, no signal-wait concept, and reports in microseconds, so the two cannot share one result shape. THE PAGE IS BOUNDED BY limit: wait_events_returned is how many events you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait's denominator is total_wait_time_ms, the WHOLE window's wait time across every event, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_wait_time_ms (what the page adds up to) and total_wait_time_ms is the waiting the cap left out; returned_pct_of_total is that ratio stated once. Raising or lowering limit does not change that math - the shares stay of the whole window whatever this is set to.")]
+    [McpServerTool(Name = "get_pg_wait_stats"), Description("Top PostgreSQL wait events aggregated over a period, Aurora only - the engine_cumulative tier, the finest of three wait instruments (stock targets are served by get_pg_wait_sampling instead, or get_pg_wait_load_trend by wait class). Background-worker and idle waits are excluded, so every row is real work. Values are milliseconds. THE PAGE IS BOUNDED BY limit: wait_events_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait divides by total_wait_time_ms, not the page sum. Empty can mean no Aurora wait data yet, or a non-Aurora target - check list_servers. <<GUIDE>> Gets the top PostgreSQL wait events aggregated over a time period, for Amazon Aurora PostgreSQL targets - the engine_cumulative tier, the finest of the three PostgreSQL wait instruments (Aurora native > pg_wait_sampling extension > service sampler; stock targets take one of the other two and get_pg_wait_sampling serves them, disclosing which). Waits reveal what the database spends time waiting on: IO events point at storage or cache misses, Lock events at blocking between sessions, LWLock at internal contention, and LSN is Aurora's storage-durability wait. Background-worker and client-idle waits are already excluded by the collector, so every row here is real work. Note this is a separate tool from get_wait_stats, which covers SQL Server: PostgreSQL has a two-level type/event taxonomy, no signal-wait concept, and reports in microseconds, so the two cannot share one result shape. THE PAGE IS BOUNDED BY limit: wait_events_returned is how many events you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait's denominator is total_wait_time_ms, the WHOLE window's wait time across every event, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_wait_time_ms (what the page adds up to) and total_wait_time_ms is the waiting the cap left out; returned_pct_of_total is that ratio stated once. Raising or lowering limit does not change that math - the shares stay of the whole window whatever this is set to.")]
     public static async Task<string> GetPgWaitStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -66,8 +66,12 @@ public sealed class DarlingMcpPgWaitTools
                    below is reached in exactly two states — an Aurora target with no rows in the window, or
                    a row whose engine_kind is NULL — and it names those rather than repeating the two the
                    capability answer has already ruled out. */
+                var emptyStart = now.AddHours(-hours_back);
                 return await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_stats", cancellationToken)
+                    /* #12963: rows were stored in the window and purged, which is no setup fault. */
+                    ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
+                        postgres, "get_pg_wait_stats", resolved, "pg_wait_stats", emptyStart, now, "wait", "no wait can be ranked", logger, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL wait data for this server and window. If the server is offline, nothing "
@@ -77,7 +81,7 @@ public sealed class DarlingMcpPgWaitTools
             }
 
             /* #4966: where the store's coverage of the window starts. The probe is the web's source for this read (WebDataStartNote), the
-               rows are windowed on collection_time over [start, now], the probe's own column. The empty answer above is unavailable and
+               rows are windowed on collection_time over [start, now], the probe's own column. The unavailable answer above
                stays bare. A data answer over 90 minutes or less starts no probe; a failed probe costs the notice, never the rows. */
             var windowStart = now.AddHours(-hours_back);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
@@ -91,17 +95,10 @@ public sealed class DarlingMcpPgWaitTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store — the same reason
-    /// the statement tool's <c>BuildTopQueriesJson</c> is separate.
-    ///
-    /// <para><b>The denominator is the window's, not the page's</b> (#3541 A7). <paramref name="page"/> carries
-    /// <c>WindowTotalWaitTimeMs</c> from the same statement as its rows, and every <c>pct_of_total_wait</c>
-    /// divides by THAT. The previous shape divided by the sum of the rows fetched, so at <c>limit = 3</c> the
-    /// three shares summed to 100% and read as "these three are everything". The page's own sum still
-    /// travels as <c>returned_wait_time_ms</c>, and the ratio of the two is <c>returned_pct_of_total</c>.</para>
-    ///
-    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows; the extra one is the truncation signal
-    /// and is cut before the projection.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para>The denominator is the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalWaitTimeMs</c> from the same statement
+    /// as its rows. The page's own sum travels as <c>returned_wait_time_ms</c> and the ratio as <c>returned_pct_of_total</c>.</para>
+    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows. The extra one is the truncation signal, cut before the projection.</para>
     /// </summary>
     internal static string BuildWaitStatsJson(
         string serverName,

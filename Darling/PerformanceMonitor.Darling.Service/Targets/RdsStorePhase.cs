@@ -13,14 +13,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The time one AWS-API ingest spends in the monitoring store (#9523): the saved-position restore, the watermark
-/// read, the COPY and the position save. Each of those calls runs through <see cref="TimeAsync(Func{Task})"/>, and
-/// the sum goes out on <see cref="RdsIngestOutcome.StoreMs"/>.
-///
-/// <para>The store calls are the ones timed, and the AWS calls are not, because the runner books the rest of the
-/// run as the fetch: <c>storage_duration_ms</c> is this sum and <c>sql_duration_ms</c> is the run less this sum, so
-/// the two add up to the run with no term measured twice. One instance serves one ingest call. The calls it times
-/// run one after another, so it needs no lock.</para>
+/// The time one AWS-API ingest spends in the monitoring store (#9523): position restore, watermark read, COPY and position
+/// save, each run through <see cref="TimeAsync(Func{Task})"/>. The sum goes out on <see cref="RdsIngestOutcome.StoreMs"/>.
+/// AWS calls are not timed: the runner books <c>storage_duration_ms</c> as this sum and <c>sql_duration_ms</c> as the run
+/// less it, so no term is measured twice. One instance serves one ingest call, and the timed calls run sequentially, so it
+/// needs no lock.
 /// </summary>
 internal sealed class RdsStorePhase
 {

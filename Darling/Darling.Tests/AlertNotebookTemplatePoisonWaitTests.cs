@@ -179,6 +179,26 @@ public sealed class AlertNotebookTemplatePoisonWaitTests
     /* ═══════════════════════════ degrade ═══════════════════════════ */
 
     [Fact]
+    public void BuildPoisonWaitCells_PostgreSqlServer_DrawsNoSqlServerCell()
+    {
+        var template = AlertNotebookEndpoint.AuthoredTemplate("Poison Wait")!.Value;
+
+        var cells = template.Invoke(
+            "Poison Wait", "PG1", AsOf, WindowStart, WindowEnd, null, RowWithWaitType("IPC:BufferIo"), "Unknown",
+            AlertNotebookEndpoint.AuthoredContext.Empty with { EngineKind = "aurora-postgres" });
+
+        var reads = cells.OfType<JsonObject>()
+            .Where(c => (string?)c["type"] == "read")
+            .Select(c => (string)c["read"]!)
+            .ToArray();
+
+        Assert.Equal(new[] { "get_pg_wait_stats", "get_pg_wait_trend" }, reads);
+        Assert.DoesNotContain(cells.OfType<JsonObject>(), c => (string?)c["type"] == "panel");
+        Assert.Contains("BufferIo", cells.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("IPC:BufferIo", cells.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildPoisonWaitCells_NoMatchedIncidentOrRow_DegradesWithTheSameCellCount()
     {
         var template = AlertNotebookEndpoint.AuthoredTemplate("Poison Wait")!.Value;

@@ -165,6 +165,33 @@ public sealed class DarlingWorkerTests
     }
 
     /// <summary>
+    /// #12299: the Azure resource id reaches the runtime's Config only at connect, so an edit that sets, changes or
+    /// clears it is a definition change (the server reconnects), while a blank value stays equal to none.
+    /// </summary>
+    [Fact]
+    public void ServerDefinitionEquals_AzureResourceIdDelta_IsNotEqual_SoReconnects()
+    {
+        const string idA = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/a";
+        const string idB = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/b";
+        var none = SampleServer();
+        var withA = SampleServer();
+        withA.AzureResourceId = idA;
+        var withB = SampleServer();
+        withB.AzureResourceId = idB;
+
+        Assert.False(DarlingWorker.ServerDefinitionEquals(none, withA), "setting the id must reconnect");
+        Assert.False(DarlingWorker.ServerDefinitionEquals(withA, none), "clearing the id must reconnect");
+        Assert.False(DarlingWorker.ServerDefinitionEquals(withA, withB), "changing the id must reconnect");
+
+        var sameA = SampleServer();
+        sameA.AzureResourceId = "  " + idA + " ";
+        Assert.True(DarlingWorker.ServerDefinitionEquals(withA, sameA), "the same id with stray spaces is not a change");
+        var blank = SampleServer();
+        blank.AzureResourceId = "  ";
+        Assert.True(DarlingWorker.ServerDefinitionEquals(none, blank), "a blank id is no id");
+    }
+
+    /// <summary>
     /// D-BYO: managed=false with postgres.network.* set warns that the fields are ignored (the operator's own
     /// PostgreSQL governs exposure). Asserted against the pure function's returned strings, NOT a live logger and
     /// NOT Validate().

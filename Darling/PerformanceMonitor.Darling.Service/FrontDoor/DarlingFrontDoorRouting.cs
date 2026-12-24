@@ -40,9 +40,8 @@ internal enum FrontDoorToolClass
 }
 
 /// <summary>
-/// Which of its classes a tool is in, by name (#6840). A tool that names no server and is not a write declares its class with
-/// <see cref="FrontDoorClassAttribute"/> beside its <c>[McpServerTool]</c> attribute, so a tool added later is in no class until it
-/// declares one, and the census test fails on it.
+/// Which class a tool is in, by name (#6840). A tool that names no server and is not a write declares its class with
+/// <see cref="FrontDoorClassAttribute"/>, so a new tool is in no class until it declares one and the census test fails on it.
 /// </summary>
 internal static class DarlingFrontDoorRouting
 {
@@ -165,10 +164,9 @@ internal static class DarlingFrontDoorRouting
     }
 
     /// <summary>
-    /// Decides where a call goes, in this order: an explicit <c>store</c> wins (a <c>server_name</c> that is on another store is
-    /// refused); a <c>server_name</c> other than <c>*</c> goes through the directory, which refreshes once when it finds no match; and
-    /// otherwise the tool's class decides. A write is never planned as <see cref="Plan.FanOut"/>: a call that carries a store-local id
-    /// or is in the store-required class and names no store is refused.
+    /// Decides where a call goes: an explicit <c>store</c> wins (a <c>server_name</c> on another store is refused), then a
+    /// <c>server_name</c> other than <c>*</c> goes through the directory (one refresh on a miss), then the tool's class decides.
+    /// A write is never planned as <see cref="Plan.FanOut"/>.
     /// </summary>
     internal static async Task<Plan> PlanAsync(IFrontDoorDirectory directory, string tool, IDictionary<string, JsonElement>? arguments, CancellationToken ct)
     {
@@ -329,11 +327,10 @@ internal sealed class DarlingFrontDoorRouter
         return copy;
     }
 
-    /// <summary>One call to one store. The store's own result comes back as it is (<c>busy</c> and an error result included, with no
-    /// retry), and a store that cannot be asked comes back as an unavailable message. The caller's cancel is the one thing that throws,
-    /// except on the single-store path (<paramref name="passProtocolErrors"/>), where a store's JSON-RPC error passes through as the SDK's
-    /// <see cref="McpProtocolException"/>. On the any-one and fan-out paths every other failure of one store is that store's own entry,
-    /// so one store that cannot answer a tool (an older build, say) never costs the other stores' answers.</summary>
+    /// <summary>One call to one store. The store's own result comes back as is (<c>busy</c> and error results included, no retry).
+    /// Only the caller's cancel throws, except on the single-store path (<paramref name="passProtocolErrors"/>), where a JSON-RPC
+    /// error passes through as <see cref="McpProtocolException"/>. On the other paths a failure is that store's own entry, so one
+    /// store that cannot answer (an older build, say) never costs the other stores' answers.</summary>
     private async Task<StoreOutcome> CallOneAsync(
         string store, string tool, Dictionary<string, JsonElement> arguments, bool agentRole, bool passProtocolErrors, McpDataDetail detail, CancellationToken ct)
     {

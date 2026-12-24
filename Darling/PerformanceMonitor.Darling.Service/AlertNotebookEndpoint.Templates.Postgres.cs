@@ -91,12 +91,11 @@ internal static partial class AlertNotebookEndpoint
         };
     }
 
-    /// <summary>A 24h trend panel for a GAUGE measure (spec §1 binding: absolute <c>range</c> equal to the
-    /// computed window, and — where the incident carries a database and the source has that dimension — a
-    /// bound <c>database_name</c> filter). Distinct from <see cref="TimelinePanel"/>, which hard-codes
-    /// <c>aggregate: "count"</c> for a per-event measure and always carries an annotation overlay; none of
-    /// the three PostgreSQL gauge sources here have a per-event count or a catalog annotation source to
-    /// overlay, so this carries the caller's own aggregate and no <c>annotations</c> key.</summary>
+    /// <summary>A 24h trend panel for a gauge measure: absolute <c>range</c> equal to the computed window and, where the incident
+    /// carries a database and the source has that dimension, a bound <c>database_name</c> filter. Unlike
+    /// <see cref="TimelinePanel"/>, which hard-codes <c>aggregate: "count"</c> and an annotation overlay, none of the three
+    /// PostgreSQL gauge sources here has a per-event count or catalog annotation source, so this takes the caller's aggregate and no
+    /// <c>annotations</c> key.</summary>
     private static JsonObject PgGaugeTimelinePanel(
         string title, string source, string measure, string aggregate, DateTime windowStart, DateTime windowEnd,
         string? databaseFilter)

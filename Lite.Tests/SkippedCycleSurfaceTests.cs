@@ -192,7 +192,7 @@ public sealed class SkippedCycleSurfaceTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(6, some.GetProperty("slots_skipped_24h").GetInt64());
         Assert.Equal("collectors", some.GetProperty("last_slowest_step").GetString());
         Assert.Equal(412_300, some.GetProperty("last_slowest_step_ms").GetInt64());
-        Assert.Equal(AsOf.ToString("o"), some.GetProperty("last_at").GetString());
+        Assert.Equal(DateTime.SpecifyKind(AsOf, DateTimeKind.Utc).ToString("o"), some.GetProperty("last_at").GetString());
 
         var none = JsonSerializer.SerializeToElement(McpHealthTools.SkippedCyclesBlock(SkippedCycleSummary.None));
         Assert.Equal(0, none.GetProperty("count_24h").GetInt64());

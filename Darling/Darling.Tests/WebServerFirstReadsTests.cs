@@ -70,7 +70,8 @@ public sealed class WebServerFirstReadsTests
         var before = r.GetProperty("beforeFleet");
         Assert.Equal(1, before.GetProperty("sql").GetInt32());
         Assert.Equal(["sql-value"], Shown(before));
-        Assert.Equal(0, before.GetProperty("bar").GetInt32());
+        // #11969: the tab bar of the default set is drawn with the panels, so the card's arrival does not grow the strip
+        Assert.Equal(1, before.GetProperty("bar").GetInt32());
 
         var after = r.GetProperty("afterFleet");
         Assert.Equal(1, after.GetProperty("sql").GetInt32());
@@ -179,5 +180,26 @@ public sealed class WebServerFirstReadsTests
         Assert.Equal(0, after.GetProperty("errors").GetArrayLength());
         Assert.Equal("Prod One", after.GetProperty("title").GetString());
         Assert.Equal(["sql-value"], Shown(after));
+    }
+
+    [Fact]
+    public void ADrawAfterTheCard_HandsTheTabTheCardsEngineEdition_AndADrawWithoutOneHandsItNone()
+    {
+        // #12569: the Server Properties panel's loading tiles resolve their engine rules against this.
+        if (!TryRun("placeholderData", out var r)) return;
+        var built = r.GetProperty("builtWith").EnumerateArray().ToList();
+        Assert.True(built.Count >= 4, "expected a draw before and after each card");
+        Assert.Equal(JsonValueKind.Null, built[0].ValueKind);
+        Assert.Contains(built, b => b.ValueKind == JsonValueKind.Object && b.GetProperty("engine_edition").GetInt32() == 5);
+        Assert.Equal(JsonValueKind.Null, built[^1].ValueKind);
+        Assert.DoesNotContain(built, b => b.ValueKind == JsonValueKind.String);
+        // a page load with no card yet builds with the edition this browser remembers from the earlier card
+        var remembered = r.GetProperty("nextLoadRemembered").EnumerateArray().ToList();
+        Assert.NotEmpty(remembered);
+        Assert.All(remembered, b => Assert.Equal(5, b.GetProperty("engine_edition").GetInt32()));
+        // a card with edition 0 is no edition: the draws with it, and the next page load, hand none
+        var zero = r.GetProperty("zeroEdition").EnumerateArray().ToList();
+        Assert.True(zero.Count >= 3, "expected a draw before the card, one after it and one on the next load");
+        Assert.All(zero, b => Assert.Equal(JsonValueKind.Null, b.ValueKind));
     }
 }

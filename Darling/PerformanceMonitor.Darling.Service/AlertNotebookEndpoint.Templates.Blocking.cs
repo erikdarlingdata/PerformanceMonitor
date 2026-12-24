@@ -21,15 +21,13 @@ internal static partial class AlertNotebookEndpoint
     /// the server's engine (#8584).</summary>
     internal const int BlockingTemplateVersion = 2;
 
-    /// <summary>Blocking Detected / Blocking Wait Time (spec §3), then the resolved server's own engine's cells (#8584,
-    /// <see cref="AuthoredContext.EngineKind"/>, the #8323 High CPU pattern). SQL Server: header, status, <c>get_blocking</c>
-    /// (limit 20), a blocked-process-reports timeline with a deadlock annotation, most-blocked objects / by database / lock
-    /// modes (the <c>blocking-rca</c> panel specs, ported), then <c>get_active_queries blocking_only</c>. PostgreSQL (Aurora
-    /// included): <see cref="PgBlockingCells"/>, the PostgreSQL blocking chains and the sessions holding a transaction open,
-    /// and no SQL Server cell. With no engine (a fleet-level store with no server, or a registry row no connect has
-    /// stamped) the SQL Server cells and then the PostgreSQL ones are emitted, and the wrong engine's cells answer empty or
-    /// not collected. A cell for a read the engine cannot answer is never drawn for a known engine: it would say "does not
-    /// apply" or "No data in this window" about blocking the service itself detected.</summary>
+    /// <summary>Blocking Detected / Blocking Wait Time, then the server's engine's cells (#8584,
+    /// <see cref="AuthoredContext.EngineKind"/>). SQL Server: header, status, <c>get_blocking</c> (limit 20), a blocked-process-reports
+    /// timeline with a deadlock annotation, most-blocked objects / by database / lock modes (the <c>blocking-rca</c> panel specs), then
+    /// <c>get_active_queries blocking_only</c>. PostgreSQL (Aurora included): <see cref="PgBlockingCells"/>, no SQL Server cell. With
+    /// no engine (a fleet-level store, or a registry row no connect has stamped) the SQL Server cells then the PostgreSQL ones are
+    /// emitted. A cell for a read the known engine cannot answer is never drawn: it would say "does not apply" or "No data in this
+    /// window" about blocking the service itself detected.</summary>
     private static JsonArray BuildBlockingCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)

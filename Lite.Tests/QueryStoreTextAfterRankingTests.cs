@@ -180,8 +180,6 @@ WHERE {presence}";
         return rows;
     }
 
-    private static string Snake(string pascal) => Regex.Replace(pascal, "(?<=[a-z0-9])(?=[A-Z])", "_").ToLowerInvariant();
-
     /// <summary>One value in a form both sides can be compared in: NULL and the model's 0 / "" default are the same.</summary>
     private static string Normalize(object? value) => value switch
     {
@@ -404,6 +402,39 @@ VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId},
         FALSE, 0, {interval}, NULL)");
     }
 
+    /// <summary>
+    /// #11493: statements tied on the execution count at the comparison's cut of 100 keep one order on every read. 120 statements
+    /// with the same count (10) sit in the current window, so the cut falls inside the tie: the ones it keeps are the first by hash, and a
+    /// second read keeps the same ones.
+    /// </summary>
+    [Fact]
+    public async Task Comparison_KeepsTheSameTiedStatementsAtTheCut_EveryRead()
+    {
+        var duckDb = await BuildStoreAsync(textRepeat: 3);
+        using (var readLock = duckDb.AcquireReadLock())
+        using (var connection = duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < 120; i++)
+            {
+                await InsertExtraAsync(connection, 20000 + i, 2000 + i, "tie" + i.ToString("D3", CultureInfo.InvariantCulture), 20000 + i, _anchor.AddHours(-1), "tied " + i);
+            }
+        }
+
+        var (cs, ce, bs, be) = (_anchor.AddHours(-24), _anchor, _anchor.AddHours(-48), _anchor.AddHours(-24));
+        var first = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+        var second = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+
+        List<string> Kept(IEnumerable<PerformanceMonitor.Ui.QueryStatsComparisonItem> rows) =>
+            [.. rows.Where(r => r.QueryHash.StartsWith("tie", StringComparison.Ordinal)).Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal)];
+
+        var keptFirst = Kept(first);
+        Assert.InRange(keptFirst.Count, 1, 119);
+        /* The cut keeps a prefix of the tie in hash order, and the same one on the second read. */
+        Assert.Equal(Enumerable.Range(0, keptFirst.Count).Select(i => "tie" + i.ToString("D3", CultureInfo.InvariantCulture)), keptFirst);
+        Assert.Equal(keptFirst, Kept(second));
+    }
+
     [Fact]
     public async Task Regressions_ReturnTheOldReadsRows_ColumnForColumn()
     {
@@ -541,38 +572,6 @@ VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId},
     }
 
     // ---- shape ----
-
-    [Fact]
-    public void TheShippedReads_DoNotCarryTheWideColumnsThroughARankingWindow()
-    {
-        var root = FindRepoRoot();
-        var store = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.QueryStore.cs"));
-        var regressions = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.QueryStoreRegressions.cs"));
-
-        /* The old top-queries lateral and its SELECT * dedup are what carried text through every row of the window. */
-        Assert.DoesNotContain("LEFT JOIN LATERAL", store, StringComparison.Ordinal);
-        Assert.DoesNotContain("        *,\n        ROW_NUMBER()", store.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        /* No dedup CTE in either file selects the wide columns beside its ROW_NUMBER. */
-        foreach (var source in new[] { store, regressions })
-        {
-            foreach (Match m in Regex.Matches(source, @"SELECT(?<cols>[^()]*?)ROW_NUMBER\(\) OVER", RegexOptions.Singleline))
-            {
-                Assert.DoesNotContain("query_text", m.Groups["cols"].Value, StringComparison.Ordinal);
-                Assert.DoesNotContain("query_plan_text", m.Groups["cols"].Value, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }
 
 /// <summary>

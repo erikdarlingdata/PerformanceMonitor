@@ -108,12 +108,12 @@ public sealed class DarlingCollectionLogReadTests
                 Assert.DoesNotContain("widen", filteredText, StringComparison.OrdinalIgnoreCase);
             }
 
-            /* ── 2. collected, but not inside the asked-for window: a TRUE NEGATIVE ── */
+            /* ── 2. collected, but not inside the asked-for window: no run is logged, so nothing was watched (#12948) ── */
             await SeedAsync(connection, ct, "query_store", HoursAgo(48));
 
             var quiet = await DarlingMcpDataTools.GetCollectionLog(dataSource, ServerName, 1, 200);
             var quietDoc = JsonDocument.Parse(quiet);
-            Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", quietDoc.RootElement.GetProperty("status").GetString());
             var quietText = quietDoc.RootElement.GetProperty("message").GetString()!;
 
             /* Same row count as case 1 -- zero -- and it must NOT reach for the same word. */
@@ -176,6 +176,65 @@ public sealed class DarlingCollectionLogReadTests
             var tooBig = await DarlingMcpDataTools.GetCollectionLog(dataSource, ServerName, 24, 5000);
             Assert.Contains("exceeds maximum of", tooBig, StringComparison.Ordinal);
             Assert.Contains("1000", tooBig, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12948: an hour with no logged run between two that have some was not watched, with or without a filter. A filter that matches
+    /// none of a window's runs stays a plain miss.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 2, "unavailable")]
+    [InlineData("query_store", 2, "unavailable")]
+    [InlineData("deadlocks", 1, "empty")]
+    public async Task AnHourWithNoLoggedRun_IsUnavailable_AndAFilterMissIsEmpty_AgainstDevPostgres(string? collector, int endHoursAgo, string status)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live collection-log read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)));
+            await SeedAsync(connection, ct, "query_store", HoursAgo(5));
+            await SeedAsync(connection, ct, "query_store", MinutesAgo(90));
+            await SeedAsync(connection, ct, "query_store", MinutesAgo(1));
+
+            var root = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionLog(
+                dataSource, ServerName, 1, 200, as_of: HoursAgo(endHoursAgo).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                collector_name: collector)).RootElement;
+
+            Assert.Equal(status, root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString()!;
+            Assert.DoesNotContain("genuinely quiet", message, StringComparison.Ordinal);
+            var hints = root.GetProperty("hints");
+            if (status == "empty")
+            {
+                Assert.False(hints.TryGetProperty("window_state", out _));
+                Assert.Contains("unfiltered runs may well exist", message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal("not_held", hints.GetProperty("window_state").GetString());
+                Assert.Contains(McpHelpers.CutWindowNothingReadMessage, message, StringComparison.Ordinal);
+            }
 
             bodySucceeded = true;
         }
@@ -465,10 +524,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             */
             Assert.Equal(t30, reachRoot.GetProperty("oldest_returned_collection_time").GetDateTime());
             Assert.Equal(t10, reachRoot.GetProperty("newest_returned_collection_time").GetDateTime());
-            /* #4966, #5015: both bounds describe the window the page covers, so each names its instant as UTC, with the Z; a row's own time keeps its form. */
+            /* #4966, #5015: both bounds describe the window the page covers, so each names its instant as UTC, with the Z. A row's own time ends in Z too (#11216). */
             Assert.EndsWith("Z", reachRoot.GetProperty("oldest_returned_collection_time").GetString(), StringComparison.Ordinal);
             Assert.EndsWith("Z", reachRoot.GetProperty("newest_returned_collection_time").GetString(), StringComparison.Ordinal);
-            Assert.False(reachRoot.GetProperty("runs")[0].GetProperty("collection_time").GetString()!.EndsWith('Z'));
+            Assert.EndsWith("Z", reachRoot.GetProperty("runs")[0].GetProperty("collection_time").GetString(), StringComparison.Ordinal);
 
             /* The last row really is neither, so the two assertions above cannot be passing by coincidence. */
             var last = reachRoot.GetProperty("runs")[2].GetProperty("collection_time").GetDateTime();
@@ -826,8 +885,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
 
             /* A quiet hour before the server was registered: the server has collected, but not in this window. */
             var past = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end.AddDays(-5)));
-            Assert.Equal("empty", past.GetProperty("status").GetString());
+            Assert.Equal("unavailable", past.GetProperty("status").GetString());
             var hints = past.GetProperty("hints");
+            Assert.Equal("not_held", hints.GetProperty("window_state").GetString());
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
             Assert.Contains("no collection of collection_log", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
@@ -883,7 +943,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             Assert.False(root.TryGetProperty("truncation_note", out _));
 
             var empty = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "probefail", 1, end.AddDays(-5)));
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
-            Assert.False(empty.TryGetProperty("hints", out _));
+            /* #12948: an hour with no logged run was not watched, which needs no probe to say. */
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
+            Assert.Equal("not_held", empty.GetProperty("hints").GetProperty("window_state").GetString());
         });
 }

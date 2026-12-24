@@ -5,11 +5,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// The store checks `check-config` and `run --plan-only` run before anything is exported, so a store the exporter
-/// cannot read correctly is found when the config is checked and not at the first hourly window. The check is the same
-/// <see cref="QueryStoreWindow.AssertCCollationAsync"/> the export runs: a non-C collation is a
-/// <see cref="ConfigException"/> (exit 2). A store that cannot be reached is not a configuration error and does not
-/// fail the command: the check reports why it could not run and the command goes on.
+/// The store checks `check-config` and `run --plan-only` run before anything is exported.
+/// A non-C collation is a <see cref="ConfigException"/> (exit 2). A store that cannot be reached is not a
+/// configuration error: the check reports why it could not run and the command goes on.
 /// </summary>
 public static class StoreCheck
 {
@@ -32,9 +30,8 @@ public static class StoreCheck
     }
 
     /// <summary>
-    /// Opens the store with <paramref name="builder"/> and runs the collation check. Returns null when the check ran and
-    /// the store passed. Returns one line saying why the check could not run when the store could not be reached or
-    /// read. Throws <see cref="ConfigException"/> when the store is not usable.
+    /// Opens the store with <paramref name="builder"/> and runs the collation check. Returns null when it passed,
+    /// or one line saying why the check could not run. Throws <see cref="ConfigException"/> for a non-C store.
     /// </summary>
     public static async Task<string?> CheckCollationAsync(NpgsqlConnectionStringBuilder builder, CancellationToken ct)
     {
@@ -53,9 +50,8 @@ public static class StoreCheck
     }
 
     /// <summary>
-    /// `run --plan-only`: resolves the credential and checks the collation. A credential that cannot be resolved here
-    /// (a dpapi_file password on another OS, an unset variable) returns the reason instead of failing, because a plan is
-    /// worked out on any machine. Throws <see cref="ConfigException"/> for a non-C store.
+    /// `run --plan-only`: resolves the credential and checks the collation. An unresolvable credential
+    /// (a dpapi_file password on another OS, an unset variable) returns the reason, because a plan is worked out on any machine.
     /// </summary>
     public static async Task<string?> PreflightForPlanAsync(ExporterConfig config, CancellationToken ct)
     {

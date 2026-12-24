@@ -10,6 +10,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -152,5 +153,17 @@ public sealed class WebComposedViewHoldBehaviourTests
         Assert.Empty(Filters(other));
         Assert.Equal(0, ZoomChips(other));
         Assert.Equal(0, DrillChips(other));
+    }
+
+    /// <summary>
+    /// The page picks a panel's axis itself. A panel with no range is drawn over the run endpoint's default hours, and one with a longer
+    /// range than the endpoint serves over the longest it serves, so the axis is the window the rows were read for (#2802).
+    /// </summary>
+    [Fact]
+    public void ThePanelsAxis_IsTheRunEndpointsDefaultWindow_AndNeverLongerThanItsLongest()
+    {
+        var hours = S(Run(), "axisHours");
+        Assert.InRange(hours.GetProperty("noRange").GetDouble() / ComposePanelRunner.DefaultComposeHours, 0.98, 1.02);
+        Assert.InRange(hours.GetProperty("tooLong").GetDouble() / ComposeLimits.MaxWindowHours, 0.98, 1.02);
     }
 }

@@ -13,58 +13,72 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The persisted read behind Lite's <c>get_object_usage</c> (#9596, twinning Darling's <c>DarlingObjectUsageReader</c> of #9349). The window is
-/// replayed over the chain's per-snapshot facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling) and the stored deltas are summed,
-/// so the read touches one row per snapshot and the moved indexes instead of every index row of every snapshot. Whenever the chain cannot prove
-/// the full fold's answer (no chain yet, a chain behind the newest snapshot, an older step version, a step the window decides differently, a
-/// stored row missing) <see cref="GetObjectUsageWindowAsync"/> takes the full fold, so the answer never differs from it.
+/// Lite's persisted read behind <c>get_object_usage</c> (#9596), twin of Darling's <c>DarlingObjectUsageReader</c> (#9349).
+/// It replays the window over the chain's facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling). When the chain
+/// cannot prove the full fold's answer, <see cref="GetObjectUsageWindowAsync"/> takes the full fold.
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's baseline, the newest raw snapshot of one database, and how many distinct snapshots lie between them, both ends included. The
-    /// baseline is the snapshot <see cref="ObjectUsageWindowRead.Sql"/> starts from: <see cref="ObjectUsageWindowRead.BaselineCte"/> itself, else
-    /// the first snapshot at or after the start. The newest snapshot is read only from the baseline's earliest possible time onward, so the archive
-    /// files before the window stay closed. The count is what the chain's facts must equal (#9596): a snapshot that lands at or before the chain's
-    /// newest time (a late write, a clock stepped back) is a hole the facts' own links do not show. $1 server_id, $2 database_name, $3 the window start.
+    /// The window's baseline (the newest snapshot in <see cref="ObjectUsageWindowRead.BaselineReachDays"/> days up to the start, else the
+    /// first at or after it), the newest raw snapshot of one database and the distinct snapshot count between them, inclusive. One scan of
+    /// the view from the baseline's earliest possible time (#12496), so archive files before the window stay closed. The chain's fact count
+    /// must equal the count: a late write or a clock stepped back leaves a hole the links do not show (#9596).
+    /// $1 server_id, $2 database_name, $3 window start.
     /// </summary>
-    internal static readonly string ObjectUsageBoundsSql = ObjectUsageWindowRead.BaselineCte + $"""
-    ,
+    internal static readonly string ObjectUsageBoundsSql = $"""
+    WITH times AS
+    (
+        SELECT DISTINCT
+            t.collection_time
+        FROM v_index_object_stats AS t
+        WHERE t.server_id = $1
+        AND   t.database_name = $2
+        AND   t.collection_time > $3 - interval '{ObjectUsageWindowRead.BaselineReachDays} days'
+    ),
+    baseline AS
+    (
+        SELECT max(collection_time) AS collection_time
+        FROM times
+        WHERE collection_time <= $3
+    ),
     span AS
     (
         SELECT
-            (
-                SELECT min(s.collection_time)
-                FROM v_index_object_stats AS s
-                WHERE s.server_id = $1
-                AND   s.database_name = $2
-                AND   s.collection_time >= COALESCE((SELECT collection_time FROM baseline), $3)
-            ) AS first_time,
-            (
-                SELECT max(n.collection_time)
-                FROM v_index_object_stats AS n
-                WHERE n.server_id = $1
-                AND   n.database_name = $2
-                AND   n.collection_time > $3 - interval '{ObjectUsageWindowRead.BaselineReachDays} days'
-            ) AS last_time
+            min(collection_time) FILTER (WHERE collection_time >= COALESCE((SELECT collection_time FROM baseline), $3)) AS first_time,
+            max(collection_time) AS last_time
+        FROM times
     )
     SELECT
         span.first_time,
         span.last_time,
         (
-            SELECT count(DISTINCT c.collection_time)
-            FROM v_index_object_stats AS c
-            WHERE c.server_id = $1
-            AND   c.database_name = $2
-            AND   c.collection_time >= span.first_time
+            SELECT count(*)
+            FROM times AS c
+            WHERE c.collection_time >= span.first_time
             AND   c.collection_time <= span.last_time
         )
     FROM span
     """;
+
+    /// <summary>The rows of the stretch before the chain's first facts row, in the fold's order. $1 server_id, $2 database_name,
+    /// $3 the baseline as the bounds read found it, $4 the last snapshot to take.</summary>
+    private static readonly string ObjectUsagePrefixRowsSql = "SELECT " + ObjectUsageWindowRead.Columns + """
+
+        FROM v_index_object_stats AS s
+        WHERE s.server_id = $1
+        AND   s.database_name = $2
+        AND   s.collection_time >= $3
+        AND   s.collection_time <= $4
+        ORDER BY
+            s.collection_time,
+            s.collection_id
+        """;
 
     /// <summary>The chain's per-snapshot facts of one database from the baseline to the newest snapshot, oldest first. $1 server_id, $2 database_name,
     /// $3 the baseline, $4 the newest snapshot.</summary>
@@ -164,7 +178,8 @@ public partial class LocalDataService
             var (result, reason) = await TryReadObjectUsageChainAsync(serverId, databaseName, windowStartUtc);
             if (result is not null)
             {
-                return new ObjectUsageTablesRead(result, "chain");
+                /* A reason beside a result is the stretch before the chain's first facts row, which the fold took (#11909). */
+                return new ObjectUsageTablesRead(result, reason is null ? "chain" : "chain and fold: " + reason);
             }
 
             foldReason = reason ?? "the chain could not prove the full fold's answer";
@@ -223,7 +238,9 @@ public partial class LocalDataService
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = start });
-            using var reader = await command.ExecuteReaderAsync();
+            /* #11909: the chain's bounds, deltas and boundary row reads and the fold reads are profiled under one name when the diagnostic
+               switch is on (DuckDbReadProfile), so a slow tables read can be split by operator. */
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             if (await reader.ReadAsync())
             {
                 baseline = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
@@ -259,7 +276,18 @@ public partial class LocalDataService
             }
         }
 
-        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current);
+        /* The chain's facts begin after the baseline (the store's oldest snapshots predate the chain): fold only the snapshots up to the first
+           facts row and replay the chain from there (#11909). Where the stretch cannot join the chain's step the replay falls back and the
+           full fold reads the whole window. */
+        ObjectUsageFoldPrefix? prefix = null;
+        string? partialReason = null;
+        if (facts.Count > 0 && facts[0].CollectionTime > from)
+        {
+            prefix = await ReadObjectUsageFoldPrefixAsync(connection, serverId, databaseName, from, facts[0].CollectionTime);
+            partialReason = "the chain starts at " + facts[0].CollectionTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ", after the baseline";
+        }
+
+        var replay = ObjectUsageWindowReplay.Run(facts, from, to, ObjectUsageChainVersion.Current, prefix);
         if (replay.FallbackReason is not null)
         {
             return (null, replay.FallbackReason);
@@ -267,7 +295,7 @@ public partial class LocalDataService
 
         /* The replay checks the facts' own links, which a hole in the middle keeps intact: the step after it compares the snapshot before it. Only
            the raw store knows a snapshot is missing from the chain, and the full fold steps it. */
-        if (facts.Count != snapshotCount)
+        if (facts.Count + (prefix is null ? 0 : prefix.Result.SnapshotCount - 1) != snapshotCount)
         {
             return (null, "the chain holds a different number of snapshots than the window");
         }
@@ -278,14 +306,14 @@ public partial class LocalDataService
             command.CommandText = ObjectUsageDeltasSql(boundaryTimes.Count);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = from });
+            command.Parameters.Add(new DuckDBParameter { Value = replay.ChainFrom });
             command.Parameters.Add(new DuckDBParameter { Value = to });
             foreach (var time in boundaryTimes)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = time });
             }
 
-            using var reader = await command.ExecuteReaderAsync();
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             while (await reader.ReadAsync())
             {
                 deltas.Add(new ObjectUsageDeltaTotals(
@@ -302,7 +330,7 @@ public partial class LocalDataService
             command.CommandText = ObjectUsageRunsSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = from });
+            command.Parameters.Add(new DuckDBParameter { Value = replay.ChainFrom });
             command.Parameters.Add(new DuckDBParameter { Value = to });
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -330,7 +358,7 @@ public partial class LocalDataService
                 command.Parameters.Add(new DuckDBParameter { Value = time });
             }
 
-            using var reader = await command.ExecuteReaderAsync();
+            using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
             while (await reader.ReadAsync())
             {
                 raw.Add(ObjectUsageWindowRead.Map(reader));
@@ -338,7 +366,28 @@ public partial class LocalDataService
         }
 
         var result = replay.Assemble(deltas, runs, raw, out var reason);
-        return (result, reason);
+        return (result, result is null ? reason : partialReason);
+    }
+
+    /// <summary>The stretch of the window before the chain's first facts row, folded: the snapshots from the baseline through
+    /// <paramref name="through"/>. Read on the caller's connection so it sees the same state as the chain tables (#11909).</summary>
+    private static async Task<ObjectUsageFoldPrefix> ReadObjectUsageFoldPrefixAsync(
+        LockedConnection connection, int serverId, string databaseName, DateTime baseline, DateTime through)
+    {
+        var window = new ObjectUsageWindow();
+        using var command = connection.CreateCommand();
+        command.CommandText = ObjectUsagePrefixRowsSql;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = baseline });
+        command.Parameters.Add(new DuckDBParameter { Value = through });
+        using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
+        while (await reader.ReadAsync())
+        {
+            window.Add(ObjectUsageWindowRead.Map(reader));
+        }
+
+        return window.CompletePrefix();
     }
 
     /// <summary>The full fold: every index row of every snapshot in the window through <see cref="ObjectUsageWindow"/>. The persisted path's fallback.</summary>
@@ -351,7 +400,7 @@ public partial class LocalDataService
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-        using var reader = await command.ExecuteReaderAsync();
+        using var reader = await command.ExecuteProfiledReaderAsync("object_usage_tables");
         while (await reader.ReadAsync())
         {
             window.Add(ObjectUsageWindowRead.Map(reader));

@@ -15,13 +15,9 @@ namespace PerformanceMonitor.Analysis.ObjectReferences;
 
 /// <summary>
 /// The whole-word text search the view usage read falls back to when a statement does not parse (#8784 part 2).
-///
 /// <para>Word characters are T-SQL identifier characters: letters, digits, <c>_</c>, <c>@</c>, <c>#</c> and <c>$</c>. So <c>person</c>
-/// matches <c>dbo.person</c>, <c>[person]</c> and <c>FROM person WHERE</c>, but not <c>person_id</c>, <c>@person</c> or <c>#person</c>, each
-/// of which is a different name. A boundary is only needed on a side where the name itself starts or ends with a word character.</para>
-///
-/// <para>Comparison ignores case, which can match more than the engine would on a case-sensitive database: the safe way to be wrong here,
-/// since a match only ever makes a view look used.</para>
+/// matches <c>[person]</c> but not <c>person_id</c>, <c>@person</c> or <c>#person</c>.</para>
+/// <para>Comparison ignores case, which can over-match on a case-sensitive database. A match only makes a view look used.</para>
 /// </summary>
 public static class SqlWholeWordMatcher
 {
@@ -50,9 +46,8 @@ public static class SqlWholeWordMatcher
     }
 
     /// <summary>
-    /// Every maximal run of word characters in <paramref name="text"/>, compared ignoring case (#8784 review). A term made only of word
-    /// characters occurs as a whole word exactly when it is one of these runs, so an unparsed statement is split once, in one pass, and each
-    /// view is then one set lookup, where <see cref="Contains"/> per view searched the whole text once per view.
+    /// Every maximal run of word characters in <paramref name="text"/>, ignoring case (#8784). A term of word characters is a whole
+    /// word exactly when it is one of these runs, so each view is one set lookup instead of a text search per view.
     /// </summary>
     public static IReadOnlySet<string> Words(string text)
     {

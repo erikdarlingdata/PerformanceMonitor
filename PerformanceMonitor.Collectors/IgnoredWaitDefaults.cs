@@ -12,12 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The default benign wait types excluded from wait_stats collection — the shared source both
-/// SKUs filter by, so portable Lite and the Darling service collect identical wait sets. Lite
-/// ships the same list as config/ignored_wait_types.json (user-overridable per machine) and an
-/// identity-pin test asserts the two cannot drift; Darling consumes this constant directly. Entries are the
-/// clean names: the collectors trim the trailing space a few wait names carry before they match (see
-/// <see cref="WaitTypeName"/>), so an entry never needs one.
+/// The default benign wait types excluded from wait_stats collection, the source both SKUs filter by. Lite ships the
+/// same list as config/ignored_wait_types.json (user-overridable) and a test asserts the two cannot drift. Entries are
+/// clean names: the collectors trim the trailing space a few wait names carry before matching (see
+/// <see cref="WaitTypeName"/>).
 /// </summary>
 public static class IgnoredWaitDefaults
 {

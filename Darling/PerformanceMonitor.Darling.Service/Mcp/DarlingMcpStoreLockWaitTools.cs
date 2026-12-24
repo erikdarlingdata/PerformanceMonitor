@@ -23,9 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over the lock waits the monitoring store's OWN sessions suffered (#9439): who waited, who held the lock, on what, for how
-/// long. The service records them hourly from the store's server log (<see cref="StoreLockWaits"/>), so this answers about the store
-/// itself and takes no <c>server_name</c>. Darling-only and on the central store host: Lite has no PostgreSQL store.
+/// The lock waits the monitoring store's OWN sessions suffered (#9439): who waited, who held the lock, on what, for how long.
+/// The service records them hourly from the store's server log (<see cref="StoreLockWaits"/>), so this takes no <c>server_name</c>.
+/// Darling-only: Lite has no PostgreSQL store.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreLockWaitTools
@@ -56,10 +56,9 @@ public sealed class DarlingMcpStoreLockWaitTools
 
     /// <summary>
     /// One page of waits, newest first. $1 window start, $2 window end (naive UTC), $3 role or null, $4 relation filter or null, $5 the
-    /// filter's name without its schema when the filter is <c>schema.name</c> (else null), $6 rows. A stored relation is
-    /// <c>schema.name</c> when the sweep resolved it from the lock's oid and the bare name when the log's CONTEXT line named it, so the
-    /// relation filter matches either: the stored text itself, the bare name a qualified filter ends in, and, for a bare filter, any
-    /// schema's table of that name. A qualified filter never matches another schema's stored <c>schema.name</c>.
+    /// filter's name without its schema when it is <c>schema.name</c>, $6 rows. A stored relation is <c>schema.name</c> when the sweep
+    /// resolved it from the lock's oid and a bare name when the log's CONTEXT line named it, so the filter matches either. A qualified
+    /// filter never matches another schema's table.
     /// </summary>
     internal const string WaitsSql = @"
 SELECT w.wait_started_at,

@@ -8,8 +8,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The optional expiry of a custom alert rule (#6235): one parse, one refusal and one wire spelling for the MCP tools and the web
-/// routes, so the two surfaces cannot disagree. It mirrors the mute rules' <c>expires_at_utc</c>: a naive-UTC instant, NULL means the
-/// rule never expires, and "expired" is computed (<c>expires_at_utc &lt;= now</c>), never stored.
+/// routes. It mirrors the mute rules' <c>expires_at_utc</c>: a naive-UTC instant, NULL means never expires, and "expired" is computed
+/// (<c>expires_at_utc &lt;= now</c>), never stored.
 /// </summary>
 internal static class CustomAlertExpiry
 {
@@ -17,9 +17,8 @@ internal static class CustomAlertExpiry
     internal const string Spelling = "an ISO-8601 UTC timestamp (for example 2026-08-01T00:00:00Z)";
 
     /// <summary>
-    /// Parses an expiry the caller sent. A value with no offset is read as UTC; a value with one is converted. The result is cut to
-    /// whole microseconds, the precision <c>timestamp</c> keeps, so what an answer says is what the store holds.
-    /// Returns (value, null) when parsed, or (null, message) when it is not a timestamp.
+    /// Parses an expiry the caller sent. A value with no offset is read as UTC, one with an offset is converted. The result is cut to
+    /// whole microseconds, the precision <c>timestamp</c> keeps. Returns (value, null) when parsed, or (null, message) when not.
     /// </summary>
     internal static (DateTime? Value, string? Error) Parse(string text, string field)
     {
@@ -66,9 +65,9 @@ internal static class CustomAlertExpiry
     }
 
     /// <summary>
-    /// The expiry of an UPDATE (#6235), in the vocabulary the description uses: <c>null</c> keeps <paramref name="current"/>, empty
-    /// clears it, anything else is an ISO-8601 UTC instant. A value that is NOT a change (the rule's own stored expiry sent back) is
-    /// never refused, so re-saving an already-expired rule still works; a new value must be in the future.
+    /// The expiry of an UPDATE (#6235): <c>null</c> keeps <paramref name="current"/>, empty clears it, anything else is an ISO-8601 UTC
+    /// instant. A value that is not a change (the rule's own stored expiry sent back) is never refused, so re-saving an already-expired
+    /// rule still works. A new value must be in the future.
     /// </summary>
     internal static (DateTime? Expiry, string? Error) ResolveUpdateExpiry(string? sent, DateTime? current)
     {

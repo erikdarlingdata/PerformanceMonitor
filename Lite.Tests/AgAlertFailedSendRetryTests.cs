@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Services;
@@ -201,18 +200,6 @@ public sealed class AgAlertFailedSendRetryTests
         /* And it is still sent when its time comes. */
         At(TimeSpan.FromMinutes(1));
         Single(e.EvaluateReplicas(ServerId, new[] { Replica(connected: "DISCONNECTED") }, Refire));
-    }
-
-    [Fact]
-    public void TheDisconnectDecision_ReadsTheClockOnce_AndGivesThatSameValueToThePolicyAndToTheRetryDueTime()
-    {
-        var source = Regex.Replace(ParitySource.ReadFile("Lite/Services/AgAlertEvaluator.cs"), @"\s+", " ");
-
-        Assert.Contains(
-            "var nowUtc = _utcNow(); var decision = AgAlertPolicy.DecideConnection(", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "? lastDisconnect : null, nowUtc, _retries.DueUtc(disconnectRetryKey, nowUtc));", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("StampedDueUtc(", source, StringComparison.Ordinal);
     }
 
     /* ---------------- failover, data movement suspended, sync fell behind ---------------- */

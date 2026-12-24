@@ -67,7 +67,7 @@ public sealed class DailySummaryColdFloorProbeLiveTests
 
     /// <summary>A migrated TimescaleDB scratch store with the continuous aggregates built, six days of query_stats rows planted and
     /// the query and database rollups over them refreshed, so those views hold buckets and the rest of the 21 stay empty.</summary>
-    internal static async Task SeedAsync(string connectionString, CancellationToken ct, string? leaveEmpty = null)
+    internal static async Task SeedAsync(string connectionString, CancellationToken ct, string? leaveEmpty = null, bool refreshIo = true)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
@@ -96,10 +96,19 @@ public sealed class DailySummaryColdFloorProbeLiveTests
         {
             TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView,
             TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIntervalDailyView,
+            TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsIoDailyView,
             TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbDailyView,
         })
         {
             if (string.Equals(view, leaveEmpty, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            /* #11787: the io rollups are the ones a frozen store fills. A caller that needs the interval rollups to be what changes the
+               routed read leaves them empty, as a store that has not been frozen holds them. */
+            if (!refreshIo && (string.Equals(view, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal)
+                || string.Equals(view, TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal)))
             {
                 continue;
             }
@@ -161,7 +170,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         var bodySucceeded = false;
         try
         {
-            await SeedAsync(scratch.ConnectionString, ct, leaveEmpty: TimescaleSupport.QueryStatsIntervalDailyView);
+            await SeedAsync(scratch.ConnectionString, ct, leaveEmpty: TimescaleSupport.QueryStatsIntervalDailyView, refreshIo: false);
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             var storeKey = DailySummaryRangeCache.StoreKeyFor(dataSource);
             var scope = TimescaleSupport.DailySummaryFloorViews;
@@ -202,7 +211,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
     }
 
     [Fact]
-    public async Task TheDailySummaryProbe_MeasuresOnlyItsFourFloorsInline_AndQueuesNothingForTheOthers_AndTheNextAllViewsProbeMeasuresThemInline_AgainstDevPostgres()
+    public async Task TheDailySummaryProbe_MeasuresOnlyItsFloorsInline_AndQueuesNothingForTheOthers_AndTheNextAllViewsProbeMeasuresThemInline_AgainstDevPostgres()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -241,10 +250,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             var outside = inline.Where(v => !subset.Contains(v)).ToArray();
             Assert.True(
                 outside.Length == 0,
-                $"the calling thread measured {inline.Count} views and {outside.Length} of them are outside the Daily Summary's four: {string.Join(", ", outside)}");
+                $"the calling thread measured {inline.Count} views and {outside.Length} of them are outside the Daily Summary's floors: {string.Join(", ", outside)}");
             Assert.True(
                 inline.Count == subset.Count && subset.SetEquals(inline),
-                $"the calling thread measured {inline.Count} views inline, not the Daily Summary's four: {string.Join(", ", inline)}");
+                $"the calling thread measured {inline.Count} views inline, not the Daily Summary's floors: {string.Join(", ", inline)}");
             foreach (var view in subset)
             {
                 Assert.NotNull(first.FloorOf(view));
@@ -253,7 +262,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             /* The other views are cold and not read by the statement: the answer is pending, so no all-views caller caches it, and
                it names them, each one cold and not queued. */
             Assert.True(first.FloorsPending);
-            Assert.False(first.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the four floors the Daily Summary reads are measured");
+            Assert.False(first.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the floors the Daily Summary reads are measured");
             Assert.NotEmpty(first.PendingViews);
             Assert.DoesNotContain(first.PendingViews, subset.Contains);
 
@@ -262,7 +271,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             var measuredAfterFirst = MeasuredViews(capture);
             Assert.True(
                 subset.SetEquals(measuredAfterFirst),
-                $"the store measured {string.Join(", ", measuredAfterFirst)}, not the Daily Summary's four alone");
+                $"the store measured {string.Join(", ", measuredAfterFirst)}, not the Daily Summary's floors alone");
 
             /* The next all-views probe finds the others cold and not held, so it measures each on its own call. */
             var inlineAfterFirst = inline.Count;
@@ -325,7 +334,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             {
                 var scoped = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
                 Assert.True(scoped.FloorsPending, "the views the Daily Summary does not read are still cold");
-                Assert.False(scoped.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the four floors the Daily Summary reads are measured");
+                Assert.False(scoped.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the floors the Daily Summary reads are measured");
 
                 everyView = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
                 Assert.False(

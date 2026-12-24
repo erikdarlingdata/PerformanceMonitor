@@ -16,10 +16,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// What the Identity Capacity tab reads for one server (#6875): the same answer <c>get_identity_capacity</c> gives. <see cref="Status"/>
-/// is <c>data</c> (at least one column above 10 percent, or a database not yet scanned), <c>empty</c> (databases were scanned, none has one and none waits), or the read's own word
-/// when nothing was scanned: <c>not_collected</c> (this engine has no such data), <c>precondition</c> (the collector's latest run was refused
-/// or denied here) or <c>unavailable</c> (no scan in the window). <see cref="Message"/> is the sentence for the last three.
+/// What the Identity Capacity tab reads for one server (#6875), the answer <c>get_identity_capacity</c> gives. <see cref="Status"/> is
+/// <c>data</c> (a column above 10 percent, or a database not yet scanned), <c>empty</c> (scanned, none has one and none waits), or when nothing
+/// was scanned <c>not_collected</c> (no such data on this engine), <c>precondition</c> (the latest run was refused or denied) or
+/// <c>unavailable</c> (no scan in the window). <see cref="Message"/> is the sentence for the last three.
 /// </summary>
 public sealed record ViewerIdentityCapacityRead(string Status, string? Message, IdentityCapacityRead? Read)
 {
@@ -39,10 +39,9 @@ public sealed partial class ViewerDataService
     public const int IdentityCapacityHoursBack = 168;
 
     /// <summary>
-    /// The server's identity columns above 10 percent used and each database's scan state over the <paramref name="hoursBack"/> hours
-    /// ending at <paramref name="windowEndUtc"/>. The reader and the math are the ones the MCP tool calls, so both surfaces judge once.
-    /// With no scan the answer follows the tool's order: the engine gap (<c>not_collected</c>), then the collector's latest named skip
-    /// (<c>precondition</c>), then <c>unavailable</c>.
+    /// The server's identity columns above 10 percent used and each database's scan state over the <paramref name="hoursBack"/> hours ending at
+    /// <paramref name="windowEndUtc"/>, through the MCP tool's reader and math. With no scan the answer is the engine gap
+    /// (<c>not_collected</c>), then the collector's latest named skip (<c>precondition</c>), then <c>unavailable</c>.
     /// </summary>
     public async Task<ViewerIdentityCapacityRead> ReadIdentityCapacityAsync(
         DarlingServer server, DateTime windowEndUtc, int hoursBack = IdentityCapacityHoursBack, CancellationToken cancellationToken = default)

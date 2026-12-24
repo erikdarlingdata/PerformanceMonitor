@@ -32,8 +32,6 @@ namespace Darling.Tests;
 public sealed class McpAlertAdminLiveTests
 {
     private const string Hook = "http://127.0.0.1:18080/hook-secret-token";
-    private const string Hook2 = "http://127.0.0.1:18081/second-secret-token";
-
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static async Task<ScratchPostgres> MintAsync(CancellationToken ct)
@@ -221,6 +219,46 @@ VALUES ((now() at time zone 'utc') - interval '1 hour', 7, 's7', 'Blocking', 9, 
             Assert.Equal("not_found", Status(await DarlingMcpAlertTools.RestoreAlertHistory(source, noSuchRow, cancellationToken: ct)));
             var visibleRow = JsonSerializer.Serialize(all.Where(r => r.metric_name == "Blocking").ToList());
             Assert.Equal("unchanged", Status(await DarlingMcpAlertTools.RestoreAlertHistory(source, visibleRow, cancellationToken: ct)));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>#11469: get_alert_history prints alert_time with the Z, as Lite does. A key with the Z and the same key without it name the
+    /// same row (the store's naive UTC), so a key copied from an older reply still dismisses, and the undo carries the Z form.</summary>
+    [Fact]
+    public async Task AlertTime_EndsInZ_AndTheKeyDismissesTheSameRowWithOrWithoutIt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the MCP dismiss checks.");
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await MintAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await ExecAsync(source, @"INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, dismissed)
+VALUES ((now() at time zone 'utc') - interval '1 hour', 7, 's7', 'Blocking', 9, 5, false)", ct);
+
+            var history = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertHistory(source, server_name: null, hours_back: 24, limit: 50, cancellationToken: ct)).RootElement;
+            var alertTime = history.GetProperty("alerts").EnumerateArray().Single().GetProperty("alert_time").GetString()!;
+            Assert.EndsWith("Z", alertTime, StringComparison.Ordinal);
+            var withoutZ = alertTime[..^1];
+
+            string Key(string time) => JsonSerializer.Serialize(new[] { new { alert_time = time, server_id = 7, metric_name = "Blocking" } });
+
+            var first = JsonDocument.Parse(await DarlingMcpAlertTools.DismissAlertHistory(source, Key(alertTime), cancellationToken: ct)).RootElement;
+            Assert.Equal(1, first.GetProperty("dismissed").GetInt32());
+            var undo = first.GetProperty("undo").GetProperty("arguments").GetProperty("alerts_json").GetString()!;
+            Assert.Equal(alertTime, JsonDocument.Parse(undo).RootElement[0].GetProperty("alert_time").GetString());
+            Assert.Equal(1, JsonDocument.Parse(await DarlingMcpAlertTools.RestoreAlertHistory(source, Key(withoutZ), cancellationToken: ct)).RootElement.GetProperty("restored").GetInt32());
+
+            var second = JsonDocument.Parse(await DarlingMcpAlertTools.DismissAlertHistory(source, Key(withoutZ), cancellationToken: ct)).RootElement;
+            Assert.Equal(1, second.GetProperty("dismissed").GetInt32());
+            Assert.Equal(0, second.GetProperty("unknown").GetInt32());
             bodySucceeded = true;
         }
         finally

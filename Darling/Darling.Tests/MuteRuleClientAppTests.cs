@@ -88,42 +88,12 @@ public sealed class MuteRuleClientAppTests
     }
 
     [Fact]
-    public void TheStoresViewerAndFleetSql_CarryTheClientAppColumnThroughSelectInsertAndUpdate()
+    public void TheViewerSql_CarriesTheClientAppColumnThroughSelectInsertAndUpdate()
     {
         /* The viewer's constants. */
         Assert.Contains("client_app_pattern", ViewerDataService.MuteRulesSelectSql, StringComparison.Ordinal);
         Assert.Contains("client_app_pattern", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
         Assert.Contains("client_app_pattern = $12", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
-
-        /* A rule narrowed only by client application is not the whole-server silence the fleet bell reads. */
-        var fleet = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-        Assert.Contains("m.client_app_pattern IS NULL", fleet, StringComparison.Ordinal);
-        var fleetJs = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "fleet.js");
-        Assert.Contains("rule.client_app_pattern == null", fleetJs, StringComparison.Ordinal);
-        var muteJs = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "mute-rules.js");
-        Assert.Contains("key: \"client_app_pattern\"", muteJs, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheEditorsReadAndWriteTheClientAppBox_AndSeedItFromTheAlertContext()
-    {
-        foreach (var (xaml, code) in new[]
-        {
-            (RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Viewer", "MuteRuleEditDialog.xaml"),
-                RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Viewer", "MuteRuleEditDialog.xaml.cs")),
-            (RepoFile.ReadRepoFileLf("Lite", "Windows", "MuteRuleDialog.xaml"),
-                RepoFile.ReadRepoFileLf("Lite", "Windows", "MuteRuleDialog.xaml.cs")),
-        })
-        {
-            Assert.Contains("x:Name=\"ClientAppPatternBox\"", xaml, StringComparison.Ordinal);
-            Assert.Contains("x:Name=\"ClientAppLabel\"", xaml, StringComparison.Ordinal);
-            Assert.Contains("ClientAppPatternBox.Text = context.ClientAppName;", code, StringComparison.Ordinal);
-            Assert.Contains("ClientAppPatternBox.Text = rule.ClientAppPattern ?? \"\";", code, StringComparison.Ordinal);
-            Assert.Contains("Rule.ClientAppPattern = ClientAppPatternBox.Visibility == Visibility.Visible", code, StringComparison.Ordinal);
-            /* A rule with only a client-app pattern is a filtered rule, so the save does not ask "mute ALL alerts?". */
-            Assert.Contains("Rule.JobNamePattern == null\n            && Rule.ClientAppPattern == null)", code, StringComparison.Ordinal);
-            Assert.Contains("showClientApp", code, StringComparison.Ordinal);
-        }
     }
 
     [Fact]

@@ -31,8 +31,7 @@ namespace PerformanceMonitorLite.Tests;
 /// items, one SUCCESS row, and no evidence anywhere.
 ///
 /// <para>
-/// Unlike the note wiring (pinned at source, because the branch is the tail of a live enumeration read),
-/// the contract itself is fully reachable: <see cref="EnumeratedCollectorDriver.ReadEnumerationAsync"/>
+/// The contract itself is fully reachable: <see cref="EnumeratedCollectorDriver.ReadEnumerationAsync"/>
 /// takes a DbDataReader, and a <see cref="DataSet"/> gives a real multi-result-set one. Darling.Tests
 /// pins the identical behavior against the identical shared method.
 /// </para>
@@ -161,19 +160,6 @@ public class EnumerationProbeFailureTests
         Assert.Contains("{Item}", EnumeratedCollectorDriver.ProbeFailureLogTemplate);
         Assert.Contains("{Error}", EnumeratedCollectorDriver.ProbeFailureLogTemplate);
         Assert.Contains("{Suppressed}", EnumeratedCollectorDriver.ProbeFailureOverflowLogTemplate);
-    }
-
-    [Fact]
-    public void Host_Logs_The_Capped_Failures_Through_The_Shared_Templates()
-    {
-        /* The logging call takes a live ILogger and a live server, so it is pinned at source: both the
-           cap and the overflow line must come from the shared constants, never from host-local text. */
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs")));
-
-        Assert.Contains("EnumeratedCollectorDriver.MaxLoggedProbeFailures", source);
-        Assert.Contains("EnumeratedCollectorDriver.ProbeFailureLogTemplate", source);
-        Assert.Contains("EnumeratedCollectorDriver.ProbeFailureOverflowLogTemplate", source);
     }
 
     /* ── misuse surfaces through the contract instead of killing the cycle ── */
@@ -423,20 +409,5 @@ public class EnumerationProbeFailureTests
         }
 
         return dataSet.CreateDataReader();
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

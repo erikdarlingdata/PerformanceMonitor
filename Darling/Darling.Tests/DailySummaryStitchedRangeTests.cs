@@ -39,7 +39,7 @@ public sealed class DailySummaryStitchedRangeTests
 
         var windowStart = DaysAgo(10);
         var stitched = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, windowStart);
-        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationFor(Legacy, windowStart));
+        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationNameFor(Legacy, windowStart));
 
         Assert.Equal(single, stitched);
 
@@ -67,7 +67,7 @@ public sealed class DailySummaryStitchedRangeTests
 
         var windowStart = DaysAgo(10);
         var stitched = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, windowStart);
-        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationFor(Legacy, windowStart));
+        var single = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage.HourlyRelationNameFor(Legacy, windowStart));
 
         Assert.Equal(single, stitched);
         Assert.Contains($"FROM collect.{Successor}", stitched, StringComparison.Ordinal);
@@ -239,10 +239,15 @@ public sealed class DailySummaryStitchedRangeTests
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.All);
 
+        /* #11482: the raw tier reads the rollups' hours from the io hourly and the wait hourly where the store holds them, so its statement is no longer
+           the plain raw one. What stays is that the stitch plays no part: the same availability with no floors at all renders the same statement. */
         var stitched = DailySummarySql.RangeSqlFor(RetentionTier.Raw, coverage, DaysAgo(10));
-        var plain = DailySummarySql.RangeSqlFor(RetentionTier.Raw);
+        var floorless = DailySummarySql.RangeSqlFor(
+            RetentionTier.Raw,
+            new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All),
+            DaysAgo(10));
 
-        Assert.Equal(plain, stitched);
+        Assert.Equal(floorless, stitched);
     }
 
     /// <summary>

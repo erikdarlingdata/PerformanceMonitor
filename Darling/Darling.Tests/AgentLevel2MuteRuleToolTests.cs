@@ -151,11 +151,16 @@ public sealed class AgentLevel2ToolPolicyTests
             DarlingSelfAlertEvaluator.AgFailoverMetric, DarlingSelfAlertEvaluator.AgReplicaDisconnectedMetric,
             DarlingSelfAlertEvaluator.AgReplicaReconnectedMetric, DarlingSelfAlertEvaluator.AgSyncFellBehindMetric,
             DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric, DarlingSelfAlertEvaluator.AgentDownMetric,
+            /* #12342: the distributed AG link alerts are about a monitored server, like the AG ones. */
+            DarlingSelfAlertEvaluator.DagLinkDisconnectedMetric, DarlingSelfAlertEvaluator.DagLinkNotHealthyMetric,
+            DarlingSelfAlertEvaluator.DagLagMetric,
             /* #6873: the three database-protection overdue alerts are about a monitored server, like the AG ones. */
             DarlingSelfAlertEvaluator.BackupOverdueMetric, DarlingSelfAlertEvaluator.LogBackupOverdueMetric,
             DarlingSelfAlertEvaluator.CheckDbOverdueMetric,
             DarlingSelfAlertEvaluator.AgentAlertSetupMetric,
             DarlingSelfAlertEvaluator.IdentityCapacityMetric,
+            /* #1119: failed reports on a monitored server's report server. */
+            DarlingSelfAlertEvaluator.ReportFailureMetric,
             DarlingSelfAlertEvaluator.CollectorCostDigestMetric, DarlingSelfAlertEvaluator.FleetSweepRollupMetric,
             DarlingSelfAlertEvaluator.AnalysisSinglesDigestMetric, DarlingSelfAlertEvaluator.DailyHealthReportMetric,
         };
@@ -276,7 +281,6 @@ public sealed class AgentMuteStartRefusalTests
 /// </summary>
 public sealed class AgentLevel2ToolLiveTests
 {
-    private static readonly DateTime T0 = new(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc);
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static readonly DarlingAgentActionSeat AgentSeat = new(new DarlingMcpWritePolicy.Effective(false, false, Investigations: true));

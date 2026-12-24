@@ -15,9 +15,8 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// The per-theme chart CHROME colors (Dark / Light / CoolBreeze). The single source of truth
-    /// for these hex values — every chart, in both apps, resolves them through
-    /// <see cref="ChartStyle.GetThemeColors"/> so they can never drift between copies again.
+    /// The per-theme chart CHROME colors (Dark / Light / CoolBreeze), the single source of truth for both apps through
+    /// <see cref="ChartStyle.GetThemeColors"/>.
     /// </summary>
     public readonly record struct ChartThemeColors(
         ScottPlot.Color FigureBackground,
@@ -29,23 +28,16 @@ namespace PerformanceMonitor.Ui
         ScottPlot.Color LegendOutline);
 
     /// <summary>
-    /// Shared CHROME styling for ScottPlot charts — the single source of truth for chart theming
-    /// across Dashboard and Lite. "Chrome" = figure/data backgrounds, axis + grid + legend colors,
-    /// tick label colors/sizes, and axis-mechanics helpers. It deliberately does NOT own series /
-    /// category COLOR IDENTITY (that is a separate concern; see the ChartPalette work in A.3).
-    ///
-    /// Theme colors read <see cref="ThemeManager.CurrentTheme"/> (Dark / Light / CoolBreeze).
+    /// Shared CHROME styling for ScottPlot charts across Dashboard and Lite: backgrounds, axis, grid and legend colors, tick
+    /// label sizes and axis helpers. It does NOT own series color identity. Theme colors read <see cref="ThemeManager.CurrentTheme"/>.
     /// </summary>
     public static class ChartStyle
     {
         /// <summary>
-        /// Resolves the chrome colors for the currently active theme. Each one is read from the application's theme dictionary
-        /// (#3577: a per-user override regenerates that dictionary, so the chart takes the operator's colors with the panels
-        /// around it), and falls back to the theme's stock hex when the app has no dictionary (the tests, a headless host).
-        /// The figure and legend sit on the raised panel color, the data area on the well color (Dark) or the page color
-        /// (the light themes), text on the foreground, and the legend outline on the border.
-        /// #8266: the grid is the theme's ink at a low alpha in every theme, so a 1 px gridline reads against the plot
-        /// the same way in each (a contrast of about 1.5 against the plot background) and stays quieter than the axis.
+        /// Resolves the chrome colors for the active theme from the application's theme dictionary (#3577: a per-user override
+        /// regenerates it), falling back to the theme's stock hex when the app has none (tests, a headless host).
+        /// #8266: the grid is the theme's ink at a low alpha in every theme, so a 1 px gridline reads the same against each plot
+        /// background and stays quieter than the axis.
         /// </summary>
         public static ChartThemeColors GetThemeColors()
         {
@@ -97,9 +89,8 @@ namespace PerformanceMonitor.Ui
                 : ScottPlot.Color.FromHex(fallbackHex);
 
         /// <summary>
-        /// Applies the full chrome theme to a ScottPlot chart (backgrounds, axis/grid/legend
-        /// colors, bottom-horizontal legend, tick label colors + 13px font, and a first-render
-        /// hook to avoid a white flash). Use for the standard multi-series trend charts.
+        /// Applies the full chrome theme to a ScottPlot chart: backgrounds, axis, grid and legend colors, bottom-horizontal
+        /// legend, tick label colors and 13px font, and a first-render hook against a white flash.
         /// </summary>
         public static void ApplyThemeToChart(WpfPlot chart)
         {
@@ -139,12 +130,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #9109: restyles a chart that is already drawn after a theme change: colours only, no refit and no data reload. The full theme
-        /// (<see cref="ApplyThemeToChart"/> and the lanes' own variant) sets the axis margins, and ScottPlot refits every axis when a
-        /// margin is set, so a restyle through them alone put each plot's axes back on a fit of the data and dropped the limits the
-        /// load had set (a y axis fixed at 0 to 105, a time axis edge to edge over the selected range). This snapshots every axis' limits
-        /// and tick generator, runs <paramref name="applyTheme"/>, and puts them back. The load-time call to the theme is left as it is:
-        /// there the fit is wanted, since the limits come after it.
+        /// #9109: restyles a chart that is already drawn after a theme change, colours only. The full theme sets the axis margins,
+        /// and ScottPlot refits every axis when a margin is set, which would drop the limits the load set (a y axis fixed at 0 to
+        /// 105, a time axis over the selected range). This snapshots every axis' limits and tick generator, runs
+        /// <paramref name="applyTheme"/>, and puts them back.
         /// </summary>
         public static void Restyle(WpfPlot chart, Action<WpfPlot> applyTheme)
         {
@@ -165,12 +154,9 @@ namespace PerformanceMonitor.Ui
         public static void Restyle(WpfPlot chart) => Restyle(chart, ApplyThemeToChart);
 
         /// <summary>
-        /// Minimal chrome for simple single-series charts (e.g. the history dialogs): backgrounds,
-        /// axis, grid, tick label and legend colors only — no legend placement, axis-margin override,
-        /// font-size override, background brush, or first-render hook. Sources colors from
-        /// <see cref="GetThemeColors"/> so the per-theme hexes can't drift from the full theme. The legend
-        /// takes the theme's colors because ScottPlot draws one inside the plot for any named series, and
-        /// its stock white box and black text do not belong on a dark plot (#8540).
+        /// Minimal chrome for simple single-series charts (the history dialogs): backgrounds, axis, grid, tick label and legend
+        /// colors only. The legend takes the theme's colors because ScottPlot draws one inside the plot for any named series,
+        /// and its stock white box and black text do not belong on a dark plot (#8540).
         /// </summary>
         public static void ApplyMinimalChartTheme(WpfPlot chart)
         {
@@ -201,8 +187,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #7606: marks the chart's Y axis as a count (sessions, deadlocks, tasks, events): whole-number ticks only, with one above
-        /// zero (<see cref="CountTickGenerator"/>). Call it after <see cref="ApplyThemeToChart"/> or
+        /// #7606: marks the chart's Y axis as a count (sessions, deadlocks, tasks, events): whole-number ticks only
+        /// (<see cref="CountTickGenerator"/>). Call it after <see cref="ApplyThemeToChart"/> or
         /// <see cref="ApplyMinimalChartTheme"/>, which install the stock ticks, and after <c>ClearChart</c>, whose reset drops it.
         /// </summary>
         public static void UseCountAxis(WpfPlot chart) => UseCountAxis(chart.Plot);
@@ -234,10 +220,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #8224: an axis title (the Y unit: "ms", "MB/s", "events/hour") is one style on every chart: regular weight at
-        /// <see cref="ChartAxisTitle.BaseFontSize"/>. ScottPlot's stock axis title is bold at 16 points, so a chart that never set
-        /// the style drew its unit heavier and larger than its neighbours. <see cref="ChartAxisTitle"/> shrinks the size on a
-        /// plot too short for the title, and nothing else changes it.
+        /// #8224: an axis title (the Y unit) is regular weight at <see cref="ChartAxisTitle.BaseFontSize"/> on every chart.
+        /// ScottPlot's stock axis title is bold at 16 points. <see cref="ChartAxisTitle"/> shrinks the size on a plot too short for it.
         /// </summary>
         public static void ApplyAxisTitleStyle(WpfPlot chart)
         {
@@ -266,10 +250,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Sets Y-axis limits with padding for a bottom legend and top breathing room. Floors the axis
-        /// at zero for non-negative data (the common metric case) so there is no magnitude-scaled
-        /// dead-band below the lines; only genuinely-negative data gets a below-zero margin. Call this
-        /// BEFORE LockChartVerticalAxis.
+        /// Sets Y-axis limits with padding for a bottom legend and top room. Non-negative data is floored at zero so there is no
+        /// dead band below the lines. Call this BEFORE LockChartVerticalAxis.
         /// </summary>
         public static void SetChartYLimitsWithLegendPadding(WpfPlot chart, double dataYMin = 0, double dataYMax = 0)
         {
@@ -285,9 +267,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #8086: a chart whose every drawn value is zero shows a flat line on a Y axis that starts at 0. ScottPlot's autoscale of a
-        /// flat line is a symmetric range around it (-1 to 1), which draws the line in the middle of nothing. Only a chart whose
-        /// Y axis goes below zero while all its data is zero is changed, so limits a caller set (0 to 105 for CPU) stay.
+        /// #8086: a chart whose every drawn value is zero would autoscale to a symmetric range (-1 to 1) and draw the line in the
+        /// middle of nothing. Only a chart whose Y axis goes below zero while all its data is zero is changed, so limits a caller
+        /// set (0 to 105 for CPU) stay.
         /// </summary>
         public static void FloorAllZeroYAxis(ScottPlot.Plot plot)
         {
@@ -307,12 +289,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Pure Y-limit math behind <see cref="SetChartYLimitsWithLegendPadding"/>, extracted so it can be
-        /// unit-tested without a WPF control. Floors at zero for non-negative data so high-magnitude charts
-        /// get no dead-band below the lines; only genuinely-negative data gets a 10%-of-range below-zero
-        /// margin. Adds 15%-of-range top breathing room so a series that plateaus at a hard ceiling
-        /// (e.g. CPU-scheduler task counts pinned at the scheduler count) does not crowd the top edge
-        /// and read as clipped; a momentary peak simply gets a little more air above it.
+        /// Pure Y-limit math behind <see cref="SetChartYLimitsWithLegendPadding"/>, testable without a WPF control. Non-negative
+        /// data floors at zero, negative data gets a 10%-of-range margin below. The 15%-of-range top room keeps a series that
+        /// plateaus at a hard ceiling (scheduler task counts) from reading as clipped.
         /// </summary>
         public static (double YMin, double YMax) ComputeYLimitsWithLegendPadding(double dataYMin, double dataYMax)
         {
@@ -328,14 +307,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Applies the shared line-series polish to a <see cref="ScottPlot.Plottables.Scatter"/>:
-        /// a consistent line width, a slight line transparency so overlapping series read clearly
-        /// (markers stay fully opaque so peaks stay crisp), and a marker size scaled to point
-        /// density — dense series collapse to a clean line, sparse series keep visible markers.
-        /// Call this AFTER setting the scatter's <c>Color</c>. Deliberately typed to Scatter so
-        /// Bars / lines / heatmaps can't be mis-fed. Sites that intentionally use MarkerSize 0
-        /// (line-only reference lines) or a fixed anomaly marker (6) set their own and must NOT
-        /// call this (the density rule would override their intent).
+        /// Shared line-series polish for a <see cref="ScottPlot.Plottables.Scatter"/>: a line width, a slight line transparency
+        /// (markers stay opaque), and a marker size scaled to point density. Call it AFTER setting the scatter's <c>Color</c>.
+        /// Sites that use MarkerSize 0 (line-only reference lines) or a fixed anomaly marker (6) must NOT call it, because the
+        /// density rule would override them.
         /// </summary>
         public static void StyleScatter(ScottPlot.Plottables.Scatter scatter)
         {
@@ -346,18 +321,11 @@ namespace PerformanceMonitor.Ui
             scatter.MarkerSize = MarkerSizeForDensity(pointCount);
             // Soften the connecting line; markers stay fully opaque so peaks read clearly.
             scatter.LineColor = seriesColor.WithAlpha(215);
-            // Gradient area fill — the "easy on the eye" PerformanceStudio look. Anchored to THIS
-            // series' own data range [min, max] and filled to FillYValue = min (NOT zero): the fill is
-            // a ribbon hugging the line, fading to transparent at the series' own floor — sensible for
-            // both near-zero metrics (CPU) and high-baseline ones (memory), and the fade stops
-            // overlapping multi-series fills piling into grey near the floor.
-            //
-            // CRITICAL: a gradient fill needs a real vertical span. A flat or empty series (e.g. a
-            // tempdb version-store stuck at 0) gives a ZERO-HEIGHT fill rect, which collapses the two
-            // gradient color stops onto a single pixel and makes ScottPlot throw "number of colors
-            // must match the number of color positions" on EVERY render frame — an unhandled-exception
-            // flood that crashes the app. So only fill when the data genuinely varies; otherwise leave
-            // the line unfilled.
+            // Gradient fill anchored to THIS series' own [min, max] and filled to min, not zero, so it hugs the line and
+            // overlapping multi-series fills do not pile into grey near the floor.
+            // A gradient needs a real vertical span: a flat or empty series gives a zero-height fill rect, which collapses the
+            // gradient stops onto one pixel and makes ScottPlot throw "number of colors must match the number of color
+            // positions" on every render frame. So fill only when the data varies.
             /* NaN Ys are #1944's injected gap markers, and Enumerable.Min/Max PROPAGATE NaN - one gap
                would read as minY=maxY=NaN and silently kill the gradient fill for the entire series.
                Only real values rank. */
@@ -397,17 +365,11 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The baseline-discontinuity marker (#3653 A5): a thin dashed vertical line at <paramref name="x"/>
-        /// (an OADate on the chart's display clock) carrying <paramref name="legendText"/> — the shared
-        /// <c>baseline discontinuity at {time} ({reason})</c> sentence — so the legend names the instant a
-        /// series was re-baselined and the eye finds it on the axis. Shared by Lite's <c>ServerTab.Charts</c>
-        /// and the Darling viewer's <c>ViewerServerTab.QueryTrends</c> so the two hosts draw one marker. A
-        /// vertical line rather than a title clause because a discontinuity has a POSITION on the time axis
-        /// and the reader's question is "which step is the instrument"; the accent colour is chart chrome
-        /// (<c>ChartPalette.AccentColor("Discontinuity")</c>, gold like a threshold), never a series colour,
-        /// so it cannot be read as data. No axis label: the legend carries the words and the axis keeps its
-        /// ticks. Callers add it AFTER the series and BEFORE their explicit axis limits, which every trend
-        /// chart here sets, so the line neither autoscales the plot nor widens the legend padding rule.
+        /// The baseline-discontinuity marker (#3653 A5): a thin dashed vertical line at <paramref name="x"/> (an OADate on the
+        /// chart's display clock) carrying <paramref name="legendText"/>, so the legend names the instant a series was re-baselined.
+        /// Shared by Lite's <c>ServerTab.Charts</c> and the Darling viewer's <c>ViewerServerTab.QueryTrends</c>. The accent color
+        /// (<c>ChartPalette.AccentColor("Discontinuity")</c>) is chart chrome, never a series color. Add it AFTER the series and
+        /// BEFORE explicit axis limits, so the line neither autoscales the plot nor widens the legend padding rule.
         /// </summary>
         public static ScottPlot.Plottables.VerticalLine AddDiscontinuityMarker(WpfPlot chart, double x, string legendText)
         {

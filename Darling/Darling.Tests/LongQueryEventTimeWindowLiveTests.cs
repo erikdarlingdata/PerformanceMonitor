@@ -72,9 +72,15 @@ public sealed class LongQueryEventTimeWindowLiveTests
             var listed = tool.RootElement.GetProperty("completions").EnumerateArray()
                 .Select(r => r.GetProperty("event_time").GetString())
                 .ToArray();
+            /* #11943: the stored event_time is naive UTC and the reply states it, so each ends in Z. */
             Assert.Equal(
-                new[] { Naive(end.AddMinutes(-5)).ToString("o"), Naive(start.AddMinutes(30)).ToString("o") },
+                new[]
+                {
+                    DateTime.SpecifyKind(Naive(end.AddMinutes(-5)), DateTimeKind.Utc).ToString("o"),
+                    DateTime.SpecifyKind(Naive(start.AddMinutes(30)), DateTimeKind.Utc).ToString("o"),
+                },
                 listed);
+            Assert.All(listed, t => Assert.EndsWith("Z", t, StringComparison.Ordinal));
 
             bodySucceeded = true;
         }

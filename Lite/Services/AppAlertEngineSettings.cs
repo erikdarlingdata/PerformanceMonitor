@@ -16,18 +16,10 @@ using EngineCpuAlertMode = PerformanceMonitor.Alerting.CpuAlertMode;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Adapts Lite's App.* alert statics to the shared engine's <see cref="IAlertEngineSettings"/>
-/// (Phase-5 forwarding) — the engine-threshold sibling of <see cref="AppAlertSettings"/>
-/// (the delivery-only surface). Pure, live pass-through: every member reads the current App value
-/// on each access with no caching, so a runtime settings reload is reflected on the next sweep,
-/// exactly as the pre-forwarding loop's direct App.* reads behaved. Stateless; safe to construct
-/// once and share.
-/// <para>
-/// The only member that isn't a bare forward is <see cref="CpuAlertMode"/>: Lite's persisted
-/// <c>CpuAlertMode.Total</c>/<c>SqlOnly</c> maps to the engine's
-/// <c>TotalServer</c>/<c>SqlProcess</c> (the engine enum is deliberately separate so app settings
-/// stores never serialize engine names).
-/// </para>
+/// Adapts Lite's App.* alert statics to <see cref="IAlertEngineSettings"/>, the engine-threshold sibling of
+/// <see cref="AppAlertSettings"/> (delivery). Uncached, so a settings reload shows on the next sweep.
+/// <para><see cref="CpuAlertMode"/> maps Lite's <c>Total</c>/<c>SqlOnly</c> to <c>TotalServer</c>/<c>SqlProcess</c>, so
+/// settings stores never serialize engine names.</para>
 /// </summary>
 public sealed class AppAlertEngineSettings : IAlertEngineSettings
 {

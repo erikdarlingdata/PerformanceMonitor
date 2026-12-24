@@ -20,13 +20,10 @@ public sealed record SchedulerMonitorCpuRecord
 }
 
 /// <summary>
-/// Parses a <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. The real event's
-/// &lt;data&gt; set (verified against 60,478 events on a live store) is exactly id,
-/// timestamp, process_utilization, system_idle, user_mode_time, kernel_mode_time, page_faults,
-/// working_set_delta, memory_utilization, call_stack; it never carries the scheduler_id/cpu_id/
-/// status fields Darling's vendored <c>SystemHealthParser.ParseSchedulerIssue</c> expects (that
-/// parser targets a different, non-existent event shape -- erikdarlingdata/PerformanceMonitor#4452),
-/// so this event needs its own small reader instead of the vendored one.
+/// Parses a <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. Its &lt;data&gt; set is id, timestamp,
+/// process_utilization, system_idle, user_mode_time, kernel_mode_time, page_faults, working_set_delta, memory_utilization
+/// and call_stack. It never carries the scheduler_id/cpu_id/status fields the vendored <c>SystemHealthParser.ParseSchedulerIssue</c>
+/// expects (erikdarlingdata/PerformanceMonitor#4452), so this event needs its own reader.
 /// </summary>
 public static class SchedulerMonitorParser
 {

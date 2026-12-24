@@ -16,25 +16,26 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>The regressions rows with the databases the read left out (#6654 review): the dropped ones, named for the grid's banner.
+/// <summary>The regressions rows with the databases the read left out (#6654), named for the grid's banner.
 /// <see cref="DatabasesLeftOut"/> is null when none were left out.
 /// <para>#6750: <see cref="Source"/> is the tier that answered (<c>interval_table</c> or <c>raw</c>). <see cref="CostBaselineStart"/> and
-/// <see cref="FailureBaselineStart"/> are set only when the table read reached below raw's floor: the cost baseline (latest) and the
-/// timeouts and errors baseline (the wide table) then start where their own table proves complete history, and the banner names the
-/// cost start instead of raw's data start.</para></summary>
+/// <see cref="FailureBaselineStart"/> are set only when the table read reached below raw's floor, and the banner then names the cost start.</para>
+/// <para>#13005: <see cref="AfterEndIntervals"/> counts the intervals of a custom range answered from a snapshot collected after its end.</para></summary>
 public sealed record ViewerQueryStoreRegressionsRead(
     List<ViewerQueryStoreRegressionRow> Rows, IReadOnlyList<string>? DatabasesLeftOut,
-    string Source = "raw", DateTime? CostBaselineStart = null, DateTime? FailureBaselineStart = null)
+    string Source = "raw", DateTime? CostBaselineStart = null, DateTime? FailureBaselineStart = null, int AfterEndIntervals = 0)
 {
+    /// <summary>#13005: what the banner adds when figures can include runs after the range, in the words of get_query_store_regressions. Null when none can.</summary>
+    public string? AfterEndNote => AfterEndIntervals > 0 ? QueryStoreRegressionBaseline.AsOfAfterEndNote(AfterEndIntervals, "the end of the range") : null;
+
     /// <summary>#9889: how many regressions passed the read's flags before its cap, as the read counts them beside each row. Null when the read returned no row
     /// or did not carry the count.</summary>
     public long? TotalCount => Rows.Count > 0 ? Rows[0].TotalCount : null;
 
     /// <summary>
-    /// #9889: what the grid says when this read stopped at its row cap, or null when the read held everything it found. A read that returned
-    /// <see cref="ViewerDataService.QueryStoreRegressionsRowCap"/> rows may have left more out. When the read counted its regressions
-    /// (<see cref="TotalCount"/>) the note is "Showing the top 50 of N" and appears only when N is more than the rows shown. When it did not
-    /// count them the note says only that the list is a top 50. Either way it names what the list is ranked by, as the caption does.
+    /// #9889: what the grid says when this read stopped at its row cap, or null when it held everything. A read of
+    /// <see cref="ViewerDataService.QueryStoreRegressionsRowCap"/> rows may have left more out. With <see cref="TotalCount"/> the note is
+    /// "Showing the top 50 of N", shown only when N exceeds the rows. Without it the note says the list is a top 50.
     /// </summary>
     public string? CapNote
     {
@@ -53,26 +54,10 @@ public sealed record ViewerQueryStoreRegressionsRead(
 }
 
 /// <summary>
-/// One Query-Store regression row — the viewer copy of the Dashboard's
-/// <c>QueryStoreRegressionItem</c> (Dashboard/Models/QueryStoreRegressionItem.cs), fed by the Postgres
-/// port of the Dashboard's <c>report.query_store_regressions</c> inline TVF
-/// (install/47_create_reporting_views.sql). A (database, query_id) group's RECENT-window averages vs. its
-/// BASELINE (everything captured before the window), with the per-metric regression percents, the
-/// execution-count-weighted extra duration, the plan-count deltas, a duration-driven severity band, and
-/// the latest captured query-text sample.
-///
-/// <para>Metric values are ms (duration/CPU, converted from µs in SQL) and raw pages (reads); the percents
-/// are plain deltas the grid formats to N2%. <see cref="LastExecutionTime"/> is the Query Store row's
-/// last-exec column, which is naive UTC in Darling's store — Query Store returns
-/// <c>datetimeoffset</c> and <c>QueryStoreCollector</c> normalises it through
-/// <c>((DateTimeOffset)…).UtcDateTime</c> before storing — so it converts through
-/// <see cref="ViewerTimeHelper.ForDisplay"/>, the same conversion the collection_time columns get, and
-/// like the sibling Query Store tab. The <c>sys.dm_exec_*</c> stamps that go through
-/// <see cref="ViewerDataService.FormatServerClock"/> are a different frame, not a different tab: the
-/// renderer follows the column, never the neighbouring grid. The regression read carries no
-/// plan XML (the Dashboard TVF selects none either), so — like the sibling Query Store tab (View-Plan
-/// deferred) — there is no plan surface; double-clicking a row opens that query's history window instead
-/// (mirroring the Dashboard grid's double-click).</para>
+/// One Query Store regression row (viewer copy of the Dashboard's <c>QueryStoreRegressionItem</c>): RECENT-window
+/// averages vs BASELINE. Duration and CPU are ms, reads are raw pages, percents are plain deltas the grid formats.
+/// <see cref="LastExecutionTime"/> is naive UTC, so it converts through <see cref="ViewerTimeHelper.ForDisplay"/>,
+/// not <see cref="ViewerDataService.FormatServerClock"/> (the <c>sys.dm_exec_*</c> frame). No plan XML is read.
 /// </summary>
 public sealed class ViewerQueryStoreRegressionRow
 {
@@ -146,12 +131,9 @@ public sealed partial class ViewerDataService
             : sql;
 
     /// <summary>
-    /// The baseline's lookback (#4217, the same bound #4195 gave the MCP tool and Lite's copy of this same
-    /// read): a fixed 7 days ending at the recent window's start, so the comparison period stops growing with
-    /// retention. This file cannot reach <c>DarlingQueryStoreRegressionReader.BaselineLookbackDays</c> (the MCP
-    /// reader lives in a project the viewer does not reference) or Lite's own copy (a separate app), so it
-    /// keeps its own constant of the same value, same as those two already keep independent copies of each
-    /// other.
+    /// The baseline's lookback (#4217, as #4195 gave the MCP tool and Lite): a fixed 7 days ending at the recent window's start.
+    /// The MCP reader (<c>DarlingQueryStoreRegressionReader.BaselineLookbackDays</c>) is in a project the viewer does not reference
+    /// and Lite is a separate app, so each keeps its own copy of the value.
     /// </summary>
     public const int BaselineLookbackDays = 7;
 
@@ -159,48 +141,54 @@ public sealed partial class ViewerDataService
     public const int QueryStoreRegressionsRowCap = 50;
 
     /// <summary>
-    /// The statement text of both forms (#5506): the arms (<see cref="QueryStoreRegressionBaseline.RawArmsSql"/> or
-    /// <see cref="QueryStoreRegressionBaseline.WideArmsSql"/>), the aggregates, and <see cref="QueryStoreRegressionBaseline.SuffixSql"/>,
-    /// bound to this read's parameters: $1 server_id, $2 window start (baseline is &lt; $2), $3 window end, $4 database filter
-    /// (text[]), $5 baseline start (window start minus <see cref="BaselineLookbackDays"/>), $6 the baseline days read from the
-    /// daily totals (date[]), $7 and $8 the live half's <c>first_execution_time</c> bounds, $9 the databases left out (#6654, text[] or NULL), $10 the start of the hours held (#6750, used only by the <c>windows</c> CTE).
+    /// The statement text of both forms (#5506). Parameters: $1 server_id, $2 window start (baseline is &lt; $2),
+    /// $3 window end, $4 database filter (text[]), $5 baseline start (window start minus
+    /// <see cref="BaselineLookbackDays"/>), $6 baseline days read from the daily totals (date[]), $7 and $8 the live
+    /// half's <c>first_execution_time</c> bounds, $9 databases left out (#6654, text[] or NULL), $10 start of the hours
+    /// held (#6750, used only by the <c>windows</c> CTE).
     /// </summary>
-    /// <para><paramref name="recentFromDaily"/> (latest only, #5506): the recent window's whole days from the daily totals,
-    /// $13 the days (date[]), $14 and $15 the recent arm's live <c>first_execution_time</c> bounds (#6750 put the failure arm's row-filter
-    /// start at $11 and its hours-held start at $12). #9606: $16 is the watermark of their partial last day (timestamp or NULL).</para>
-    internal static string BuildQueryStoreRegressionsSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false) =>
-        QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily),
-            "$5", "$6", "$7", "$8", QueryStoreRegressionsRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16");
+    /// <para><paramref name="recentFromDaily"/> (latest only, #5506): $13 the recent window's whole days (date[]), $14
+    /// and $15 the recent arm's live <c>first_execution_time</c> bounds (#6750: the failure arm's row-filter start is
+    /// $11, its hours-held start $12), $16 the watermark of the partial last day (#9606, timestamp or NULL).</para>
+    /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks)
+    /// name the block parameters from $13, or from $17 on the recent-days form
+    /// (<see cref="QueryStoreRegressionBaseline.BlockParameterReferences"/>).</para>
+    /// <para>#13005: <paramref name="splitAtEnd"/> and <paramref name="firstDayCut"/> are the MCP read's as-of form (#11340, #11358). The first-day
+    /// cut's two parameters follow the blocks, and the as-of form adds a last column, the count behind
+    /// <see cref="ViewerQueryStoreRegressionsRead.AfterEndIntervals"/>.</para>
+    internal static string BuildQueryStoreRegressionsSql(
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool runBlocks = false, bool recentBlocks = false,
+        bool splitAtEnd = false, bool firstDayCut = false)
+    {
+        var recentForm = wide && regularFromLatest && recentFromDaily;
+        var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
+            recentForm ? 17 : 13, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        firstDayCut &= recentForm && splitAtEnd;
+        var (firstDay, firstDayLowStart) = QueryStoreRegressionBaseline.FirstDayParameterReferences(
+            recentForm ? 17 : 13, runBlocks && useDailyTotals, recentBlocks && recentForm, firstDayCut);
+        return QueryStoreRegressionBaseline.Bind(
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks, firstDayCut),
+            "$5", "$6", "$7", "$8", QueryStoreRegressionsRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16",
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts,
+            firstDay: firstDay, firstDayLowStart: firstDayLowStart);
+    }
 
     /// <summary>
-    /// The Query-Store regressions read — the Dashboard's <c>report.query_store_regressions(@start,@end)</c> inline TVF
-    /// ported to Postgres against Darling's Query Store tables, and twin of the MCP tool's read
-    /// (<c>DarlingQueryStoreRegressionReader</c>; the SQL is shared through <see cref="QueryStoreRegressionBaseline"/>).
-    /// BASELINE = the fixed <see cref="BaselineLookbackDays"/>-day window ending at the window start; RECENT = the
-    /// [start, end] window. Both sides are WEIGHTED per-execution averages in ms, the summed cost divided by the summed
-    /// executions (#5506; before it the baseline was an average of the interval averages), over Regular executions, and the
-    /// baseline's closed days come from <c>collect.plan_regression_daily</c> (#5448) with the days at its edges read live
-    /// (<see cref="QueryStoreRegressionBaseline"/> shows that no interval is counted twice or dropped at the seams). The outer
-    /// projection joins them per (database, query_id), computes the duration and CPU regression percents, the
-    /// execution-count-weighted <c>additional_duration_ms</c>
-    /// (extra total time = per-exec delta × recent exec count), and a DURATION-driven severity band, keeping
-    /// rows whose Regular CPU regressed > 25% with at least 1 s of added CPU over the window (the TVF's single-metric gate plus the #6781 floor) or whose Aborted or Exception runs per hour at
-    /// least doubled (#5506), ranked by additional_duration_ms (failure-only rows after the cost rows, within a share of the
-    /// cap) and capped at the TVF's TOP (50). Logical reads are not part of it (#5506).
+    /// The regressions read (Dashboard <c>report.query_store_regressions</c> ported to Postgres), twin of the MCP
+    /// read (<c>DarlingQueryStoreRegressionReader</c>, SQL shared through <see cref="QueryStoreRegressionBaseline"/>).
+    /// BASELINE is the <see cref="BaselineLookbackDays"/> days before window start, RECENT is [start, end]. Both are
+    /// execution-weighted per-execution ms over Regular executions (#5506). Closed baseline days come from
+    /// <c>collect.plan_regression_daily</c> (#5448), edge days are read live, with no interval counted twice or dropped.
+    /// Rows stay when Regular CPU regressed over 25% with at least 1 s of added CPU (#6781), or Aborted or Exception
+    /// runs per hour at least doubled (#5506). Ranked by <c>additional_duration_ms</c> (failure-only rows after cost
+    /// rows, within a share of the cap), capped at 50.
     ///
-    /// <para>Faithful adaptations to Darling's store (all reported, none silently changed):
-    /// (1) The Dashboard TVF windows on <c>server_last_execution_time</c>; Darling splits the baseline from the recent window
-    /// on the interval's <c>last_execution_time</c> (naive UTC; the day of it is what the daily totals row by) and bounds the
-    /// rows read by <c>collection_time</c>, the frame the toolbar's [start,end] bounds are in.
-    /// (2) The recent query-text sample comes from <c>collect.query_store_text</c> (#2150), falling back to
-    /// <c>MAX(query_text)</c> on the fact rows for history collected before that table existed — either way
-    /// Darling's text is already decompressed, where the TVF <c>DECOMPRESS()</c>es a compressed
-    /// <c>query_sql_text</c>.
-    /// (3) The stale INTENT comment on the Dashboard's C# caller does NOT match what the TVF actually runs; this ports the
-    /// ACTUAL gate (CPU-only > 25%, no run-count minimum), plus the 1 s added-CPU floor Darling adds (#6781), with the baseline bounded per #4217.</para>
+    /// <para>Darling's store splits baseline from recent on the interval's <c>last_execution_time</c> (naive UTC) and
+    /// bounds rows by <c>collection_time</c>, the toolbar's frame (the TVF uses <c>server_last_execution_time</c>).
+    /// Query text comes from <c>collect.query_store_text</c> (#2150), else <c>MAX(query_text)</c> on the fact rows.
+    /// The gate ports what the TVF runs (CPU-only, no run-count minimum), not the Dashboard's C# comment (#4217).</para>
     ///
-    /// <para>Since #5809 this raw form is the fallback: <see cref="QueryStoreRegressionsTableSql"/> serves wherever the
+    /// <para>This raw form is the fallback (#5809): <see cref="QueryStoreRegressionsTableSql"/> serves wherever the
     /// interval table's gate allows.</para>
     /// </summary>
     public static readonly string QueryStoreRegressionsSql = BuildQueryStoreRegressionsSql(wide: false, useDailyTotals: true);
@@ -219,50 +207,47 @@ public sealed partial class ViewerDataService
     private static readonly string s_recentLiveSql = BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: false, regularFromLatest: true, recentFromDaily: true);
 
     /// <summary>The table form for a resolved baseline plan, as the MCP read's <c>TableSqlFor</c> picks it (#5506).</summary>
-    internal static string QueryStoreRegressionsTableSqlFor(QueryStoreRegressionBaseline.Plan plan) =>
-        QueryStoreRegressionBaseline.ReadsRecentDays(plan)
+    internal static string QueryStoreRegressionsTableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
+        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. So is an as-of read's (#13005). */
+        splitAtEnd || QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
+            ? BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan),
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan),
+                splitAtEnd: splitAtEnd, firstDayCut: splitAtEnd && QueryStoreRegressionBaseline.CutsFirstDay(plan))
+        : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
                 ? (plan.BuiltDayCount > 0 ? s_latestDailySql : s_latestLiveSql)
                 : (plan.BuiltDayCount > 0 ? QueryStoreRegressionsTableSql : s_wideLiveSql);
 
     /// <summary>
-    /// The regression read over <c>query_store_interval_wide</c> (#5809), with the baseline's closed days from the daily
-    /// totals (#5506); the same statement the MCP read runs (<c>DarlingQueryStoreRegressionReader.QueryStoreRegressionsTableSql</c>)
-    /// with this read's parameter numbers. The table holds ONE row per interval (its latest snapshot), so no dedupe runs; $5 is
-    /// the gate's clamp (<see cref="QueryStoreIntervalWide.ClampedStart"/>). An interval is on one side of the window start
-    /// only (<see cref="QueryStoreRegressionBaseline"/>).
+    /// The regression read over <c>query_store_interval_wide</c> (#5809), with the baseline's closed days from the daily totals (#5506).
+    /// It is the statement the MCP read runs (<c>DarlingQueryStoreRegressionReader.QueryStoreRegressionsTableSql</c>) with this read's parameter numbers.
+    /// The table holds one row per interval (its latest snapshot), so no dedupe runs. $5 is the gate's clamp (<see cref="QueryStoreIntervalWide.ClampedStart"/>).
+    /// An interval is on one side of the window start only (<see cref="QueryStoreRegressionBaseline"/>).
     /// </summary>
     public static readonly string QueryStoreRegressionsTableSql = BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: true);
 
     /// <summary>
-    /// The start of the baseline window of the regressions read whose recent window starts at <paramref name="startUtc"/>:
-    /// <see cref="BaselineLookbackDays"/> days earlier. The read's baseline arm and the data-start probe take it from here, so
-    /// the notice keys on the same earlier window the comparison reads.
+    /// The start of the baseline window: <see cref="BaselineLookbackDays"/> days before <paramref name="startUtc"/>. The baseline arm and
+    /// the data-start probe both take it from here.
     /// </summary>
     public static DateTime QueryStoreRegressionsBaselineStart(DateTime startUtc) => startUtc.AddDays(-BaselineLookbackDays);
 
     /// <summary>
-    /// Where this server's query_store_stats coverage starts for the window the regressions read compares (#4966), through the
-    /// shared probe (<see cref="DataWindowFloor"/>). The read compares a RECENT window with the baseline of the
-    /// <see cref="BaselineLookbackDays"/> days before it, so the probe asks about the EARLIER window: it starts at
-    /// <see cref="QueryStoreRegressionsBaselineStart"/>, not at <paramref name="startUtc"/>. A server added two days ago has a
-    /// recent window it covers whole and a baseline of one day instead of seven; a probe over the recent window alone would say
-    /// nothing. The read reads the raw table in both arms (no rollup route), so the probe is the raw table's. The grid ranks its top
-    /// 50 by added duration, not by time, so the rows say nothing about how far back the comparison reached and the cap rule does
-    /// not apply. Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
+    /// Where this server's query_store_stats coverage starts for the regressions window (#4966). The probe covers the
+    /// baseline too (from <see cref="QueryStoreRegressionsBaselineStart"/>, not <paramref name="startUtc"/>), so a
+    /// recently added server does not look covered. Raw table only, no rollup route. No cap rule: the grid ranks by
+    /// added duration. Null when the window holds no row and no logged run, or lies wholly before coverage.
     /// </summary>
     public Task<DateTime?> GetQueryStoreRegressionsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("query_store_stats"), serverId,
             QueryStoreRegressionsBaselineStart(startUtc), endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// The Query Store regressions for one server over the RECENT window [<paramref name="startUtc"/>,
-    /// <paramref name="endUtc"/>] vs. the fixed <see cref="BaselineLookbackDays"/>-day baseline ending at
-    /// <paramref name="startUtc"/> (#4217), ranked by execution-count-weighted extra duration descending (the
-    /// TVF's ORDER BY; the grid then default-sorts by duration % like the Dashboard).
-    /// <paramref name="literalEndUtc"/> is the end of a custom range (null for a preset), the interval table gate's clause 4
-    /// exactly as the Queries grid passes it (#3953, #5809).
+    /// The regressions for one server over the RECENT window [<paramref name="startUtc"/>, <paramref name="endUtc"/>] against the fixed
+    /// <see cref="BaselineLookbackDays"/>-day baseline ending at <paramref name="startUtc"/> (#4217), ranked by execution-weighted extra duration descending.
+    /// <paramref name="literalEndUtc"/> is the end of a custom range (null for a preset), the interval table gate's clause 4 as the Queries grid passes it (#3953, #5809).
     /// </summary>
     public async Task<List<ViewerQueryStoreRegressionRow>> GetQueryStoreRegressionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, DateTime? literalEndUtc = null,
@@ -270,13 +255,10 @@ public sealed partial class ViewerDataService
         (await GetQueryStoreRegressionsWithScopeAsync(serverId, startUtc, endUtc, databaseNames, literalEndUtc, cancellationToken: cancellationToken)).Rows;
 
     /// <summary>
-    /// <see cref="GetQueryStoreRegressionsAsync"/> with the databases it left out (#6654 review): the grid has no envelope, so the
-    /// names come back beside the rows for the banner (<c>ViewerServerTab.DatabasesLeftOutBannerText</c>). Null when none were left
-    /// out, as <see cref="DatabasesLeftOut.Distinct"/> answers.
-    /// <para><paramref name="dataStartProbe"/> (#6750) is the tab's own <see cref="GetQueryStoreRegressionsDataStartAsync"/> task, which it
-    /// started beside this read and shows as the "Showing since" banner: the read divides each per-hour rate by the hours from the later of
-    /// its answer and the plan's start, so the grid and its banner name one instant. A caller with none gets the same probe here. A probe
-    /// that throws leaves the plan's start (the banner step logs it).</para>
+    /// <see cref="GetQueryStoreRegressionsAsync"/> plus the databases it left out (#6654) for the banner, null when none.
+    /// <para><paramref name="dataStartProbe"/> (#6750) is the tab's <see cref="GetQueryStoreRegressionsDataStartAsync"/>
+    /// task, so the per-hour rates and the "Showing since" banner use one start instant. A caller with none gets the
+    /// same probe here. A probe that throws leaves the plan's start.</para>
     /// </summary>
     public async Task<ViewerQueryStoreRegressionsRead> GetQueryStoreRegressionsWithScopeAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, DateTime? literalEndUtc = null,
@@ -314,7 +296,7 @@ public sealed partial class ViewerDataService
             if (table is { } t)
             {
                 return new ViewerQueryStoreRegressionsRead(t.Rows, DatabasesLeftOut.Distinct(excludedDatabases), "interval_table",
-                    t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null);
+                    t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null, t.AfterEnd);
             }
         }
 
@@ -337,17 +319,14 @@ public sealed partial class ViewerDataService
         await using var command = new NpgsqlCommand(rawSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
         AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, baselineStartUtc, plan, excludedDatabases);
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return new ViewerQueryStoreRegressionsRead(await ReadQueryStoreRegressionRowsAsync(reader, cancellationToken), DatabasesLeftOut.Distinct(excludedDatabases));
+        return new ViewerQueryStoreRegressionsRead((await ReadQueryStoreRegressionRowsAsync(reader, -1, cancellationToken)).Rows, DatabasesLeftOut.Distinct(excludedDatabases));
     }
 
     /// <summary>
-    /// #5809: <see cref="QueryStoreRegressionsTableSql"/> behind the Queries grid's gate
-    /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/> over baseline start to window end, so the #5541 floor rule
-    /// applies), the decision and the read in ONE read-only REPEATABLE READ transaction, as
-    /// <c>TryGetQueryStoreTopQueriesFromTableAsync</c> does. Null when the gate says raw or anything here faults
-    /// (cancellation propagates); an empty list is the table's real answer. The read binds the gate's
-    /// <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, so it reads exactly the span raw would, which is
-    /// the span <see cref="GetQueryStoreRegressionsDataStartAsync"/>'s notice describes.
+    /// #5809: <see cref="QueryStoreRegressionsTableSql"/> behind <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>
+    /// (baseline start to window end, so the #5541 floor applies), gate and read in one read-only REPEATABLE READ
+    /// transaction. Null when the gate says raw or anything faults (cancellation propagates, and so does a fault over a range raw holds
+    /// none of, #13010). An empty list is a real answer. Binds <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, the span raw would read.
     /// </summary>
     internal async Task<List<ViewerQueryStoreRegressionRow>?> TryGetQueryStoreRegressionsFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc, IReadOnlyList<string>? excludedDatabases, CancellationToken cancellationToken, DateTime? dataStartUtc = null)
@@ -355,7 +334,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>The table read with where each arm started (#6750), the same binding as the MCP read
     /// (<see cref="QueryStoreRegressionBaseline.ResolveSpansAsync"/>).</summary>
-    private async Task<(List<ViewerQueryStoreRegressionRow> Rows, DateTime CostStart, DateTime FailureStart, bool BelowRawFloor)?> TryReadFromTableAsync(
+    private async Task<(List<ViewerQueryStoreRegressionRow> Rows, DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, int AfterEnd)?> TryReadFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc, IReadOnlyList<string>? excludedDatabases, DateTime? dataStartUtc, CancellationToken cancellationToken)
     {
         try
@@ -367,37 +346,51 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            /* #13005: a custom range raw may have dropped reads the table through its fixed end and each interval collected after it as of that end,
+               as get_query_store_regressions does. The age is the range's own start's: the baseline starts 7 days before it, so by the baseline
+               every custom range would count as old, and one raw still holds would leave raw. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, baselineStartUtc, endUtc, literalEndUtc, QueryStoreIntervalWide.GridWideMinWindow,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+                splitAtLiteralEnd: QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc), inTransaction: true);
             if (!plan.UseTable)
             {
+                if (plan.DecisionError is { } decisionError)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                }
+
                 return null;
             }
 
             /* #6750: each arm's own exact start, as the MCP read binds it. */
             var spans = await QueryStoreRegressionBaseline.ResolveSpansAsync(
                 connection, transaction, serverId, baselineStartUtc, plan, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
+            /* #5506 step 2: the same measured margin as the MCP read (DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync
+               explains it): the server's longest interval in place of the 26-hour floor, or the 26 hours where it is not known. It is resolved
+               before the plan, from the lowest start the plan can choose, because an as-of plan takes its whole days by it (#11358). */
+            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
+                connection, serverId, QueryStoreRegressionBaseline.EdgeMarginLookupStart(spans), endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             var baselinePlan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken,
-                windowEnd: endUtc, spans: spans);
+                windowEnd: endUtc, spans: spans, anchored: plan.SplitAtEnd, asOfWholeMargin: edgeMargin, takeBlocks: true);
             /* #6750: the cost start the plan chose, as in the MCP read, so the banner and the divisors follow it. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, baselinePlan);
             baselinePlan = QueryStoreRegressionBaseline.WithArmStarts(baselinePlan, spans, plan.ClampedStart, dataStartUtc);
             /* #6750 part 3: as the MCP read, the key table once its backfill has run. */
-            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, QueryStoreRegressionsTableSqlFor(baselinePlan), cancellationToken);
+            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, QueryStoreRegressionsTableSqlFor(baselinePlan, plan.SplitAtEnd), cancellationToken);
 
-            /* #5506 step 2: the same measured margin as the MCP read (DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync
-               explains it): the server's longest interval in place of the 26-hour floor, or the 26 hours where it is not known. */
-            var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
-                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-            if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
-            {
-                wideSql = QueryStoreIntervalWide.WithEdgeMargin(wideSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
-            }
+            wideSql = QueryStoreRegressionBaseline.WithMeasuredMargin(wideSql, edgeMargin);
 
-            /* #5506: the latest form's high live range starts at the next midnight minus the margin, as in the MCP read. */
-            baselinePlan = QueryStoreRegressionBaseline.WithMeasuredHighStart(baselinePlan, edgeMargin);
+            /* #11220: the live arms' floor is the longest interval, as in the MCP read (QueryStoreRegressionBaseline.LiveFloorFor). */
+            var liveFloor = QueryStoreRegressionBaseline.LiveFloorFor(longestSpan);
+            wideSql = QueryStoreRegressionBaseline.WithLiveFloor(wideSql, liveFloor);
+
+            /* #5506: the latest form's high live range starts at the next midnight minus the same floor, as in the MCP read. */
+            /* #11220: the midnight start is kept only where this server's rows show the UTC day grid, as in the MCP read. */
+            onUtcDayGrid = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(
+                connection, transaction, serverId, baselinePlan, liveFloor, longestSpan, onUtcDayGrid, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            baselinePlan = QueryStoreRegressionBaseline.WithMeasuredHighStart(baselinePlan, liveFloor, onUtcDayGrid);
 
             /* #6750: the 97 MB recent-sort spill, the same SET LOCAL as the MCP read (DarlingQueryStoreRegressionReader.TableReadWorkMemSql). */
             await using (var workMem = new NpgsqlCommand(QueryStoreRegressionBaseline.TableReadWorkMemSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
@@ -405,26 +398,38 @@ public sealed partial class ViewerDataService
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
-            AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            var rows = await ReadQueryStoreRegressionRowsAsync(reader, cancellationToken);
+            List<ViewerQueryStoreRegressionRow> rows;
+            int afterEnd;
+            await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds })
+            {
+                AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
+                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                (rows, afterEnd) = await ReadQueryStoreRegressionRowsAsync(reader, plan.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
+            }
+
+            /* #13005: an empty answer has no row to carry the count, as in the MCP read. */
+            if (plan.SplitAtEnd && rows.Count == 0)
+            {
+                afterEnd = await QueryStoreRegressionBaseline.CountAsOfAfterEndAsync(
+                    connection, transaction, serverId, endUtc, DatabaseFilterParameter(databaseNames), edgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
+            }
+
             var clamp = DateTime.SpecifyKind(plan.ClampedStart, DateTimeKind.Unspecified);
             return (rows, baselinePlan.HoursHeldStart ?? spans.RegularStart, baselinePlan.FailureHoursHeldStart ?? spans.FailureStart,
-                spans.RegularStart < clamp || spans.FailureStart < clamp);
+                spans.RegularStart < clamp || spans.FailureStart < clamp, afterEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             System.Diagnostics.Trace.TraceWarning($"#5809 regressions table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }
 
-    /// <summary>The ten parameters both forms of the read take: $1 server_id, $2 window start, $3 window end, $4 database
-    /// filter, $5 baseline start, $6 the baseline days read from the daily totals (#5506), $7 the end of the live half's low
-    /// <c>first_execution_time</c> range, $8 the start of its high range, $9 the databases left out (#6654), $10 the start of the hours held
-    /// (#6750, <see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>), $11 the failure arm's row-filter start and $12 the start
-    /// of its hours held (#6750: the same as $5 and $10 on raw).</summary>
+    /// <summary>The parameters both forms take: $1 server_id, $2 window start, $3 window end, $4 database filter, $5 baseline start,
+    /// $6 the baseline days read from the daily totals (#5506), $7 and $8 the live half's low and high <c>first_execution_time</c> range bounds,
+    /// $9 the databases left out (#6654), $10 the start of the hours held (#6750, <see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>),
+    /// $11 the failure arm's row-filter start and $12 its hours-held start (#6750, the same as $5 and $10 on raw).</summary>
     private static void AddQueryStoreRegressionsParameters(
         NpgsqlCommand command, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc,
         QueryStoreRegressionBaseline.Plan plan, IReadOnlyList<string>? excludedDatabases, DateTime? failureBaselineStartUtc = null)
@@ -452,17 +457,27 @@ public sealed partial class ViewerDataService
                 Value = plan.RecentPartialThrough is DateTime through ? DateTime.SpecifyKind(through, DateTimeKind.Unspecified) : DBNull.Value,
             });
         }
+
+        /* #11220: the block parameters follow, from $13 or from $17, only where an arm takes a block (the only text that names them). */
+        QueryStoreRegressionBaseline.AddBlockParameters(command, plan);
     }
 
     private static double? NullableMs(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal));
 
-    /// <summary>Reads the rows of either form of the read: both project the same <see cref="QueryStoreRegressionBaseline.SuffixSql"/>.</summary>
-    private static async Task<List<ViewerQueryStoreRegressionRow>> ReadQueryStoreRegressionRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    /// <summary>Reads the rows of either form of the read: both project the same <see cref="QueryStoreRegressionBaseline.SuffixSql"/>.
+    /// <paramref name="afterEndOrdinal"/> (#13005) is the as-of form's count column, the same on every row, or -1 for a form without it.</summary>
+    private static async Task<(List<ViewerQueryStoreRegressionRow> Rows, int AfterEnd)> ReadQueryStoreRegressionRowsAsync(NpgsqlDataReader reader, int afterEndOrdinal, CancellationToken cancellationToken)
     {
         var rows = new List<ViewerQueryStoreRegressionRow>();
+        var afterEnd = 0;
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (afterEndOrdinal >= 0 && rows.Count == 0)
+            {
+                afterEnd = Convert.ToInt32(reader.GetValue(afterEndOrdinal));
+            }
+
             rows.Add(new ViewerQueryStoreRegressionRow
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -504,6 +519,6 @@ public sealed partial class ViewerDataService
             });
         }
 
-        return rows;
+        return (rows, afterEnd);
     }
 }

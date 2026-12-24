@@ -6,48 +6,34 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Shared gate for <c>blocked_process_report</c> and <c>deadlocks</c> (#4200): both read a DEDICATED XE
-/// ring-buffer session -- one event type each -- and cast+shred its <c>target_data</c> on every cycle, even
-/// though a healthy estate finds nothing new almost every time. Measured on a production fleet (43 servers,
-/// 6 h): 0.02% of blocked_process_report runs and 1.35% of deadlocks runs stored a row; the rest paid the
-/// cast+shred to store nothing, about 4 hours a day of SQL time on the monitored servers for that one
-/// estate.
+/// Shared gate for <c>blocked_process_report</c>, <c>deadlocks</c> (#4200), <c>attention</c> and
+/// <c>long_query_completions</c> (#12802), which each shred an XE ring buffer.
 ///
-/// <para><b>The signal.</b> <c>sys.dm_xe_session_targets.execution_count</c> (its Azure SQL DB
-/// database-scoped twin, <c>sys.dm_xe_database_session_targets</c>) counts events the session has
-/// delivered to the target. Because each of these two sessions carries exactly one event type (verified
-/// against <c>DarlingXeSessions.cs</c>: one <c>ADD EVENT</c> per session), that counter is an exact "did
-/// anything arrive since the last run?" signal. The read finds the session by name once and then the target by that session's
-/// address (#9517), so it builds only that session's own target row and casts no XML; the bytes other sessions' targets hold
-/// add nothing to it.
-/// Both collectors read it in <c>BuildQuery</c>, BEFORE the cast, in the same batch, and skip the cast+shred
-/// entirely when it has not moved.</para>
+/// <para><c>sys.dm_xe_session_targets.execution_count</c> (Azure SQL DB: <c>sys.dm_xe_database_session_targets</c>) counts events
+/// delivered, so an unchanged count means nothing arrived. The read finds the session by
+/// name then the target by address (#9517), casts no XML, and runs in <c>BuildQuery</c> before the cast in the same batch.</para>
 ///
-/// <para><b>The four shapes that always shred</b> -- the conservative default, the same rule
-/// <see cref="QueryStoreOpenIntervalState"/> uses for its own stale-or-absent stamp: the counter is
-/// unreadable this cycle (NULL -- the session or target is missing, mid-provisioning, or the DMV join found
-/// no row); the counter reads 0 (#6868: an Azure SQL Managed Instance never moves
-/// <c>execution_count</c> off 0 even with events in the ring buffer, so 0 = 0 would skip every run after the
-/// first, and on a boxed server a session that has delivered nothing reads 0 too, where shredding an empty
-/// buffer is cheap); there is no stored prior (first run, a restarted host, or a store that lost the row); or
-/// the counter no longer AGREES with the stored prior, whether it grew (the ordinary case) or fell (the
-/// session restarted or was recreated, so the ring buffer's contents no longer correspond to what the prior
-/// was measured against). Only a non-zero exact match skips -- every other case runs the same full read the
-/// collector always ran before this gate existed, so the rows stored are identical either way.</para>
+/// <para>Only a non-zero exact match of the counter in the same session skips. A NULL counter or create time (session, target
+/// or DMV row missing, or nothing stored), a 0 counter (#6868: an Azure SQL Managed Instance never moves it off 0), a different
+/// counter, or a create time more than a second from the stored one all shred: a restarted or recreated session starts its
+/// counter over and can land on the stored value (#12812). The create time comes from the stored ring position, or from
+/// <see cref="CreatedStateKey"/> where a collector stores no position. <c>long_query_completions</c> also reads when the stored position was truncated, and
+/// <c>attention</c> when its event counter moved.</para>
 /// </summary>
 public static class XeShredGate
 {
     /// <summary>
-    /// The state key for a server-scoped session. Azure SQL DB's per-database sessions each get their own
-    /// key via <see cref="KeyFor"/> -- one execution_count per database, because each database's
-    /// database-scoped session dispatches independently (the same reason
-    /// <c>PerDatabaseWatermarkColumn</c> exists on both collectors).
+    /// The state key for a server-scoped session. Azure SQL DB's per-database sessions each get their own key via
+    /// <see cref="KeyFor"/>, because each dispatches independently (like <c>PerDatabaseWatermarkColumn</c> on both
+    /// collectors).
     /// </summary>
     public const string StateKey = "xe_execution_count";
 
@@ -59,10 +45,9 @@ public static class XeShredGate
         databaseName is null ? StateKey : StateKey + ":" + databaseName;
 
     /// <summary>
-    /// The stored prior for this server (or, on Azure SQL DB, for <paramref name="databaseName"/>), or null
-    /// when there is none. An absent key, a blank value and a value that does not parse as a bigint all
-    /// read as "no prior" -- what a first run, a restarted host and a corrupt row all look like -- and all
-    /// three take the conservative full-shred path in <see cref="ShouldShred"/>.
+    /// The stored prior for this server (or <paramref name="databaseName"/> on Azure SQL DB), or null when there is none.
+    /// An absent key, a blank value and an unparsable value all read as no prior and take the full-shred path in
+    /// <see cref="ShouldShred"/>.
     /// </summary>
     public static long? ReadLast(IReadOnlyDictionary<string, string> state, string? databaseName)
     {
@@ -76,20 +61,77 @@ public static class XeShredGate
     }
 
     /// <summary>
-    /// The pure decision, unit-testable without a server: shred unless BOTH the current and the prior
-    /// execution_count are known, EQUAL and non-zero. Anything else -- an unreadable current count, a
-    /// current count of 0 (#6868: a Managed Instance never moves the count off 0), no prior, a
-    /// count that grew, or one that fell -- shreds, which is the same full read every one of these
-    /// collectors always ran before this gate existed. The actual gate lives server-side (an IF in the
-    /// collector's own T-SQL, evaluated on the SAME values this method would be given), because the whole
-    /// point is to skip the cast+shred without a round trip; this mirrors that IF for a test that needs no
-    /// SQL Server.
+    /// The rule as a T-SQL condition that is true when the read can be skipped. A NULL on any side makes it not true. Needs
+    /// <c>@execution_count</c>, <c>@ring_created</c>, <c>@last_execution_count</c> and <c>@last_created</c>.
     /// </summary>
-    public static bool ShouldShred(long? currentExecutionCount, long? lastExecutionCount) =>
+    public const string UnchangedSql = @"@execution_count = @last_execution_count
+AND @execution_count <> 0
+AND ABS(DATEDIFF_BIG(MILLISECOND, @last_created, @ring_created)) <= 1000";
+
+    /// <summary><see cref="UnchangedSql"/> mirrored in C#, for a test that needs no SQL Server.</summary>
+    public static bool ShouldShred(long? currentExecutionCount, long? lastExecutionCount, DateTime? currentCreated, DateTime? lastCreated) =>
         currentExecutionCount is null
         || currentExecutionCount.Value == 0
         || lastExecutionCount is null
-        || currentExecutionCount.Value != lastExecutionCount.Value;
+        || currentExecutionCount.Value != lastExecutionCount.Value
+        || currentCreated is null
+        || lastCreated is null
+        || (currentCreated.Value - lastCreated.Value).Duration() > RingBufferLoss.RestartTolerance;
+
+    /// <summary>The session create time in the stored ring position, or null with none or an unreadable one.</summary>
+    public static DateTime? ReadLastCreated(IReadOnlyDictionary<string, string> state, string? databaseName) =>
+        state.TryGetValue(RingBufferLossAccounting.KeyFor(databaseName), out var raw)
+            ? RingBufferLoss.TryParseState(raw)?.Created
+            : null;
+
+    /// <summary>The create time's own state key, for a run that stores no ring position (<c>attention</c>, and <c>deadlocks</c> on an Azure logical-server registration).</summary>
+    public const string CreatedStateKey = "xe_session_created";
+
+    /// <summary><see cref="CreatedStateKey"/> in the same per-database form as <see cref="KeyFor"/>.</summary>
+    public static string CreatedKeyFor(string? databaseName) =>
+        databaseName is null ? CreatedStateKey : CreatedStateKey + ":" + databaseName;
+
+    /// <summary>The create time under <see cref="CreatedKeyFor"/>, or null with none or an unreadable one.</summary>
+    public static DateTime? ReadOwnCreated(IReadOnlyDictionary<string, string> state, string? databaseName) =>
+        state.TryGetValue(CreatedKeyFor(databaseName), out var raw)
+        && DateTime.TryParseExact(raw, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var created)
+            ? created
+            : null;
+
+    /// <summary>1 when the capture session was created or restarted since the last run, so its buffer started empty (#13020). A run that
+    /// stores a ring position says so with <see cref="RingBufferLossAccounting.UnknownMeasurement"/> instead.</summary>
+    public const string SessionRestartedMeasurement = "xe_session_restarted";
+
+    /// <summary>Stages <see cref="SessionRestartedMeasurement"/> when the stored create time and <paramref name="created"/> are both known and differ.</summary>
+    public static void StageRestart(CollectorContext context, DateTime? created)
+    {
+        if (created is { } current
+            && ReadOwnCreated(context.State, context.CurrentDatabaseName) is { } prior
+            && (current - prior).Duration() > RingBufferLoss.RestartTolerance)
+        {
+            context.StagedItemMeasurements.Measure(SessionRestartedMeasurement, 1);
+        }
+    }
+
+    /// <summary>Stages <paramref name="created"/> under <see cref="CreatedKeyFor"/>, blank when the run read none. Call beside <see cref="StageCount"/>.</summary>
+    public static void StageOwnCreated(CollectorContext context, DateTime? created) =>
+        context.StagedItemState[CreatedKeyFor(context.CurrentDatabaseName)] =
+            created?.ToString("o", CultureInfo.InvariantCulture) ?? string.Empty;
+
+    /// <summary>
+    /// Stages the count for the next run. A run that stores a create time but has no count blanks the stored one, so a count
+    /// is never compared beside another run's create time.
+    /// </summary>
+    public static void StageCount(CollectorContext context, long? executionCount, bool createdStored)
+    {
+        if (executionCount is null && !createdStored)
+        {
+            return;
+        }
+
+        context.StagedItemState[KeyFor(context.CurrentDatabaseName)] =
+            executionCount is { } count ? ToStateValue(count) : string.Empty;
+    }
 
     /// <summary>Renders a current count for <see cref="CollectorContext.PendingState"/>.</summary>
     public static string ToStateValue(long executionCount) =>

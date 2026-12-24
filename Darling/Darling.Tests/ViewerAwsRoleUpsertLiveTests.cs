@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -116,5 +117,32 @@ public sealed class ViewerAwsRoleUpsertLiveTests
 
         await viewer.UpsertMonitoredServerAsync(Row(OtherRole, null, externalIdSent: true), ct);
         Assert.Equal(OtherRole + " | <null>", await StoredAsync(rig, ct));
+    }
+
+    [Fact]
+    public async Task TheUpsert_StoresTheAzureResourceId_TheReadsReturnIt_AndABlankOneClearsIt_WithoutTouchingTheRole()
+    {
+        const string azureId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg1/providers/Microsoft.DBforPostgreSQL/flexibleServers/aws-upsert";
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var row = Row(Role, null, externalIdSent: false);
+        row.AzureResourceId = $"  {azureId} ";
+        await viewer.UpsertMonitoredServerAsync(row, ct);
+
+        Assert.Equal(azureId, (await viewer.GetMonitoredServerAsync(ServerId, ct))!.AzureResourceId);
+        Assert.Equal(azureId, (await viewer.GetMonitoredServersAsync(ct)).Single(r => r.ServerId == ServerId).AzureResourceId);
+
+        /* The edit dialog is filled with the stored id, so a blank box is the way to clear it. The AWS role and its external ID stay. */
+        await viewer.UpsertMonitoredServerAsync(Row(Role, null, externalIdSent: false), ct);
+        Assert.Null((await viewer.GetMonitoredServerAsync(ServerId, ct))!.AzureResourceId);
+        Assert.Equal(Role + " | " + StoredExternal, await StoredAsync(rig, ct));
+
+        /* A malformed id never reaches the store: the row's writer gets the shared sentence first. */
+        var bad = Row(Role, null, externalIdSent: false);
+        bad.AzureResourceId = "not-an-id";
+        var refusal = await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpsertMonitoredServerAsync(bad, ct));
+        Assert.Contains(AzureResourceSettings.InvalidResourceIdMessage, refusal.Message, StringComparison.Ordinal);
     }
 }

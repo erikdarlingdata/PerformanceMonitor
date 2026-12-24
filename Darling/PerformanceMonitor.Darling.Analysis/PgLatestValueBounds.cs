@@ -19,23 +19,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> for a SQL Server-target pass — the lower
-/// bound of every latest-value read, from the EFFECTIVE cadence of the collector feeding it. A day, or twice
-/// the interval when an operator has scheduled the collector slower than twice a day
-/// (<see cref="AnalysisContext.LatestValueLookbackFor"/>); the newest capture at or before the window's end
-/// when it runs on load only.
-///
-/// <para>The cadence comes from the rows the scheduler reads (<c>config_collector_schedules</c>, per-server
-/// over fleet-wide) through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/>, the rule
-/// <c>StoreConfigProvider.ResolveSchedule</c> runs the collector by — so the bound is the cadence the
-/// collector is actually on, not the shipped default. The bounds are resolved here, before any read, and
-/// bound as plain timestamps: an interval computed inside the statement would cost TimescaleDB its plan-time
-/// chunk exclusion.</para>
-///
-/// <para>Shared by <see cref="PgFactCollector"/>, which stamps right after the coverage witness, and
-/// <see cref="PgDrillDownCollector"/>, which lists the same rows and stamps only when handed a context the
-/// fact collector never saw — the same context carries one set of bounds to both, so a fact and its
-/// drill-down cannot disagree on which rows are current.</para>
+/// Stamps <see cref="AnalysisContext.LatestValueStarts"/> for a SQL Server-target pass (#3896): the lower bound of every
+/// latest-value read, from the EFFECTIVE cadence of its collector (<see cref="AnalysisContext.LatestValueLookbackFor"/>), or
+/// the newest capture at or before the window's end for a load-only collector.
+/// <para>Cadence resolves through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/>, the rule
+/// <c>StoreConfigProvider.ResolveSchedule</c> uses. Bounds are bound as plain timestamps, because an interval computed in the
+/// statement would cost TimescaleDB its plan-time chunk exclusion.</para>
+/// <para><see cref="PgFactCollector"/> and <see cref="PgDrillDownCollector"/> share one context's bounds, so a fact and its
+/// drill-down agree. The drill-down stamps only when handed a context the fact collector never saw.</para>
 /// </summary>
 internal static class PgLatestValueBounds
 {
@@ -70,9 +61,8 @@ AND   collection_time <= $2";
     private const int CommandTimeoutSeconds = PgFactCollector.FactCommandTimeoutSeconds;
 
     /// <summary>
-    /// Stamps the bounds once per context. A failure to read the overrides costs the pass nothing but the
-    /// overrides: every collector falls back to its shipped default, which is the bound every read took
-    /// before cadences were consulted. An abandonment is NOT swallowed (#2443).
+    /// Stamps the bounds once per context. A failure to read the overrides costs the pass only the overrides: every collector falls back to
+    /// its shipped default. An abandonment is NOT swallowed (#2443).
     /// </summary>
     internal static async Task EnsureAsync(NpgsqlDataSource postgres, AnalysisContext context, ILogger? logger)
     {
@@ -116,14 +106,11 @@ AND   collection_time <= $2";
                   ?? context.TimeRangeEnd - AnalysisContext.LatestValueLookback;
         }
 
-        /* #3929: trace_flags is on-load by default (frequency 0) but can't take the newest-capture anchor the
-           OTHER on-load config facts use (server_config, database_config, server_properties, none of which are
-           in Collectors above either — they read their own newest capture ad hoc). A capture that finds every
-           flag off writes ZERO rows, so MAX(capture_time) would silently fall back to an older capture that
-           still had one on — exactly the case that matters. Bounding the read to the on-load-aware lookback
-           instead means a flag missing from the whole window (about two OnLoadRecaptureMinutes cycles once
-           #3930's daily recapture is in effect) has no row there at all, on-load or not, so this entry always
-           takes the interval branch (EffectiveRecurringIntervalMinutes is never 0) rather than the anchor one. */
+        /* #3929: trace_flags is on-load by default (frequency 0) but can't take the newest-capture anchor the OTHER on-load config facts use
+           (server_config, database_config, server_properties read their own newest capture ad hoc). A capture that finds every flag off
+           writes ZERO rows, so MAX(capture_time) would fall back to an older capture that still had one on. Bounding the read to the on-load-aware
+           lookback means a flag missing from the whole window (about two OnLoadRecaptureMinutes cycles with #3930's daily recapture) has no row
+           there, so this entry always takes the interval branch (EffectiveRecurringIntervalMinutes is never 0), not the anchor one. */
         var traceFlagsFrequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(
             "trace_flags", perServer.GetValueOrDefault("trace_flags"), fleet.GetValueOrDefault("trace_flags"));
         starts["trace_flags"] = context.TimeRangeEnd - AnalysisContext.LatestValueLookbackFor(

@@ -314,7 +314,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, TRUE)", connection);
         var shared = new BaselineCache();
         var first = new DarlingAnalysisService(postgres, baselineCache: shared);
 
-        /* The growth detector is the last of the fourteen. Its baseline compute is held, the thirteen before it finish. */
+        /* The growth detector is the fourteenth of the fifteen. Its baseline compute is held, the thirteen before it finish, and the maintenance-shape
+           detector after it (#12132) is never started because the deadline has fired by then, so it is named too. */
         var (started, release) = (Hook(), Hook());
         var firstGrowthComputes = 0;
         first.PgTargetBaselines.BeforeCompute = async (metric, token) =>
@@ -333,7 +334,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, TRUE)", connection);
         deadline.Cancel();
         await run.WaitAsync(Limit, ct);
 
-        Assert.Equal(new[] { "database_growth" }, cut.DetectorsLeftOutForTime);
+        Assert.Equal(new[] { "database_growth", "maintenance_shape" }, cut.DetectorsLeftOutForTime);
         Assert.NotNull(cut.AnomalyReadBesideFamilies?.Run);
         Assert.DoesNotContain(await cut.AnomalyReadBesideFamilies!.Run!, anomaly => anomaly.Key == PgTargetFactKeys.AnomalyDatabaseGrowth);
 

@@ -13,30 +13,26 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds the BLOCKING_CHAIN fact from a reconstruction. Shared by Lite's and Darling's fact collectors so the
-/// two cannot grade or describe the chain differently: both pick the worst chain the same way and stamp the same
-/// metadata, including whether the chain was still blocking when the window ended.
+/// Builds the BLOCKING_CHAIN fact from a reconstruction. Lite and Darling share it so both pick the worst chain the same
+/// way and stamp the same metadata, including whether the chain was still blocking when the window ended.
 /// </summary>
 internal static class BlockingChainFactBuilder
 {
     /// <summary>
-    /// How many collection intervals old the chain's newest report or snapshot row may be and still count as
-    /// "still blocking at the window end". One interval is the normal gap between two samples of a live chain;
-    /// the second absorbs a late or skipped collection.
+    /// How many collection intervals old the chain's newest row may be and still count as "still blocking at the window
+    /// end". The second interval absorbs a late or skipped collection.
     /// </summary>
     internal const int OpenAtEndIntervals = 2;
 
     /// <summary>
-    /// The longest blocking-collector interval, in minutes, at which "still open at the window end" is judged.
-    /// Above it (an on-load or zero frequency resolves to a daily recapture, 1440) two intervals reach back days
-    /// and every chain in an ordinary window would read as still open, so the fact does not say.
+    /// The longest blocking-collector interval, in minutes, at which "still open at the window end" is judged. Above it (an
+    /// on-load or zero frequency resolves to a daily recapture, 1440) every chain would read as open, so the fact does not say.
     /// </summary>
     internal const int MaxOpenAtEndIntervalMinutes = 60;
 
     /// <summary>
-    /// The chains a drill-down lists, worst first by <see cref="ReconstructedChain.Grade"/> (the order the fact's
-    /// pick uses), the reconstruction's own order breaking ties. Both products' drill-downs call this, so the
-    /// chain the fact describes is always among the ones listed.
+    /// The chains a drill-down lists, worst first by <see cref="ReconstructedChain.Grade"/> (the fact's pick order), the
+    /// reconstruction's order breaking ties. Both products call this, so the chain the fact describes is always listed.
     /// </summary>
     internal static List<ReconstructedChain> DrillDownChains(
         BlockingReconstruction reconstruction, int count, int collectionIntervalMinutes) =>
@@ -51,20 +47,17 @@ internal static class BlockingChainFactBuilder
     }
 
     /// <summary>
-    /// A chain headed by the same apex session that appears again after more than this has passed with no scan showing
-    /// it as an apex is a new episode, not the same one re-firing (#6931). Longer than the blocked-process report's
-    /// re-fire interval, so one long block stays one episode. The rows carry no reliable transaction identity for the
-    /// blocker (the blocking-process node omits it), so the gap is what separates a reused spid from a long block.
+    /// The same apex session reappearing after more than this with no scan showing it as an apex is a new episode (#6931).
+    /// Longer than the blocked-process report's re-fire interval, so one long block stays one episode. The rows carry no
+    /// reliable transaction identity for the blocker, so the gap is what separates a reused spid from a long block.
     /// </summary>
     internal static readonly TimeSpan EpisodeGap = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// The gap used to join scans into one episode: <see cref="EpisodeGap"/>, or the span the open-at-end check
-    /// allows (<see cref="OpenAtEndIntervals"/> collection intervals) when the collectors run slower than that. A
-    /// DMV-only server (no blocked-process report) with a 5-minute blocking collector samples one block every 5
-    /// minutes, so a fixed 2-minute gap would split it into one episode per sample. Above
-    /// <see cref="MaxOpenAtEndIntervalMinutes"/> the interval is not trusted (an on-load recapture resolves to a
-    /// daily one), so the fixed gap stands.
+    /// The gap that joins scans into one episode: <see cref="EpisodeGap"/>, or the open-at-end span
+    /// (<see cref="OpenAtEndIntervals"/> intervals) when collectors run slower. A fixed gap would split one block into an
+    /// episode per sample on a DMV-only server. Above <see cref="MaxOpenAtEndIntervalMinutes"/> the interval is not trusted,
+    /// so the fixed gap stands.
     /// </summary>
     internal static TimeSpan EffectiveEpisodeGap(int collectionIntervalMinutes) =>
         collectionIntervalMinutes > MaxOpenAtEndIntervalMinutes
@@ -101,18 +94,17 @@ internal static class BlockingChainFactBuilder
         chain.Levels.Count == 0 ? default : chain.Levels.Min(l => l.EventTime);
 
     /// <summary>
-    /// The chain the fact describes: the worst single scan's chain (the reconstruction is per scan, #6931), the one with the highest BLOCKING_CHAIN grade, ties going to the structurally
-    /// larger chain (the reconstruction's own order). A long wait behind two sessions can outgrade a short
-    /// pile-up of twenty, and the fact has to describe the chain the grade came from.
+    /// The chain the fact describes: the worst single scan's chain (#6931) by BLOCKING_CHAIN grade, ties to the structurally
+    /// larger chain. A long wait behind two sessions can outgrade a short pile-up of twenty, and the fact must describe the
+    /// chain the grade came from.
     /// </summary>
     internal static ReconstructedChain PickWorst(IReadOnlyList<ReconstructedChain> chains) =>
         chains.MaxBy(c => c.Grade)!;
 
     /// <summary>
-    /// The aggregate BLOCKING_CHAIN fact for a non-empty reconstruction. <paramref name="rows"/> are the pair rows
-    /// the reconstruction came from (every sample of every pair, not just the longest-waiting one per edge);
-    /// <paramref name="collectionIntervalMinutes"/> is the effective cadence of the blocking collectors on this
-    /// server, which decides how recent the chain's last sample must be to count as still open.
+    /// The aggregate BLOCKING_CHAIN fact for a non-empty reconstruction. <paramref name="rows"/> are every sample of every
+    /// pair the reconstruction came from. <paramref name="collectionIntervalMinutes"/> is the blocking collectors' effective
+    /// cadence, which decides how recent the chain's last sample must be to count as still open.
     /// </summary>
     internal static Fact Build(
         AnalysisContext context, BlockingReconstruction reconstruction,
@@ -170,9 +162,9 @@ internal static class BlockingChainFactBuilder
     }
 
     /// <summary>
-    /// The newest sample time among rows where one of the worst chain's sessions blocks another of them, within the
-    /// chain's own episode (#6931): from the episode's first scan to its last scan plus <see cref="EffectiveEpisodeGap"/>. A
-    /// later, unrelated episode that reuses the same spids is therefore not a sighting of this chain.
+    /// The newest sample time among rows where one of the worst chain's sessions blocks another, within the chain's own
+    /// episode (#6931): the episode's first scan to its last plus <see cref="EffectiveEpisodeGap"/>. A later episode that
+    /// reuses the same spids is not a sighting of this chain.
     /// </summary>
     private static DateTime? NewestObservation(
         ReconstructedChain chain, IReadOnlyList<ReconstructedChain> chains,

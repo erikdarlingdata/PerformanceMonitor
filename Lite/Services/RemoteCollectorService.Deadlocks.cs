@@ -22,11 +22,8 @@ public partial class RemoteCollectorService
     private const string DeadlockXeSessionName = DeadlocksCollector.XeSessionName;
 
     /// <summary>
-    /// Ensures the deadlock XE session exists and is running.
-    /// Creates a ring_buffer session for ALL platforms (on-prem, MI, Azure SQL DB, AWS RDS).
-    /// Server-scoped session for on-prem/MI/RDS; on Azure SQL DB a database-scoped session in
-    /// EVERY monitored database (#1535 — a single session only ever captured the connection's own
-    /// database, so deadlocks in the logical server's other databases never appeared).
+    /// Ensures the deadlock XE session exists and is running: a ring_buffer session, server-scoped for on-prem, MI and RDS.
+    /// On Azure SQL DB it is database-scoped in every monitored database (#1535), since one session only captures its own database.
     /// </summary>
     public async Task EnsureDeadlockXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
@@ -124,13 +121,10 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// Collects deadlocks via the shared <see cref="DeadlocksCollector"/> definition (the
-    /// server- vs database-scoped ring-buffer reads, the deadlock_time watermark, and the
-    /// victim-inputbuf extraction live there — the cross-SKU parity contract). The XE session
-    /// lifecycle stays here; a missing/inaccessible session is NOT tolerated as zero rows (#4731): the
-    /// read raises <see cref="XeSessionEnsureException"/> like the ensure does (see
-    /// <see cref="ReadXeSessionAsync"/>), so the run records PERMISSIONS or ERROR with the XE session
-    /// flagged unavailable, and never a SUCCESS over a source it could not read.
+    /// Collects deadlocks via the shared <see cref="DeadlocksCollector"/> definition. The XE session lifecycle stays here.
+    /// A missing or inaccessible session is not tolerated as zero rows (#4731): the read raises
+    /// <see cref="XeSessionEnsureException"/> (see <see cref="ReadXeSessionAsync"/>), so the run never records a SUCCESS
+    /// over a source it could not read.
     /// </summary>
     private async Task<int> CollectDeadlocksAsync(ServerConnection server, Exception? ensureFailure, CancellationToken cancellationToken)
     {

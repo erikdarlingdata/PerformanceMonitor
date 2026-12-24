@@ -13,13 +13,11 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The compiled-before-the-window test the PARAMETER_SENSITIVITY reads share (#4821). <c>query_stats.creation_time</c>
-/// is the monitored server's LOCAL wall clock while the window bound is naive UTC. SQL keeps a rough first
-/// filter (<c>creation_time_utc</c>, the newest collected offset applied to every row) whose bound is opened by
-/// <see cref="RoughFilterMarginMinutes"/>, and returns the raw <c>creation_time</c> beside the newest properties
-/// row's offset and <c>time_zone_id</c>; the exact test happens here, per row, with the offset that was in force
-/// when the plan was created. One offset for every row put a plan compiled before the last daylight-saving
-/// change an hour off, on the wrong side of the window bound when it was compiled near it.
+/// The compiled-before-the-window test the PARAMETER_SENSITIVITY reads share (#4821). <c>query_stats.creation_time</c> is the
+/// monitored server's LOCAL wall clock while the window bound is naive UTC. SQL keeps a rough first filter
+/// (<c>creation_time_utc</c>, opened by <see cref="RoughFilterMarginMinutes"/>) and returns the raw <c>creation_time</c> beside
+/// the newest properties row's offset and <c>time_zone_id</c>. The exact test runs here per row with the offset in force when
+/// the plan was created, because one offset for every row puts a plan compiled near a daylight-saving change an hour off.
 /// </summary>
 internal static class PlanCreationClock
 {

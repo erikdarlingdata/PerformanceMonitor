@@ -20,14 +20,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9639: create and edit a notification route over MCP, the twins of Darling's <c>create_notification_route</c> and
-/// <c>update_notification_route</c>. Both save through <see cref="DuckDbNotificationRouteStore.InsertAsync"/> and
-/// <see cref="DuckDbNotificationRouteStore.UpdateAsync"/>, the calls the Notification Routes window's Save makes, so the store's own
-/// rules (a match, one scope, * only with a scope), the Credential Manager writes and the route cache reload are the window's.
-/// A destination (webhook URL or routing key) is stored in Credential Manager and is never in an answer or a log: an answer says
-/// whether each channel is saved. The agent settings (level, limits) are not arguments: Lite has no operator token, a route with an
-/// agent level of 1 or more is changed only in Settings (<see cref="AgentRouteRefusal"/>), and an edit keeps an agent level 0 route's
-/// agent settings as they are.
+/// #9639: create and edit a notification route over MCP, twins of Darling's tools, saving through the same calls as the Notification
+/// Routes window. A webhook URL or routing key lives in Credential Manager and is never answered or logged. A route with an agent
+/// level of 1 or more is changed only in Settings (<see cref="AgentRouteRefusal"/>). An edit keeps a level 0 route's agent settings.
 /// </summary>
 public sealed partial class McpAlertTools
 {
@@ -154,6 +149,7 @@ public sealed partial class McpAlertTools
                 route = stored is null ? null : RoutePayload(stored, ServerNames(servers), tags.ToDictionary(t => t.Id, t => t.Name)),
                 previous = (object?)null,
                 destinations = changed.Count == 0 ? null : DestinationsPayload(changed, route, null),
+                note = NotificationRouteKinds.UnknownMetricNote(match, lite: true),
                 undo = UndoCall("delete_notification_route", new { route_id = routeId }),
             }, McpHelpers.JsonOptions);
         }
@@ -358,6 +354,8 @@ public sealed partial class McpAlertTools
                 route = stored is null ? null : RoutePayload(stored, serverNames, tagNames),
                 previous = RoutePayload(existing, serverNames, tagNames),
                 destinations = changed.Count == 0 ? null : DestinationsPayload(changed, updated, existing),
+                /* #12001: a changed exact name that no alert can carry is saved all the same. */
+                note = match == existing.MetricMatch ? null : NotificationRouteKinds.UnknownMetricNote(match, lite: true),
                 undo,
             }, McpHelpers.JsonOptions);
         }

@@ -7,13 +7,11 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -35,11 +33,9 @@ namespace Darling.Tests;
 /// remaining string-building consumer, the two force-plan notes, share <see cref="CollectionFailure.Describe"/>
 /// with it instead of carrying their own copy of the same wording.</para>
 ///
-/// <para>Pinned two ways: a unit test of the shared formatter, and a structural census over the two force-plan
-/// call sites — over comment/string-stripped source, so a re-introduced <c>ex.Message</c> fails here rather
-/// than in a support ticket that pastes a ping response into a chat.</para>
+/// <para>Held two ways: a unit test of the shared formatter, and a failed read through each of the two force-plan
+/// call sites.</para>
 /// </summary>
-[Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
 public sealed class FailureNoteRedactionTests
 {
     // ── the formatter ────────────────────────────────────────────────────────────────────
@@ -69,26 +65,28 @@ public sealed class FailureNoteRedactionTests
 
     // ── the force-plan target-state reader, and the bot's own copy of the same read ────
 
-    [Theory]
-    [InlineData("PerformanceMonitor.Darling.Analysis/DarlingForcePlanTargetStateReader.cs")]
-    [InlineData("PerformanceMonitor.Darling.Service/PgPlanForceActionStore.cs")]
-    public void TheForcePlanReader_LogsOnceAndNeverPutsExMessageInItsReturnedNote(string relativePath)
+    /// <summary>
+    /// Both reads run against a port nothing listens on, so the driver's message names the host and port. The note a
+    /// caller gets carries the exception's type only.
+    /// </summary>
+    [Fact]
+    public async Task AFailedForcingStateRead_ReturnsANoteWithoutTheExceptionMessage()
     {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", relativePath.Replace('/', Path.DirectorySeparatorChar))));
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Timeout=5;Pooling=false");
+        var targets = new[] { new ForcePlanTarget("SalesDb", 11, 22) };
+        var finding = new AnalysisFinding { Remediation = new RemediationAction("PLAN_REGRESSION", "force", targets) };
 
-        /* No other ex.Message use exists anywhere in either file (confirmed by reading them) — comments are
-           stripped above, so this catches the code, not a remark about the fix. PgPlanForceActionStore's own
-           TryGetTargetStatesAsync (#4316 round 1, M1) is the bot's copy of the same read and used to carry the
-           same raw ex.Message the reader was fixed to drop. Round 1 B1 moved both off their own
-           PgFactCollector.DescribeFailureForPayload copy onto the shared CollectionFailure.Describe, so the
-           two notes cannot drift into two different wordings. */
-        Assert.DoesNotContain("ex.Message", code, StringComparison.Ordinal);
-        Assert.Contains("CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)", code, StringComparison.Ordinal);
+        var (_, serviceNote) = await DarlingForcePlanTargetStateReader.TryReadAsync(
+            postgres, 1, new[] { finding }, commandTimeoutSeconds: 5, cancellationToken: ct);
+        var (_, botNote) = await new PgPlanForceActionStore(postgres).TryGetTargetStatesAsync(1, targets, DateTime.UtcNow, ct);
 
-        /* #4316: this failure logged nowhere before. It must now, at Warning, with the exception itself
-           (not just its message) so the service log keeps the full text and stack. */
-        Assert.Contains(".LogWarning(ex,", code, StringComparison.Ordinal);
+        foreach (var note in new[] { serviceNote, botNote })
+        {
+            Assert.NotNull(note);
+            Assert.Contains("(NpgsqlException; the log has the full error)", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("127.0.0.1", note, StringComparison.Ordinal);
+        }
     }
 
     // ── DarlingWorker.cs' collection-blocking startup publishes ────────────────────────
@@ -112,19 +110,5 @@ public sealed class FailureNoteRedactionTests
         }
 
         Assert.DoesNotContain("{", CollectorRuntimeState.ManagedStoreNeedsWindowsDetail, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
     }
 }

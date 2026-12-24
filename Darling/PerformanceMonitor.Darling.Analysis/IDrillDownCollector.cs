@@ -13,9 +13,8 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The drill-down seam the analysis service composes per engine (#3542) — see <see cref="IAnomalyDetector"/>
-/// for why the two seams arrive together and why each is one method. The signature is
-/// <see cref="PgDrillDownCollector.EnrichFindingsAsync"/>'s, unchanged.
+/// The drill-down seam the analysis service composes per engine (#3542), one method with
+/// <see cref="PgDrillDownCollector.EnrichFindingsAsync"/>'s signature. See <see cref="IAnomalyDetector"/>.
 /// </summary>
 public interface IDrillDownCollector
 {

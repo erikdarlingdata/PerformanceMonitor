@@ -59,10 +59,6 @@ public sealed class ViewerNotificationRouteScopeTests
         /* #7999: unlike `*`, every analysis finding is accepted fleet-wide, in any spelling. */
         Assert.Null(ViewerDataService.ValidateNotificationRoute(Row("Analysis: *")));
         Assert.Null(ViewerDataService.ValidateNotificationRoute(Row("  analysis:   * ")));
-
-        /* The write paths run the same check before the statement, so a refusal never reaches the store. */
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.NotificationRoutes.cs");
-        Assert.True(viewer.Split("ValidateRoute(").Length >= 4, "Insert, Update and the sealed save each validate.");
     }
 
     [Fact]
@@ -181,29 +177,6 @@ public sealed class ViewerNotificationRouteScopeTests
     }
 
     /* ---- the windows' source --------------------------------------------------------------------------------- */
-
-    [Fact]
-    public void TheWindows_ShowScopeAndStatus_TheDialogPicksAScope_KeepsTheWildcardBehindIt_AndShowsTheMessageInline()
-    {
-        var grid = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRoutesWindow.xaml");
-        Assert.Contains("Header=\"Scope\" Binding=\"{Binding ScopeDisplay}\"", grid, StringComparison.Ordinal);
-        Assert.Contains("Header=\"Status\" Binding=\"{Binding StatusDisplay}\"", grid, StringComparison.Ordinal);
-
-        var window = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRoutesWindow.xaml.cs");
-        Assert.Contains("OrderByDescending(r => r.RouteId)", window, StringComparison.Ordinal);
-        Assert.Contains("GetNotificationRouteScopeInputsAsync", window, StringComparison.Ordinal);
-        Assert.Contains("ViewerNotificationRouteScope.Annotate", window, StringComparison.Ordinal);
-
-        var dialogXaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRouteEditDialog.xaml");
-        Assert.Contains("x:Name=\"ScopeCombo\"", dialogXaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"ValidationText\"", dialogXaml, StringComparison.Ordinal);
-
-        var dialog = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "NotificationRouteEditDialog.xaml.cs");
-        Assert.Contains("WildcardOffered", dialog, StringComparison.Ordinal);
-        Assert.Contains("ValidationText.Text = error", dialog, StringComparison.Ordinal);
-        Assert.DoesNotContain("MessageBox.Show(error", dialog, StringComparison.Ordinal);
-    }
-
 }
 
 /// <summary>

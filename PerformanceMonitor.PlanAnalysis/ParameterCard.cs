@@ -14,11 +14,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The Plan Insights strip's Parameters card: which columns to show, each parameter's row text and
-/// whether its runtime value looks sniffed, and the annotation lines below the table. Pulled out of
-/// the WPF/Avalonia code-behind (matches PerformanceStudio dev's <c>PlanViewerControl.Parameters.cs</c>,
-/// erikdarlingdata/PerformanceStudio@85492a1) into a pure function this project's test suite can pin
-/// directly, since the viewer control itself is Windows-only and can't run in a unit test on macOS.
+/// The Plan Insights strip's Parameters card: columns to show, each parameter's row text and whether its runtime value
+/// looks sniffed, and the annotation lines below the table. A pure function (matching PerformanceStudio dev's
+/// <c>PlanViewerControl.Parameters.cs</c>, erikdarlingdata/PerformanceStudio@85492a1) because the viewer control is
+/// Windows-only.
 /// </summary>
 public static partial class ParameterCard
 {
@@ -27,17 +26,15 @@ public static partial class ParameterCard
         parameterCount == 0 ? "Parameters" : $"Parameters ({parameterCount})";
 
     /// <summary>
-    /// Which value columns the card shows, given the statement's parameters. Name and Data Type are
-    /// always shown; Compiled and/or Runtime appear only when at least one parameter carries that
-    /// value, matching PerformanceStudio's grid layout (which drops a column entirely rather than
-    /// showing it empty for every row). When neither compiled nor runtime is present, PerformanceStudio
-    /// still shows one value column headed "Value" so every parameter has somewhere for a "?" — this
-    /// case can't arise from PM's model (empty means no <see cref="PlanParameter"/> rows at all, which
-    /// is the separate "no parameters" state below), but the flags are kept for parity if that changes.
+    /// Which value columns the card shows. Name and Data Type always, Compiled and/or Runtime only when a parameter
+    /// carries that value (PerformanceStudio's grid layout). With neither, PerformanceStudio shows one "Value" column.
+    /// That cannot arise from PM's model (no <see cref="PlanParameter"/> rows is the separate "no parameters" state), and
+    /// the flags are kept for parity.
     /// </summary>
-    public static ParameterCardColumns Columns(IReadOnlyList<PlanParameter> parameters)
+    public static ParameterCardColumns Columns(
+        IReadOnlyList<PlanParameter> parameters, IReadOnlySet<string>? givenUnknown = null)
     {
-        var hasCompiled = parameters.Any(p => p.CompiledValue != null);
+        var hasCompiled = parameters.Any(p => p.CompiledValue != null || givenUnknown?.Contains(p.Name) == true);
         var hasRuntime = parameters.Any(p => p.RuntimeValue != null);
         return new ParameterCardColumns(
             ShowCompiled: hasCompiled || !hasRuntime,
@@ -45,16 +42,32 @@ public static partial class ParameterCard
             CompiledHeaderText: hasCompiled ? "Compiled" : "Value");
     }
 
-    /// <summary>
-    /// One parameter's row: its compiled-value text (matching PerformanceStudio's "" when every
-    /// parameter's compiled value is null, else "?" for a parameter missing just its own), its
-    /// runtime-value text, and whether the runtime value looks sniffed (present, and different from a
-    /// present compiled value — matching PerformanceStudio's <c>sniffed</c> flag exactly).
-    /// </summary>
-    public static ParameterCardRow Row(PlanParameter parameter, bool allCompiledNull)
+    /// <summary>The parameters <c>OPTIMIZE FOR</c> gives <c>UNKNOWN</c>, by list or for all of them.</summary>
+    public static IReadOnlySet<string> ParametersGivenUnknown(
+        IReadOnlyList<PlanParameter> parameters, string statementText, string maskedStatementText)
     {
-        var compiledText = parameter.CompiledValue ?? (allCompiledNull ? "" : "?");
-        var compiledIsMissing = parameter.CompiledValue == null && !allCompiledNull;
+        var named = VariableReferenceScanner.OptimizeForUnknownNames(maskedStatementText)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = CoversAllWithUnknown(statementText, maskedStatementText);
+        return parameters.Select(p => p.Name).Where(n => all || named.Contains(n))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    // #579 (mirrored via #4524's masked-text read): the phrase inside a string literal or a comment is not a hint.
+    private static bool CoversAllWithUnknown(string statementText, string maskedStatementText) =>
+        statementText.Contains("OPTIMIZE", StringComparison.OrdinalIgnoreCase)
+        && PlanRegex.IsMatch(OptimizeForUnknownRegExp(), maskedStatementText, "OPTIMIZE FOR UNKNOWN in the parameter card");
+
+    /// <summary>
+    /// One parameter's row: its compiled-value text ("" when every compiled value is null, else "?" for a parameter
+    /// missing its own, and "UNKNOWN" for one the hint gives UNKNOWN), its runtime-value text, and whether the runtime value looks sniffed (present and different
+    /// from a present compiled value), as PerformanceStudio's <c>sniffed</c> flag.
+    /// </summary>
+    public static ParameterCardRow Row(PlanParameter parameter, bool allCompiledNull, bool givenUnknown = false)
+    {
+        var compiled = parameter.CompiledValue ?? (givenUnknown ? "UNKNOWN" : null);
+        var compiledText = compiled ?? (allCompiledNull ? "" : "?");
+        var compiledIsMissing = compiled == null && !allCompiledNull;
         var runtimeText = parameter.RuntimeValue ?? "";
         var sniffed = parameter.RuntimeValue != null
             && parameter.CompiledValue != null
@@ -73,10 +86,8 @@ public static partial class ParameterCard
     public const string SniffedNote = "Runtime value differs from compiled: possible parameter sniffing";
 
     /// <summary>
-    /// The tooltip of one Compiled or Runtime cell. A cell its column trims carries its whole value, so the value
-    /// can be read when the card is too narrow to show it; a sniffed runtime cell carries its value first and
-    /// <see cref="SniffedNote"/> after it, trimmed or not, so neither hides the other; a cell shown whole and not
-    /// sniffed carries nothing.
+    /// The tooltip of one Compiled or Runtime cell. A trimmed cell carries its whole value, a sniffed runtime cell its
+    /// value then <see cref="SniffedNote"/>, and a cell shown whole and not sniffed carries nothing.
     /// </summary>
     public static string? ValueCellTooltip(string text, bool sniffed, bool trimmed)
     {
@@ -86,13 +97,12 @@ public static partial class ParameterCard
     }
 
     /// <summary>
-    /// The annotation lines the card shows below the table (or in place of the table when there are no
-    /// parameters at all), in PerformanceStudio's order: the no-parameters/local-variables state OR the
-    /// all-compiled-null cause (OPTIMIZE FOR UNKNOWN, OPTION(RECOMPILE), or neither in the statement, in
-    /// which case the plan simply did not capture the values) followed by unresolved
-    /// variables. <paramref name="maskedStatementText"/> must already have comments and string literals
-    /// blanked (<see cref="PlanAnalyzer.MaskCommentsAndLiterals"/>, #4524's masked-text read) so a hint
-    /// spelled inside a comment or a literal doesn't count as code.
+    /// The annotation lines below the table (or in place of it when there are no parameters), in PerformanceStudio's
+    /// order: the no-parameters/local-variables state or the all-compiled-null cause (OPTIMIZE FOR UNKNOWN,
+    /// OPTION(RECOMPILE), or neither), then unresolved variables. <paramref name="maskedStatementText"/> must have
+    /// comments and string literals blanked (<see cref="PlanAnalyzer.MaskCommentsAndLiterals"/>, #4524) so a hint
+    /// inside either does not count as code. A name that a procedure header in <paramref name="statementText"/> declares
+    /// is a parameter, so neither variable line lists it (#12920).
     /// </summary>
     public static List<ParameterCardAnnotation> Annotations(
         IReadOnlyList<PlanParameter> parameters,
@@ -102,35 +112,45 @@ public static partial class ParameterCard
     {
         var annotations = new List<ParameterCardAnnotation>();
 
+        // Both OPTIMIZE FOR checks run on the masked text (#579).
+        var allUnknown = CoversAllWithUnknown(statementText, maskedStatementText);
+        var namedUnknown = VariableReferenceScanner.OptimizeForUnknownNames(maskedStatementText);
+        bool IsNamed(string name) => namedUnknown.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+        var headerNames = VariableReferenceScanner.HeaderDeclaredNames(statementText)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         if (parameters.Count == 0)
         {
-            if (unresolvedVariables.Count > 0)
+            // A plan can write no parameter list at all when every value is UNKNOWN.
+            var given = unresolvedVariables.Where(n => allUnknown || IsNamed(n)).ToList();
+            if (given.Count > 0)
+                annotations.Add(OptimizeForUnknownNote(given));
+
+            var unexplained = unresolvedVariables.Except(given).Where(n => !headerNames.Contains(n)).ToList();
+            if (unexplained.Count > 0)
             {
                 annotations.Add(new ParameterCardAnnotation(
-                    $"Local variables detected ({string.Join(", ", unresolvedVariables)}): values not captured in plan XML",
+                    $"Local variables detected ({string.Join(", ", unexplained)}): values not captured in plan XML",
                     ParameterCardAnnotationTone.Warning));
             }
             return annotations;
         }
 
-        var allCompiledNull = parameters.All(p => p.CompiledValue == null);
-        if (allCompiledNull)
-        {
-            // #579 (mirrored via #4524's masked-text read): the phrase inside a string literal or a
-            // comment is not a hint, so the OPTIMIZE FOR UNKNOWN check runs on the masked text, not
-            // the raw statement text.
-            var hasOptimizeForUnknown = statementText.Contains("OPTIMIZE", StringComparison.OrdinalIgnoreCase)
-                && PlanRegex.IsMatch(OptimizeForUnknownRegExp(), maskedStatementText, "OPTIMIZE FOR UNKNOWN in the parameter card");
+        if (namedUnknown.Count > 0)
+            annotations.Add(OptimizeForUnknownNote(namedUnknown));
 
+        // A parameter the hint names has no compiled value for that reason, so only the others are left to explain.
+        var allCompiledNull = parameters.All(p => p.CompiledValue == null);
+        if (allCompiledNull && parameters.Any(p => !IsNamed(p.Name)))
+        {
             /* #7898: RECOMPILE is named only when the statement carries it. Compiled values are also absent
                when the plan was captured without them, and the card says so rather than naming a hint the
                statement does not have. */
             var hasRecompile = maskedStatementText.Contains("RECOMPILE", StringComparison.OrdinalIgnoreCase);
 
-            annotations.Add(hasOptimizeForUnknown
-                ? new ParameterCardAnnotation(
-                    "OPTIMIZE FOR UNKNOWN: optimizer used average density estimates instead of sniffed values",
-                    ParameterCardAnnotationTone.Accent)
+            annotations.Add(allUnknown
+                ? OptimizeForUnknownNote([])
                 : hasRecompile
                     ? new ParameterCardAnnotation(
                         "OPTION(RECOMPILE): parameter values embedded as literals, not sniffed",
@@ -140,24 +160,33 @@ public static partial class ParameterCard
                         ParameterCardAnnotationTone.Warning));
         }
 
-        if (unresolvedVariables.Count > 0)
+        var missing = unresolvedVariables.Where(n => !headerNames.Contains(n)).ToList();
+        if (missing.Count > 0)
         {
             annotations.Add(new ParameterCardAnnotation(
-                $"Unresolved variables: {string.Join(", ", unresolvedVariables)}, not in parameter list",
+                $"Unresolved variables: {string.Join(", ", missing)}, not in parameter list",
                 ParameterCardAnnotationTone.Warning));
         }
 
         return annotations;
     }
 
+    /// <summary>The note for the variables <c>OPTIMIZE FOR</c> gives <c>UNKNOWN</c>. No names means the hint covers all.</summary>
+    private static ParameterCardAnnotation OptimizeForUnknownNote(List<string> named)
+    {
+        var on = named.Count == 0 ? "" : $" on {string.Join(", ", named)}";
+        var sniffed = named.Count == 1 ? "a sniffed value" : "sniffed values";
+        return new ParameterCardAnnotation(
+            $"OPTIMIZE FOR UNKNOWN{on}: optimizer used average density estimates instead of {sniffed}",
+            ParameterCardAnnotationTone.Accent);
+    }
+
     /// <summary>
-    /// <c>@variable</c> references in <paramref name="queryText"/> that are not in the statement's
-    /// parameter list, not a <c>@@</c> system variable, and not a table variable name found in the plan
-    /// tree — the same three exclusions as PerformanceStudio's <c>FindUnresolvedVariables</c>. Table
-    /// variable names come from <paramref name="rootNode"/>'s subtree so a table variable read (which
-    /// shows up in the query text as an ordinary <c>@name</c> reference) isn't misreported as an
-    /// unresolved local variable. The references come from <see cref="VariableReferenceScanner"/>, so a
-    /// name inside a string literal, a comment, a quoted identifier or a bracketed name is not one.
+    /// <c>@variable</c> references in <paramref name="queryText"/> that are not in the statement's parameter list, not a
+    /// <c>@@</c> system variable, and not a table variable name found under <paramref name="rootNode"/> (a table
+    /// variable read shows in the text as an ordinary <c>@name</c>), as PerformanceStudio's
+    /// <c>FindUnresolvedVariables</c>. References come from <see cref="VariableReferenceScanner.ScanReads"/>, so a name
+    /// inside a literal, comment, quoted identifier or bracketed name is not one, nor is a name only assigned to.
     /// </summary>
     public static List<string> FindUnresolvedVariables(
         string queryText, IReadOnlyList<PlanParameter> parameters, PlanNode? rootNode = null)
@@ -175,7 +204,7 @@ public static partial class ParameterCard
 
         var seenVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var varName in VariableReferenceScanner.Scan(queryText))
+        foreach (var varName in VariableReferenceScanner.ScanReads(queryText))
         {
             if (seenVars.Contains(varName) || extractedNames.Contains(varName))
                 continue;

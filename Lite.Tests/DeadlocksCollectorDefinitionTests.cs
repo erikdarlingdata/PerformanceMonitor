@@ -30,8 +30,6 @@ public sealed class DeadlocksCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
-    private static string Collapse(string sql) => Regex.Replace(sql, @"\s+", "");
-
     private static CollectorContext MakeContext(
         bool isAzureSqlDb = false,
         DateTime? watermark = null,
@@ -107,7 +105,7 @@ public sealed class DeadlocksCollectorDefinitionTests
         var watermark = new DateTime(2026, 7, 2, 11, 55, 0, DateTimeKind.Utc);
         var withWatermark = DeadlocksCollector.Instance.BuildQuery(MakeContext(watermark: watermark));
         /* #4200 added @last_execution_count alongside @cutoff_time. */
-        Assert.Equal(2, withWatermark.Parameters.Count);
+        Assert.Equal(3, withWatermark.Parameters.Count);
         var parameter = Assert.Single(withWatermark.Parameters, p => p.Name == "@cutoff_time");
         Assert.Equal(watermark, parameter.Value);
         Assert.Equal(CollectorParameterType.DateTime2, parameter.Type);
@@ -115,6 +113,32 @@ public sealed class DeadlocksCollectorDefinitionTests
         var collectionTime = new DateTime(2026, 7, 2, 12, 0, 0, DateTimeKind.Utc);
         var fallback = DeadlocksCollector.Instance.BuildQuery(MakeContext(collectionTime: collectionTime));
         Assert.Equal(collectionTime.AddMinutes(-10), Assert.Single(fallback.Parameters, p => p.Name == "@cutoff_time").Value);
+    }
+
+    /* #12635: a run that comes later than the first-run window, with nothing stored, still reads back to the last read. */
+    [Fact]
+    public async Task BuildQuery_NoStoredDeadlock_CutsOffFromTheLastSuccessfulRead()
+    {
+        var firstRead = new DateTime(2026, 7, 2, 11, 45, 0, DateTimeKind.Utc);
+        var first = MakeContext(collectionTime: firstRead);
+        using var reader = new FakeCollectorDataReader();
+        await DeadlocksCollector.Instance.ReadAsync(reader, first, CancellationToken.None);
+        first.LandStagedItemState();
+
+        var next = new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = firstRead.AddMinutes(15),
+            Deltas = s_deltas,
+            Target = new CollectorTargetInfo(),
+            State = first.PendingState,
+        };
+        var query = DeadlocksCollector.Instance.BuildQuery(next);
+
+        Assert.Equal(
+            firstRead - DeadlocksCollector.CursorReReadOverlap,
+            Assert.Single(query.Parameters, p => p.Name == "@cutoff_time").Value);
     }
 
     [Fact]

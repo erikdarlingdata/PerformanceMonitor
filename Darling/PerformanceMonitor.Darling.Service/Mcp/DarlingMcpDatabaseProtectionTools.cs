@@ -24,10 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6873: <c>get_database_protection</c>, per database the last good CHECKDB, the last full backup and the last log backup, each with its
-/// age and a state word, and a server summary of which databases are overdue on what. A STORED read of the <c>database_protection</c>
-/// collector through <see cref="DarlingDatabaseProtectionReader"/>; the judgment is the pure <see cref="DatabaseProtectionBands"/>, so the
-/// Viewer can say the same words.
+/// #6873: <c>get_database_protection</c>, per database the last good CHECKDB, full backup and log backup, each with age and a state word,
+/// plus a server summary of overdue databases. A STORED read through <see cref="DarlingDatabaseProtectionReader"/>; the judgment is
+/// <see cref="DatabaseProtectionBands"/>, shared with the Viewer.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpDatabaseProtectionTools

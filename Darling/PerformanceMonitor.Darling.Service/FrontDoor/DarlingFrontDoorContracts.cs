@@ -51,12 +51,14 @@ internal enum FrontDoorStoreHealth
 }
 
 /// <summary>One store's directory entry: its servers as of the last good refresh and how that refresh went.</summary>
+/// <param name="PostgresServers">How many of <paramref name="Servers"/> the store's <c>list_servers</c> named as PostgreSQL (#12567).</param>
 internal sealed record FrontDoorStoreState(
     FrontDoorStore Store,
     FrontDoorStoreHealth Health,
     IReadOnlyList<RegisteredServer> Servers,
     DateTime? LastOkUtc,
-    string? Error);
+    string? Error,
+    int PostgresServers = 0);
 
 /// <summary>Where a server name goes: to one store, to every store (the name <c>*</c>), or nowhere with a message that says why.</summary>
 internal abstract record FrontDoorRoute

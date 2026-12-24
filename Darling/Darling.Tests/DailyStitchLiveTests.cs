@@ -364,6 +364,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = start });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(start) });
+        await DailySummaryRunBinder.BindAsync(connection, read, serverId, start, end, cancellationToken: ct);
         var rows = new List<(DateTime Day, long? Unique)>();
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

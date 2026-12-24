@@ -16,9 +16,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The DuckDB execution of <see cref="InstanceEvents"/> for the Instance Restarted and Memory Dumps alerts (#8884): the shared SQL text runs unchanged
-/// against Lite's <c>collector_state</c>, and the rows go to the shared judges, which hold the whole read-side rule. Darling's twin is
-/// <c>DarlingAlertReadAdapter.GetInstanceEventsAsync</c>.
+/// The DuckDB execution of <see cref="InstanceEvents"/> for the Instance Restarted and Memory Dumps alerts (#8884).
+/// Darling's twin is <c>DarlingAlertReadAdapter.GetInstanceEventsAsync</c>.
 /// </summary>
 public sealed partial class LocalDataService
 {

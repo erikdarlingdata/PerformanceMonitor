@@ -35,12 +35,9 @@ internal enum ManagedConfVerificationStatus
 }
 
 /// <summary>
-/// One <see cref="ManagedConfMigrationRunner.RunStepA"/> or <see cref="ManagedConfMigrationRunner.ResumePending"/>
-/// call's result: the status, the keys a <c>Failed</c> result named as
-/// mismatched (empty otherwise), the backup path once one exists (null only when nothing was ever written —
-/// the before-snapshot-throws and pending-write-failed cases), and which step produced this (always
-/// <see cref="ManagedConfMigrationStep.A"/> here; Step B is a separate call), and for an <c>Unknown</c>
-/// result the exception type, message, and the phase it was caught in (null otherwise; never file contents).
+/// The result of <see cref="ManagedConfMigrationRunner.RunStepA"/> or <see cref="ManagedConfMigrationRunner.ResumePending"/>:
+/// the status, the mismatched keys a <c>Failed</c> result named (empty otherwise), and the backup path (null only when
+/// nothing was written). For <c>Unknown</c>, <c>Detail</c> holds the exception type, message and phase, never file contents.
 /// </summary>
 internal readonly record struct ManagedConfMigrationOutcome(
     ManagedConfVerificationStatus Status,
@@ -50,39 +47,29 @@ internal readonly record struct ManagedConfMigrationOutcome(
     string? Detail = null);
 
 /// <summary>
-/// Drives Step A end to end over the pure building blocks
-/// <see cref="ManagedConfMigrationSteps"/>, <see cref="ManagedConfFile"/> and <see cref="ManagedConfFileSettings"/>:
-/// snapshot the OLD conf's effective values, persist that snapshot so a crash has something to compare
-/// against, back up the original, write the two new files, re-snapshot, compare, then stamp or restore. Every
-/// I/O call is a delegate the caller supplies (the real one is a live Npgsql query against
-/// <see cref="ManagedConfFileSettings.SnapshotSql"/>; tests fake it), so this class stays free of any
-/// database dependency and is exercised by a plain xUnit test.
+/// Drives Step A over <see cref="ManagedConfMigrationSteps"/>, <see cref="ManagedConfFile"/> and
+/// <see cref="ManagedConfFileSettings"/>: snapshot the old conf's values, persist that for crash recovery, back up,
+/// write the two new files, re-snapshot, compare, then stamp or restore. Every I/O call is a caller-supplied delegate
+/// (the real one queries <see cref="ManagedConfFileSettings.SnapshotSql"/>), so tests need no database.
 /// </summary>
 internal static class ManagedConfMigrationRunner
 {
     /// <summary>
-    /// Runs Step A once, start to finish, for a conf that has never been migrated before this call.
-    /// Order:
+    /// Runs Step A once for a conf never migrated before. Order:
     /// <list type="number">
-    /// <item>snapshot the OLD conf (a throw here leaves nothing written at all — <c>Unknown</c>);</item>
-    /// <item><see cref="ManagedConfMigrationSteps.WritePending"/> (a throw here — the pending file itself
-    /// could not be written — aborts before <see cref="ManagedConfMigrationSteps.BackupOriginal"/>, with
-    /// nothing changed — <c>Unknown</c>);</item>
+    /// <item>snapshot the old conf (a throw leaves nothing written, <c>Unknown</c>);</item>
+    /// <item><see cref="ManagedConfMigrationSteps.WritePending"/> (a throw aborts before the backup, <c>Unknown</c>);</item>
     /// <item><see cref="ManagedConfMigrationSteps.BackupOriginal"/>;</item>
-    /// <item><see cref="ManagedConfMigration.Rewrite"/> over <paramref name="derived"/> (the freshly DERIVED
-    /// map — this is what makes the change log line read "derived &lt;new&gt;"); the keys it dropped that
-    /// this render does not itself derive are collected here (#4336);</item>
-    /// <item><see cref="ManagedConfFile.RenderWithValues"/> over the BEFORE snapshot's applied values plus
-    /// those dropped keys (the new managed file's content);</item>
-    /// <item>the rewrite's own log lines, through <paramref name="logger"/>;</item>
+    /// <item><see cref="ManagedConfMigration.Rewrite"/> over <paramref name="derived"/>, collecting dropped keys this
+    /// render does not derive (#4336);</item>
+    /// <item><see cref="ManagedConfFile.RenderWithValues"/> over the applied before values plus those keys;</item>
+    /// <item>log the rewrite through <paramref name="logger"/>;</item>
     /// <item><see cref="ManagedConfMigrationSteps.WriteTwoSteps"/>;</item>
-    /// <item>re-snapshot (a throw here — restore both files to their exact pre-migration
-    /// bytes via <see cref="ManagedConfMigrationSteps.RestoreOriginal"/>, delete the pending file, no stamp —
-    /// <c>Unknown</c>);</item>
-    /// <item><see cref="ManagedConfFileSettings.Compare"/> the before and after snapshots;</item>
-    /// <item>a match: <see cref="ManagedConfMigrationSteps.WriteVerifiedStamp"/>, delete the pending file,
-    /// <c>Verified</c>; a mismatch: <see cref="ManagedConfMigrationSteps.RestoreOriginal"/>, delete the
-    /// pending file, <c>Failed</c> with the mismatched keys.</item>
+    /// <item>re-snapshot (a throw restores both files via <see cref="ManagedConfMigrationSteps.RestoreOriginal"/>,
+    /// deletes pending, no stamp, <c>Unknown</c>);</item>
+    /// <item><see cref="ManagedConfFileSettings.Compare"/> the snapshots;</item>
+    /// <item>match: <see cref="ManagedConfMigrationSteps.WriteVerifiedStamp"/>, delete pending, <c>Verified</c>.
+    /// Mismatch: restore, delete pending, <c>Failed</c> with the mismatched keys.</item>
     /// </list>
     /// </summary>
     internal static async Task<ManagedConfMigrationOutcome> RunStepA(
@@ -222,15 +209,10 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// Resumes a run left <c>PendingVerify</c> by a crash after <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/>
-    /// but before the stamp or a restore: reads back the persisted BEFORE snapshot
-    /// (<see cref="ManagedConfMigrationSteps.TryReadPending"/>), takes a fresh AFTER snapshot, and runs the
-    /// same compare-then-stamp-or-restore tail <see cref="RunStepA"/> does. A snapshot throw here follows the
-    /// same path as <see cref="RunStepA"/>'s after-snapshot: restore, delete pending, <c>Unknown</c>. A
-    /// pending file that exists but cannot be parsed (#4336) is a DIFFERENT case from either of those: there
-    /// is a backup (<paramref name="backupPath"/> is always given to this call), so this restores from it,
-    /// deletes the pending file, and reports <c>Failed</c> — not <c>Unknown</c> — so the store-settings
-    /// alert fires rather than staying silent forever on a stuck PendingVerify.
+    /// Resumes a run left <c>PendingVerify</c> by a crash after <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/>:
+    /// persisted before snapshot, fresh after snapshot, then the tail of <see cref="RunStepA"/> (a snapshot throw
+    /// restores, deletes pending, <c>Unknown</c>). An unparsable pending file restores from <paramref name="backupPath"/>
+    /// and reports <c>Failed</c> not <c>Unknown</c>, so the store-settings alert fires (#4336).
     /// </summary>
     internal static async Task<ManagedConfMigrationOutcome> ResumePending(
         string dataDir,
@@ -297,19 +279,11 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// The <see cref="ManagedConfMigrationState.Kind.MigratedUnstamped"/> re-verification's own scan of a
-    /// fresh <c>pg_file_settings</c> snapshot: every error row whose <c>sourcefile</c> names
-    /// <see cref="ManagedConfFile.FileName"/>, by <see cref="Path.GetFileName(string)"/> (not a suffix
-    /// match — a stray <c>old-darling-managed.conf</c> in an include directory is a different file), EXCEPT
-    /// <see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/> (<c>port</c>, <c>listen_addresses</c>) — the
-    /// same skip <see cref="VerifyStepB"/> applies, and for the same reason: an exposed store's command line
-    /// always outranks the file for both keys, so PostgreSQL reports the rendered (always loopback-only) file
-    /// row with <c>error = 'setting could not be applied'</c> on every start, never a real mismatch. Returns
-    /// the matched keys (empty when clean, whether because nothing matched or every match was named for a
-    /// skipped key) so the caller can log and build the <c>Failed</c> outcome exactly as before this method
-    /// existed — this is a pure extraction, not a behavior change beyond the skip. <c>HasError</c> is true
-    /// whenever a genuine (non-skipped) error row was found, INCLUDING one with no <c>Name</c> — the
-    /// pre-extraction code failed on that row too, even though it never had a key to name.
+    /// Re-verifies a <see cref="ManagedConfMigrationState.Kind.MigratedUnstamped"/> store: error rows of a fresh
+    /// <c>pg_file_settings</c> whose file name (<see cref="Path.GetFileName(string)"/>, not a suffix match) is
+    /// <see cref="ManagedConfFile.FileName"/>, except <see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/>: the
+    /// command line outranks the file, so PostgreSQL always reports "setting could not be applied" for them.
+    /// <c>HasError</c> is true for any other error row, even with no <c>Name</c>.
     /// </summary>
     internal static (bool HasError, IReadOnlyList<string> MismatchedKeys) FindUnstampedManagedFileErrors(
         IReadOnlyList<FileSettingRow> rows)
@@ -340,26 +314,13 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// Step B: after a normal derivation has already rendered and written
-    /// <c>darling-managed.conf</c>, checks that <paramref name="rows"/> (a fresh <c>pg_file_settings</c>
-    /// snapshot) shows every key <paramref name="renderedText"/> declares with the rendered value and no
-    /// error, from a row whose <c>sourcefile</c> is exactly <see cref="ManagedConfFile.FileName"/>, by name
-    /// (#4336; <see cref="Path.GetFileName(string)"/>, not a suffix match — a stray <c>old-darling-managed.conf</c>
-    /// in an include directory is a different file). A row's
-    /// <c>applied</c> may be false — an operator line below the include can legitimately override it; only
-    /// the value and the absence of an error matter here.
-    ///
-    /// <para><see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/> (<c>port</c>, <c>listen_addresses</c>) are
-    /// skipped entirely here — never looked up in <paramref name="renderedText"/>'s keys, never compared —
-    /// because <c>BuildServerRuntimeOptions</c> always starts PostgreSQL with both on the <c>pg_ctl -o "-c
-    /// ..."</c> command line, which outranks the conf file unconditionally (confirmed live). An exposed
-    /// store's running <c>listen_addresses</c> carries the network IP the rendered file line never does
-    /// (the file always renders loopback-only, #4215/BuildConfAppend); PostgreSQL's own <c>pg_file_settings</c>
-    /// then reports that file row with <c>error = 'setting could not be applied'</c> — not merely
-    /// <c>applied = false</c> — because the value differs from what's actually in force, same as any
-    /// operator line the command line has already overridden. Comparing this key here would fail Step B on
-    /// every start for any store with a configured network endpoint, even though the store's listener is
-    /// exactly what it should be; there is nothing this file could ever own for either key.</para>
+    /// Step B: checks a fresh <c>pg_file_settings</c> (<paramref name="rows"/>) shows every key
+    /// <paramref name="renderedText"/> declares with that value and no error, from a row whose file name is
+    /// <see cref="ManagedConfFile.FileName"/> (#4336). <c>applied</c> may be false: an operator line below the include
+    /// can override it.
+    /// <para><see cref="DarlingStoreHostProfile.CommandLineOnlyKeys"/> are skipped: <c>pg_ctl -o "-c ..."</c> outranks
+    /// the file, and an exposed store's <c>listen_addresses</c> differs from the rendered loopback (#4215), so comparing
+    /// them would fail Step B on every start.</para>
     /// </summary>
     internal static ManagedConfMigrationOutcome VerifyStepB(
         string dataDir,
@@ -429,10 +390,9 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// One Information line per key that changed between <paramref name="previousText"/> and the fresh
-    /// render, for Step B's log: the key, its old value (<c>(unset)</c> when it had none), the
-    /// new value, and the <see cref="ManagedConfFile.RenderInputs"/> that produced it — RAM, whether that RAM
-    /// figure is authoritative, platform, PostgreSQL major, CPU count, and hypertable count.
+    /// One Information line per key that changed between <paramref name="previousText"/> and the fresh render, for Step B's
+    /// log: the key, its old value (<c>(unset)</c> if none), the new value, and the <see cref="ManagedConfFile.RenderInputs"/>
+    /// that produced it.
     /// </summary>
     internal static string FormatStepBChangeLog(
         IReadOnlyList<(string Key, string? Old, string New)> changes,
@@ -449,9 +409,8 @@ internal static class ManagedConfMigrationRunner
     }
 
     /// <summary>
-    /// Diffs <paramref name="previousText"/> (null when there was none) against <paramref name="renderedText"/>
-    /// key by key, for <see cref="FormatStepBChangeLog"/>'s input: only keys whose value actually changed —
-    /// a key rendered with the same value it already had is not a change.
+    /// Diffs <paramref name="previousText"/> (null when none) against <paramref name="renderedText"/> key by key for
+    /// <see cref="FormatStepBChangeLog"/>. Only keys whose value changed are returned.
     /// </summary>
     internal static IReadOnlyList<(string Key, string? Old, string New)> DiffStepBChanges(
         string? previousText, string renderedText)

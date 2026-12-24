@@ -388,7 +388,7 @@ public sealed class ComposeHourlyRawEdgesModuleMapLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);

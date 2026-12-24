@@ -45,9 +45,13 @@ public sealed class FinOpsInventoryViewerFiguresTests
     [InlineData("Enterprise Edition (64-bit)", 64, 524288L, null)]
     public void LicenseWarning_FiresOnlyOnStandardOverTheCaps(string edition, int cpus, long memoryMb, string? expected)
     {
-        var row = new ServerPropertyRow { Edition = edition, EngineEdition = 2, CpuCount = cpus, PhysicalMemoryMb = memoryMb };
+        var row = new ServerPropertyRow
+        {
+            Edition = edition, EngineEdition = 2, ProductVersion = "16.0.4135.4", CpuCount = cpus, PhysicalMemoryMb = memoryMb,
+            SocketCount = 1, CoresPerSocket = cpus, VirtualMachineType = "NONE",
+        };
         Assert.Equal(expected, row.LicenseWarning);
-        Assert.Equal(expected, FinOpsInventoryFigures.LicenseWarning(edition, 2, cpus, memoryMb));
+        Assert.Equal(expected, FinOpsInventoryFigures.LicenseWarning(edition, 2, 16, cpus, 1, cpus, "NONE", memoryMb));
     }
 
     /// <summary>L5 (#5542): the inventory has no score both with no CPU sample and with no memory sample, and the note names the one
@@ -68,7 +72,7 @@ public sealed class FinOpsInventoryViewerFiguresTests
         const string edition = "Azure SQL Database (Standard)";
         var row = new ServerPropertyRow { Edition = edition, EngineEdition = 5, CpuCount = 2, PhysicalMemoryMb = 934000 };
         Assert.Null(row.LicenseWarning);
-        Assert.Null(FinOpsInventoryFigures.LicenseWarning(edition, 5, 2, 934000));
+        Assert.Null(FinOpsInventoryFigures.LicenseWarning(edition, 5, 12, 2, null, null, null, 934000));
     }
 
     [Fact]

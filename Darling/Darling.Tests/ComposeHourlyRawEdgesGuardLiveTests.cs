@@ -29,15 +29,15 @@ namespace Darling.Tests;
 /// taken, so the comparison is not raw against raw), and the payload rows, serialized as JSON, equal byte for byte the rows
 /// of the SAME panel compiled with no verdict (the raw route) and run on its own connection. The raw side is produced by
 /// <see cref="ComposeCompiler.Compile"/> on a <see cref="ComposeRunContext"/> built from the same window, rollups and
-/// coverage, and its rows are serialized with the runner's own value mapping (<see cref="DarlingWebEndpoints.DbValueToJson"/>).
+/// coverage, and its rows are serialized with the runner's own value mapping (<see cref="ComposePanelRunner.BucketAwareJson"/>).
 /// Seeds are placed relative to the whole-hour middle <c>[h1, h2)</c> computed here the way the router does.
 ///
 /// <para>The whole class runs on ONE fixed anchor (<see cref="Anchor"/>), passed to the runner as its <c>nowUtc</c> seam. The
 /// seeds, the aggregate refresh range, h1 and h2, the window and the raw compile's context are all built from it, so no fact
-/// waits for an hour edge or races the hour turning over, and a slow migration cannot push the run past the router's one-minute
-/// end slack. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
+/// waits for an hour edge or races the hour turning over. A past-window fact ends its window hours before the anchor and rolls the
+/// aggregate up to the anchor's hour. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
 /// floor-reuse lifetime. Every fact opens a fresh data source, so a fact's probe is always a first probe and neither lifetime
-/// can change which route is taken. A pin below keeps this class from reading the wall clock or sleeping.</para>
+/// can change which route is taken. The one sleep is the bounded VACUUM retry in <c>SeedBulkHashesAsync</c> (#12512).</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every fact reaches DARLING_TEST_PG only to CREATE and
    DROP its own database through ScratchPostgres, then works entirely inside it. */
@@ -464,6 +464,55 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(10 + 20, ValueOf(raw, "OnHourDb"), 6);
     }
 
+    private const string PanelByDatabaseAndQueryHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"query_hash\"],\"viz\":\"table\"}";
+
+    /// <summary>#11532: a fleet ranked cell over a 24-hour window that ended 6 hours before now, inside the raw route age, takes the route and
+    /// returns the raw route's rows, row for row. The rollup is current past the window's end (its ceiling is the anchor's hour), the window
+    /// ends inside its last hour, and rows sit after the end: a route that read the middle past the window's end, or the tail past it, would add them.</summary>
+    [Fact]
+    public async Task AWindowThatEndedHoursAgo_TakesTheRoute_AndMatchesRaw()
+    {
+        await using var store = await StoreAsync(windowEndsBefore: TimeSpan.FromHours(6));
+        var (h1, h2) = (store.Layout.H1, store.Layout.H2);
+        Assert.True(store.Through >= h2.AddHours(6), "the rollup's ceiling is hours past the window's end");
+        Assert.True(store.WindowEnd > h2 && store.WindowEnd < h2.AddHours(1), "the window ends inside its last hour, so the tail edge is a partial hour");
+        Assert.True(store.WindowStart < h1, "the window starts inside an hour, so the head edge is a partial hour");
+
+        await SeedAnchorAsync(store);
+        /* head edge on two servers, and a row two hours before the window */
+        await QsAsync(store, ServerA, "PastHeadDb", "HPH", "0xPH", h1.AddSeconds(-1), 11, 300);
+        await QsAsync(store, ServerB, "PastHeadDb", "HPH", "0xPH", h1.AddMinutes(-10), 13, 300);
+        await QsAsync(store, ServerA, "PastBeforeDb", "HPB", "0xPB", h1.AddHours(-2), 7777, 300);
+        /* the middle: a group of restart rows only (NULL on both routes), a restart row carrying a delta next to measured rows, a NULL interval */
+        await QsAsync(store, ServerA, "PastRestartDb", "HPR", "0xPR", h1.AddHours(2).AddMinutes(5), 777, 0);
+        await QsAsync(store, ServerB, "PastRestartDb", "HPR", "0xPR", h1.AddHours(9).AddMinutes(5), 888, 0);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(10), 4000, 300);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(40), 500, 0);
+        await QsAsync(store, ServerB, "PastMidDb", "HPM", "0xPM", h1.AddHours(12).AddMinutes(20), 30, null);
+        /* the tail edge: a row on h2, one in the partial last hour, one exactly on the window's end */
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2, 17, 300);
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2.AddMinutes(20), 19, 300);
+        await QsAsync(store, ServerB, "PastTailDb", "HPT", "0xPT", store.WindowEnd, 23, 300);
+        /* after the window's end: one a second past it, one in a rolled-up hour past it */
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", store.WindowEnd.AddSeconds(1), 9000, 300);
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", h2.AddHours(3).AddMinutes(15), 9100, 300);
+        await store.RefreshAsync();
+
+        var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndQueryHash);
+        AssertHybridTaken(hybrid);
+        Assert.Equal(raw.ToJsonString(), hybridRows(hybrid));
+
+        var databases = raw.OfType<JsonObject>().Select(r => r["database_name"]?.GetValue<string>()).ToList();
+        Assert.DoesNotContain("PastBeforeDb", databases);
+        Assert.DoesNotContain("PastAfterDb", databases);
+        Assert.Null(raw.OfType<JsonObject>().Single(r => r["database_name"]?.GetValue<string>() == "PastRestartDb")["value"]);
+        Assert.Equal(24 * 1000, ValueOf(raw, "AnchorDb"), 6);
+        Assert.Equal(11 + 13, ValueOf(raw, "PastHeadDb"), 6);
+        Assert.Equal(4000 + 30, ValueOf(raw, "PastMidDb"), 6);
+        Assert.Equal(17 + 19 + 23, ValueOf(raw, "PastTailDb"), 6);
+    }
+
     /// <summary>#10279: a run on the hourly-edges snapshot resolves its scoped names once, in the snapshot's REPEATABLE READ transaction, and
     /// the count guard and the panel statement take the same array. Without the run binding that array to the panel statement, the
     /// statement's own read would resolve the names a second time on the shared connection, and this run would count two lookups.</summary>
@@ -491,6 +540,33 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         }
 
         Assert.Equal(1, lookups);
+    }
+
+    /// <summary>#4605: the count guard and the panel statement read one snapshot. A raw row committed after it began (between the id lookup and
+    /// the guard) sits in the window's leading raw edge and is not in the rows. A panel statement on its own connection, or a READ COMMITTED
+    /// transaction, would take it, past a guard that never counted it.</summary>
+    [Fact]
+    public async Task TheGuardAndThePanel_ReadOneSnapshot_ARowCommittedAfterItBeganIsNotInTheRows()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        var clean = await RunAsync(store, PanelByDatabase, ServerA);
+        AssertHybridTaken(clean.Payload!);
+
+        ComposePanelRunner.AfterServerIdsLookup.Value = _ =>
+            QsAsync(store, ServerA, "MixedDb", "HM", "0xM", store.Layout.H1.AddSeconds(-2), 1_000_000, 300);
+        ComposeRunOutcome raced;
+        try
+        {
+            raced = await RunAsync(store, PanelByDatabase, ServerA);
+        }
+        finally
+        {
+            ComposePanelRunner.AfterServerIdsLookup.Value = null;
+        }
+
+        AssertHybridTaken(raced.Payload!);
+        Assert.Equal(ValueOf((JsonArray)clean.Payload!["rows"]!, "MixedDb"), ValueOf((JsonArray)raced.Payload!["rows"]!, "MixedDb"), 6);
     }
 
     /// <summary>#10279: a fault in the id lookup the snapshot makes abandons the snapshot. The panel opens a fresh connection and reads raw, and
@@ -549,6 +625,224 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         AssertHybridTaken(outcome.Payload!);
         Assert.True(byIds.Count == 1, $"A scoped run on the snapshot ran {byIds.Count} count guards over the resolved ids; it runs one.");
         Assert.True(byNames.Count == 0, $"A scoped run on the snapshot ran {byNames.Count} count guards over the names; it runs none.");
+    }
+
+
+    private const string PanelByDatabaseAndHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"query_hash\"],\"viz\":\"table\"}";
+
+    private const string PanelOneHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\"],\"viz\":\"table\","
+        + "\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"eq\",\"value\":\"HB7\"}]}";
+
+    /// <summary>
+    /// #11932: a fleet panel grouped by query hash reads its whole-hour middle by time. The io hourly's hash-led covering indexes hold every column the panel
+    /// names, so the planner answered the middle with an Index Only Scan that walks every leaf in hash order, a random read on a cold store. The middle now
+    /// names a column no index holds, so no index-only scan is possible. The planner is made to prefer indexes here (sequential and bitmap scans off) so the
+    /// small store shows the choice a large one makes by cost: the same statement without the added predicate (the control, the text the route emitted before)
+    /// plans an Index Only Scan of a hash covering index, and the statement the route emits plans none. The window holds rollup hours, raw edges and restart
+    /// rows, and the rows the panel returns are the rows raw gives and the rows the control statement gives.
+    /// </summary>
+    [Fact]
+    public async Task AFleetHashPanel_ReadsTheMiddleByTime_NotByTheHashCoveringIndex_AndGivesTheRowsRawGives()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        var allVisible = await SeedBulkHashesAsync(store);
+
+        var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndHash);
+        AssertHybridTaken(hybrid, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
+        Assert.Equal(raw.ToJsonString(), hybridRows(hybrid));
+
+        var compiled = await CompileHybridAsync(store, PanelByDatabaseAndHash, scope: null);
+        const string byTime = "AND mid.sample_count IS NOT NULL ";
+        Assert.Contains(byTime, compiled.Sql, StringComparison.Ordinal);
+        var control = compiled.Sql.Replace(byTime, "", StringComparison.Ordinal);
+
+        var controlPlan = await ExplainPreferringIndexesAsync(store, control, compiled);
+        if (allVisible)
+        {
+            Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + Summary(controlPlan));
+        }
+        else
+        {
+            NoteChunksNotAllVisible("the control plan", controlPlan);
+        }
+
+        var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
+        Assert.False(HasHashCoveringIndexOnlyScan(plan), "the middle reads no hash covering index: " + Summary(plan));
+
+        Assert.Equal(await RowsAsync(store, control, compiled), await RowsAsync(store, compiled.Sql, compiled));
+    }
+
+    /// <summary>
+    /// #11932: a panel filtered to one query hash is the read the hash covering index serves, and it keeps it: the statement compiles with no change and its
+    /// plan, with the same preference for indexes, still reads a hash covering index. The same panel scoped to one server keeps it too.
+    /// </summary>
+    [Theory]
+    [InlineData(PanelOneHash, null)]
+    [InlineData(PanelByDatabaseAndHash, ServerA)]
+    public async Task APanelFilteredToOneHash_OrScopedToAServer_KeepsTheHashCoveringIndex(string panel, string? scope)
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        var allVisible = await SeedBulkHashesAsync(store);
+
+        var compiled = await CompileHybridAsync(store, panel, scope);
+        Assert.DoesNotContain("sample_count", compiled.Sql, StringComparison.Ordinal);
+        var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
+        if (allVisible)
+        {
+            Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
+        }
+        else
+        {
+            NoteChunksNotAllVisible("the narrow plan", plan);
+        }
+    }
+
+    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.
+    /// Returns whether the io hourly's materialized chunks ended all-visible, the precondition of an index-only scan plan (#12512).</summary>
+    private static async Task<bool> SeedBulkHashesAsync(Store store)
+    {
+        var h1 = store.Layout.H1;
+        for (var g = 0; g < 40; g++)
+        {
+            for (var hour = 0; hour < 6; hour++)
+            {
+                await QsAsync(store, ServerA, "BulkDb" + (g % 4), "HB" + g, "0xB" + g, h1.AddHours(hour).AddMinutes(5 + g % 50), 100 + g, 300);
+            }
+        }
+
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        /* VACUUM, not only ANALYZE: an index-only scan is costed by the share of heap pages the visibility map marks all-visible, and a freshly
+           refreshed chunk has none, so it would plan a plain Index Scan. A closed, vacuumed day (the case #11932 measured) has them all.
+           A parallel batch on the cluster can hold the xmin horizon so VACUUM cannot set them: retry a few times, then report it (#12512). */
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            await using (var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection))
+            {
+                await vacuum.ExecuteNonQueryAsync(store.Ct);
+            }
+
+            if (await IoHourlyChunksAllVisibleAsync(store))
+            {
+                return true;
+            }
+
+            await Task.Delay(1000, store.Ct);
+        }
+
+        return false;
+    }
+
+    /// <summary>True when every materialized chunk of the io hourly has <c>relallvisible</c> at <c>relpages</c> (#12512).</summary>
+    private static async Task<bool> IoHourlyChunksAllVisibleAsync(Store store)
+    {
+        await using var read = new NpgsqlCommand(
+            @"SELECT coalesce(sum(c.relpages), 0)::bigint, coalesce(sum(c.relallvisible), 0)::bigint
+FROM timescaledb_information.continuous_aggregates ca
+JOIN timescaledb_information.chunks ch
+  ON ch.hypertable_schema = ca.materialization_hypertable_schema AND ch.hypertable_name = ca.materialization_hypertable_name
+JOIN pg_class c ON c.oid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+WHERE ca.view_schema = 'collect' AND ca.view_name = $1", store.Connection);
+        read.Parameters.AddWithValue(TimescaleSupport.QueryStatsIoHourlyView);
+        await using var reader = await read.ExecuteReaderAsync(store.Ct);
+        Assert.True(await reader.ReadAsync(store.Ct));
+        var pages = reader.GetInt64(0);
+        var visible = reader.GetInt64(1);
+        return visible >= pages;
+    }
+
+    /// <summary>Writes why an index-only scan assertion was skipped to the test output (#12512).</summary>
+    private static void NoteChunksNotAllVisible(string what, string explainJson) =>
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            "#12512: VACUUM could not mark the io hourly chunks all-visible, so " + what + " is not asserted to use an index-only scan: " + Summary(explainJson));
+
+    /// <summary>The hourly-raw-edges statement for a panel, compiled the way the runner compiles it, over the io hourly's candidate.</summary>
+    private static async Task<ComposeCompiled> CompileHybridAsync(Store store, string panelJson, string? scope)
+    {
+        await store.SeedLedgerAsync();
+        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(store.DataSource, store.Ct);
+        var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(panelJson)!, Array.Empty<string>());
+        Assert.True(parseError is null, parseError);
+        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, store.Anchor, store.WindowStart, store.WindowEnd, rollups, coverage);
+        Assert.NotNull(candidate);
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, candidate!.SuccessorView);
+        var servers = scope is null ? null : new[] { scope };
+        var context = new ComposeRunContext(
+            servers, store.WindowStart, store.WindowEnd, ComposeRunContext.NoVariables, rollups, store.Anchor, coverage, ModuleMapMissing: true,
+            HourlyEdges: new ComposeHourlyEdgesVerdict(candidate.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, servers, candidate.SuccessorView));
+        var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
+        Assert.True(compileError is null, compileError);
+        Assert.Equal(ComposeSourceTier.HourlyRawEdges, compiled!.Route.Tier);
+        return compiled;
+    }
+
+    /// <summary>EXPLAINs <paramref name="sql"/> with <paramref name="compiled"/>'s parameters in a transaction that turns sequential and bitmap scans off
+    /// (this session only), so the plan shows which index the planner takes where a store this small would read the heap.</summary>
+    private static async Task<string> ExplainPreferringIndexesAsync(Store store, string sql, ComposeCompiled compiled)
+    {
+        await using var connection = await store.DataSource.OpenConnectionAsync(store.Ct);
+        await using var transaction = await connection.BeginTransactionAsync(store.Ct);
+        foreach (var setting in new[] { "SET LOCAL enable_seqscan = off", "SET LOCAL enable_bitmapscan = off" })
+        {
+            await using var set = new NpgsqlCommand(setting, connection, transaction);
+            await set.ExecuteNonQueryAsync(store.Ct);
+        }
+
+        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + sql, connection, transaction);
+        foreach (var parameter in compiled.Parameters)
+        {
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = parameter.NpgsqlDbType, Value = parameter.Value });
+        }
+
+        var plan = (string)(await explain.ExecuteScalarAsync(store.Ct))!;
+        await transaction.RollbackAsync(store.Ct);
+        return plan;
+    }
+
+    /// <summary>The plan's nodes, one per line, as node type, index and relation: what a failed plan assertion prints.</summary>
+    private static string Summary(string explainJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(explainJson);
+        var lines = new System.Collections.Generic.List<string>();
+        Walk(document.RootElement[0].GetProperty("Plan"), 0);
+        return string.Join(" | ", lines);
+
+        void Walk(System.Text.Json.JsonElement node, int depth)
+        {
+            string Get(string name) => node.TryGetProperty(name, out var value) ? value.ToString() : "";
+            lines.Add(depth + ":" + Get("Node Type") + " " + Get("Index Name") + " " + Get("Relation Name"));
+            if (node.TryGetProperty("Plans", out var children))
+            {
+                foreach (var child in children.EnumerateArray())
+                {
+                    Walk(child, depth + 1);
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether the plan holds an Index Only Scan of one of the io hourly's hash covering indexes (<c>ix_query_stats_io_hourly_hash_cov</c>,
+    /// <c>ix_query_stats_io_hourly_hash_bucket_cov</c>).</summary>
+    private static bool HasHashCoveringIndexOnlyScan(string explainJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(explainJson);
+        return AnyNode(document.RootElement[0].GetProperty("Plan"));
+
+        static bool AnyNode(System.Text.Json.JsonElement node)
+        {
+            if (node.TryGetProperty("Node Type", out var type) && type.GetString() == "Index Only Scan"
+                && node.TryGetProperty("Index Name", out var index) && index.GetString()!.Contains("hash", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            return node.TryGetProperty("Plans", out var children) && children.EnumerateArray().Any(AnyNode);
+        }
     }
 
 
@@ -620,7 +914,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);
@@ -667,7 +961,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);
@@ -706,11 +1000,11 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         return await DarlingWebEndpoints.RunComposedPanelAsync(source ?? store.DataSource, body, store.Ct, nowUtc: store.Anchor);
     }
 
-    /// <summary>One non-restart row per hour in [h1, h2), on the anchor group, so the successor has a bucket at h1 and a
-    /// measured ceiling at h2.</summary>
+    /// <summary>One non-restart row per hour in [h1, through), on the anchor group, so the successor has a bucket at h1 and a
+    /// measured ceiling at the store's through hour: h2 for a window ending at the anchor, the anchor's hour for a window that ended earlier.</summary>
     private static async Task SeedAnchorAsync(Store store)
     {
-        for (var h = store.Layout.H1; h < store.Layout.H2; h = h.AddHours(1))
+        for (var h = store.Layout.H1; h < store.Through; h = h.AddHours(1))
         {
             await QsAsync(store, ServerA, "AnchorDb", "HA", "0xA", h.AddMinutes(30), 1000, 300);
         }
@@ -753,14 +1047,17 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         await insert.ExecuteNonQueryAsync(store.Ct);
     }
 
-    private static async Task<Store> StoreAsync(DateTime? anchor = null)
+    /// <summary>A store anchored at <paramref name="anchor"/>, the instant the runner takes as now. The window is 24 hours and ends
+    /// <paramref name="windowEndsBefore"/> before the anchor (at the anchor by default), and the hours are laid out from the window's end.</summary>
+    private static async Task<Store> StoreAsync(DateTime? anchor = null, TimeSpan? windowEndsBefore = null)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #4605 hourly-raw-edges live test.");
         var ct = TestContext.Current.CancellationToken;
 
         var at = anchor ?? Anchor;
-        var layout = Layout.For(at);
+        var windowEnd = at - (windowEndsBefore ?? TimeSpan.Zero);
+        var layout = Layout.For(windowEnd);
 
         var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         NpgsqlConnection? connection = null;
@@ -779,7 +1076,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
 
             /* a FRESH data source per fact: the rollup and coverage probe is cached per data source */
             dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            return new Store(scratch, connection, dataSource, at, layout, ct);
+            return new Store(scratch, connection, dataSource, at, windowEnd, layout, ct);
         }
         catch
         {
@@ -804,18 +1101,23 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
     {
         private readonly ScratchPostgres _scratch;
 
-        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, Layout layout, CancellationToken ct)
+        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, DateTime windowEnd, Layout layout, CancellationToken ct)
         {
             _scratch = scratch;
             Connection = connection;
             DataSource = dataSource;
             Layout = layout;
             Ct = ct;
-            /* the window: 24 h ending at the anchor, so the test and the runner bind the same instants */
+            /* the window: 24 h ending at windowEnd (the anchor unless the fact moved it earlier), so the test and the runner bind the same instants */
             Anchor = anchor;
-            WindowEnd = anchor;
-            WindowStart = anchor.AddHours(-24);
+            WindowEnd = windowEnd;
+            WindowStart = windowEnd.AddHours(-24);
+            Through = FloorHour(anchor);
         }
+
+        /// <summary>The anchor's hour: the aggregate is refreshed up to it, so the rollup's ceiling is this hour. It equals h2 for a window that
+        /// ends at the anchor, and is hours past h2 for a window that ended earlier.</summary>
+        public DateTime Through { get; }
 
         public NpgsqlConnection Connection { get; }
         public NpgsqlDataSource DataSource { get; }
@@ -832,13 +1134,13 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         {
             await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", Connection);
             refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H1.AddHours(-2), DateTimeKind.Unspecified));
-            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H2, DateTimeKind.Unspecified));
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Through, DateTimeKind.Unspecified));
             await refresh.ExecuteNonQueryAsync(Ct);
         }
 
         /// <summary>Makes the hour ledger what the collector's writer would have made it for the hours the facts plant into
         /// (<see cref="QueryStatsLedgerSeed.SeedAsync"/>). The scratch database is dropped whole, so the ledger needs no cleanup.</summary>
-        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Layout.H2.AddDays(2), Ct);
+        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Through.AddDays(2), Ct);
 
         public async ValueTask DisposeAsync()
         {

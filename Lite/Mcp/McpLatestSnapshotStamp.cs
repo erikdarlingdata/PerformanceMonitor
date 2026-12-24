@@ -15,13 +15,9 @@ namespace PerformanceMonitorLite.Mcp;
 internal static class McpLatestSnapshotStamp
 {
     /// <summary>
-    /// Whole seconds from a snapshot's stamp to the window's end — the anchor the caller asked for, never the
-    /// service clock (<c>AsOfWindowAnchorTests</c>: an anchored tool's only "now" is its <c>as_of</c>, and a tool
-    /// body that names <c>DateTime.UtcNow</c> fails the census). The store stamps naive UTC and the anchor is
-    /// <c>Kind=Utc</c>; the subtraction ignores Kind, which is correct here because both are UTC instants.
-    /// Non-negative by construction for a windowed read, whose rows are bounded by
-    /// <c>collection_time &lt;= window end</c>; clamped at zero anyway so a sub-second precision difference
-    /// between a microsecond store stamp and a 100 ns anchor can never publish "-0".
+    /// Whole seconds from a snapshot's stamp to the window's end. The anchor is the caller's, never the service clock
+    /// (<c>AsOfWindowAnchorTests</c>). Clamped at zero so a sub-second precision difference between the store stamp and the
+    /// anchor cannot publish "-0".
     /// </summary>
     public static long AgeSeconds(DateTime capturedAt, DateTime windowEnd) =>
         Math.Max(0L, (long)Math.Round((windowEnd - capturedAt).TotalSeconds));

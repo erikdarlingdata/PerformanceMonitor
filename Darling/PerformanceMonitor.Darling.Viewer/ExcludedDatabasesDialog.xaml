@@ -29,6 +29,13 @@
         <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4">
             <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
                 <ItemsControl x:Name="DatabasesItemsControl">
+                    <!-- #11229: UI Automation names a row from its container, else from the item's ToString(), which is its type name.
+                         The container takes the database name the checkbox shows. -->
+                    <ItemsControl.ItemContainerStyle>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName, Mode=OneTime}"/>
+                        </Style>
+                    </ItemsControl.ItemContainerStyle>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <!-- Label is a nested TextBlock, not Content: a CheckBox's ContentPresenter

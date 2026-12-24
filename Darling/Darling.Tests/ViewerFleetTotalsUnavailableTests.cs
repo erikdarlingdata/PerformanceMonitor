@@ -49,6 +49,32 @@ public sealed class ViewerFleetTotalsUnavailableTests
         Assert.DoesNotContain("unavailable", rollup.DeadlockCoverageText, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>#12948: a total of 0 is a number only when some card measured it, with and without a search.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("target")]
+    public void BuildRollup_ATotalOfZero_IsANumber_OnlyWhenACardMeasuredIt(string? search)
+    {
+        var one = Card(1);
+        var two = Card(2);
+        one.BlockingWatched = one.DeadlocksWatched = two.BlockingWatched = two.DeadlocksWatched = false;
+
+        var none = OverviewCardView.BuildRollup(new[] { one, two }, new FleetTotals(), registeredCount: 2, search);
+        Assert.Equal(("Blocking events: --", "Deadlocks: --"), (none.TotalBlockingText, none.TotalDeadlocksText));
+        Assert.Equal("No server has a measured blocking count for this window.", none.TotalBlockingTooltip);
+        Assert.StartsWith("No server has a measured deadlock count for this window. ", none.TotalDeadlocksTooltip, StringComparison.Ordinal);
+
+        two.BlockingWatched = two.DeadlocksWatched = true;
+        var some = OverviewCardView.BuildRollup(new[] { one, two }, new FleetTotals(), registeredCount: 2, search);
+        Assert.Equal(("Blocking events: 0", "Deadlocks: 0"), (some.TotalBlockingText, some.TotalDeadlocksText));
+        Assert.Equal("1 of 2 servers measured. " + some.TotalBlockingDetail, some.TotalBlockingTooltip);
+        Assert.StartsWith("1 of 2 servers measured. ", some.TotalDeadlocksTooltip, StringComparison.Ordinal);
+
+        one.BlockingWatched = one.DeadlocksWatched = true;
+        var all = OverviewCardView.BuildRollup(new[] { one, two }, new FleetTotals(), registeredCount: 2, search);
+        Assert.Equal((all.TotalBlockingDetail, all.DeadlockCoverageTooltip), (all.TotalBlockingTooltip, all.TotalDeadlocksTooltip));
+    }
+
     [Fact]
     public void BuildRollup_WithoutTotals_AndNoCards_StillSaysUnavailable()
     {

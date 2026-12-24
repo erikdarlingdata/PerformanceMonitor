@@ -43,9 +43,8 @@ public partial class ServerTab : UserControl
     private const int ChainWindowMinutes = 5;
 
     /// <summary>
-    /// Opens the block-chain viewer scoped to ONE chain — the chain the clicked session belongs to, rooted
-    /// at its lead blocker, with the clicked session highlighted. Fetch + reconstruct + tree-build run off
-    /// the UI thread; only the render touches the UI.
+    /// Opens the block-chain viewer scoped to the ONE chain the clicked session belongs to, rooted at its lead blocker.
+    /// Fetch, reconstruct and tree-build run off the UI thread.
     /// </summary>
     private async Task OpenBlockChainForRowAsync(BlockedProcessReportRow row)
     {
@@ -86,23 +85,23 @@ public partial class ServerTab : UserControl
 
             // GetBlockingPairRowsAsync uses OpenConnectionAsync, which already takes the DuckDB read lock —
             // running it inside Task.Run keeps the lock acquire/release on a background thread (never the UI).
-            var model = await Task.Run(async () =>
+            var (model, pairRows) = await Task.Run(async () =>
             {
                 var rows = await _dataService.GetBlockingPairRowsAsync(_serverId, start, end);
                 var reconstruction = BlockingChainReconstructor.Reconstruct(
                     rows, maxDepth: 50, maxPairs: 5000, stepBudget: 100_000, scopeByMonitorLoop: true);
-                return BlockingChainViewerProjection.BuildModelForSession(
+                return (BlockingChainViewerProjection.BuildModelForSession(
                     reconstruction, monitorLoop, spid, ecid,
-                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode));
+                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode)), rows.Count);
             });
 
             if (model == null)
             {
+                var zone = GetPickerZone();
+                var text = await Task.Run(() => _dataService.NoBlockChainTextAsync(_serverId, spid, pairRows, start, end, zone));
                 MessageBox.Show(
                     Window.GetWindow(this)!,
-                    $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
-                    "The session may not have been blocked (or blocking) in any captured blocked-process " +
-                    "report or DMV blocking snapshot in this window.",
+                    text,
                     "No Block Chain",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
@@ -116,7 +115,7 @@ public partial class ServerTab : UserControl
                 control,
                 $"Block Chain: SPID {spid} on {_server.DisplayName}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show(
                 Window.GetWindow(this)!,

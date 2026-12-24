@@ -118,6 +118,16 @@ FROM generate_series($5::int, $5::int + $6::int - 1) AS g",
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
+    /// <summary>A page past offset 0 carries the CPU days and hours and sections_note, and none of the sections that are on the page at offset 0.</summary>
+    private static void AssertLaterPageLeavesTheSectionsOff(JsonElement root, string context)
+    {
+        Assert.Equal(JsonValueKind.String, root.GetProperty("sections_note").ValueKind);
+        foreach (var section in new[] { "storage", "storage_note", "marks_note", "limits_status", "limits", "limits_note", "maintenance_status", "maintenance", "maintenance_note", "ceilings", "tenants_status", "tenants", "tenants_note", "resize", "plan_risk" })
+        {
+            Assert.False(root.TryGetProperty(section, out _), $"{context}: {section} is on a page past offset 0");
+        }
+    }
+
     private static List<JsonElement> Findings(JsonElement limits) => limits.GetProperty("findings").EnumerateArray().ToList();
 
     /* #11073: the same load at 1.333x queries. The reply gives the multiplier applied to the hundredth the sentences show, 1.33, and
@@ -465,14 +475,21 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
                 Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"page at offset {offset} is {System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
-                var limits = root.GetProperty("limits");
-                var files = Findings(limits).Where(f => f.GetProperty("kind").GetString() == "file_size").ToList();
-                Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, files.Count);
-                Assert.All(files, f => Assert.True(f.GetProperty("crossed").GetBoolean()));
-                Assert.All(files, f => Assert.Equal("reached_at_today", f.GetProperty("state").GetString()));
-                Assert.True(limits.GetProperty("findings_total").GetInt32() >= 400);
-                Assert.True(limits.GetProperty("findings_crossed").GetInt32() >= 400);
-                Assert.Contains("390 more files (390 crossed)", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+                if (offset == 0)
+                {
+                    var limits = root.GetProperty("limits");
+                    var files = Findings(limits).Where(f => f.GetProperty("kind").GetString() == "file_size").ToList();
+                    Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, files.Count);
+                    Assert.All(files, f => Assert.True(f.GetProperty("crossed").GetBoolean()));
+                    Assert.All(files, f => Assert.Equal("reached_at_today", f.GetProperty("state").GetString()));
+                    Assert.True(limits.GetProperty("findings_total").GetInt32() >= 400);
+                    Assert.True(limits.GetProperty("findings_crossed").GetInt32() >= 400);
+                    Assert.Contains("390 more files (390 crossed)", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+                }
+                else
+                {
+                    AssertLaterPageLeavesTheSectionsOff(root, $"page at offset {offset}");
+                }
 
                 var cpu = root.GetProperty("cpu");
                 days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
@@ -589,24 +606,34 @@ FROM generate_series(-27, -1) AS k",
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
-                var maintenance = root.GetProperty("maintenance");
-                var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(maintenance)}");
-                TestContext.Current.TestOutputHelper?.WriteLine(size);
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
-
-                Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
-                Assert.True(Size(maintenance) <= DarlingMcpHeadroomMaintenance.SectionBytes, size);
-                Assert.Equal(jobs, maintenance.GetProperty("jobs_total").GetInt32());
-                var listed = maintenance.GetProperty("jobs").EnumerateArray().ToList();
-                Assert.InRange(listed.Count, 1, jobs);
-                Assert.All(listed, j => Assert.Equal(128, j.GetProperty("job_name").GetString()!.Length));
-                Assert.All(listed, j => Assert.Equal("crosses_window", j.GetProperty("status").GetString()));
-                Assert.Contains(PerformanceMonitor.Analysis.PerfCast.MaintenanceWindowProjection.NoServerClockAssumption,
-                    maintenance.GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()));
-                if (listed.Count < jobs)
+                if (offset == 0)
                 {
-                    Assert.Contains("and fewer here, because the section would pass", maintenance.GetProperty("jobs_note").GetString(), StringComparison.Ordinal);
+                    var maintenance = root.GetProperty("maintenance");
+                    var size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(maintenance)}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+
+                    Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+                    Assert.True(Size(maintenance) <= DarlingMcpHeadroomMaintenance.SectionBytes, size);
+                    Assert.Equal(jobs, maintenance.GetProperty("jobs_total").GetInt32());
+                    var listed = maintenance.GetProperty("jobs").EnumerateArray().ToList();
+                    Assert.InRange(listed.Count, 1, jobs);
+                    Assert.All(listed, j => Assert.Equal(128, j.GetProperty("job_name").GetString()!.Length));
+                    Assert.All(listed, j => Assert.Equal("crosses_window", j.GetProperty("status").GetString()));
+                    Assert.Contains(PerformanceMonitor.Analysis.PerfCast.MaintenanceWindowProjection.NoServerClockAssumption,
+                        maintenance.GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()));
+                    if (listed.Count < jobs)
+                    {
+                        Assert.Contains("and fewer here, because the section would pass", maintenance.GetProperty("jobs_note").GetString(), StringComparison.Ordinal);
+                    }
+                }
+                else
+                {
+                    var size = string.Create(CultureInfo.InvariantCulture, $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    AssertLaterPageLeavesTheSectionsOff(root, size);
                 }
 
                 pages++;
@@ -637,7 +664,6 @@ FROM generate_series(-27, -1) AS k",
             await TagLongJobsAsync(postgres, ct);
 
             var days = new List<string>();
-            string? ceilingsFirst = null;
             int offset = 0;
             int pages = 0;
             while (true)
@@ -647,25 +673,35 @@ FROM generate_series(-27, -1) AS k",
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
-                var ceilings = root.GetProperty("ceilings");
-                var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, resize {Size(root.GetProperty("resize"))}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
-                TestContext.Current.TestOutputHelper?.WriteLine(size);
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
-                // #10534: the resize section rides in every page inside its own cap.
-                Assert.False(string.IsNullOrEmpty(root.GetProperty("resize").GetProperty("state").GetString()), size);
-                Assert.True(Size(root.GetProperty("resize")) <= DarlingMcpHeadroomResizeSection.SectionBytes, size);
+                string size;
+                if (offset == 0)
+                {
+                    var ceilings = root.GetProperty("ceilings");
+                    size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, resize {Size(root.GetProperty("resize"))}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    // #10534: the resize section rides in the page at offset 0 inside its own cap.
+                    Assert.False(string.IsNullOrEmpty(root.GetProperty("resize").GetProperty("state").GetString()), size);
+                    Assert.True(Size(root.GetProperty("resize")) <= DarlingMcpHeadroomResizeSection.SectionBytes, size);
 
-                Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
-                Assert.InRange(Size(ceilings), 3072, DarlingMcpHeadroomCeilings.SectionBytes);
-                Assert.All(ceilings.GetProperty("consumers").EnumerateArray(), x => Assert.Equal("procedure", x.GetProperty("kind").GetString()));
-                ceilingsFirst ??= ceilings.GetRawText();
-                Assert.Equal(ceilingsFirst, ceilings.GetRawText());
-                Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
-                Assert.True(Size(root.GetProperty("maintenance")) > 2048, size);
-                Assert.Equal("ok", root.GetProperty("limits_status").GetString());
-                Assert.InRange(root.GetProperty("storage").GetProperty("files").GetArrayLength(), 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
-                Assert.Contains("and fewer here, because the storage and limits sections together would pass", root.GetProperty("storage").GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                    Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+                    Assert.InRange(Size(ceilings), 3072, DarlingMcpHeadroomCeilings.SectionBytes);
+                    Assert.All(ceilings.GetProperty("consumers").EnumerateArray(), x => Assert.Equal("procedure", x.GetProperty("kind").GetString()));
+                    Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+                    Assert.True(Size(root.GetProperty("maintenance")) > 2048, size);
+                    Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+                    Assert.InRange(root.GetProperty("storage").GetProperty("files").GetArrayLength(), 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+                    Assert.Contains("and fewer here, because the storage and limits sections together would pass", root.GetProperty("storage").GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                }
+                else
+                {
+                    size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    AssertLaterPageLeavesTheSectionsOff(root, size);
+                }
 
                 var cpu = root.GetProperty("cpu");
                 Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
@@ -860,19 +896,30 @@ WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::b
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
-                var resize = root.GetProperty("resize");
-                Assert.Equal("resize_measured", resize.GetProperty("state").GetString());
-                var measured = resize.GetProperty("resize");
-                int listed = measured.GetProperty("older_changes").GetArrayLength();
-                int leftOff = measured.GetProperty("older_changes_left_off").GetInt32();
-                var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(root.GetProperty("ceilings"))}, resize {Size(resize)}, older listed {listed} of {older}, {ownListed} at the section's own cap");
-                TestContext.Current.TestOutputHelper?.WriteLine(size);
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
-                Assert.Equal(older, listed + leftOff);
-                Assert.True(leftOff > 0, size);
-                Assert.True(listed <= ownListed, size);
-                Assert.Contains("older_changes_left_off counts", measured.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
+                if (offset == 0)
+                {
+                    var resize = root.GetProperty("resize");
+                    Assert.Equal("resize_measured", resize.GetProperty("state").GetString());
+                    var measured = resize.GetProperty("resize");
+                    int listed = measured.GetProperty("older_changes").GetArrayLength();
+                    int leftOff = measured.GetProperty("older_changes_left_off").GetInt32();
+                    var size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(root.GetProperty("ceilings"))}, resize {Size(resize)}, older listed {listed} of {older}, {ownListed} at the section's own cap");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    Assert.Equal(older, listed + leftOff);
+                    Assert.True(leftOff > 0, size);
+                    Assert.True(listed <= ownListed, size);
+                    Assert.Contains("older_changes_left_off counts", measured.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
+                }
+                else
+                {
+                    var size = string.Create(CultureInfo.InvariantCulture, $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    AssertLaterPageLeavesTheSectionsOff(root, size);
+                }
+
                 pages++;
                 if (!root.GetProperty("truncated").GetBoolean())
                 {
@@ -944,34 +991,44 @@ FROM generate_series(-27, -1) AS k",
                 var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
-                var storage = root.GetProperty("storage");
-                var limits = root.GetProperty("limits");
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
-                var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)}, limits {Size(limits)}");
-                TestContext.Current.TestOutputHelper?.WriteLine(size);
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                if (offset == 0)
+                {
+                    var storage = root.GetProperty("storage");
+                    var limits = root.GetProperty("limits");
+                    var size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)}, limits {Size(limits)}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
 
-                /* At these lengths the two sections at their caps take about 54 KB, so both list fewer, nearest first, and say so. */
-                Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size);
-                Assert.Equal(databaseCount, storage.GetProperty("files_total").GetInt32());
-                Assert.Equal(databaseCount, storage.GetProperty("files_reaching_limit").GetInt32());
-                var files = storage.GetProperty("files").EnumerateArray().ToList();
-                Assert.InRange(files.Count, 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
-                Assert.Equal(files.Count, storage.GetProperty("files_shown").GetInt32());
-                Assert.All(files, f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
-                Assert.All(files, f => Assert.Equal("full_by", f.GetProperty("status").GetString()));
-                Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                    /* At these lengths the two sections at their caps take about 54 KB, so both list fewer, nearest first, and say so. */
+                    Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size);
+                    Assert.Equal(databaseCount, storage.GetProperty("files_total").GetInt32());
+                    Assert.Equal(databaseCount, storage.GetProperty("files_reaching_limit").GetInt32());
+                    var files = storage.GetProperty("files").EnumerateArray().ToList();
+                    Assert.InRange(files.Count, 1, DarlingMcpHeadroomTools.StorageFilesShownMost - 1);
+                    Assert.Equal(files.Count, storage.GetProperty("files_shown").GetInt32());
+                    Assert.All(files, f => Assert.Equal(128, f.GetProperty("database").GetString()!.Length));
+                    Assert.All(files, f => Assert.Equal("full_by", f.GetProperty("status").GetString()));
+                    Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
 
-                Assert.Equal("ok", root.GetProperty("limits_status").GetString());
-                var findings = Findings(limits);
-                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "file_size"), 1, DarlingMcpHeadroomLimits.FilesListed);
-                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "database_size"), 1, DarlingMcpHeadroomLimits.DatabasesListed);
-                Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"), 1, DarlingMcpHeadroomLimits.IdentityColumnsListed);
-                Assert.True(findings.Count < limits.GetProperty("findings_total").GetInt32());
-                Assert.True(limits.GetProperty("findings_total").GetInt32() > DarlingMcpHeadroomLimits.FilesListed + DarlingMcpHeadroomLimits.DatabasesListed + DarlingMcpHeadroomLimits.IdentityColumnsListed + 1, limits.GetProperty("findings_note").GetString());
-                Assert.Contains("and fewer here, because the storage and limits sections together would pass", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
-                Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
+                    Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+                    var findings = Findings(limits);
+                    Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "file_size"), 1, DarlingMcpHeadroomLimits.FilesListed);
+                    Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "database_size"), 1, DarlingMcpHeadroomLimits.DatabasesListed);
+                    Assert.InRange(findings.Count(f => f.GetProperty("kind").GetString() == "identity_column"), 1, DarlingMcpHeadroomLimits.IdentityColumnsListed);
+                    Assert.True(findings.Count < limits.GetProperty("findings_total").GetInt32());
+                    Assert.True(limits.GetProperty("findings_total").GetInt32() > DarlingMcpHeadroomLimits.FilesListed + DarlingMcpHeadroomLimits.DatabasesListed + DarlingMcpHeadroomLimits.IdentityColumnsListed + 1, limits.GetProperty("findings_note").GetString());
+                    Assert.Contains("and fewer here, because the storage and limits sections together would pass", limits.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+                    Assert.Single(findings, f => f.GetProperty("kind").GetString() == "worker_threads");
+                }
+                else
+                {
+                    var size = string.Create(CultureInfo.InvariantCulture, $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    AssertLaterPageLeavesTheSectionsOff(root, size);
+                }
 
                 var cpu = root.GetProperty("cpu");
                 Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
@@ -1186,22 +1243,32 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                 var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
                 var root = Parse(json);
                 Assert.False(root.TryGetProperty("status", out _), root.ToString());
-                var storage = root.GetProperty("storage");
-                var limits = root.GetProperty("limits");
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
-                var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)} with {storage.GetProperty("files").GetArrayLength()} files, limits {Size(limits)} with {Findings(limits).Count} findings");
-                TestContext.Current.TestOutputHelper?.WriteLine(size);
-                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
-                Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size + $", over the {DarlingMcpHeadroomTools.SectionsBytes}-byte sections budget");
+                if (offset == 0)
+                {
+                    var storage = root.GetProperty("storage");
+                    var limits = root.GetProperty("limits");
+                    var size = string.Create(CultureInfo.InvariantCulture,
+                        $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(storage)} with {storage.GetProperty("files").GetArrayLength()} files, limits {Size(limits)} with {Findings(limits).Count} findings");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    Assert.True(Size(storage) + Size(limits) <= DarlingMcpHeadroomTools.SectionsBytes, size + $", over the {DarlingMcpHeadroomTools.SectionsBytes}-byte sections budget");
 
-                /* Every count is kept: one projected file, and 3 left-out reasons of 5 files each. */
-                Assert.Equal(1, storage.GetProperty("files_total").GetInt32());
-                Assert.Equal(1, storage.GetProperty("files_reaching_limit").GetInt32());
-                var reasons = storage.GetProperty("left_out").EnumerateArray().ToList();
-                Assert.Equal(3, reasons.Count);
-                Assert.All(reasons, r => Assert.Equal(5, r.GetProperty("count").GetInt32()));
-                AssertCutToNoFile(storage, size);
+                    /* Every count is kept: one projected file, and 3 left-out reasons of 5 files each. */
+                    Assert.Equal(1, storage.GetProperty("files_total").GetInt32());
+                    Assert.Equal(1, storage.GetProperty("files_reaching_limit").GetInt32());
+                    var reasons = storage.GetProperty("left_out").EnumerateArray().ToList();
+                    Assert.Equal(3, reasons.Count);
+                    Assert.All(reasons, r => Assert.Equal(5, r.GetProperty("count").GetInt32()));
+                    AssertCutToNoFile(storage, size);
+                }
+                else
+                {
+                    var size = string.Create(CultureInfo.InvariantCulture, $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}");
+                    TestContext.Current.TestOutputHelper?.WriteLine(size);
+                    Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                    AssertLaterPageLeavesTheSectionsOff(root, size);
+                }
 
                 pages++;
                 if (!root.GetProperty("truncated").GetBoolean())

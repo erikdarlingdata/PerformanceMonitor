@@ -33,8 +33,18 @@ public sealed class AnalysisFactsBudgetTests : IClassFixture<SharedDuckDbFixture
 {
     private const int WaitTypeCount = 160;
 
-    /* compare_analysis also carries a family row per fact outside the cut, so fewer facts already pass the budget. */
-    private const int CompareWaitTypeCount = 70;
+    /* #11475: compare_analysis lists only the rows that carry a graded severity in facts and folds the severity-0 keys into one stable_negligible
+       family entry that names every key. A seed of severity-0 waits therefore no longer fills the facts page. The reply goes over the budget from
+       what it does carry: the graded rows below, and the folded entry's key list (long names, so a few hundred keys take the room). */
+    private const int CompareFoldedWaitTypeCount = 300;
+
+    /* Each of these scores above 0 at a fraction of the window this far over its bar, and each is its own fact key. */
+    private static readonly string[] GradedWaitTypes =
+    [
+        "SOS_SCHEDULER_YIELD", "PAGEIOLATCH_SH", "PAGEIOLATCH_EX", "RESOURCE_SEMAPHORE", "RESOURCE_SEMAPHORE_QUERY_COMPILE",
+        "WRITELOG", "HADR_SYNC_COMMIT", "LCK_M_RS_S", "LCK_M_RS_U", "LCK_M_RIn_NL", "LCK_M_RIn_S", "LCK_M_RIn_U", "LCK_M_RIn_X",
+        "LCK_M_RX_S", "LCK_M_RX_U", "LCK_M_RX_X", "LCK_M_S", "LCK_M_IS"
+    ];
 
     private readonly string _tempDir;
     private readonly DuckDbInitializer _duckDb;
@@ -107,14 +117,15 @@ public sealed class AnalysisFactsBudgetTests : IClassFixture<SharedDuckDbFixture
     public async Task CompareAnalysis_OverTheBudget_IsCut_AndCarriesTheBudgetKeys()
     {
         var now = DateTime.UtcNow;
-        await PlantWindowAsync(now.AddHours(-24), CompareWaitTypeCount);
-        await PlantWindowAsync(now, CompareWaitTypeCount);
+        await PlantComparisonWindowAsync(now.AddHours(-24));
+        await PlantComparisonWindowAsync(now);
 
         var result = await McpAnalysisTools.CompareAnalysis(CreateService(), _serverManager, null, 4, 28);
 
-        Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, "the reply stays inside the response budget");
+        Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, $"the reply stays inside the response budget ({Encoding.UTF8.GetByteCount(result)} bytes)");
         using var doc = JsonDocument.Parse(result);
         var root = doc.RootElement;
+        Assert.True(root.GetProperty("facts_folded").GetInt32() >= CompareFoldedWaitTypeCount, "the severity-0 keys are in the folded entry, not on the page");
         Assert.True(root.GetProperty("facts").GetArrayLength() < root.GetProperty("facts_total").GetInt32(), "the budget cut something");
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
         Assert.Contains("hours_back", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
@@ -143,6 +154,19 @@ public sealed class AnalysisFactsBudgetTests : IClassFixture<SharedDuckDbFixture
         await PlantSeriesAsync("CXPACKET", windowEnd);
         for (var i = 0; i < waitTypeCount - 1; i++)
             await PlantWaitAsync(windowEnd.AddMinutes(-60), $"B9195_WAIT_{i:000}", 20_000 + (i * 1000L));
+    }
+
+    /// <summary>
+    /// One collected series for the first wait type, a delta far over its bar for each graded wait type, and one small delta for each of the
+    /// severity-0 wait types. Their names run to 60 characters, the longest the engine gives a wait type.
+    /// </summary>
+    private async Task PlantComparisonWindowAsync(DateTime windowEnd)
+    {
+        await PlantSeriesAsync("CXPACKET", windowEnd);
+        foreach (var waitType in GradedWaitTypes)
+            await PlantWaitAsync(windowEnd.AddMinutes(-60), waitType, 100_000_000L);
+        for (var i = 0; i < CompareFoldedWaitTypeCount; i++)
+            await PlantWaitAsync(windowEnd.AddMinutes(-60), $"B9195_WAIT_{i:000}".PadRight(60, 'X'), 20_000 + (i * 10L));
     }
 
     private async Task PlantSeriesAsync(string waitType, DateTime windowEnd)

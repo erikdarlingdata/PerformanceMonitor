@@ -3,11 +3,8 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Detects store-level capabilities that change what the exporter does, without the caller
-/// needing to know the underlying information_schema check. Currently only one: whether Query
-/// Store data (`collect.query_store_stats`) exists in this store at all, so a store that
-/// predates Query Store collection (or has it disabled) behaves exactly as it did before Query
-/// Store support was added, instead of erroring on a table that isn't there.
+/// Store-level capabilities that change what the exporter does, such as whether
+/// `collect.query_store_stats` exists in this store at all.
 /// </summary>
 public static class StoreCapabilities
 {
@@ -21,10 +18,8 @@ public static class StoreCapabilities
     }
 
     /// <summary>
-    /// Thrown by the pre-flight guard (<see cref="ExportRunner"/>) when one or more core hypertables have a
-    /// compressed chunk overlapping their scan window and `--allow-compressed` was not set. Lists every offending
-    /// (table, chunk) pair in one message, so the whole run refuses loudly BEFORE any store read of table data, rather
-    /// than one table failing after every other table has already been read for nothing.
+    /// Thrown by the pre-flight guard when a core hypertable has a compressed chunk overlapping its scan window
+    /// and `--allow-compressed` was not set. Lists every offending (table, chunk) pair so the run refuses before any read.
     /// </summary>
     public sealed class CompressedChunkException(IReadOnlyList<(string Table, string ChunkName)> offenders)
         : Exception(BuildMessage(offenders))
@@ -39,9 +34,8 @@ public static class StoreCapabilities
     }
 
     /// <summary>
-    /// The compressed-chunk guard: before reading a big hypertable window, checks whether any chunk overlapping
-    /// [scanFrom, scanTo) is compressed. Non-hypertables have no rows in `timescaledb_information.chunks` and are
-    /// skipped by callers before this is ever invoked.
+    /// Lists the chunks of a hypertable overlapping [scanFrom, scanTo) and whether each is compressed.
+    /// Callers skip non-hypertables, which have no rows in `timescaledb_information.chunks`.
     /// </summary>
     public static async Task<IReadOnlyList<(string ChunkName, bool IsCompressed)>> CompressedChunksInWindowAsync(
         NpgsqlConnection connection, string schema, string table, DateTime scanFrom, DateTime scanTo, CancellationToken ct)
@@ -76,9 +70,8 @@ public static class StoreCapabilities
     }
 
     /// <summary>
-    /// Runs <see cref="CompressedChunksInWindowAsync"/> and throws <see cref="CompressedChunkException"/> naming the
-    /// first compressed chunk found, unless <paramref name="allowCompressed"/> is set (the manual catch-up escape
-    /// hatch). No-op when the guard finds no compressed chunk.
+    /// Throws <see cref="CompressedChunkException"/> when a compressed chunk overlaps the window,
+    /// unless <paramref name="allowCompressed"/> is set (the manual catch-up escape hatch).
     /// </summary>
     public static async Task GuardAgainstCompressedChunksAsync(
         NpgsqlConnection connection, string schema, string table, DateTime scanFrom, DateTime scanTo, bool allowCompressed, CancellationToken ct)

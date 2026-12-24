@@ -12,10 +12,9 @@ using System.Windows.Controls;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Overview server card's outer border. A plain <see cref="Border"/> has no automation peer, so the
-/// <c>AutomationProperties.Name</c> set on the card (the server's display name) was never exposed: a screen reader or a UI
-/// test saw an unnamed group of text blocks. This border gives the card a peer (a named group) and nothing else: mouse
-/// handling, layout and rendering are the Border's own.
+/// The Overview server card's outer border. A plain <see cref="Border"/> has no automation peer, so the card's
+/// <c>AutomationProperties.Name</c> is never exposed to a screen reader or UI test. This border adds a named-group peer and
+/// nothing else.
 /// </summary>
 public class OverviewCardBorder : Border
 {

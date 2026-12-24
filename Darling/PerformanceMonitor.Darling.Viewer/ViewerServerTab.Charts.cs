@@ -16,19 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The CPU and tempdb inner-tab charts, copied from Lite's <c>ServerTab.Charts.cs</c>
-/// (<c>UpdateCpuChart</c> and the three <c>UpdateTempDb*Chart</c> bodies) with the data layer rewired
-/// to <see cref="ViewerDataService"/> Postgres reads. The only render-body change is the time axis:
-/// where Lite shifts by its per-server <c>UtcOffsetMinutes</c> (CPU plots the raw server-local
-/// sample_time directly), the viewer plots each naive-UTC instant itself as X (#4766) and draws the tick,
-/// hover and crosshair labels in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>, the frame the shell's
-/// Overview charts use too; <see cref="ViewerTimeHelper.ForDisplay"/> is for text (grids, captions,
-/// tooltips), never for a chart's X. The hover tooltips are kept, and Lite's per-chart "Show Active Queries at
-/// This Time" drill-down IS now ported (the right-click menu is wired in <c>ViewerServerTab.DrillDown.cs</c>;
-/// Lite's ContextMenuHelper save/export chrome remains Lite-only). Chart chrome/legend/line polish flow
-/// through the shared <see cref="ChartStyle"/>
-/// / <see cref="ChartPalette"/> and the <c>ViewerServerTab.ChartHelpers.cs</c> bridge, exactly as in
-/// Lite.
+/// The CPU and tempdb inner-tab charts, copied from Lite's <c>ServerTab.Charts.cs</c> with reads on <see cref="ViewerDataService"/>. The one render-body change is the time axis:
+/// Lite shifts by its per-server <c>UtcOffsetMinutes</c>, the viewer plots each naive-UTC instant as X (#4766) and draws tick, hover and crosshair labels in
+/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/>. <see cref="ViewerTimeHelper.ForDisplay"/> is for text (grids, captions, tooltips), never a chart's X.
+/// Chart chrome flows through <see cref="ChartStyle"/>, <see cref="ChartPalette"/> and <c>ViewerServerTab.ChartHelpers.cs</c>.
 /// </summary>
 public partial class ViewerServerTab : IDisposable
 {
@@ -42,9 +33,8 @@ public partial class ViewerServerTab : IDisposable
     private static readonly string[] SeriesColors = ChartPalette.CyclingPalette.ToArray();
 
     /// <summary>
-    /// Applies the shared chrome to the CPU/tempdb charts and wires their hover tooltips. Called from
-    /// the constructor after <c>InitializeComponent</c>; the theme is applied up front so the charts
-    /// don't flash white before their tab's first load, matching Lite's ServerTab.
+    /// Applies the shared chrome to the CPU and tempdb charts and wires hover tooltips. Called from the constructor after
+    /// <c>InitializeComponent</c>, so the charts do not flash white before the first load.
     /// </summary>
     private void InitializeCpuTempDbCharts()
     {
@@ -108,12 +98,8 @@ public partial class ViewerServerTab : IDisposable
     }
 
     /// <summary>
-    /// #8898: a chart takes the theme in its own draw method, so a theme change (a Settings pick, its live preview, or the revert on
-    /// Close) left every chart on an open tab in the old theme until its next load. Mirrors Lite's <c>ServerTab.OnThemeChanged</c>: applies
-    /// the theme to every chart the tab owns, refreshes it, and reapplies the Overview lanes' theme. The charts are the tab's
-    /// <c>WpfPlot</c> fields (one per chart in the XAML) and the PostgreSQL trend charts, which are built in code and held in a dictionary.
-    /// Subscribed in the constructor and released in <see cref="Dispose"/>, not on Unloaded: a tab control unloads a tab it switches away
-    /// from, and a handler dropped there would stop following the theme after the first switch.
+    /// #8898: applies the theme to every chart the tab owns (the <c>WpfPlot</c> fields and the code-built PostgreSQL trend charts), refreshes it, and reapplies the Overview lanes' theme.
+    /// Subscribed in the constructor and released in <see cref="Dispose"/>, not on Unloaded: a tab control unloads a tab it switches away from, and a handler dropped there would stop following the theme.
     /// </summary>
     private void OnThemeChanged(string _)
     {
@@ -154,18 +140,34 @@ public partial class ViewerServerTab : IDisposable
     private async Task LoadCpuAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
-        var samples = await Timed(timer, "CPU read", CpuReads.Utilization(startUtc, endUtc));
-        /* The read is start-only server-side; bound the end for a custom range so a window that ends in
-           the past doesn't trail to the newest sample. sample_time is de-skewed to naive UTC (matching endUtc). */
-        if (IsCustomRange)
+        /* #11847: the utilization read and the CPU Scheduler sub-tab's two reads take nothing from each other, so all three start
+           together and the tab costs its slowest read, not their sum. Three reads are in flight: the scope names that for this
+           read's deadline and is released before the scheduler declares its own width (which counts the utilization read too). */
+        Task<List<CpuUtilizationSample>> samplesTask;
+        using (ViewerReadFanOut.Of(3))
         {
-            samples = samples.Where(s => s.SampleTime <= endUtc).ToList();
+            samplesTask = Timed(timer, "CPU read", CpuReads.Utilization(startUtc, endUtc));
         }
-        ClientStep(timer, "CPU chart draw", () => RenderCpuChart(samples, startUtc, endUtc));
 
         /* The CPU tab is a sub-TabControl (CPU Utilization + CPU Scheduler); load the scheduler sub-tab in
            the same pass — the CPU tab's full-refresh branch, mirroring the Memory tab's all-sub-tabs load. */
-        await LoadCpuSchedulerAsync(timer);
+        var schedulerTask = LoadCpuSchedulerAsync(timer);
+
+        /* The chart draws when its own read returns and the scheduler draws in its own loader. WhenAll awaits both, so a failed read
+           does not leave the other task unobserved (with the store down both fail, and an unobserved one logs as an Error, #5022). */
+        await Task.WhenAll(DrawCpuChartAsync(), schedulerTask);
+
+        async Task DrawCpuChartAsync()
+        {
+            var samples = await samplesTask;
+            /* The read is start-only server-side; bound the end for a custom range so a window that ends in
+               the past doesn't trail to the newest sample. sample_time is de-skewed to naive UTC (matching endUtc). */
+            if (IsCustomRange)
+            {
+                samples = samples.Where(s => s.SampleTime <= endUtc).ToList();
+            }
+            ClientStep(timer, "CPU chart draw", () => RenderCpuChart(samples, startUtc, endUtc));
+        }
     }
 
     /// <summary>Loads the tempdb tab: usage/size trend and per-file I/O latency, read concurrently.</summary>

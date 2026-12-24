@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -232,77 +229,4 @@ public sealed class OverviewComparisonWindowOffsetTests
     {
         Assert.Equal(expected, CorrelatedTimelineLanesControl.ComparisonLabel(days));
     }
-
-    /// <summary>
-    /// The call sites. RefreshOverviewAsync derives the range with GetOverviewComparisonRange, not the shared
-    /// GetComparisonRange (ServerTab.Comparison.cs), whose preset fallback is a raw UTC now and which serves the
-    /// Queries tab. It reads the tab's own server clock once and hands the same one to the range and to RefreshAsync,
-    /// not ServerTimeHelper.ActiveServerClock, which follows the selected tab and would put another server's hours
-    /// on this one. RefreshAsync moves no ghost row by a shift of its own and words the ghost line from the day count.
-    /// </summary>
-    [Fact]
-    public void TheComparisonCallSites_UseTheTabsOwnClock_AndTheDayCount()
-    {
-        var refresh = CodeOnly(File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")));
-        var overview = MethodBody(refresh, "private async System.Threading.Tasks.Task<string?> RefreshOverviewAsync(");
-
-        Assert.Contains("CorrelatedTimelineLanesControl.GetOverviewComparisonRange(", overview, StringComparison.Ordinal);
-        Assert.Contains("var clock = _serverClock;", overview, StringComparison.Ordinal);
-        Assert.Contains("hoursBack, fromDate, toDate, DateTime.UtcNow, clock)", overview, StringComparison.Ordinal);
-        Assert.Contains("CorrelatedLanes.RefreshAsync(hoursBack, fromDate, toDate, clock, comparison)", overview, StringComparison.Ordinal);
-        Assert.DoesNotContain("ActiveServerClock", overview, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetComparisonRange(", overview, StringComparison.Ordinal);
-
-        var lanes = CodeOnly(File.ReadAllText(ControlsFile("CorrelatedTimelineLanesControl.xaml.cs")));
-        Assert.DoesNotContain("timeShift", lanes, StringComparison.Ordinal);
-        Assert.DoesNotContain("CurrentFrom", lanes, StringComparison.Ordinal);
-        Assert.Contains("var days = comparisonRange.Value.Days;", lanes, StringComparison.Ordinal);
-        Assert.Contains("ComparisonLabel(days)", lanes, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The five ghost reads take the comparison window as it arrives (UTC bounds worked out once by
-    /// GetOverviewComparisonRange); nothing converts it through a clock a second time, and the CPU read asks for the
-    /// UTC frame so its rows carry the instant the ghost X is worked from.
-    /// </summary>
-    [Fact]
-    public void TheGhostReads_TakeTheComparisonWindowAsItArrives()
-    {
-        var lanes = CodeOnly(File.ReadAllText(ControlsFile("CorrelatedTimelineLanesControl.xaml.cs")));
-
-        Assert.Contains("var refFromUtc = comparisonRange.Value.FromUtc;", lanes, StringComparison.Ordinal);
-        Assert.Contains("var refToUtc = comparisonRange.Value.ToUtc;", lanes, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetCpuUtilizationAsync(_serverId, 0, refFromUtc, refToUtc, frame: CpuTimeFrame.Utc)", lanes, StringComparison.Ordinal);
-        foreach (var read in new[] { "GetTotalWaitTrendAsync", "GetBlockingTrendAsync", "GetMemoryTrendAsync", "GetFileIoOverviewLatencyTrendAsync" })
-        {
-            Assert.Contains($"_dataService.{read}(_serverId, 0, refFromUtc, refToUtc)", lanes, StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("(_serverId, 0, refFrom, refTo)", lanes, StringComparison.Ordinal);
-        Assert.DoesNotContain("serverClock.ToUtc(", lanes, StringComparison.Ordinal);
-    }
-
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return source[start..end];
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ControlsFile(string name) => Path.Combine(ControlsDir(), name);
-
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

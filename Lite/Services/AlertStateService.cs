@@ -11,13 +11,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services
 {
     /// <summary>
-    /// Manages alert state including suppression and acknowledgement for server tab badges.
-    /// State is persisted to a JSON file so it survives app restarts.
-    /// Thread-safe: All operations are protected by _lock.
+    /// Per-server silences (stop delivery and hide the badge) and acknowledgements (hide the badge only), persisted to a JSON file.
+    /// Both are keyed by <see cref="ServerConnection.Id"/>, never by the store's server id.
+    /// Thread-safe: all operations hold _lock.
     /// </summary>
     public class AlertStateService
     {
@@ -26,43 +27,29 @@ namespace PerformanceMonitorLite.Services
 
         private readonly HashSet<string> _silencedServers;
 
-        /* Acknowledged alerts: serverId → UTC time of acknowledgement.
-           Alerts older than the ack time stay suppressed; new events clear it. */
+        /* Acknowledged alerts: serverId → UTC time of acknowledgement. The badge stays hidden until a newer event. */
         private readonly Dictionary<string, DateTime> _acknowledgedAlerts;
 
         public event EventHandler? SuppressionStateChanged;
 
-        public AlertStateService()
+        public AlertStateService(string? stateFilePath = null)
         {
-            _stateFilePath = Path.Combine(App.DataDirectory, "alert_state.json");
+            _stateFilePath = stateFilePath ?? Path.Combine(App.DataDirectory, "alert_state.json");
             _silencedServers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             _acknowledgedAlerts = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             Load();
         }
 
         /// <summary>
-        /// Determines if alerts should be shown for a specific server.
+        /// Whether this server's alerts must not be delivered. Only a silence does that: an acknowledgement has no time limit
+        /// and would swallow later CPU and availability group alerts (#12638). Takes the server so the store id can't be passed.
         /// </summary>
-        public bool ShouldShowAlerts(string serverId)
-        {
-            lock (_lock)
-            {
-                if (_silencedServers.Contains(serverId))
-                    return false;
-
-                if (_acknowledgedAlerts.ContainsKey(serverId))
-                    return false;
-
-                return true;
-            }
-        }
+        public bool IsDeliverySilenced(ServerConnection? server) => server != null && IsServerSilenced(server.Id);
 
         /// <summary>
-        /// Updates alert counts and returns whether the badge should be shown.
-        /// Clears acknowledgement only if latestEventTime is newer than the ack timestamp,
-        /// meaning genuinely new events arrived (not just a time-range change). The badge also
-        /// shows for a standing low-disk breach or a failed Agent job in the lookback window
-        /// (#754/#749), not just blocking/deadlock events.
+        /// Updates alert counts and returns whether the badge should be shown. Clears the acknowledgement only when latestEventTime is
+        /// newer than the ack timestamp, so a time-range change alone does not. The badge also shows for a standing low-disk breach or
+        /// a failed Agent job in the lookback window (#754/#749).
         /// </summary>
         public bool UpdateAlertCounts(string serverId, int blockingCount, int deadlockCount, bool hasLowDisk, bool hasFailedJob, DateTime? latestEventTimeUtc)
         {
@@ -84,7 +71,7 @@ namespace PerformanceMonitorLite.Services
 
         /// <summary>
         /// Acknowledges alerts for a specific server. Persisted across restarts.
-        /// Alerts stay suppressed until new events arrive (counts increase).
+        /// The badge stays hidden until new events arrive. Alerts are still delivered.
         /// </summary>
         public void AcknowledgeAlert(string serverId)
         {
@@ -97,13 +84,14 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Clears a server's acknowledgement when a genuinely new badge condition (a fresh low-disk
-        /// breach or failed Agent job) appears. Those booleans have no event timestamp of their own,
-        /// so the timestamp-based clear in <see cref="UpdateAlertCounts"/> never fires for them; the
-        /// caller detects the false-&gt;true transition and calls this so the badge re-lights —
-        /// matching the Dashboard's re-show on a new disk/job condition (#1128 review).
+        /// Clears a server's acknowledgement when a new low-disk breach or failed Agent job appears. Those booleans carry no event
+        /// timestamp, so the clear in <see cref="UpdateAlertCounts"/> never fires for them. The caller detects the false-&gt;true
+        /// transition and calls this so the badge re-lights, matching the Dashboard (#1128).
         /// </summary>
-        public void ClearAcknowledgementForNewCondition(string serverId)
+        public void ClearAcknowledgementForNewCondition(string serverId) => RemoveAcknowledgement(serverId);
+
+        /// <summary>Drops the acknowledgement and keeps any silence: a closed tab's server is still monitored.</summary>
+        public void RemoveAcknowledgement(string serverId)
         {
             bool changed;
             lock (_lock)
@@ -115,7 +103,7 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Silences a server entirely (no badges until unsilenced). Persisted across restarts.
+        /// Silences a server entirely (no badges and no delivery until unsilenced). Persisted across restarts.
         /// </summary>
         public void SilenceServer(string serverId)
         {
@@ -152,7 +140,7 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Removes all state for a server (call when server tab is closed).
+        /// Removes all state for a server (call when it is removed from monitoring).
         /// </summary>
         public void RemoveServerState(string serverId)
         {

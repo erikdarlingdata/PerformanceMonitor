@@ -19,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Investigations;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -171,6 +172,90 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.True(stale.Length == 0, "exempt tools that now pass -- remove their ExemptTools row:" + Environment.NewLine + string.Join(Environment.NewLine, stale));
     }
 
+    /// <summary>The reads with no ceiling on <c>hours_back</c>, so only the values with no meaning are refused.</summary>
+    private static readonly HashSet<string> UncappedHoursReads = new(StringComparer.Ordinal)
+    {
+        "get_blocking_stats", "get_collection_log", "get_current_waits_trend",
+    };
+
+    /// <summary>The values a tool's bounded parameter cannot honor: a negative one, one past any ceiling, and an anchor that is no time.</summary>
+    private static IEnumerable<object> UnhonorableValues(string tool, string parameter) => parameter switch
+    {
+        "as_of" => ["last tuesday"],
+        "hours_back" when UncappedHoursReads.Contains(tool) => [-24],
+        "hours_back" or "days_back" or "minutes_back" or "limit" or "top" => [-24, int.MaxValue],
+        _ => [],
+    };
+
+    /// <summary>The other arguments a tool checks before it reaches the bound under test.</summary>
+    private IEnumerable<KeyValuePair<string, object?>> ArgumentsBeforeTheBound(string tool)
+    {
+        switch (tool)
+        {
+            case "find_hotspots": yield return new("area", "tempdb"); break;
+            case "find_queries_by_text": yield return new("pattern", "SELECT"); break;
+            case "get_finops_inventory": yield return new("view", "server_inventory"); break;
+            case "get_object_usage": yield return new("database_name", "TenantDb00"); break;
+            /* #6074: hours_back is read only by the fleet form. */
+            case "get_collection_health":
+                yield return new("server_name", "*");
+                yield return new("collector_name", "wait_stats");
+                break;
+            case "get_investigation_reports":
+                yield return new("composer", new InvestigationBriefComposer(new DuckDbInvestigationBriefSourceReader(_duckDb, () => DateTime.UtcNow),
+                    new McpDataDetailSetting(McpDataDetail.Full), LiteInvestigationBriefTools.Tools));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Every tool that takes a window or a cap refuses, naming the parameter, a value it cannot honor. A tool that clamps it,
+    /// reads it as its absolute value or skips the check reads the store and answers a different question than the caller
+    /// asked. The list is the compiled tools, so a tool added later is called too.
+    /// </summary>
+    [Fact]
+    public async Task EveryTool_RefusesABoundedArgumentItCannotHonor_AndNamesIt()
+    {
+        var analysisService = new AnalysisService(_duckDb) { MinimumDataHours = 0 };
+        var catalog = new McpToolGuideCatalog();
+
+        var violations = new List<string>();
+        var calls = 0;
+
+        foreach (var (name, method) in McpReadToolBudgetTests.AllToolMethods())
+        {
+            foreach (var parameter in method.GetParameters())
+            {
+                foreach (var value in UnhonorableValues(name, parameter.Name!))
+                {
+                    var overrides = new Dictionary<string, object?>();
+                    foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name)) overrides[argName] = argValue;
+                    overrides[parameter.Name!] = value;
+                    calls++;
+                    string answer;
+                    try
+                    {
+                        var args = McpReadToolBudgetTests.BindArgs(method, _dataService, _serverManager, analysisService, catalog,
+                            new List<string>(), name, overrides);
+                        answer = await McpReadToolBudgetTests.InvokeAsync(method, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        answer = "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).GetType().Name;
+                    }
+
+                    if (!McpHelpers.IsRefusalEnvelope(answer) || !answer.Contains($"\"parameter\":\"{parameter.Name}\"", StringComparison.Ordinal))
+                    {
+                        violations.Add($"{name} {parameter.Name}={value}: {answer[..Math.Min(answer.Length, 160)]}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(calls > 100, $"only {calls} calls were made; reflection likely under-enumerated the tools");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
     /// <summary>The contract for one answer, null when it holds. <paramref name="requestedStart"/> is null for a tool
     /// with no hours_back (its default window is the tool's own), so only the bounds that need no start are checked.</summary>
     private static string? CheckContract(string json, DateTime? requestedStart, DateTime? lowerBound, DateTime windowEnd, TimeSpan floorBack)
@@ -302,10 +387,17 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(truncated, Hint(doc.RootElement, "window_truncated")?.GetBoolean());
     }
 
-    /// <summary>wait_stats rows from <paramref name="firstHoursBack"/> hours back and 30 minutes back, and ONE finding an hour old.</summary>
+    /// <summary>wait_stats rows from <paramref name="firstHoursBack"/> hours back and 30 minutes back, the collector's runs from the first
+    /// of them to now, and ONE finding an hour old.</summary>
     private async Task SeedWaitStatsAndOneRecentFindingAsync(double firstHoursBack)
     {
         var now = DateTime.UtcNow;
+        for (var back = firstHoursBack; back >= 0; back -= 0.5)
+        {
+            await ExecAsync("INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'wait_stats', $4, 'SUCCESS', 1)",
+                _nextId--, _serverId, ServerName, Naive(now.AddHours(-back)));
+        }
+
         foreach (var at in new[] { Naive(now.AddHours(-firstHoursBack)), Naive(now.AddMinutes(-30)) })
         {
             await ExecAsync("INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds) VALUES ($1, $2, $3, $4, 'CXPACKET', 10, 100, 10, 5, 50, 5, 60)", _nextId--, at, _serverId, ServerName);

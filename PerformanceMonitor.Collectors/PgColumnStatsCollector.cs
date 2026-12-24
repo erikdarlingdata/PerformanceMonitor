@@ -15,48 +15,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-column planner statistics — <c>pg_stats</c> (#2543), the companion to plan capture.
-///
-/// <para>A plan says what the planner DID. These say why it thought that was reasonable. For the commonest
-/// class of PostgreSQL performance problem — a bad row estimate producing a nested loop over millions of
-/// rows — the plan shows the symptom and this shows the cause.</para>
-///
-/// <para><b>The value columns are deliberately NOT collected, and that is the central decision here.</b>
-/// <c>most_common_vals</c> and <c>histogram_bounds</c> contain raw column values. Measured on a table with
-/// realistic columns, they came back as <c>{"Ana Ruiz","Cy Patel",...}</c>, an identifier fragment, and a
-/// list of live email addresses. Collecting them copies customer data out of the monitored database into the
-/// monitoring store, under OUR retention rather than the customer's — the same exposure as the
-/// <c>auto_explain</c> literal-value problem on #2538, and not something to discover after it ships.</para>
-///
-/// <para><b>Every finding this is wanted for survives without them.</b> <c>most_common_freqs</c> is
-/// frequencies only, no values, and skew is the whole parameter-sensitivity signal: measured, a status
-/// column whose top value covers 59.85% of the table is parameter-sensitive, and knowing WHICH value it is
-/// adds nothing to that conclusion. Anyone who needs the value can run one query against their own database,
-/// where the data already lives. <c>histogram_bounds</c> was also the largest column by bytes (3,251 against
-/// 228 for the MCV array and 140 for the frequencies), so dropping both is the cheaper option as well as the
-/// safer one.</para>
-///
-/// <para><b><c>n_distinct</c> is not a count when it is negative.</b> <c>-1</c> means "distinct ≈ every
-/// row"; any negative is a RATIO of the row count rather than a quantity. It is stored as a real, and any
-/// read that formats it has to branch on the sign or it will report "-1 distinct values".</para>
-///
-/// <para><b>Two ways this legitimately returns nothing, and they are different.</b> <c>pg_stats</c> filters
-/// on <c>has_column_privilege</c>, so a monitoring role without SELECT on a table sees no rows for it —
-/// measured: a <c>pg_monitor</c>-only role gets ZERO rows where a superuser gets all of them, and
-/// <c>pg_statistic</c> underneath is permission-denied outright. That is why Datadog ships a
-/// <c>SECURITY DEFINER</c> helper. Row-level security empties the view too, via the third conjunct of the
-/// same filter. This slice deliberately does NOT install a helper: it collects what the granted role can
-/// see.</para>
-///
-/// <para><b>Which of the two is in force is answered by the read, from
-/// <see cref="PgColumnStatsCoverage"/>.</b> The zero row count itself carries nothing that separates them —
-/// the query completes in under 300 ms and returns an empty result either way, with no error to classify —
-/// so the arm is selected at read time from <c>pg_table_bloat_stats</c>' per-table measurements, which
-/// already carry both the page count that decides the floor and the <c>pg_stats</c> visibility this filter
-/// governs. #3154: for 553 runs across 50 targets this collector reported SUCCESS with a NULL note and
-/// stored nothing, and no read could say which arm produced it.</para>
-///
-/// <para>Per-database, because <c>pg_stats</c> describes the connected database only.</para>
+/// Per-column planner statistics from <c>pg_stats</c> (#2543), the cause behind a plan's bad row estimate.
+/// <para>Value columns (<c>most_common_vals</c>, <c>histogram_bounds</c>) are deliberately not collected: they hold raw
+/// customer data such as names and email addresses (#2538). <c>most_common_freqs</c> carries the skew signal without
+/// values.</para>
+/// <para><c>n_distinct</c> is a ratio of row count when negative (<c>-1</c> is all distinct), so reads branch on the
+/// sign. Per-database, as <c>pg_stats</c> describes the connected database only.</para>
+/// <para>Two legitimate empties: the size floor, and <c>pg_stats</c> filtering on <c>has_column_privilege</c> (a
+/// <c>pg_monitor</c>-only role sees zero rows, and row-level security empties it too). No helper is installed.
+/// <see cref="PgColumnStatsCoverage"/> tells the two apart at read time (#3154).</para>
 /// </summary>
 public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgColumnStatsCollector.Row>
 {
@@ -66,17 +33,12 @@ public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgC
     {
     }
 
-    /// <param name="DatabaseName">The database these statistics describe. Load-bearing, not decorative:
-    /// this collector runs once per database, and <c>pg_stats</c> describes the connected database only, so
-    /// without it rows from two databases that share a schema collide indistinguishably (#2599).</param>
-    /// <param name="NDistinct">Negative values are a RATIO of row count, not a quantity. See the type
-    /// header.</param>
-    /// <param name="Correlation">Physical/logical ordering correlation. Near zero is why an index scan was
-    /// rejected on a column that "obviously" has an index.</param>
-    /// <param name="TopValueFrequency">The share of the table held by the single most common value, from
-    /// <c>most_common_freqs[1]</c>. The parameter-sensitivity signal, carrying no value itself.</param>
-    /// <param name="CommonValueCount">How many entries the MCV list holds — the shape of the skew, again
-    /// without the values.</param>
+    /// <param name="DatabaseName">The database described. Without it, rows from databases sharing a schema collide
+    /// (#2599).</param>
+    /// <param name="NDistinct">Negative values are a ratio of row count, not a quantity.</param>
+    /// <param name="Correlation">Physical/logical order correlation. Near zero explains a rejected index scan.</param>
+    /// <param name="TopValueFrequency">Share held by the most common value, the parameter-sensitivity signal.</param>
+    /// <param name="CommonValueCount">How many entries the MCV list holds, without the values.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,
@@ -90,15 +52,8 @@ public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgC
         int? CommonValueCount);
 
     /// <summary>
-    /// Tables at or above this catalog page count are read. Statistics on a 40-page table cannot produce a
-    /// misestimate anyone will ever notice — the planner is choosing between two cheap paths — so collecting
-    /// every column of every tiny table would multiply the row count by the long tail of the schema for no
-    /// finding. 128 pages is 1 MB at the default block size.
-    ///
-    /// <para>Named rather than inlined because it is the number an operator gets TOLD about: the read that
-    /// reports "nothing on this server reaches N pages" has to quote the figure the shipped query filters on,
-    /// and a retyped copy in the message is how that stops being true (#3154). Interpolated into
-    /// <c>QueryText</c> for the same reason, matching <c>PgTableBloatStatsCollector.MinimumHeapBytes</c>.</para>
+    /// Tables at or above this catalog page count are read, as statistics on a tiny table cannot cause a noticeable
+    /// misestimate. Named so the "nothing reaches N pages" read quotes the figure the query filters on (#3154).
     /// </summary>
     public const long MinimumRelPages = 128;
 
@@ -147,9 +102,8 @@ LIMIT 5000";
     public override string TargetTable => "pg_column_stats";
 
     /// <summary>
-    /// Every PostgreSQL target. <c>pg_stats</c> is core, and a standby's copy is the primary's — replicated
-    /// with the rest of <c>pg_statistic</c> — so the answer is valid there and worth having when the
-    /// question is why a read replica chose a bad plan.
+    /// Every PostgreSQL target. A standby's <c>pg_stats</c> is the primary's, replicated with
+    /// <c>pg_statistic</c>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

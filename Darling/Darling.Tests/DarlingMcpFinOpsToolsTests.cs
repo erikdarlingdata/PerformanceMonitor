@@ -74,14 +74,13 @@ public sealed class DarlingMcpFinOpsToolsTests
     /* #5238: the served limit text is read by a caller who has not picked a view yet, and the views do not share a maximum: the top-N views stop
        at 50, database_sizes, index_analysis and storage_growth's databases level take 500, storage_growth's objects level refuses over 20. So
        the text names the default and sends the caller to the view's own maximum (the refusal text and the guide tail name it), and it names no
-       one range: "1-50" told a caller that 50 was the top of every view. It is 59 characters, so param get_finops.limit in the tools/list budget
-       file does not move. */
+       one range: "1-50" told a caller that 50 was the top of every view. #11473: it also says high_impact keeps the limit on each of six measures. */
     [Fact]
     public void LimitDescription_NamesTheDefault_AndSaysEachViewHasItsOwnMax_NotOneRange()
     {
         var limit = ToolMethods().Single().GetParameters().Single(p => p.Name == "limit");
         var text = limit.GetCustomAttribute<DescriptionAttribute>()!.Description;
-        Assert.Equal("Most rows per list (default 10); each view has its own max.", text);
+        Assert.Equal("Most rows per list (default 10); each view has its own max. high_impact keeps this many on each of its six measures, so its reply can hold up to six times the limit.", text);
         Assert.DoesNotContain("1-50", text, StringComparison.Ordinal);
     }
 
@@ -145,10 +144,10 @@ public sealed class DarlingMcpFinOpsToolsTests
         var unknownServer = await DarlingMcpFinOpsTools.GetFinOps(postgres, "high_impact", "no-such-server", cancellationToken: ct);
         Assert.Equal("invalid", DarlingMcpTestData.StatusOf(unknownServer));
 
-        // A server with no query statistics answers empty (or not_collected), never an error.
+        // A server with no query statistics and no logged run answers unavailable (or not_collected), never an error.
         var empty = await DarlingMcpFinOpsTools.GetFinOps(postgres, "high_impact", name, cancellationToken: ct);
         Assert.False(McpHelpers.IsErrorEnvelope(empty), empty);
-        Assert.Contains(DarlingMcpTestData.StatusOf(empty), new[] { "empty", "not_collected" });
+        Assert.Contains(DarlingMcpTestData.StatusOf(empty), new[] { "unavailable", "not_collected" });
     }
 
     /// <summary>
@@ -254,6 +253,29 @@ public sealed class DarlingMcpFinOpsToolsTests
             Assert.Equal(narrow.Select(q => q.QueryHash).ToArray(), narrowRows.Select(r => r.GetProperty("query_hash").GetString()).ToArray());
             Assert.NotEmpty(narrowRows);
             Assert.True(narrowRows.Length < rows.Length, $"limit 2 returned {narrowRows.Length} rows, the default {rows.Length}");
+        }
+
+        /* #11473: a limit of 1 caps each of the six measures, so the reply holds between 1 and 6 rows. The reply says so and names the table that answered. */
+        [Fact]
+        public async Task LimitOfOne_ReturnsUpToSixRows_AndTheReplySaysTheLimitIsPerMeasure()
+        {
+            var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+            Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live get_finops limit-note fact.");
+            var ct = TestContext.Current.CancellationToken;
+            await using var scratch = await FinOpsHighImpactReaderLiveTests.SeedAsync(cs!, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var json = await DarlingMcpFinOpsTools.GetFinOps(postgres, "high_impact", FinOpsHighImpactReaderLiveTests.ServerName, limit: 1, cancellationToken: ct);
+            Assert.False(McpHelpers.IsErrorEnvelope(json), json);
+            var root = JsonDocument.Parse(json).RootElement;
+            var rowCount = root.GetProperty("rows").GetArrayLength();
+            Assert.InRange(rowCount, 1, 6);
+
+            var note = root.GetProperty("limit_note").GetString()!;
+            Assert.Contains("each of the six measures", note, StringComparison.Ordinal);
+            Assert.Contains("at most 6 rows", note, StringComparison.Ordinal);
+            Assert.Contains($"(here {rowCount})", note, StringComparison.Ordinal);
+            Assert.True(note.Contains("Read from the raw query-stats rows.", StringComparison.Ordinal) || note.Contains("Read from the hourly query rollup.", StringComparison.Ordinal), note);
         }
     }
 }

@@ -14,18 +14,17 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Query Store per-row double-click history window — ported from Lite's
-/// <c>Windows/QueryStoreHistoryWindow.xaml.cs</c>. Shows the selected query's (by query_id, across every plan)
-/// metric trend over the window — one chart series per plan_id, so plan switches / regressions are visible —
-/// plus a filterable grid of its per-collection snapshots. Reads come from
-/// <see cref="ViewerDataService.GetQueryStoreHistoryAsync"/> (Postgres, query-scoped). "View Plan" and the
-/// per-row Download button surface the STORED Query Store plan for that row's plan_id
-/// (<see cref="ViewerDataService.GetQueryStorePlanTextAsync"/>); "Get Actual Plan (re-run)" asks the service to RE-EXECUTE by QueryId for a runtime plan.
+/// The Query Store per-row double-click history window, from Lite's <c>Windows/QueryStoreHistoryWindow.xaml.cs</c>. Shows the
+/// selected query's (by query_id, across every plan) metric trend, one chart series per plan_id so plan switches are visible,
+/// plus a filterable grid of snapshots. Reads come from <see cref="ViewerDataService.GetQueryStoreHistoryAsync"/>. "View Plan"
+/// and Download show the STORED plan for the row's plan_id (<see cref="ViewerDataService.GetQueryStorePlanTextAsync"/>), and
+/// "Get Actual Plan (re-run)" asks the service to RE-EXECUTE by QueryId.
 /// </summary>
 public partial class QueryStoreHistoryWindow : Window
 {
@@ -81,7 +80,8 @@ public partial class QueryStoreHistoryWindow : Window
     {
         try
         {
-            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc);
+            DateTime? rawStart = null;
+            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc, at => rawStart = at, default);
             _filterManager.UpdateData(_historyData);
             ApplyDefaultDescendingByCollectionTime();
 
@@ -101,7 +101,15 @@ public partial class QueryStoreHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                /* #13021: a range the collector did not watch says so. A start older than raw can read the interval table. */
+                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
+                    ?? "No history data found for this query in the selected time range.";
+            }
+
+            /* #13010: raw answered a range it holds only part of. */
+            if (rawStart is { } since)
+            {
+                SummaryText.Text += $" | Showing since {ViewerServerTab.BannerTime(since)}";
             }
 
             UpdateChart();
@@ -113,10 +121,8 @@ public partial class QueryStoreHistoryWindow : Window
     }
 
     /// <summary>
-    /// Defaults the history grid to newest-first (Erik's descending-default grid convention). The SQL read stays
-    /// ascending on purpose — the chart re-sorts per plan group and the summary reads <c>First()</c>/<c>Last()</c>
-    /// — so this reorders ONLY the grid's view, mirroring the parent Queries grids'
-    /// <c>SetDefaultSortIfNone(..., ListSortDirection.Descending)</c>. Guarded so a user's later sort survives.
+    /// Defaults the history grid to newest-first, reordering ONLY the grid's view. The SQL read stays ascending because the chart
+    /// re-sorts per plan group and the summary reads <c>First()</c>/<c>Last()</c>. Skipped when a sort exists.
     /// </summary>
     private void ApplyDefaultDescendingByCollectionTime()
     {

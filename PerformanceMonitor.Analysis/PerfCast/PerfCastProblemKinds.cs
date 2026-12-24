@@ -16,10 +16,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// The kinds of PerfCast problem a mark of resolved can name (#10531), and the one way a problem key is built. A problem key is
-/// <c>kind:detail</c>: its kind is the part before the first colon, and its detail is one or more names joined by <c>:</c>, each escaped by
-/// <see cref="Escape"/>. <see cref="Key"/> builds it, for the engines and the mark tools alike. Each kind names the engine that raises it, and
-/// an engine wired into <c>get_headroom_projection</c> raises its problems under these spellings. A kind is the engine's limit name in snake case.
+/// The kinds of PerfCast problem a mark of resolved can name (#10531), and the one way a problem key is built. A key is
+/// <c>kind:detail</c>: the kind is the part before the first colon, the detail is one or more names joined by <c>:</c>, each
+/// escaped by <see cref="Escape"/>. <see cref="Key"/> builds it for the engines and the mark tools alike.
 /// </summary>
 public static class PerfCastProblemKinds
 {

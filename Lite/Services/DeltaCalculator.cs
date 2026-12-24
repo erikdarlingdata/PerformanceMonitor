@@ -16,11 +16,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline /
-/// counter-reset / gap-policy semantics live there, identical across SKUs) plus the DuckDB
-/// seeding that lets the first collection after an app restart produce accurate deltas instead
-/// of returning 0 for everything — for EVERY delta family Lite monitors, keys and pass window both
-/// (#3540 A4), so the restart contract in <see cref="CollectorDeltaCalculator"/>'s remarks holds here.
+/// Lite's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline, counter-reset and
+/// gap-policy semantics, identical across SKUs) plus DuckDB seeding, so the first collection after a restart yields
+/// real deltas for every delta family, keys and pass window both (#3540).
 /// </summary>
 public class DeltaCalculator : CollectorDeltaCalculator
 {
@@ -28,8 +26,7 @@ public class DeltaCalculator : CollectorDeltaCalculator
        in the shared dialect (the (server_id, collection_time) row-value latest-row form, DISTINCT ON
        for the latest-row-per-key form, and the reused $1 positional placeholder, all of which run on
        either engine as-is). Held as constants so LiteDeltaSeederTests can pin the same shape
-       DarlingDeltaSeederTests pins on the other side, and so Lite.Tests' DeltaFamilySeedingCensusTests
-       can read both hosts' sources and prove every family has a seeder on each.
+       DarlingDeltaSeederTests pins on the other side. Every delta family Lite monitors needs a seed here (#3540).
 
        $1 is CollectorDeltaCalculator.SeedCutoff(), bound on BOTH the outer read and the inner MAX():
        either one left unbounded reads the whole table. #1772 was the Postgres half of that on a
@@ -50,7 +47,7 @@ public class DeltaCalculator : CollectorDeltaCalculator
          collection_time DESC over the
          cutoff window returns each key's newest row instead. Its bound is the single
          collection_time >= $1 on its only table read: there is no inner aggregate to bind a second
-         time, and the window's rows are the whole working set (one sort over fifteen minutes of one
+         time, and the window's rows are the whole working set (one sort over an hour of one
          family). A key seeded from an older row inside the window carries that row's timestamp, so
          its first delta spans a longer interval than the in-memory cache would have measured; the
          value is exact (the counter was idle in between, or since #7419 the row ranked below the per-run cap and was not stored, so the delta is the work since the stored row) and the
@@ -200,14 +197,9 @@ ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, pl
     }
 
     /// <summary>
-    /// Seeds the delta cache from DuckDB so that the first collection after restart
-    /// can produce accurate deltas instead of returning 0 for everything.
-    ///
-    /// <para>Each family seeds under its own guard. Before #3540 one connection-level try wrapped four
-    /// reads in series, so the first family to throw cost every later family its continuity, silently;
-    /// at nine reads that posture is worse, and a family whose table is missing or slow is exactly the
-    /// case where the other eight still have their rows to give. A family that fails logs a warning
-    /// naming itself and the seed moves on.</para>
+    /// Seeds the delta cache from DuckDB so the first collection after a restart yields real deltas.
+    /// <para>Each family seeds under its own guard (#3540), so one family whose table is missing or slow does not cost
+    /// the others their continuity. A failing family logs a warning naming itself and the seed moves on.</para>
     /// </summary>
     public async Task SeedFromDatabaseAsync(DuckDbInitializer duckDb)
     {
@@ -230,7 +222,7 @@ ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, pl
             await SeedFamilyAsync("memory_grant_stats", () => SeedMemoryGrantStatsAsync(connection, cutoff));
             await SeedFamilyAsync("latch_stats", () => SeedLatchStatsAsync(connection, cutoff));
             await SeedFamilyAsync("spinlock_stats", () => SeedSpinlockStatsAsync(connection, cutoff));
-            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, cutoff));
+            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, GapPolicySeedCutoff()));
             await SeedFamilyAsync("query_stats", () => SeedQueryStatsAsync(connection, QueryStatsSeedCutoff()));
 
             _logger?.LogInformation(

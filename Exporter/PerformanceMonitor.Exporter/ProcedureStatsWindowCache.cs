@@ -3,14 +3,11 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Run-scoped cache around one procedure_stats raw-window DuckDB temp file (<see
-/// cref="ProcedureStatsWindow.BuildRawWindowFileAsync"/>). Built at most once per <see
-/// cref="ExportRunner.RunAsync"/>, lazily, by whichever of `procedure_stats_hourly` or
-/// `procedure_plan` actually needs it, so a run that needs neither never reads
-/// `collect.procedure_stats` at all, and a run that needs both still triggers exactly one
-/// read. The temp file is deleted once, in the caller's `finally`, when <see
-/// cref="DisposeAsync"/> (or <see cref="Dispose"/>) runs -- never per-consumer. Mirrors <see
-/// cref="QueryStatsWindowCache"/>.
+/// Run-scoped cache around one procedure_stats raw-window DuckDB temp file
+/// (<see cref="ProcedureStatsWindow.BuildRawWindowFileAsync"/>). Built lazily at most once per <see cref="ExportRunner.RunAsync"/>
+/// by whichever of `procedure_stats_hourly` or `procedure_plan` needs it, so a run that needs neither never reads
+/// `collect.procedure_stats`. The temp file is deleted once, in the caller's `finally`, by <see cref="DisposeAsync"/> or
+/// <see cref="Dispose"/>, never per consumer. Mirrors <see cref="QueryStatsWindowCache"/>.
 /// </summary>
 public sealed class ProcedureStatsWindowCache : IDisposable
 {
@@ -36,9 +33,8 @@ public sealed class ProcedureStatsWindowCache : IDisposable
     public Task<string> GetOrBuildAsync(CancellationToken ct) => GetOrBuildAsync(null, ct);
 
     /// <summary>
-    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its
-    /// wall time to <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window
-    /// already built, by this or another exporter, adds nothing.
+    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its wall time to
+    /// <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window already built adds nothing.
     /// </summary>
     public async Task<string> GetOrBuildAsync(ExportTimings? timings, CancellationToken ct)
     {

@@ -228,14 +228,18 @@ END;";
 
     private sealed record StoredRow(string Object, bool HasDigest, bool PlanResolves, long? Bytes);
 
-    /// <summary>The scratch modules' stored rows: digest present, plan reachable (inline or through the dimension), size.</summary>
+    /// <summary>
+    /// The scratch modules' stored rows: digest present, plan reachable (inline or through the dimension), size. The plan is read
+    /// through the product's routed plan read (#11650): since V362 a new plan's content is in <c>collect.plan_content</c>, named by
+    /// its stamp's <c>content_day</c>, and has no <c>query_plan_dim</c> row, so a join to <c>query_plan_dim</c> alone finds none.
+    /// </summary>
     private static async Task<List<StoredRow>> StoredAsync(Rig rig, CancellationToken ct)
     {
         await using var connection = await rig.Store.OpenConnectionAsync(ct);
         using var command = new NpgsqlCommand(
             "SELECT p.object_name, p.query_plan_digest IS NOT NULL, "
             + "(COALESCE(p.query_plan_xml, '') <> '' OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL), p.query_plan_xml_bytes "
-            + "FROM procedure_stats p LEFT JOIN query_plan_dim d ON d.digest = p.query_plan_digest "
+            + "FROM procedure_stats p" + PayloadDimensions.RoutedPlanContentLateral("pds", "p.query_plan_digest", "d") + " "
             + "WHERE p.server_id = $1 AND p.database_name = $2 AND p.object_name LIKE 'pm\\_%' ORDER BY p.collection_time, p.object_name", connection);
         command.Parameters.AddWithValue(rig.Server.ServerId);
         command.Parameters.AddWithValue(rig.Database);

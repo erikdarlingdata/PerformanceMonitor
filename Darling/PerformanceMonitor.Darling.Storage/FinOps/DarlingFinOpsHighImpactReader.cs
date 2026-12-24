@@ -53,12 +53,11 @@ public sealed class HighImpactQuery
 public static class DarlingFinOpsHighImpactReader
 {
     /// <summary>
-    /// High-impact queries: 80/20 analysis across CPU/duration/reads/writes/memory/executions. Aggregates to
-    /// query_hash level in SQL, keeps the hashes the scorer can keep (the top $3 on each of its six measures), then
-    /// scores in C# via <see cref="HighImpactScorer"/>. The aggregate carries NO text or plan: those are looked up for
-    /// the kept rows only (<see cref="HighImpactSampleLookupSql"/>), because a correlated lookup per hash ran for every
-    /// hash in the window before the scorer kept the top few dozen (#6803). $1 server_id, $2 cutoff, $3 the scorer's
-    /// per-measure keep count.
+    /// High-impact queries across six measures: aggregates per query_hash in SQL, keeps the top $3 of each, scores with
+    /// <see cref="HighImpactScorer"/>. Text and plan are looked up for kept rows only (#6803). $1 server, $2 cutoff, $3 keep
+    /// count, $4 grant span start. The memory grant is read in the same pass from the newest <see cref="GrantSpanHours"/>
+    /// hours (#11262). A hash with no row there ranks 0 and, if kept, probes its own last hour, NULL when none. Ties on time
+    /// and CPU delta take the largest grant.
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -66,12 +65,24 @@ WITH per_database AS
     -- #8084: the base table, not v_query_stats. This aggregate reads no text or plan column, so the view's payload
     -- joins have nothing to resolve for it. One group per (hash, database): its CPU subtotal picks the hash's
     -- database (#7695).
+    -- #7166: max_grant_kb is a per-plan high-water mark since that plan was cached, so MAX across a hash's plans is
+    -- the largest grant any plan ever had (the max_dop trap, #3648). The reading is the hash's newest row's, the same
+    -- choice max_dop makes: the array sorts the way the pick orders its rows (collection time, plan creation time, CPU delta)
+    -- with the grant last. A missing creation time or CPU delta sorts below every real one, which is NULLS LAST: DuckDB and
+    -- Postgres default DESC null placement differently. A missing grant is -1, below every real grant, and reads as NULL below.
+    -- #11262: that pick is part of this one grouped pass, in place of a probe per hash.
     SELECT query_hash, database_name,
            SUM(delta_execution_count) AS executions,
            SUM(delta_worker_time) AS worker_time,
            SUM(delta_elapsed_time) AS elapsed_time,
            SUM(delta_logical_reads) AS logical_reads,
-           SUM(delta_logical_writes) AS logical_writes
+           SUM(delta_logical_writes) AS logical_writes,
+           date_trunc('hour', MAX(collection_time)) AS seen_hour,
+           MAX(ARRAY[
+               CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
+               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $4) AS newest
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -93,7 +104,9 @@ per_hash AS
         SUM(elapsed_time) AS total_elapsed_time,
         SUM(logical_reads) AS total_reads,
         SUM(logical_writes) AS total_writes,
-        COUNT(DISTINCT database_name) AS database_count
+        COUNT(DISTINCT database_name) AS database_count,
+        MAX(seen_hour) AS last_hour,
+        MAX(newest) AS newest
     FROM per_database
     GROUP BY query_hash
     HAVING SUM(executions) > 0
@@ -102,147 +115,166 @@ ranked AS
 (
     -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
-    -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
-    SELECT h.*, g.max_grant_kb AS peak_grant_kb,
+    -- measure ranks as 0, and so does a hash with no row in the grant span or a row that carries no grant (the -1 of the array).
+    SELECT h.*,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_writes, 0) DESC, h.total_worker_time DESC, h.query_hash) AS writes_rank,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(g.max_grant_kb, 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
+           ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(h.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
            ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
     FROM per_hash AS h
-    -- #7166: max_grant_kb is a per-plan high-water mark since that plan was cached, so MAX across a hash's plans is
-    -- the largest grant any plan ever had (the max_dop trap, #3648). The reading is the hash's newest row's, the same
-    -- choice max_dop makes: one probe per hash on idx_query_stats_server_hash_time, newest collection first, newest
-    -- plan first within it. Explicit NULLS LAST: DuckDB and Postgres default DESC null placement differently.
-    LEFT JOIN LATERAL
-    (
-        SELECT qs.max_grant_kb
-        FROM collect.query_stats AS qs
-        WHERE qs.server_id = $1
-        AND   qs.query_hash = h.query_hash
-        AND   qs.collection_time >= $2
-        AND   qs.delta_execution_count > 0
-        AND   {TimescaleSupport.IntervalHonestSourceFilter}
-        ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_worker_time DESC NULLS LAST
-        LIMIT 1
-    ) AS g ON true
 )
 SELECT
-    query_hash,
-    database_name,
-    total_executions,
-    total_worker_time / 1000.0 AS total_cpu_ms,
-    total_elapsed_time / 1000.0 AS total_duration_ms,
-    total_reads,
-    total_writes,
-    peak_grant_kb / 1024.0 AS peak_memory_mb,
-    database_count
-FROM ranked
-WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
-OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
-ORDER BY total_worker_time DESC, query_hash";
+    r.query_hash,
+    r.database_name,
+    r.total_executions,
+    r.total_worker_time / 1000.0 AS total_cpu_ms,
+    r.total_elapsed_time / 1000.0 AS total_duration_ms,
+    r.total_reads,
+    r.total_writes,
+    -- NULL when no grant was read: the picked row carries none (the -1 of the array), or the hash has no row in the grant span and its
+    -- last hour holds none. A grant of zero is a measurement and reads 0.
+    CASE WHEN r.newest IS NOT NULL THEN NULLIF(r.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
+    r.database_count
+FROM ranked AS r
+-- #11262: a KEPT hash with no row in the grant span (a window longer than the span) reads its last hour alone (one chunk, the batches of
+-- one hour), with the same row rule and order as the pass above. At most one probe per kept hash, and none for any other hash.
+LEFT JOIN LATERAL
+(
+    SELECT qs.max_grant_kb
+    FROM collect.query_stats AS qs
+    WHERE qs.server_id = $1
+    AND   qs.query_hash = r.query_hash
+    AND   r.newest IS NULL
+    AND   qs.collection_time >= GREATEST(r.last_hour, $2)
+    AND   qs.collection_time <  r.last_hour + INTERVAL '1 hour'
+    AND   qs.delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_worker_time DESC NULLS LAST
+    LIMIT 1
+) AS o ON true
+WHERE r.cpu_rank <= $3 OR r.duration_rank <= $3 OR r.reads_rank <= $3
+OR    r.writes_rank <= $3 OR r.memory_rank <= $3 OR r.executions_rank <= $3
+ORDER BY r.total_worker_time DESC, r.query_hash";
 
     /// <summary>How many of the window's newest hours the hourly route's grant pass reads from raw (<see cref="HighImpactQueriesSqlFor"/>).</summary>
     public const int GrantSpanHours = 24;
 
     /// <summary>
-    /// The hourly route of the high-impact read (#10095): <see cref="RelationSql"/> is the FROM item of the hourly rollup that keeps logical
-    /// reads and writes (<see cref="RollupCoverage.StitchedRelationSql"/> over <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>), read for
-    /// the whole hours in <c>[HourlyStartUtc, HourlyEndUtc)</c>. Raw rows answer the part of the window before the start and everything from
-    /// the end on. The end is the rollup's measured ceiling, so a bucket the rollup has not finished is never read.
+    /// #11213: the ceiling the grant pass reads <c>collect.query_stats_grant_hourly</c> to, or null to read raw. The smaller
+    /// of its watermark and <paramref name="route"/>'s, in whole hours, since the refresh jobs can lag apart. No hole check
+    /// (unlike <see cref="FinOpsIoHourlyRoute.HasNoHoleAsync"/>): the refresh re-materializes the last day every hour.
     /// </summary>
-    public sealed record HighImpactRoute(string RelationSql, DateTime HourlyStartUtc, DateTime HourlyEndUtc);
-
-    /// <summary>
-    /// The hourly route for a window that starts at <paramref name="cutoffUtc"/>, or null when the raw statement
-    /// (<see cref="HighImpactQueriesSql"/>) must answer: the store has no <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the rollup has no
-    /// measured floor or ceiling, or it holds no whole hour of the window. The rollup is read from the later of the window's first whole hour and
-    /// its own oldest bucket, so a rollup younger than the window still answers the hours it holds and raw answers the rest.
-    /// </summary>
-    public static HighImpactRoute? ResolveRoute(RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc)
+    public static async Task<DateTime?> ResolveGrantRollupCeilingAsync(
+        NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(coverage);
-        const string view = TimescaleSupport.QueryStatsIoHourlyView;
-        if (!rollups.Has(view)
-            || coverage.FloorOf(view) is not DateTime floor
-            || coverage.HourlyEndCeiling(view, cutoffUtc) is not DateTime ceiling)
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(route);
+
+        DateTime? watermark = null;
+        try
+        {
+            await using var probe = dataSource.CreateCommand(RollupMaterializationWatermark.WatermarkSql(GrantHourlyRollup.View));
+            probe.CommandTimeout = commandTimeoutSeconds;
+            watermark = await probe.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        }
+        catch (Exception ex) when (ex is PostgresException or InvalidCastException)
+        {
+            /* A store whose catalog cannot be read, or an older TimescaleDB whose catalog differs: the statement without the rollup answers. */
+            _ = ex;
+        }
+
+        if (watermark is not DateTime materialized)
         {
             return null;
         }
 
-        var firstWholeHour = CeilingHour(cutoffUtc);
-        var start = CeilingHour(floor) > firstWholeHour ? CeilingHour(floor) : firstWholeHour;
-        var end = FloorHour(ceiling);
+        var ceiling = FinOpsIoHourlyRoute.FloorHour(materialized);
+        if (route.HourlyEndUtc < ceiling)
+        {
+            ceiling = route.HourlyEndUtc;
+        }
 
-        /* #10226: the relation is built for the hours the route reads, from start, which is at or after the rollup's floor. A window that starts
-           before the floor would stitch the frozen interval hourly below it, and that relation carries no logical reads or writes. */
-        return end > start
-            ? new HighImpactRoute(coverage.StitchedRelationSql(view, "f", start, RollupCoverage.StitchTier.Hourly), start, end)
-            : null;
+        return ceiling >= FinOpsIoHourlyRoute.FloorHour(spanStartUtc) ? ceiling : null;
     }
 
     /// <summary>
-    /// <see cref="ResolveRoute"/> over the store's cached rollup probe, then the hole check: null (the raw statement answers) when the rollup
-    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows still hold (<see cref="RouteHasNoHoleAsync"/>).
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095), plus a tenth column, the hash's last hour. $4 is the
+    /// first rollup hour, $5 the rollup ceiling, $6 the grant pass start. Rollup buckets cover [$4, $5) and raw rows the rest,
+    /// with no overlap. Differences from raw: a kept bucket adds its no-delta samples too, the window reaches as far back as
+    /// the rollup, a hash with no grant row in the span ranks 0 (grant NULL if raw lacks its last hour, not zero), and ties
+    /// take the largest grant.
     /// </summary>
-    public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, DateTime cutoffUtc, CancellationToken cancellationToken)
-    {
-        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dataSource, cancellationToken);
-        var route = ResolveRoute(rollups, coverage, cutoffUtc);
-        return route is not null && await RouteHasNoHoleAsync(dataSource, route, cancellationToken) ? route : null;
-    }
+    public static string HighImpactQueriesSqlFor(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: false);
 
     /// <summary>
-    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows hold has a bucket in the rollup: the repair
-    /// pass's own hole scan, one range probe per hour (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>). A measured ceiling says the
-    /// rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage inside raw retention leaves hours the
-    /// rollup lacks and the raw rows still answer exactly. Only the hours at or after the oldest raw row are probed: older hours have no raw
-    /// rows to fall back to, so the rollup answers them as it holds them.
+    /// <see cref="HighImpactQueriesSqlFor"/> reading the grant span's whole hours from
+    /// <c>collect.query_stats_grant_hourly</c> (#11213), except the hour holding $6, which a refresh would cover only partly.
+    /// $7 is the rollup ceiling (at or below $5), raw is read from it, so no hour is read twice. Gated by
+    /// <see cref="ResolveGrantRollupCeilingAsync"/>.
     /// </summary>
-    public static Task<bool> RouteHasNoHoleAsync(NpgsqlDataSource dataSource, HighImpactRoute route, CancellationToken cancellationToken)
+    public static string HighImpactQueriesSqlForGrantRollup(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: true);
+
+    private static string BuildHourlySql(FinOpsIoHourlyRoute.Route route, bool grantRollup)
     {
         ArgumentNullException.ThrowIfNull(route);
-        return TimescaleSupport.RollupHoleFreeAsync(
-            dataSource, TimescaleSupport.QueryStatsIoHourlyView, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
-    }
 
-    private static DateTime FloorHour(DateTime instant) =>
-        new(instant.Year, instant.Month, instant.Day, instant.Hour, 0, 0, instant.Kind);
-
-    private static DateTime CeilingHour(DateTime instant)
-    {
-        var floor = FloorHour(instant);
-        return floor == instant ? instant : floor.AddHours(1);
-    }
-
-    /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, the same ranks and the same order, plus a tenth
-    /// column, the hash's last hour with an execution in the window (<see cref="HighImpactQuery.LastHourUtc"/>). $1 server_id,
-    /// $2 cutoff, $3 the scorer's per-measure keep count, $4 the first hour read from the rollup, $5 the rollup's ceiling, $6 where the grant
-    /// pass starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
-    ///
-    /// <para><b>Sums.</b> Three parts that never overlap: rollup buckets in <c>[$4, $5)</c>, raw rows in <c>[$2, $4)</c> (the partial first
-    /// hour, or the hours before a rollup that is younger than the window), and raw rows from <c>$5</c> on (the hours the rollup has not built).
-    /// The raw parts keep the raw statement's row rule. A rollup bucket is kept when it holds a sample that ran (<c>execution_count_max</c>
-    /// above zero), which is the bucket of every row the raw statement keeps.</para>
-    ///
-    /// <para><b>What differs from the raw statement.</b> (1) A kept bucket sums every sample in it that has an interval, so a sample with no
-    /// execution delta that shares its hour, database, hash and sql_handle with a sample that ran adds its own CPU, duration, reads and writes
-    /// (and a negative execution delta, if one is stored). The raw statement leaves that sample out. (2) The window reaches as far back as the
-    /// rollup does, where the raw statement stops at the oldest raw row. (3) The memory rank reads each hash's newest row from the raw rows of
-    /// the window's newest <see cref="GrantSpanHours"/> hours, in one grouped pass. A hash with no row there ranks on memory as 0. For a window of
-    /// <see cref="GrantSpanHours"/> hours or less that is every hash, so the rank is the raw statement's. (4) A kept hash with no row in that
-    /// span reads its grant from the raw rows of its last hour in the window, the same newest row the raw statement picks. When raw no longer
-    /// holds that hour the grant is NULL: nothing read it, and a zero is a measurement. (5) Among rows equal on collection time, plan creation time and CPU delta, the grant is the largest one,
-    /// where the raw statement takes whichever the sort returns first.</para>
-    ///
-    /// <para><b>What is the same.</b> A picked row that carries no grant reads NULL on both statements and ranks on memory as 0. The kept
-    /// set is the union of the top $3 hashes on each of the six measures, taken here as six top-$3 sorts over one materialized set.</para>
-    /// </summary>
-    public static string HighImpactQueriesSqlFor(HighImpactRoute route)
-    {
-        ArgumentNullException.ThrowIfNull(route);
+        /* #11213: with the rollup, raw is read from the rollup's ceiling ($7, at or below $5) and the span's hours below it come from the rollup.
+           Without it, raw is read from the earlier of the sums' start and the span's start, as before. */
+        var recentFloor = grantRollup ? "$7" : "LEAST($5, $6)";
+        var spanHours = grantRollup
+            ? $@"
+span_hours AS
+(
+    -- #11213: the grant span's whole hours below the grant rollup's ceiling ($7), from the hour after the one holding $6: each hour's pick,
+    -- read from the hourly rows. Collection time leads the pick, so an hour's pick is at or after $6 exactly when one of the hour's rows is,
+    -- and it is then the newest of them. The hour that holds $6 is read from raw in span_head, because a refresh skips a bucket its window
+    -- covers only in part, so that bucket can be missing from the rollup while the rollup's ceiling is past it. The rollup holds the hours the
+    -- refresh policy re-materializes each hour, and the gate has checked its ceiling.
+    SELECT g.query_hash, g.grant_pick AS newest
+    FROM collect.{GrantHourlyRollup.View} AS g
+    WHERE g.server_id = $1
+    AND   g.bucket >= date_trunc('hour', $6) + INTERVAL '1 hour'
+    AND   g.bucket <  $7
+    AND   g.grant_pick[1] >= CAST(EXTRACT(EPOCH FROM $6) * 1000000 AS bigint)
+),
+span_head AS
+(
+    -- #11213: the span's first partial hour, from $6 to the end of the hour that holds it (or $7 when that comes first, so no row is read
+    -- twice), from raw rows with the same row rule and the same pick as recent. It feeds the grant only, never the sums. The range is empty
+    -- when $7 is the hour that holds $6, and recent then reads the whole span.
+    SELECT query_hash,
+           MAX(ARRAY[
+               CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
+               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(max_grant_kb, -1)]) AS newest
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   collection_time >= $6
+    AND   collection_time <  LEAST(date_trunc('hour', $6) + INTERVAL '1 hour', $7)
+    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    GROUP BY query_hash
+),"
+            : "";
+        var grants = grantRollup
+            ? @"SELECT u.query_hash, MAX(u.newest) AS newest
+    FROM
+    (
+        SELECT query_hash, newest FROM recent WHERE newest IS NOT NULL
+        UNION ALL
+        SELECT query_hash, newest FROM span_hours
+        UNION ALL
+        SELECT query_hash, newest FROM span_head
+    ) AS u
+    GROUP BY u.query_hash"
+            : @"SELECT query_hash, MAX(newest) AS newest
+    FROM recent
+    WHERE newest IS NOT NULL
+    GROUP BY query_hash";
         return $@"
 WITH recent AS MATERIALIZED
 (
@@ -265,12 +297,12 @@ WITH recent AS MATERIALIZED
                COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $6) AS newest
     FROM collect.query_stats
     WHERE server_id = $1
-    AND   collection_time >= LEAST($5, $6)
+    AND   collection_time >= {recentFloor}
     AND   query_hash IS NOT NULL AND query_hash != ''
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
-),
+),{spanHours}
 parts AS
 (
     SELECT f.query_hash, f.database_name,
@@ -332,10 +364,7 @@ per_hash AS
 ),
 grants AS
 (
-    SELECT query_hash, MAX(newest) AS newest
-    FROM recent
-    WHERE newest IS NOT NULL
-    GROUP BY query_hash
+    {grants}
 ),
 ranked AS MATERIALIZED
 (
@@ -402,19 +431,12 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     }
 
     /// <summary>
-    /// The sample text and stored plan for the kept query hashes. $1 server_id, $2 cutoff, $3 the kept query hashes (text[]), $4 where the
-    /// sample span starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now), $5 each kept hash's last hour with an
-    /// execution in the window (timestamp[], in $3's order, NULL as a whole or per hash when the candidate statement did not measure it).
-    /// One row per hash; a hash with no text or plan returns NULL in that column. The plan comes back as text or as gzip bytes, whichever
-    /// its row's dimension holds (#2069: post-V54 plans are gzip bytes with the text NULL).
-    ///
-    /// <para><b>The rule (#10095).</b> The text is the one of the hash's busiest row in the sample span that has a text, and the plan the
-    /// one of its busiest row there that has a plan. The span is the window's newest <see cref="GrantSpanHours"/> hours, so for a window of
-    /// that length or less it is the busiest row of the whole window. A hash with no such row in the span takes its newest row that has
-    /// one: in its last hour of the window when $5 names it (one hour of one chunk), else anywhere in the window before the span. A pick
-    /// over the whole window reads every raw row of every kept hash, which on compressed chunks is every segment of the window.</para>
+    /// Sample text and plan for the kept hashes. $1 server, $2 cutoff, $3 hashes, $4 span start, $5 each hash's last hour
+    /// (NULL if unmeasured). Post-V54 plans are gzip bytes (#2069). The busiest row in the span with a text or plan wins,
+    /// else the newest, so compressed chunks are not all read (#10095). The full tie order (#11213) keeps the plan stable and
+    /// matches the <see cref="PickHourlyRollup"/> keys.
     /// </summary>
-    public const string HighImpactSampleLookupSql = @"
+    public static readonly string HighImpactSampleLookupSql = @"
 SELECT
     h.query_hash,
     LEFT(COALESCE(ts.query_text, tf.query_text, td.query_text), 200) AS sample_query_text,
@@ -434,7 +456,7 @@ LEFT JOIN LATERAL (
     AND   qs.collection_time >= $4
     AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
     ORDER BY qs.delta_execution_count DESC NULLS LAST, qs.collection_time DESC, qs.creation_time DESC NULLS LAST,
-             qs.query_text, qs.query_text_digest
+             (qs.query_text IS NOT NULL) DESC, qs.query_text_digest ASC NULLS LAST, qs.query_text
     LIMIT 1) AS ts ON true
 -- No text in the span: the newest row that has one, in the hash's last hour of the window, or before the span when that hour is not known.
 LEFT JOIN LATERAL (
@@ -455,7 +477,8 @@ LEFT JOIN LATERAL (
     AND   qs.query_hash = h.query_hash
     AND   qs.collection_time >= $4
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
-    ORDER BY qs.delta_execution_count DESC NULLS LAST
+    ORDER BY qs.delta_execution_count DESC NULLS LAST, qs.collection_time DESC,
+             (qs.query_plan_xml IS NOT NULL) DESC, qs.query_plan_digest DESC NULLS LAST, qs.query_plan_xml
     LIMIT 1) AS ps ON true
 LEFT JOIN LATERAL (
     SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
@@ -467,7 +490,169 @@ LEFT JOIN LATERAL (
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
     ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
     LIMIT 1) AS pf ON true
-LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.query_plan_digest)";
+"
+        + PayloadDimensions.RoutedPlanContentLateral("pds", "COALESCE(ps.query_plan_digest, pf.query_plan_digest)", "pd");
+
+    /// <summary>
+    /// <see cref="HighImpactSampleLookupSql"/> using <c>collect.query_stats_pick_hourly</c> for the span's whole hours below
+    /// ceiling $6 (#11213), raw for the edges. The largest sortable key names that statement's row. Digests are lowercase hex
+    /// (text keys mirror digits so the largest key is the smallest digest), an inline pick matches every key field, and every
+    /// <c>MAX</c> over a key is <c>COLLATE "C"</c>. Gated by <see cref="ResolvePickRollupCeilingAsync"/>.
+    /// </summary>
+    public static readonly string HighImpactSampleLookupSqlForPickRollup = $@"
+WITH h AS
+(
+    SELECT u.query_hash, ($5::timestamp[])[u.position] AS last_hour, u.position
+    FROM unnest($3::text[]) WITH ORDINALITY AS u(query_hash, position)
+),
+edges AS MATERIALIZED
+(
+    -- The span's first partial hour and the hours past the pick rollup's ceiling ($6): their rows, as the same keys the rollup holds.
+    SELECT query_hash,
+           {PickHourlyRollup.TextPickKeySql} AS text_pick,
+           {PickHourlyRollup.PlanPickKeySql} AS plan_pick
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   query_hash = ANY($3::text[])
+    AND   ((collection_time >= $4 AND collection_time < LEAST(date_trunc('hour', $4) + INTERVAL '1 hour', $6)) OR collection_time >= $6)
+    GROUP BY query_hash
+),
+hours AS
+(
+    -- The span's whole hours below the ceiling: each hour's picks. The rollup has one index per GROUP BY column: (bucket), (query_hash, bucket)
+    -- and (server_id, bucket) (#11483). A bare query_hash test lets the planner take the (query_hash, bucket) index, which reads every server's rows
+    -- of each kept hash and drops the other servers afterwards. The test on query_hash || '' is a test no index serves, so the planner reads this
+    -- server's rows of the bucket range through (server_id, bucket) and tests each row as the scan returns it, with nothing held in memory.
+    SELECT p.query_hash, p.text_pick, p.plan_pick
+    FROM collect.{PickHourlyRollup.View} AS p
+    WHERE p.server_id = $1
+    AND   p.query_hash || '' = ANY($3::text[])
+    AND   p.bucket >= date_trunc('hour', $4) + INTERVAL '1 hour'
+    AND   p.bucket <  $6
+),
+picks AS
+(
+    SELECT u.query_hash, MAX(u.text_pick COLLATE ""C"") AS text_pick, MAX(u.plan_pick COLLATE ""C"") AS plan_pick
+    FROM (SELECT query_hash, text_pick, plan_pick FROM edges UNION ALL SELECT query_hash, text_pick, plan_pick FROM hours) AS u
+    GROUP BY u.query_hash
+),
+dec AS
+(
+    -- Text key: 20 digits of execution count, 17 of collection time, 17 of plan creation time, the inline flag (character 55), then the mirrored hex digest.
+    -- Plan key: 20 digits of execution count, 17 of collection time, the inline flag (character 38), then the hex digest.
+    SELECT h.query_hash, h.last_hour, h.position,
+           pk.text_pick IS NOT NULL AS has_text, pk.plan_pick IS NOT NULL AS has_plan,
+           substr(pk.text_pick, 55, 1) = '1' AS text_inline,
+           CAST(substr(pk.text_pick, 1, 20) AS numeric) AS text_count,
+           CAST(substr(pk.text_pick, 38, 17) AS bigint) AS text_created,
+           decode(NULLIF(translate(substr(pk.text_pick, 56), 'fedcba9876543210', '0123456789abcdef'), ''), 'hex') AS text_digest,
+           TIMESTAMP '1970-01-01' + CAST(substr(pk.text_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS text_time,
+           substr(pk.plan_pick, 38, 1) = '1' AS plan_inline,
+           CAST(substr(pk.plan_pick, 1, 20) AS numeric) AS plan_count,
+           decode(NULLIF(substr(pk.plan_pick, 39), ''), 'hex') AS plan_digest,
+           TIMESTAMP '1970-01-01' + CAST(substr(pk.plan_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS plan_time
+    FROM h
+    LEFT JOIN picks AS pk ON pk.query_hash = h.query_hash
+)
+SELECT
+    d.query_hash,
+    LEFT(COALESCE(tx.query_text, tf.query_text, td.query_text), 200) AS sample_query_text,
+    COALESCE(tx.query_text, tf.query_text, td.query_text) AS full_query_text,
+    COALESCE(px.query_plan_xml, pf.query_plan_xml, pd.query_plan_xml) AS query_plan_xml,
+    pd.query_plan_gz
+FROM dec AS d
+LEFT JOIN LATERAL (
+    SELECT qs.query_text FROM collect.query_stats AS qs
+    WHERE d.text_inline
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time = d.text_time
+    -- The row the key names, not any inline row of the instant (#11213): the key's execution count and plan creation time (each in the key's own
+    -- encoding), the raw statement's eligibility test, an inline text and the digest. Rows equal on all of those tie on the text, as the raw statement's last key.
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.text_count
+    AND   COALESCE(CAST(EXTRACT(EPOCH FROM qs.creation_time) * 1000000 AS bigint), -1) + 1 = d.text_created
+    AND   qs.query_text IS NOT NULL
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
+    AND   qs.query_text_digest IS NOT DISTINCT FROM d.text_digest
+    ORDER BY qs.query_text
+    LIMIT 1) AS tx ON true
+LEFT JOIN LATERAL (
+    SELECT qs.query_text, qs.query_text_digest FROM collect.query_stats AS qs
+    WHERE NOT d.has_text
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(d.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(d.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST,
+             qs.query_text, qs.query_text_digest
+    LIMIT 1) AS tf ON true
+LEFT JOIN query_text_dim AS td ON td.digest = COALESCE(d.text_digest, tf.query_text_digest)
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml FROM collect.query_stats AS qs
+    WHERE d.plan_inline
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time = d.plan_time
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.plan_count
+    AND   qs.query_plan_xml IS NOT NULL
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    AND   qs.query_plan_digest IS NOT DISTINCT FROM d.plan_digest
+    ORDER BY qs.query_plan_xml
+    LIMIT 1) AS px ON true
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
+    WHERE NOT d.has_plan
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(d.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(d.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
+    LIMIT 1) AS pf ON true
+LEFT JOIN LATERAL (SELECT COALESCE(d.plan_digest, pf.query_plan_digest) AS digest) AS pdg ON true{PayloadDimensions.RoutedPlanContentLateral("pds", "pdg.digest", "pd")}
+ORDER BY d.position";
+
+    /// <summary>
+    /// #11213: the ceiling for <see cref="HighImpactSampleLookupSqlForPickRollup"/>, or null to run
+    /// <see cref="HighImpactSampleLookupSql"/>. The smaller of the watermarks, and null until past the hour holding
+    /// <paramref name="spanStartUtc"/>. A missing hour never drops a pick: hours at or past the ceiling come from raw.
+    /// </summary>
+    public static async Task<DateTime?> ResolvePickRollupCeilingAsync(
+        NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route? route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+
+        DateTime? watermark = null;
+        try
+        {
+            await using var probe = dataSource.CreateCommand(RollupMaterializationWatermark.WatermarkSql(PickHourlyRollup.View));
+            probe.CommandTimeout = commandTimeoutSeconds;
+            watermark = await probe.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        }
+        catch (Exception ex) when (ex is PostgresException or InvalidCastException)
+        {
+            /* A store whose catalog cannot be read, or an older TimescaleDB whose catalog differs: the lookup without the rollup answers. */
+            _ = ex;
+        }
+
+        if (watermark is not DateTime materialized)
+        {
+            return null;
+        }
+
+        var ceiling = FinOpsIoHourlyRoute.FloorHour(materialized);
+        if (route is not null && route.HourlyEndUtc < ceiling)
+        {
+            ceiling = route.HourlyEndUtc;
+        }
+
+        return ceiling >= FinOpsIoHourlyRoute.FloorHour(spanStartUtc).AddHours(1) ? ceiling : null;
+    }
+
+    /// <summary>The sample lookup that answers when the pick rollup's ceiling is <paramref name="pickCeilingUtc"/>: the rollup statement when it has one, else <see cref="HighImpactSampleLookupSql"/>.</summary>
+    public static string SampleLookupSqlFor(DateTime? pickCeilingUtc) =>
+        pickCeilingUtc is null ? HighImpactSampleLookupSql : HighImpactSampleLookupSqlForPickRollup;
 
     /// <summary>Where the sample span and the hourly route's grant span start: <see cref="GrantSpanHours"/> hours before
     /// <paramref name="nowUtc"/>, never earlier than the cutoff.</summary>
@@ -477,8 +662,8 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         return start > cutoffUtc ? start : cutoffUtc;
     }
 
-    /// <summary>Binds <see cref="HighImpactSampleLookupSql"/>'s five parameters for the kept rows.</summary>
-    public static void BindSampleLookup(NpgsqlCommand lookup, int serverId, DateTime cutoffUtc, DateTime nowUtc, IReadOnlyList<HighImpactQuery> kept)
+    /// <summary>Binds <see cref="HighImpactSampleLookupSql"/>'s five parameters for the kept rows, and <see cref="HighImpactSampleLookupSqlForPickRollup"/>'s sixth, the pick rollup's ceiling, when <paramref name="pickCeilingUtc"/> is given.</summary>
+    public static void BindSampleLookup(NpgsqlCommand lookup, int serverId, DateTime cutoffUtc, DateTime nowUtc, IReadOnlyList<HighImpactQuery> kept, DateTime? pickCeilingUtc = null)
     {
         ArgumentNullException.ThrowIfNull(lookup);
         ArgumentNullException.ThrowIfNull(kept);
@@ -495,6 +680,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         lookup.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = hashes });
         lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
         lookup.Parameters.Add(new NpgsqlParameter<DateTime?[]> { TypedValue = lastHours, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp });
+        if (pickCeilingUtc is DateTime ceiling)
+        {
+            lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(ceiling, DateTimeKind.Unspecified) });
+        }
     }
 
     /// <summary>Reads the window's scorable query_hash aggregates for one server and returns the scored high-impact set.</summary>
@@ -503,22 +692,22 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         (await ReadRoutedAsync(dataSource, serverId, hoursBack, commandTimeoutSeconds, cancellationToken, topN)).Rows;
 
     /// <summary>
-    /// <see cref="ReadAsync"/> with the route that answered (#10095): the hourly rollup for the whole hours it has built when the store has one
-    /// with a measured floor and ceiling (<see cref="ResolveRouteAsync"/>), raw otherwise. A null route is the raw statement. The caller's
-    /// window notice needs it: a window the rollup answers reaches further back than raw does.
+    /// <see cref="ReadAsync"/> with the route that answered (#10095): the hourly rollup for the whole hours it has built when the store
+    /// has one with a measured floor and ceiling (<see cref="FinOpsIoHourlyRoute.ResolveAsync"/>), raw otherwise. A null route is the
+    /// raw statement. The caller's window notice needs it, because a window the rollup answers reaches further back than raw.
     /// </summary>
-    public static async Task<(List<HighImpactQuery> Rows, HighImpactRoute? Route)> ReadRoutedAsync(
+    public static async Task<(List<HighImpactQuery> Rows, FinOpsIoHourlyRoute.Route? Route)> ReadRoutedAsync(
         NpgsqlDataSource dataSource, int serverId, int hoursBack, int commandTimeoutSeconds, CancellationToken cancellationToken, int topN = 10)
     {
         var now = DateTime.UtcNow;
         var cutoff = now.AddHours(-hoursBack);
-        var route = await ResolveRouteAsync(dataSource, cutoff, cancellationToken);
+        var route = await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, cutoff, cancellationToken);
         return (await ReadWithRouteAsync(dataSource, serverId, cutoff, now, route, commandTimeoutSeconds, cancellationToken, topN), route);
     }
 
     /// <summary>The scored high-impact set for the window that starts at <paramref name="cutoffUtc"/>, over <paramref name="route"/> (null reads raw).</summary>
     public static async Task<List<HighImpactQuery>> ReadWithRouteAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, HighImpactRoute? route, int commandTimeoutSeconds,
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, FinOpsIoHourlyRoute.Route? route, int commandTimeoutSeconds,
         CancellationToken cancellationToken, int topN = 10)
     {
         var cutoff = cutoffUtc;
@@ -529,9 +718,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
             return kept;
 
         /* The text and plan lookups run for the kept rows only (#6803), over the sample span (#10095). */
-        await using var lookup = dataSource.CreateCommand(HighImpactSampleLookupSql);
+        var pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
+        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeiling));
         lookup.CommandTimeout = commandTimeoutSeconds;
-        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept);
+        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept, pickCeiling);
 
         var byHash = new Dictionary<string, HighImpactQuery>(kept.Count, StringComparer.Ordinal);
         foreach (var q in kept) byHash[q.QueryHash] = q;
@@ -552,26 +742,18 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
     }
 
     /// <summary>
-    /// The window's query_hash aggregates the scorer can keep (#8084): the top <paramref name="topN"/> hashes on each
-    /// of its six measures, unscored, in CPU order. At most six times <paramref name="topN"/> rows, however many
-    /// hashes the window holds. <see cref="HighImpactScorer.Score"/> over these rows is the same result as over every
-    /// hash in the window: a hash outside every measure's top <paramref name="topN"/> is never kept, and the shares and
-    /// percent ranks are computed over the kept set alone.
-    /// </summary>
-    public static Task<List<HighImpactQuery>> ReadCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        ReadRoutedCandidatesAsync(dataSource, serverId, cutoffUtc, topN, commandTimeoutSeconds, route: null, nowUtc: DateTime.UtcNow, cancellationToken);
-
-    /// <summary>
-    /// <see cref="ReadCandidatesAsync"/> over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is
-    /// given, the raw statement when it is null. <paramref name="nowUtc"/> places the grant span of the hourly statement: its newest
-    /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff.
+    /// The hash aggregates the scorer can keep (#8084): the top <paramref name="topN"/> on each of six measures, unscored.
+    /// Scoring these equals scoring every hash. <paramref name="route"/> picks the hourly statement, null the raw one.
+    /// <paramref name="nowUtc"/> places the grant span (#11262), and there is no clockless overload (#11322).
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, HighImpactRoute? route, DateTime nowUtc,
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, FinOpsIoHourlyRoute.Route? route, DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand(route is null ? HighImpactQueriesSql : HighImpactQueriesSqlFor(route));
+        var spanStart = SpanStart(cutoffUtc, nowUtc);
+        var grantCeiling = route is null ? null : await ResolveGrantRollupCeilingAsync(dataSource, route, spanStart, commandTimeoutSeconds, cancellationToken);
+        await using var command = dataSource.CreateCommand(
+            route is null ? HighImpactQueriesSql : grantCeiling is null ? HighImpactQueriesSqlFor(route) : HighImpactQueriesSqlForGrantRollup(route));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
@@ -580,7 +762,13 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         {
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
+        }
+
+        /* The grant span start: $6 of the hourly statement, $4 of the raw one (#11262). */
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(spanStart, DateTimeKind.Unspecified) });
+        if (grantCeiling is DateTime rollupCeiling)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rollupCeiling, DateTimeKind.Unspecified) });
         }
 
         var rows = new List<HighImpactQuery>();

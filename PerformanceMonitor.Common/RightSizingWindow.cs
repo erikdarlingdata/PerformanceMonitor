@@ -11,9 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The window a FinOps right-sizing recommendation names for the samples it read. The rules read at most 7 days,
-/// but a server monitored for two hours has two hours of samples; saying "over the last 7 days" about them
-/// overstates the evidence. <see cref="Describe"/> renders the span the samples actually cover, capped at 7 days.
+/// The window a FinOps right-sizing recommendation names for the samples it read. A server monitored for two hours
+/// has two hours of samples, so "over the last 7 days" would overstate the evidence. <see cref="Describe"/>
+/// renders the span the samples cover, capped at 7 days.
 /// </summary>
 public static class RightSizingWindow
 {
@@ -22,10 +22,8 @@ public static class RightSizingWindow
 
     /// <summary>
     /// "12 samples over 45 minutes", "1,200 samples over 1 hour", "24 samples over 4 days": the sample count and the
-    /// span between the oldest and newest sample, never "the last X" (samples days apart do not cover the time between
-    /// them). The span is rounded DOWN to the whole unit (never claiming more than was observed), in minutes under an
-    /// hour, hours under two days, days from there, never more than the cap. A span under a minute reads
-    /// "N samples within a minute"; one sample reads "1 sample" and none "no samples".
+    /// span between the oldest and newest sample, rounded DOWN to the whole unit, capped at 7 days. A span under a
+    /// minute reads "N samples within a minute", one sample "1 sample", none "no samples".
     /// </summary>
     public static string Describe(long sampleCount, TimeSpan span)
     {

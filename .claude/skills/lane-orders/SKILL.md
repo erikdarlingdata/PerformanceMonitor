@@ -7,7 +7,7 @@ disable-model-invocation: false
 
 # Lane orders
 
-One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still gets one branch and one PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
+One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still starts with one branch and one PR. A part that works on its own can merge first, and later parts then go in a new PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
 
 The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`, `<PG_RUNTIME_ZIP>`. If one is unfilled, don't invent a value. Skip the step that needs it and say so in the PR body.
 
@@ -31,6 +31,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 ## Worktree and branch
 
 - To create your worktree: `git -C <repo> fetch origin`, then `git -C <repo> worktree add -b fix/<issue>-<slug> <worktrees>/<name> origin/dev`. One branch per issue.
+- A fix found during the release gates is the exception: the brief names `release/<version>`. Create your worktree from `origin/release/<version>`, and open the PR with base `release/<version>`, not `dev`. Merge `origin/release/<version>` where these orders say `origin/dev`.
 - An issue that several lanes build shares one issue branch, `fix/<issue>-<slug>`, which the coordinator creates and names in each brief. Create your worktree from `origin/<issue branch>` on a branch of your own (`fix/<issue>-<slug>-<part>`). When done: fetch, `git merge origin/<issue branch>`, rerun your targeted tests, and `git push origin HEAD:<issue branch>`. If rejected, fetch, merge and push again. Never force-push.
 - Before the last gate run, `git merge origin/dev`. Never rebase. Resolve by keeping both sides.
 - At the end, remove your worktree and local branch.
@@ -61,22 +62,19 @@ Before you build or run tests, read `build-and-test.md` in this folder.
    - Anything else that drags (a test, a build, a rig step) is a bug too. Find out why before you run it again, and
      say what you found in the PR body.
    - The product's time bars, and the check behind each, are in `PERF-BARS.md` in this folder. Name the row your change moves.
-   - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
-     the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
-3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
+3. Fix it in the surrounding style. Write comments by the comment rules in the repo `CLAUDE.md`. Results stay identical unless the issue asks otherwise.
 4. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
 
 While you work:
 - Lite parity is mandatory: make the same fix in Lite wherever the same read or pattern exists there.
 - A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
 - A failure that survives two fixes stops that item. Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
-- Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
+- Fix small in-lane defects in the same PR. File an issue only for large or design-level work of your own task.
 - A review finding you think is wrong: answer it in the PR body with the file and symbol that refute it, or the ruling that settles it. "Intentional" alone is not an answer. Evidence the reviewer cannot read goes to the coordinator, not into an argument. If you cannot cite either, fix it.
-   - The Evidence and Reversible lines are adapted from the `pr` skill in github.com/mattpocock/skills (MIT license), and the contest rule from the `egm-resolve` skill in github.com/google/elephant-goldfish-model (Apache-2.0 license).
 
 ## Store migrations
 
-Before you add a store migration, read `migrations.md` in this folder.
+Before you add a store migration, read `migrations.md` in this folder. For a new Darling PostgreSQL collector, store column, rollup, MCP read, analysis fact or panel, read `darling-touch-points.md` in this folder first: it lists the files to edit and the test classes that pin them.
 
 ## Finish
 
@@ -91,7 +89,7 @@ Before you add a store migration, read `migrations.md` in this folder.
   - one line starting "Release note:" that says what changed for a user. A CI-only PR says "Release note: none (CI only)." and an internal one says "Release note: none (internal)."
 - A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body or the test-count check fails (#11107). Branch protection does not require it, but merge flows treat a red test-count as blocking. A fix normally adds one behaviour test that fails on the old code.
 - Public text (PR bodies, issue comments, commit messages) never uses the words lane, coordinator, rig, brief, ruling, flake, verifier, wave, scratchpad, playwright or census (say "source check"). It has no em dashes and no semicolons. It names no server, and gives no field figure beyond what the issue says.
-- On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue. Lanes that fix review findings push to the PR's own branch.
+- On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue unless your brief names a new branch for your part. Lanes that fix review findings push to the PR's own branch.
 - Write the PR body in one Write, from the diff and your numbers. Never run the plain-English checker on it.
 - The PR body claims only what the code does. Check every sentence against the diff, the negative ones too. A change to a description must not read as a change to behavior. Name every user-visible change.
 - Don't mark it ready, don't merge, and don't enable auto-merge. The coordinator does that after verifying.

@@ -2,9 +2,8 @@ namespace PerformanceMonitorLite.Database;
 
 /// <summary>
 /// #7812: what <c>DuckDbInitializer.MigrateViaParquetAsync</c> leaves behind when the rebuilt database starts without all of
-/// the old data (the export failed, or the Parquet import failed, which can leave part of it loaded). The initializer sets
-/// it only then: a rebuild whose import worked records nothing. <paramref name="ExportFolder"/> is set only when the export
-/// worked and the import did not.
+/// the old data (the export failed, or the Parquet import failed and left part loaded). Set only then.
+/// <paramref name="ExportFolder"/> is set only when the export worked and the import did not.
 /// </summary>
 internal sealed record DatabaseRebuildOutcome(string BackupPath, string? ExportFolder)
 {

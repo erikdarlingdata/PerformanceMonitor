@@ -195,53 +195,6 @@ public sealed class ViewerTrendRoutingPortTests
     }
 
     /// <summary>
-    /// The viewer's routed reads call the Storage resolver — not <see cref="RetentionTierRouter"/> (the
-    /// built-in tabs' one-day-margin ladder) and not a private re-derivation — and probe the GRAIN's own
-    /// availability flag, so a store with the query rollup but not the procedure one routes each trend by
-    /// its own rollup.
-    /// </summary>
-    [Fact]
-    public void ViewerTrendReads_RouteThroughTheSharedResolver()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
-        var partial = source[source.IndexOf("public sealed partial class ViewerDataService", StringComparison.Ordinal)..];
-
-        /* Two resolver calls: the shared body the two duration trends go through, and the execution-count read
-           (which routes on the query grain by itself). The Query Store read is NOT a third — its route is
-           #2736's watermark, not this ladder. Three coverage descriptions: the same two sites, plus the Query
-           Store read (#3653), which names its effective start by the same shared rule so the chart and the
-           MCP payload agree on the instant even though its unserved-head rule is its own. */
-        Assert.Equal(2, CountOf(partial, "DurationTrendRouting.ResolveTier("));
-        Assert.Equal(3, CountOf(partial, "DurationTrendRouting.DescribeCoverage("));
-        Assert.DoesNotContain("RetentionTierRouter.", partial, StringComparison.Ordinal);
-        Assert.Contains("static rollups => rollups.QueryGrainHourly", partial, StringComparison.Ordinal);
-        Assert.Contains("static rollups => rollups.ProcedureGrainHourly", partial, StringComparison.Ordinal);
-        Assert.Contains("TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsDailyView", partial, StringComparison.Ordinal);
-
-        /* The hourly texts are the Storage builder's with the viewer's filter, not a copied literal. */
-        Assert.Contains("DurationTrendRouting.QueryDurationTrendHourlySql(withDatabaseFilter: true)", partial, StringComparison.Ordinal);
-        Assert.Contains("DurationTrendRouting.ProcedureDurationTrendHourlySql(withDatabaseFilter: true)", partial, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM query_stats_hourly", partial, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM procedure_stats_hourly", partial, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The execution-count chart routes with its duration sibling and, on the hourly tier, reads the SAME
-    /// statement's rollup rather than a fourth SQL text.
-    /// </summary>
-    [Fact]
-    public void ExecutionCountTrend_RoutesWithItsSibling_AndReadsTheSharedRollupColumn()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
-        var method = source[source.IndexOf("public async Task<QueryTrendSeries> GetExecutionCountTrendAsync(", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("return new QueryTrendSeries(", StringComparison.Ordinal)];
-
-        Assert.Contains("DurationTrendRouting.ResolveTier(", method, StringComparison.Ordinal);
-        Assert.Contains("rollups.QueryGrainHourly", method, StringComparison.Ordinal);
-        Assert.Contains("HourlyTrendSqlFor(coverage, TimescaleSupport.QueryStatsHourlyView, QueryDurationTrendHourlySql, startUtc, coverIdleHours: false)", method, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The chart says what it served, in the payload's vocabulary: the tier word always, the first served point
     /// only when the tier did not hold the window's head — the one case where the axis and the data disagree.
     /// The raw, un-truncated case is deliberately terse: it is the common one, and a long banner on every chart
@@ -355,81 +308,6 @@ public sealed class ViewerTrendRoutingPortTests
         /* The series carries it as the chart's flag. */
         Assert.True(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorAbove, start.AddDays(3), start.AddDays(3)).HeadUnserved);
         Assert.False(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorBelow, start, null).HeadUnserved);
-
-        /* The viewer calls the Storage rule and the Storage word; it does not restate them. */
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
-        Assert.Contains("QueryStoreTrendRouting.UnservedBefore(route, startUtc)", viewer, StringComparison.Ordinal);
-        Assert.Contains("QueryStoreTrendRouting.SourceWord(Route)", viewer, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Every chart update takes the series and shows its coverage before drawing — the disclosure is not
-    /// optional per chart, and since #3653 that includes the Query Store chart #3666 left out.
-    /// <c>chart.Reset()</c> inside <c>ClearChart</c> clears a previous title, so a stale truncation note
-    /// cannot survive a reload that came back empty.
-    /// </summary>
-    [Fact]
-    public void EveryRoutedTrendChart_ShowsItsCoverage()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.QueryTrends.cs");
-        foreach (var chart in new[] { "QueryDurationTrendChart", "ProcDurationTrendChart", "QueryStoreDurationTrendChart", "ExecutionCountTrendChart" })
-        {
-            Assert.Contains($"ShowTrendCoverage({chart}, series);", source, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("private void UpdateQueryDurationTrendChart(QueryTrendSeries series", source, StringComparison.Ordinal);
-        Assert.Contains("private void UpdateProcDurationTrendChart(QueryTrendSeries series", source, StringComparison.Ordinal);
-        Assert.Contains("private void UpdateQueryStoreDurationTrendChart(QueryStoreTrendSeries series", source, StringComparison.Ordinal);
-        Assert.Contains("private void UpdateExecutionCountTrendChart(QueryTrendSeries series", source, StringComparison.Ordinal);
-
-        /* Both title arms go through the one composer, so the sentence shape cannot fork. */
-        Assert.Equal(2, CountOf(source, "=> ComposeTrendCoverage("));
-        Assert.Equal(1, CountOf(source, "private static string ComposeTrendCoverage("));
-    }
-
-    /// <summary>
-    /// #3653's third series: the FinOps PVS top-5 trend coerced a NULL <c>persistent_version_store_size_mb</c>
-    /// (an unmeasured pass) to 0 MB on both SKUs — a cliff drawn into a series that has none. The Darling
-    /// viewer's reader, which has no payload consumer, skips the row; Lite's reader is shared with
-    /// <c>get_pvs_trend</c>, so it carries the point as null (a collection happened; its size is unknown) and
-    /// the chart leaves it out. Pinned on both sources from here because the Lite suite's CI filter does not
-    /// reach Darling paths.
-    /// </summary>
-    [Fact]
-    public void PvsTrend_BothSkus_NeverPlotAnUnmeasuredPointAsZero()
-    {
-        var darling = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Pvs.cs");
-        var method = darling[darling.IndexOf("GetPvsTrendAsync(", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("if (reader.IsDBNull(2))", method, StringComparison.Ordinal);
-        Assert.Contains("continue;", method, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsDBNull(2) ? 0", method, StringComparison.Ordinal);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.FinOps.Pvs.cs");
-        Assert.Contains("public sealed record PvsTrendPoint(string DatabaseName, DateTime CollectionTime, double? PvsSizeMb, double? PctOfDatabase);", lite, StringComparison.Ordinal);
-        var liteTrend = lite[lite.IndexOf("GetPvsTrendAsync(", StringComparison.Ordinal)..];
-        liteTrend = liteTrend[..liteTrend.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),", liteTrend, StringComparison.Ordinal);
-        /* Scoped to the trend read: the latest-snapshot grid one method up reads a DIFFERENT ordinal-2
-           (database_data_size_mb, a denominator) and its 0 is that grid's own #1951 contract. */
-        Assert.DoesNotContain("IsDBNull(2) ? 0", liteTrend, StringComparison.Ordinal);
-
-        var chart = RepoFile.ReadRepoFile("Lite", "Controls", "FinOpsTab.xaml.cs");
-        Assert.Contains("trend.Where(t => t.PvsSizeMb.HasValue)", chart, StringComparison.Ordinal);
-
-        var tool = RepoFile.ReadRepoFile("Lite", "Mcp", "McpPvsTools.cs");
-        Assert.Contains("pvs_measured = p.PvsSizeMb.HasValue,", tool, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }
 

@@ -85,8 +85,8 @@ public sealed class TopProceduresDetailLiveTests
             using var f = JsonDocument.Parse(full);
             var procs = f.RootElement.GetProperty("procedures").EnumerateArray().ToList();
             var fp = procs.First(x => x.GetProperty("full_name").GetString() == "dbo.usp_Full");
-            Assert.Equal("2026-03-04T09:06:07.0000000", fp.GetProperty("last_execution_time").GetString());
-            Assert.Equal("2026-03-01T06:03:04.0000000", fp.GetProperty("cached_time").GetString());
+            Assert.Equal("2026-03-04T09:06:07.0000000Z", fp.GetProperty("last_execution_time").GetString());
+            Assert.Equal("2026-03-01T06:03:04.0000000Z", fp.GetProperty("cached_time").GetString());
             Assert.Equal(80, fp.GetProperty("max_logical_reads").GetInt64());
             Assert.Equal(5_000_000_000L, fp.GetProperty("max_physical_reads").GetInt64());
             Assert.Equal(1, fp.GetProperty("min_spills").GetInt64());

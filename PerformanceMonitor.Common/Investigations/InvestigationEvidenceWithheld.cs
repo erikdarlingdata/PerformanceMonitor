@@ -11,8 +11,7 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// What a frozen investigation evidence row says when the statement filter withheld a whole document it is read from (#9873):
 /// a deadlock graph (<c>graph_withheld</c>), a blocked-process report (<c>report_withheld</c>) or a stored plan
-/// (<c>good_plan_withheld</c>, <c>bad_plan_withheld</c>). Darling's capture and Lite's capture both write these sentences, so a
-/// reader sees the same words from either product.
+/// (<c>good_plan_withheld</c>, <c>bad_plan_withheld</c>). Darling's and Lite's captures write the same sentences.
 /// </summary>
 internal static class InvestigationEvidenceWithheld
 {

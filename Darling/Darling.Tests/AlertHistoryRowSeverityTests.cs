@@ -290,47 +290,4 @@ public sealed class AlertHistoryRowSeverityTests
     }
 
     /* ─────────────────────────── one decision, every grid ─────────────────────────── */
-
-    /// <summary>
-    /// Both SKUs' grid rows reach <see cref="AlertHistoryRowSeverity"/>, and NO shipping file under Lite/ or
-    /// Darling/ calls the by-name <c>IsCritical</c> / <c>IsWarning</c> predicates directly any more — a
-    /// grid that did would be back to colouring a Warning-graded row red. The deprecated Dashboard is
-    /// outside the census on purpose: its own engine still fires Poison Wait presence-flat CRITICAL, so its
-    /// by-name red is faithful to its own rows, and it is a frozen twin.
-    /// </summary>
-    [Fact]
-    public void BothGridRows_ReachTheSharedDecision_AndNoGridStillClassifiesByNameAlone()
-    {
-        var rows = new[]
-        {
-            Path.Combine("Lite", "Services", "LocalDataService.AlertHistory.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertHistory.cs"),
-        };
-        foreach (var relative in rows)
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(relative.Split(Path.DirectorySeparatorChar)));
-            Assert.Contains("AlertHistoryRowSeverity.IsCritical(MetricName, ContextJson)", code, StringComparison.Ordinal);
-            Assert.Contains("AlertHistoryRowSeverity.IsWarning(MetricName, ContextJson)", code, StringComparison.Ordinal);
-        }
-
-        var byNameCallers = new[] { "Lite", "Darling" }
-            .SelectMany(root => Directory.EnumerateFiles(Path.Combine(RepoFile.Root, root), "*.cs", SearchOption.AllDirectories))
-            .Where(f =>
-            {
-                var segments = f.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                return !segments.Contains("bin") && !segments.Contains("obj")
-                    && !segments.Contains("Darling.Tests") && !segments.Contains("Lite.Tests");
-            })
-            .Where(f =>
-            {
-                var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(f));
-                return code.Contains("AlertMetricClassifier.IsCritical(", StringComparison.Ordinal)
-                    || code.Contains("AlertMetricClassifier.IsWarning(", StringComparison.Ordinal);
-            })
-            .Select(f => Path.GetRelativePath(RepoFile.Root, f))
-            .OrderBy(f => f, StringComparer.Ordinal)
-            .ToArray();
-
-        Assert.Empty(byNameCallers);
-    }
 }

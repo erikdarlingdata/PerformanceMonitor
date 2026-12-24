@@ -10,15 +10,21 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using ScottPlot.WPF;
 using Xunit;
+using static Darling.Tests.DesktopDatabaseFilterLiveTests;
 
 namespace Darling.Tests;
 
@@ -38,13 +44,13 @@ namespace Darling.Tests;
 public sealed class DesktopDatabaseFilterLiveTests
 {
     /* #1776 own-store: this class owns the rows of its one deterministic server, seeds them itself and removes them. */
-    private const string ServerName = "darling-desktop-dbfilter-e2e";
-    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
-    private const string DbA = "DeskDbA";
-    private const string DbB = "DeskDbB";
+    internal const string ServerName = "darling-desktop-dbfilter-e2e";
+    internal static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    internal const string DbA = "DeskDbA";
+    internal const string DbB = "DeskDbB";
     private const string DbC = "DeskDbC";
-    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-    private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the live desktop database-filter test.";
+    internal static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+    internal const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the live desktop database-filter test.";
 
     private static readonly string[] AB = { DbA, DbB };
 
@@ -366,9 +372,9 @@ public sealed class DesktopDatabaseFilterLiveTests
         }
     }
 
-    private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+    internal static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
-    private static async Task<NpgsqlConnection> SeedAsync(string cs, CancellationToken ct)
+    internal static async Task<NpgsqlConnection> SeedAsync(string cs, CancellationToken ct)
     {
         var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
@@ -378,31 +384,31 @@ public sealed class DesktopDatabaseFilterLiveTests
         return connection;
     }
 
-    private static Task InsertIndexRowAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, string table, long rowLockWaitMs) =>
+    internal static Task InsertIndexRowAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, string table, long rowLockWaitMs) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, row_lock_wait_count, row_lock_wait_in_ms, page_lock_wait_count, page_lock_wait_in_ms, index_lock_promotion_count, page_latch_wait_in_ms, page_io_latch_wait_in_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
             CollectionIdGenerator.Next(), t, ServerId, ServerName, db, "dbo", 100, table, 1,
             "PK_" + table, "CLUSTERED", 90m, 85m, 500_000L, 80L, rowLockWaitMs, 5L, 60L, 2L, 30L, 10L);
 
-    private static Task InsertConfigAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, bool optimizedLocking) =>
+    internal static Task InsertConfigAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, bool optimizedLocking) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, is_optimized_locking_on) VALUES ($1,$2,$3,$4,$5,$6)",
             CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, optimizedLocking);
 
-    private static Task InsertFileIoAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, string file, long reads) =>
+    internal static Task InsertFileIoAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, string file, long reads) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, physical_name, size_mb, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, file, "ROWS", "D:\\data\\" + file, 1000m, reads, 5L, reads * 8192, 40960L, reads * 2, 10L, 60);
 
-    private static Task InsertSizeAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal sizeMb) =>
+    internal static Task InsertSizeAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal sizeMb) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, file_id, file_type_desc, file_name, physical_name, total_size_mb, used_size_mb)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
             CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, 5, 1, "ROWS", db + "_data", "C:\\data\\" + db + ".mdf", sizeMb, sizeMb / 2);
 
-    private static Task InsertPvsAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal pvsMb) =>
+    internal static Task InsertPvsAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal pvsMb) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
@@ -419,55 +425,155 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     }
 }
 
+/* #1776 own-store: the one test here mints its own database, so it cannot race the shared one. */
 /// <summary>
-/// #5312: no database needed. The viewer's FinOps tab reads the saved filter from the shell's server store and hands it to every
-/// narrowed read, the file I/O tab hands it to both trends, and the Locking, PVS and database-size SQL carries the list-form predicate.
-/// A pin on the source, so a tab that stops passing the filter fails here.
+/// #5312: the Darling viewer's tabs hand the saved database filter to their reads. Own database
+/// (<see cref="ScratchPostgres"/>), and the theme collection because the tabs are built with the viewer's resources.
 /// </summary>
-[Trait("Stage", "Guard")]
-public sealed class DesktopDatabaseFilterSourcePinTests
+[Collection("application-theme")]
+public sealed class DesktopDatabaseFilterTabLiveTests
 {
-    private static string ViewerFile(string name)
+    /// <summary>
+    /// The tabs' own loads, run unshown against the store: the File I/O sub-tabs and the FinOps reads (sizes, size chart,
+    /// PVS grid and trend, storage growth, locking) show the saved filter's database alone. The health score's free-space
+    /// read stays server wide, so the filter does not move the score.
+    /// </summary>
+    [Fact]
+    public async Task TheViewersTabs_ReadOnlyTheSavedFilterDatabases_AndTheHealthScoreStaysServerWide()
     {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !Directory.Exists(Path.Combine(dir, "PerformanceMonitor.Darling.Viewer")) && !Directory.Exists(Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Viewer")))
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var storeDir = Path.Combine(Path.GetTempPath(), "FilterTabs_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(storeDir);
+        try
         {
-            dir = Path.GetDirectoryName(dir);
+            using var connection = await SeedAsync(scratch.ConnectionString, ct);
+            var now = DateTime.UtcNow;
+            foreach (var (db, size, on) in new[] { (DbA, 100m, false), (DbB, 1000m, true) })
+            {
+                await InsertFileIoAsync(connection, ct, now.AddMinutes(-20), db, db + ".mdf", 100);
+                await InsertFileIoAsync(connection, ct, now.AddMinutes(-10), db, db + ".mdf", 100);
+                await InsertSizeAsync(connection, ct, now.AddMinutes(-5), db, size);
+                await InsertPvsAsync(connection, ct, now.AddMinutes(-5), db, 10m);
+                await InsertIndexRowAsync(connection, ct, Naive(now.AddMinutes(-5)), db, "t", 100);
+                await InsertConfigAsync(connection, ct, now.AddMinutes(-5), db, on);
+            }
+
+            /* A's file is full and B's is empty, so the server's free-space score differs from A's own. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE database_size_stats SET used_size_mb = CASE WHEN database_name = $2 THEN total_size_mb ELSE 0 END WHERE server_id = $1", ServerId, DbA);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) VALUES ($1, $2, $3, $4, $2, 40, 1)",
+                CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
+
+            /* The utilization read returns no row without a memory sample. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, 16000, 8000, 12000, 12000, 8000)",
+                CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
+
+            var server = new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16);
+            var unfilteredStore = new ViewerServerStore(Path.Combine(storeDir, "unfiltered.json"));
+            var filteredStore = new ViewerServerStore(Path.Combine(storeDir, "filtered.json"));
+            filteredStore.SetViewFilterDatabases(ServerName, [DbA]);
+
+            StaTestThread.Run(async () =>
+            {
+                var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                ResourceDictionary[] theme =
+                [
+                    new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+                    new() { Source = ThemeManager.SharedStylesUri },
+                ];
+                foreach (var dictionary in theme)
+                {
+                    app.Resources.MergedDictionaries.Add(dictionary);
+                }
+
+                try
+                {
+                    var serverTab = new ViewerServerTab(viewer, server, serverStore: filteredStore);
+                    try
+                    {
+                        var subTabs = Named<TabControl>(serverTab, "FileIoSubTabs");
+                        foreach (var (index, charts) in new[]
+                        {
+                            (0, new[] { "FileIoReadChart", "FileIoWriteChart" }),
+                            (1, new[] { "FileIoReadThroughputChart", "FileIoWriteThroughputChart" }),
+                        })
+                        {
+                            subTabs.SelectedIndex = index;
+                            await Load(serverTab, "LoadFileIoAsync", new object?[] { null });
+                            foreach (var chart in charts)
+                            {
+                                var drawn = Legends(serverTab, chart);
+                                Assert.NotEmpty(drawn);
+                                Assert.All(drawn, legend => Assert.StartsWith(DbA, legend, StringComparison.Ordinal));
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        serverTab.Dispose();
+                    }
+
+                    async Task<(FinOpsTab Tab, string Score)> Utilization(ViewerServerStore store)
+                    {
+                        var tab = new FinOpsTab();
+                        tab.Initialize(viewer, store);
+                        tab.SetServers([server], ServerId);
+                        await Load(tab, "LoadFinOpsUtilizationAsync");
+                        return (tab, Named<TextBlock>(tab, "FinOpsHealthScoreText").Text);
+                    }
+
+                    var unfiltered = await Utilization(unfilteredStore);
+                    var (finOps, score) = await Utilization(filteredStore);
+                    Assert.StartsWith("Health: ", score, StringComparison.Ordinal);
+                    Assert.Equal(unfiltered.Score, score);
+                    Assert.Equal(new[] { DbA }, Named<ItemsControl>(finOps, "FinOpsDbSizeChart").Items.OfType<DatabaseSizeSummaryRow>().Select(r => r.DatabaseName));
+
+                    await Load(finOps, "LoadFinOpsDatabaseSizesAsync");
+                    Assert.Equal(new[] { DbA }, Named<DataGrid>(finOps, "FinOpsDatabaseSizesDataGrid").Items.OfType<DatabaseSizeRow>().Select(r => r.DatabaseName));
+
+                    await Load(finOps, "LoadFinOpsPvsStatsAsync");
+                    Assert.Equal(new[] { DbA }, Named<DataGrid>(finOps, "FinOpsPvsStatsDataGrid").Items.OfType<PvsStatsRow>().Select(r => r.DatabaseName));
+                    var trend = Legends(finOps, "FinOpsPvsTrendChart");
+                    Assert.NotEmpty(trend);
+                    Assert.All(trend, legend => Assert.StartsWith(DbA, legend, StringComparison.Ordinal));
+
+                    await Load(finOps, "LoadFinOpsStorageGrowthAsync", new object?[] { null });
+                    Assert.Equal(new[] { DbA }, Named<DataGrid>(finOps, "FinOpsStorageGrowthDataGrid").Items.OfType<StorageGrowthRow>().Select(r => r.DatabaseName));
+
+                    await Load(finOps, "LoadFinOpsIndexLockingAsync");
+                    Assert.Equal(new[] { "All databases", DbA }, Named<ComboBox>(finOps, "FinOpsLockingDbSelector").Items.OfType<string>());
+                    Assert.Equal(new[] { DbA }, Named<DataGrid>(finOps, "FinOpsIndexLockingDataGrid").Items.OfType<IndexLockingRow>().Select(r => r.DatabaseName));
+                    Assert.Equal("", Named<TextBlock>(finOps, "FinOpsOptimizedLockingNote").Text);   // only B has optimized locking
+                }
+                finally
+                {
+                    foreach (var dictionary in theme)
+                    {
+                        app.Resources.MergedDictionaries.Remove(dictionary);
+                    }
+                }
+            });
         }
-
-        Assert.NotNull(dir);
-        var root = Directory.Exists(Path.Combine(dir!, "Darling")) ? Path.Combine(dir!, "Darling") : dir!;
-        return File.ReadAllText(Path.Combine(root, "PerformanceMonitor.Darling.Viewer", name));
+        finally
+        {
+            try { Directory.Delete(storeDir, recursive: true); } catch { /* best-effort cleanup */ }
+        }
     }
 
-    [Fact]
-    public void TheFileIoTab_PassesTheSavedFilterIntoBothTrends()
-    {
-        var tab = ViewerFile("ViewerServerTab.FileIo.cs");
-        Assert.Contains("GetFileIoLatencyTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", tab, StringComparison.Ordinal);
-        Assert.Contains("GetFileIoThroughputTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", tab, StringComparison.Ordinal);
-    }
+    private static Task Load(object tab, string method, object?[]? args = null) =>
+        (Task)tab.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(m => m.Name == method && m.GetParameters().Length == (args?.Length ?? 0))
+            .Invoke(tab, args)!;
 
-    [Fact]
-    public void TheFinOpsTab_PassesTheSavedFilterIntoItsNarrowedReads_AndTheShellGivesItTheStore()
-    {
-        var loaders = ViewerFile("FinOpsTab.Loaders.cs");
-        Assert.Contains("GetDatabaseSizeLatestWithCostShareAsync(_server.ServerId, SelectedDatabaseFilter, _server.MonthlyCostUsd)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetDatabaseSizeSummaryAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetPvsStatsLatestWithNoteAsync(_server, SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetPvsTrendAsync(_server.ServerId, DateTime.UtcNow.AddDays(-7), SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        /* The free-space health score stays server-wide: its read is the one unfiltered size read, and says why. */
-        Assert.Contains("\"database sizes read\", _dataService.GetDatabaseSizeLatestAsync(_server.ServerId))", loaders, StringComparison.Ordinal);
+    private static T Named<T>(FrameworkElement tab, string name) => (T)tab.FindName(name);
 
-        var locking = ViewerFile("FinOpsTab.Locking.cs");
-        Assert.Contains("GetIndexLockingDatabasesAsync(_server.ServerId, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetIndexLockingAsync(_server.ServerId, 200, db, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetOptimizedLockingNoteAsync(_server.ServerId, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-
-        Assert.Contains("GetStorageGrowthAsync(_server.ServerId, SelectedDatabaseFilter)", ViewerFile("FinOpsTab.ObjectHeatmap.cs"), StringComparison.Ordinal);
-
-        var tab = ViewerFile("FinOpsTab.xaml.cs");
-        Assert.Contains("_serverStore?.GetViewFilterDatabases(_server.ServerName)", tab, StringComparison.Ordinal);
-        Assert.Contains("FinOpsContent.Initialize(_dataService, _serverStore)", ViewerFile("MainWindow.xaml.cs"), StringComparison.Ordinal);
-    }
+    private static List<string> Legends(FrameworkElement tab, string chart) =>
+        Named<WpfPlot>(tab, chart).Plot.PlottableList.SelectMany(p => p.LegendItems).Select(i => i.LabelText)
+            .Where(t => t.StartsWith("Desk", StringComparison.Ordinal)).ToList();
 }

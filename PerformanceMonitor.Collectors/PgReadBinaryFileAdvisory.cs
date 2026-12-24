@@ -12,29 +12,18 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The once-a-day nudge for a self-hosted target still on the text route (#4046): a target that has NOT
-/// granted <c>pg_read_binary_file</c> yet has not necessarily hit the 22021 byte either — the fault message
-/// <c>DarlingWorker.PostgresFaultOutcome</c> carries only fires once a bad byte actually lands in the
-/// window — so without this an operator who has simply never granted it gets no signal at all until the day
-/// a failed login plants one. This is that earlier signal, throttled so it does not repeat every cycle.
-///
-/// <para><b>Process-wide and static, like <see cref="PgReadBinaryFileCapability"/>'s cache</b>: "a restart
-/// notes once more" is then simply what a fresh process starts with — an empty dictionary — needing no
-/// explicit action. <see cref="Reset"/> exists for tests, which share this process-wide state across cases
-/// and must not leak a "already noted" verdict between them.</para>
-///
-/// <para><b>Only <c>pg_log_events</c> applies this</b> — the caller in <c>DarlingWorker.RunOneAsync</c>
-/// gates on the collector name, not this type, so a target with all three log-tail collectors scheduled
-/// gets ONE note a day rather than whichever of the three happens to win the 24-hour gate on a given cycle.
-/// <c>pg_deadlocks</c> and <c>pg_plan_capture</c> still get the fault message's own recommendation the day a
-/// byte actually blinds them; this is the earlier, quieter nudge before that day arrives.</para>
+/// The once-a-day nudge for a self-hosted target still on the text route, not granted <c>pg_read_binary_file</c> (#4046). Earlier than
+/// the 22021 fault message in <c>DarlingWorker.PostgresFaultOutcome</c>, which needs a bad byte in the window.
+/// <para>Static like <see cref="PgReadBinaryFileCapability"/>'s cache, so a restart notes again. <see cref="Reset"/> is for tests.</para>
+/// <para>Only <c>pg_log_events</c> applies it (gated in <c>DarlingWorker.RunOneAsync</c>), so one note a day covers all three log
+/// tails.</para>
 /// </summary>
 public static class PgReadBinaryFileAdvisory
 {
     /// <summary>
-    /// The three facts the sentence carries (#4046): the readers are on the text route today, one invalid
-    /// byte a failed login can plant blinds all three of them for as long as it sits in the 4 MB window, and
-    /// the exact grant that switches this target onto the route with no such failure.
+    /// The three facts the sentence carries (#4046): the readers are on the text route, one invalid byte a failed login
+    /// can plant blinds all three for as long as it sits in the 4 MB window, and the grant that switches the target to
+    /// the binary route.
     /// </summary>
     public const string Sentence =
         "This target's three log readers (pg_log_events, pg_deadlocks, pg_plan_capture) are on the text "
@@ -58,11 +47,9 @@ public static class PgReadBinaryFileAdvisory
     private static readonly ConcurrentDictionary<string, DateTime> s_lastNotedUtc = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// True the first time <paramref name="targetKey"/> is asked, and again once <see cref="NoteInterval"/>
-    /// has passed since the last true answer; false in between. Recording happens on the SAME call that
-    /// returns true, so a caller must actually use the true answer — asking twice in a row without noting
-    /// is not this type's contract, but every real caller (<c>DarlingWorker.RunOneAsync</c>) does use it
-    /// immediately, once per cycle, per target.
+    /// True the first time <paramref name="targetKey"/> is asked, and again once <see cref="NoteInterval"/> has passed
+    /// since the last true answer. Recording happens on the same call that returns true, so a caller must use the true
+    /// answer (<c>DarlingWorker.RunOneAsync</c> does, once per cycle per target).
     /// </summary>
     public static bool ShouldNote(string targetKey)
     {

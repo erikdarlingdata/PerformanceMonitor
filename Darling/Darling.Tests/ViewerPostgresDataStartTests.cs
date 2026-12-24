@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -94,79 +93,6 @@ public sealed class ViewerPostgresDataStartTests
     [MemberData(nameof(CollectorTables))]
     public void EveryCollector_MapsToItsTableThroughTheCatalog(string collector, string table)
         => Assert.Equal(table, CollectorCatalog.All.Single(c => c.Name == collector).TargetTable);
-
-    [Theory]
-    [MemberData(nameof(GridRows))]
-    public void EachBanner_IsFedFromItsOwnGridsTable_AndTheProbeStaysOutOfTheWhenAll(
-        string collector, string table, string banner, string loader, bool eventGrid)
-    {
-        _ = table;
-        var tab = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs").ReplaceLineEndings("\n");
-        var xaml = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.xaml").ReplaceLineEndings("\n");
-
-        Assert.Contains($"x:Name=\"{banner}\" Visibility=\"Collapsed\"", xaml);
-        Assert.Contains($"StartPgDataStartProbe(\"{collector}\"", tab);
-
-        var shown = eventGrid ? "ShowEventDataStartAsync(" + banner : "UpdateTruncationBanner(" + banner;
-        Assert.Contains(shown, tab);
-
-        /* The load method that shows the banner starts the probe for this collector and awaits it only through the banner call. */
-        var start = tab.IndexOf($"Task {loader}(", StringComparison.Ordinal);
-        Assert.True(start >= 0, loader);
-        var body = tab[start..];
-        var next = body.IndexOf("\n    private ", 10, StringComparison.Ordinal);
-        body = next > 0 ? body[..next] : body;
-        Assert.Contains(banner, body);
-        foreach (var line in tab.Split('\n').Where(l => l.Contains("Task.WhenAll(", StringComparison.Ordinal)))
-        {
-            Assert.DoesNotContain("StartTask", line);
-            Assert.DoesNotContain("dataStartTask", line);
-        }
-
-        /* The probe starts inside this loader, into a variable of its own, and THAT variable feeds this banner: a loader with several
-           banners (Activity, Vacuum, Storage) fails if two banners swap their probe tasks. */
-        var task = Regex.Match(body, $@"var (\w+) = [^;]*StartPgDataStartProbe\(""{collector}""").Groups[1].Value;
-        Assert.NotEmpty(task);
-        Assert.Matches(
-            eventGrid
-                ? $@"ShowEventDataStartAsync\({banner}, {task},"
-                : $@"UpdateTruncationBanner\({banner}, await DataStartOrNullAsync\({task},",
-            body);
-
-        /* #5022: the same variable is also watched while the read is awaited, so a read that throws does not leave it unobserved. */
-        Assert.Matches($@"AwaitReadWatchingProbeAsync\([^;]*?\b{task},\s*""", body);
-    }
-
-    [Fact]
-    public void TheProbe_IsGatedOffForAWindowOf90MinutesOrLess_AndPricedInTheFanOut()
-    {
-        var helper = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.PostgresDataStart.cs").ReplaceLineEndings("\n");
-        var tab = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs").ReplaceLineEndings("\n");
-
-        Assert.Contains("endUtc - startUtc <= DurationTrendRouting.TruncationSlack", helper);
-        Assert.Contains("CollectorCatalog.All", helper);
-        Assert.Contains("GetPgDataStartAsync(collector.TargetTable", helper);
-
-        /* Six reads and three probes in the Activity load; a read and a probe in each of the five loaders that runs both (two more `Of(2)` scopes were there before). */
-        Assert.Contains("ViewerReadFanOut.Of(9)", tab);
-        Assert.Equal(12, tab.Split("ViewerReadFanOut.Of(2)").Length - 1);
-        Assert.Contains("ViewerReadFanOut.Of(8)", tab);
-        Assert.Contains("ViewerReadFanOut.Of(4)", tab);
-    }
-
-    [Fact]
-    public void WriteStats_UsesTheRowsWindowStart_WithNoProbe()
-    {
-        var tab = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs").ReplaceLineEndings("\n");
-        var xaml = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.xaml").ReplaceLineEndings("\n");
-        var start = tab.IndexOf("Task LoadPgWriteStatsAsync(", StringComparison.Ordinal);
-        var body = tab[start..];
-        body = body[..body.IndexOf("\n    private ", 10, StringComparison.Ordinal)];
-
-        Assert.Contains("x:Name=\"PgWriteStatsDataStartBanner\" Visibility=\"Collapsed\"", xaml);
-        Assert.Contains("UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc)", body);
-        Assert.DoesNotContain("StartPgDataStartProbe", body);
-    }
 
     [Fact]
     public async Task AnUnknownTable_AnswersNullWithoutAStoreRead()

@@ -10,11 +10,9 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The one definition of "critically low" free space on a volume (#1136, #2107, #7583): at or below
-/// <see cref="FreePercent"/> percent free, or at or below <see cref="FreeGb"/> GB free, on EITHER dimension.
-/// The low disk alert (<c>LowDiskAlertGate</c>) grades its Critical tier with it, and Analysis
-/// (<c>FactScorer</c>, the DISK_SPACE fact) lifts the finding to Critical with the same cut, so the alert and
-/// the finding agree about one disk. It lives here because Analysis cannot reference Notifications (the
-/// reference runs the other way) and a second copy of the numbers would drift.
+/// <see cref="FreePercent"/> percent free, or at or below <see cref="FreeGb"/> GB free, on either dimension. The low disk
+/// alert (<c>LowDiskAlertGate</c>) and Analysis (<c>FactScorer</c>, DISK_SPACE) share it, and it lives here because Analysis
+/// cannot reference Notifications.
 /// </summary>
 public static class DiskCriticalCut
 {

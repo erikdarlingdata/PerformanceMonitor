@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
@@ -22,34 +23,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Takes the one out-of-band, server-wide wait sample <see cref="StallProbeArm"/> decided to spend, and
-/// stores it (#2880). One connection, one query, one row, and then it is done — there is no retry path in
-/// this type and adding one would be the second problem #2880 warns about.
-///
-/// <para><b>The pool bound, stated.</b> The sequential per-server model means at most one server-scoped read
-/// is in flight per monitored server, so at most one arm per server can be armed, and
-/// <see cref="StallProbeGate"/> refuses a second concurrent probe against the same server outright. The new
-/// bound is therefore <b>+1 concurrent connection per monitored server, for at most
-/// <see cref="StallWaitProbePolicy.HardBudget"/></b>, and nothing about it scales with fleet size or with how
-/// often a target stalls. For scale: the target connection strings set no <c>Max Pool Size</c>, so SqlClient's
-/// default of 100 per distinct string applies, and the tool's steady state is one. This is also not the first
-/// thing in the product to step outside the sequential model — <c>QueryStoreBackfill</c> already runs a
-/// genuinely concurrent second reader against the same target (measured at ~128 MB in flight), gated the same
-/// single-flight way — so the shape is established and this is by far the lighter of the two.</para>
-///
-/// <para><b>What it costs when it fires every cycle.</b> The honest answer is: one extra connection and two
-/// DMV scans per stalled run, and nothing compounds. Because the arm is one-shot per run and the gate is
-/// per-server, a target stalling on every cycle of both affected collectors produces two probes per cycle and
-/// never three, whatever the target does. The measured population is roughly 90 probes a day across a
-/// 43-server fleet; the pathological population — every cycle of both collectors on every server — is bounded
-/// at two per server per cycle by construction rather than by a rate limiter that would need its own state.
-/// The store side is bounded the same way: one INSERT per probe, and a retention DELETE the same write pays
-/// for.</para>
-///
-/// <para><b>Every failure is an outcome, not an exception.</b> Nothing here can throw into the caller: the arm
-/// does not await this task, so an escaping exception would be an unobserved one, and — more to the point — a
-/// probe that could not connect is a MEASUREMENT of something #2880 lists as untested, not a fault to
-/// swallow. See <see cref="StallWaitProbePolicy.OutcomeConnectFailed"/>.</para>
+/// Takes the one out-of-band, server-wide wait sample <see cref="StallProbeArm"/> decided to spend, and stores it (#2880).
+/// No retry. <see cref="StallProbeGate"/> bounds it to one extra connection per server for <see cref="StallWaitProbePolicy.HardBudget"/>.
+/// <para>Every failure is an outcome, not an exception: the arm does not await this task, and a failed connect is itself
+/// a measurement (<see cref="StallWaitProbePolicy.OutcomeConnectFailed"/>).</para>
 /// </summary>
 internal static class StallWaitProbeRunner
 {
@@ -64,10 +41,8 @@ INSERT INTO collect.collector_stall_probes
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24);";
 
     /// <summary>
-    /// How long a probe row is kept. Matched to <see cref="DarlingRetention.CollectionLogRetentionDays"/>'s
-    /// effective 60 days deliberately: a probe row's only use is beside the <c>collection_log</c> row of the
-    /// run that triggered it, so outliving that row would leave a sample with nothing to explain, and expiring
-    /// first would erase the explanation while the symptom was still queryable.
+    /// How long a probe row is kept, matched to <see cref="DarlingRetention.CollectionLogRetentionDays"/>'s effective
+    /// 60 days. A probe row is only useful beside the <c>collection_log</c> row of the run that triggered it.
     /// </summary>
     internal const int RetentionDays = 60;
 
@@ -79,29 +54,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
 
     /// <summary>
-    /// Truncation ceiling for <c>error_message</c>, the same 4000 as
-    /// <c>DarlingObservability.LogCollectionAsync</c> uses on <c>collection_log.error_message</c>. A driver
-    /// message can carry a whole stack; the column is a diagnostic, not an archive.
+    /// Truncation ceiling for <c>error_message</c>, the same 4000 as <c>collection_log.error_message</c>.
     /// </summary>
     internal const int MaxErrorLength = 4000;
 
     /// <summary>
     /// Runs one probe and stores its result. Never throws.
     /// </summary>
-    /// <param name="wallClockBudget">
-    /// The stalled collector's own budget, recorded on the row so <c>trigger_elapsed_ms</c> can be read as a
-    /// fraction of it years from now without knowing what the constant was at the time.
-    /// </param>
-    /// <param name="observation">
-    /// The client-side state <see cref="StallProbeArm"/> made its decision on — the same value, not a later
-    /// re-reading.
-    /// </param>
-    /// <param name="cancellationToken">
-    /// The service's token. The probe's own <see cref="StallWaitProbePolicy.HardBudget"/> is linked onto it,
-    /// so a shutdown cancels the probe as well; the STORE write then runs on
-    /// <see cref="CancellationToken.None"/> for the reason <c>DarlingCollectorRunner</c>'s store reopen does —
-    /// abandoning the write would discard the measurement the probe just paid a target query for.
-    /// </param>
+    /// <param name="wallClockBudget">The stalled collector's budget, recorded to read <c>trigger_elapsed_ms</c> against.</param>
+    /// <param name="observation">The state <see cref="StallProbeArm"/> decided on, not a re-reading.</param>
+    /// <param name="cancellationToken">The service's token, linked to <see cref="StallWaitProbePolicy.HardBudget"/>.
+    /// The store write uses <see cref="CancellationToken.None"/> so a shutdown does not discard the measurement.</param>
     internal static async Task RunAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
@@ -166,20 +129,7 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
         }
         catch (Exception ex)
         {
-            /* Classified on the PHASE and on the TOKEN, never on the exception type — the
-               ItemBudgetExpired reasoning: cancelling a SqlClient operation does not reliably surface as
-               OperationCanceledException, and a service shutdown must not be mislabelled as the probe's own
-               deadline. Whether the connection opened is what separates the connect outcomes from the query
-               ones, which is the split #2880 asks to be able to see. */
-            var timedOut = budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
-
-            outcome = (connected, timedOut) switch
-            {
-                (false, true) => StallWaitProbePolicy.OutcomeConnectTimedOut,
-                (false, false) => StallWaitProbePolicy.OutcomeConnectFailed,
-                (true, true) => StallWaitProbePolicy.OutcomeQueryTimedOut,
-                (true, false) => StallWaitProbePolicy.OutcomeQueryFailed,
-            };
+            outcome = FailureOutcome(ex, connected, budget.IsCancellationRequested, cancellationToken.IsCancellationRequested);
 
             error = Truncate(ex.Message);
 
@@ -207,6 +157,25 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
         await StoreAsync(
             postgres, server, collectorName, wallClockBudget, observation, probeTime,
             outcome, connectMs, queryMs, sample, error, logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The outcome of a probe that threw. Whether the connection opened separates the connect outcomes from the query ones, the split
+    /// #2880 asks to be able to see. A timeout is either the probe's own budget, read from the TOKEN (cancelling a SqlClient operation
+    /// does not reliably surface as <see cref="OperationCanceledException"/>), or SqlClient's own command or connect timeout (error
+    /// -2), which fires first for a slow query because it is shorter than the budget (#12597). A service stop is neither.
+    /// </summary>
+    internal static string FailureOutcome(Exception exception, bool connected, bool budgetExpired, bool serviceStopping)
+    {
+        var timedOut = !serviceStopping && (budgetExpired || exception is SqlException { Number: -2 });
+
+        return (connected, timedOut) switch
+        {
+            (false, true) => StallWaitProbePolicy.OutcomeConnectTimedOut,
+            (false, false) => StallWaitProbePolicy.OutcomeConnectFailed,
+            (true, true) => StallWaitProbePolicy.OutcomeQueryTimedOut,
+            (true, false) => StallWaitProbePolicy.OutcomeQueryFailed,
+        };
     }
 
     private static async Task StoreAsync(
@@ -313,23 +282,10 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
 }
 
 /// <summary>
-/// The per-server single-flight gate for <see cref="StallWaitProbeRunner"/>, so the pool bound #2880 asks for
-/// is enforced by a gate rather than inferred from the sweep's shape.
-///
-/// <para><b>Keyed by SERVER, not by (server, collector)</b> — deliberately the opposite choice from
-/// <see cref="DetachedCollectorGate"/>, whose collectors are independent workloads that merely share a
-/// target. What is being bounded here IS concurrent connections to one target, so two different collectors
-/// stalling at once must not buy two probes: the second would learn nothing the first did not, against an
-/// instance already struggling to produce rows.</para>
-///
-/// <para>Its own flag rather than a <see cref="DetachedCollectorGate"/> instance, because that type's doc
-/// comment is specifically about excluding two runs of the same collector and reusing it under a different
-/// key would make that documentation wrong about what it protects. Same never-blocking
-/// <c>CompareExchange</c> shape, for the same reason: this gate has no waiters, ever — a refused probe is
-/// simply not taken.</para>
-///
-/// <para>Never pruned, by design and for <see cref="DetachedCollectorGate"/>'s reason: one flag per monitored
-/// server lives for the process, and a server that goes away leaves an int behind.</para>
+/// The per-server single-flight gate for <see cref="StallWaitProbeRunner"/> (#2880).
+/// <para>Keyed by server, not (server, collector) like <see cref="DetachedCollectorGate"/>: two collectors stalling
+/// together must not buy two probes against a struggling instance.</para>
+/// <para>Never blocks: a refused probe is not taken. Never pruned.</para>
 /// </summary>
 internal static class StallProbeGate
 {

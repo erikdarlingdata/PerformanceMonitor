@@ -9,35 +9,22 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V330 (#10262): the statement hash (<c>query_hash</c>) on the PLAN_REGRESSION per-day totals (<c>collect.plan_regression_daily</c>) and on
-/// their blocks (<c>collect.plan_regression_block</c>), so the daily read keys its compare by (database, query_id, query_hash, replica) as the
-/// raw and interval table reads do. Query Store numbers its query ids from 1 again after a clear, a restore or a drop and recreate of a
-/// same-named database, so one query_id can hold two statements in the window, and only the statement hash tells them apart.
-///
-/// <para><b>No rows move in the rung, and no read slows.</b> Each table gains one nullable text column with no default, and the builder's stamps
-/// gain <c>rehash_due</c> (boolean, default false), which PostgreSQL records in the catalog only. The rung sets <c>rehash_due</c> on the
-/// built days it hands back to the builder (<see cref="MarkRehashSql"/>), one row per server and day, so it costs the same on a store with
-/// years of days as on an empty one. A marked day keeps its stamp, so it stays valid and the reads keep taking its totals as built: no read
-/// re-aggregates a day live because of the rung. While any built day a read takes is marked, the daily reads of that server leave the
-/// statement hash out of their grain (<c>statement_split</c> in <c>PgFactCollector.PlanRegressionDailySql</c> and in the drill-down's daily
-/// read), so they answer as a build from before the rung did. The builder rebuilds the marked days after the days with no valid build
-/// (<c>PlanRegressionDaily.PlanSql</c>'s third queue), inside the same per-tick cap and budget (<c>PlanRegressionDaily.MaxBuildsPerTick</c>
-/// and <c>MaxTickDuration</c>), in turns across the servers, each server's newest day first. Each rebuild moves the day's <c>late_seq</c> at its stamp, inside its own transaction
-/// (<c>PlanRegressionDaily.MarkBuiltSql</c>, the one statement of the build that locks the built row), so readers see the old build until it
-/// commits, its new <c>built_seq</c> stales the blocks over the day, and it clears the mark. A tick cut off midway leaves the rest marked for the next. Once a server's last marked day is rebuilt, its
-/// reads key by statement.</para>
-///
-/// <para><b>Which days go back to the builder.</b> Only the days inside the read's window (<c>PlanRegressionDaily.WindowDays</c>) whose
-/// source still holds every row the day's build reads: the build reads the interval rows whose first execution is at or after the day's
-/// start less one day, so that instant must be at or after both the coverage claim's <c>filled_since</c> and the interval table's retention
-/// horizon (<see cref="QueryStoreIntervalPartitions.Latest"/>). A day whose source is partly gone keeps its build: built again, it would
-/// lose the rows the source no longer holds. A server with no coverage row keeps all its days. A day the rung leaves is not marked and keeps a NULL
-/// <c>query_hash</c>, and the daily read takes NULL as a key of its own: its rows are compared with each other only, never with a statement
-/// whose hash is known, until the day leaves the window.</para>
-///
-/// <para><b>The unique keys do not change.</b> The hash is the statement of the row's (query_id, plan_id, plan hash). When one day holds that
-/// key under two statement hashes, or a NULL one beside a hash, the build writes one row with a NULL <c>query_hash</c>, the statement unknown,
-/// never the sums of two statements under one of them. The slice that tops up a partial day and the block keep that rule.</para>
+/// V330 (#10262): adds <c>query_hash</c> to <c>collect.plan_regression_daily</c> and <c>plan_regression_block</c> so the
+/// daily read keys by (database, query_id, query_hash, replica). Query Store restarts query ids after a clear, restore
+/// or same-name recreate, so one query_id can hold two statements.
+/// <para><b>No rows move</b> (catalog-only columns). The rung marks in-window built days <c>rehash_due</c>
+/// (<see cref="MarkRehashSql"/>). A marked day stays valid. While any built day a read takes is marked, that server's
+/// daily reads leave the hash out of their grain. The builder rebuilds marked days after days with no valid build,
+/// under the same cap and budget, in turns across servers, newest first. Each rebuild moves <c>late_seq</c> so readers
+/// see the old build until commit, stales the blocks over the day and clears the mark.</para>
+/// <para><b>Only days whose source still holds every row</b> are marked (day start less one day at or after both
+/// <c>filled_since</c> and the interval retention horizon), or a rebuild would lose dropped rows. A server with no
+/// coverage row has none marked. An unmarked day keeps a NULL hash, and a query with a NULL hash is compared by
+/// (database, query_id, replica) alone (#11408).</para>
+/// <para><b>Unique keys are unchanged.</b> When a day holds one (query_id, plan_id, plan hash) under two statement
+/// hashes, or a NULL beside a hash, the build writes one row with a NULL hash, so mixed sums never carry one
+/// statement's hash. The read takes it as one statement whose hash moves (#11408). Slice top-ups and blocks do the
+/// same.</para>
 /// </summary>
 public static class PlanRegressionDailyQueryHash
 {
@@ -48,9 +35,8 @@ public static class PlanRegressionDailyQueryHash
     public const int Version = 330;
 
     /// <summary>
-    /// Marks the built days of the window whose source is whole for a rebuild with the statement hash (<c>rehash_due</c>). Their stamps
-    /// are left as they are, so each stays valid, and readable as built, until the builder rebuilds it. The store's own clock (UTC) bounds
-    /// the window and the retention horizon.
+    /// Marks the in-window built days whose source is whole for a rebuild with the statement hash (<c>rehash_due</c>). Their stamps stay as they are, so each stays
+    /// valid and readable as built until the builder rebuilds it. The store's own clock (UTC) bounds the window and the retention horizon.
     /// </summary>
     public static readonly string MarkRehashSql = $@"
         UPDATE collect.plan_regression_daily_built AS b

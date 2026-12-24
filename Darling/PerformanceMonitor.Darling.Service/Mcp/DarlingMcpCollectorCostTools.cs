@@ -20,12 +20,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collector-cost MCP surface (#2674) — the monitoring tool measuring ITSELF, so "which of our
-/// collectors is a performance hog on the monitored servers" is a query, not a log scrape. Reads the
-/// hourly aggregate the worker's <see cref="CollectorCostAccumulator"/> persists into
-/// <c>collect.collector_cost</c>: the ranked fleet cost over a window, or one collector's daily trend for
-/// spotting a regression against its own history. Store-scoped by nature, so it takes no
-/// <c>server_name</c>.
+/// The collector-cost MCP surface (#2674): the monitoring tool measuring itself. Reads the hourly aggregate
+/// <see cref="CollectorCostAccumulator"/> persists into <c>collect.collector_cost</c>: the ranked fleet cost over a window, or one
+/// collector's daily trend. Store-scoped, so it takes no <c>server_name</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectorCostTools
@@ -33,17 +30,9 @@ public sealed class DarlingMcpCollectorCostTools
     public const int MaxDaysBack = CollectorCostAccumulator.RetentionDays;
 
     /// <summary>
-    /// The one sentence that keeps this tool's headline number from being read as the monitored servers'
-    /// fault (#3192). Emitted on BOTH shapes — the ranked list and the single-collector trend — from one
-    /// constant rather than two copies, because the trend is the shape a regression investigation lands on
-    /// and it is the one that had no caveat at all.
-    ///
-    /// <para>sql_ms comes from <c>CollectorRunResult.SqlMs</c>, which on the enumerated path is the driver's
-    /// per-item stopwatch around the whole <c>readItem</c> closure — and for <c>query_store</c> that closure
-    /// probes and writes the STORE. This series cannot be corrected for it: <see cref="CollectorCostAccumulator"/>
-    /// sums the blended figure in memory and flushes an hourly total, so there is no phase split here to
-    /// subtract and no source table to re-aggregate from. Naming the caveat is the whole of what this
-    /// surface can honestly do; <c>get_collection_log.sql_store_ms</c> is where the attribution lives.</para>
+    /// Keeps the headline number from being read as the monitored servers' fault (#3192). Emitted on both the ranked list and the trend.
+    /// For <c>query_store</c>, sql_ms includes the STORE probe and write inside the same per-item stopwatch, and this series has no phase
+    /// split to subtract. <c>get_collection_log.sql_store_ms</c> holds the attribution.
     /// </summary>
     internal const string StoreProbeCaveat =
         "On query_store, part of sql_ms is the MONITORING STORE's own plan/text probe and write, not the "

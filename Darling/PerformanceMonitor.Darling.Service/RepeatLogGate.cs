@@ -23,14 +23,10 @@ internal enum RepeatLogChannel
 }
 
 /// <summary>
-/// #7067: decides whether a warning that a collector repeats on every cycle is written to the service log again.
-/// A precondition that does not change (an extension that is not created, a grant that is not given) said the same
-/// thing on every cycle, and the repeats buried the lines that carry news. For each server, collector and channel the gate
-/// remembers the last message written. A message that differs from it is a new sighting and is logged at once, so a cause
-/// that flips from A to B and back to A logs all three. The same message as the last one is repeated as a reminder at most
-/// once a day. <see cref="Clear"/> forgets every channel of a server and collector when the collector succeeds, so a failure that comes
-/// back is logged at once. Only the log file is affected: the collection_log rows, the health bands and the alerts do not
-/// read this.
+/// Decides whether a warning a collector repeats every cycle is logged again, so an unchanged precondition does not bury the
+/// news (#7067). Per server, collector and channel it remembers the last message: a different one logs at once (A, B, A logs
+/// all three), the same one at most once a day. <see cref="Clear"/> forgets them when the collector succeeds, so a returning
+/// failure logs at once. Only the log file is affected, not collection_log rows, health bands or alerts.
 /// </summary>
 internal sealed class RepeatLogGate
 {

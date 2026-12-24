@@ -12,11 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6583: a SQL Server entry's <c>port</c> is never used to connect. The connection builders read the host alone, so a non-default
-/// SQL Server port goes in the host as <c>host,port</c>. (A stored port is not inert: <c>MonitoredServer.StorageName</c> passes it to
-/// <c>ServerIdHelper.BuildStorageName</c>, which appends it as <c>host:port</c>, so moving a stored port into the host changes the
-/// server's storage name. That is correct, because the old row never connected on that port.) A new entry that carries one is refused, and an entry that already holds one (a darling.json file or a registry
-/// row saved before the refusal) is named in a warning, so the port is never silently dropped.
+/// #6583: a SQL Server entry's <c>port</c> is ignored when connecting, so a non-default port goes in the host as
+/// <c>host,port</c>. A stored port still reaches <c>MonitoredServer.StorageName</c> (appended as <c>host:port</c> by
+/// <c>ServerIdHelper.BuildStorageName</c>). A new entry carrying one is refused, and an existing one is named in a
+/// warning.
 /// </summary>
 internal static class SqlServerPortAdvice
 {

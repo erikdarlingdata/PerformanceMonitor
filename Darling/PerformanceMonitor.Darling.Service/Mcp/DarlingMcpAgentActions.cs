@@ -79,7 +79,7 @@ internal static class DarlingMcpAgentActions
     internal const string SelfMonitorMetric = "self_monitor_metric";
     internal const string RuleScope = "rule_scope";
 
-    /// <summary>The self alerts an agent may still mute: the five availability group metrics, Agent Not Running, Agent Alert Gaps, the three database-protection overdue alerts (#6873), Identity Capacity (#6875) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
+    /// <summary>The self alerts an agent may still mute: the five availability group metrics, the three distributed availability group link metrics (#12342), Agent Not Running, Agent Alert Gaps, the three database-protection overdue alerts (#6873), Identity Capacity (#6875), Report Failure (#1119) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
     private static readonly HashSet<string> UnprotectedConstantNames = new(StringComparer.Ordinal)
     {
         nameof(DarlingSelfAlertEvaluator.AgFailoverMetric),
@@ -87,12 +87,16 @@ internal static class DarlingMcpAgentActions
         nameof(DarlingSelfAlertEvaluator.AgReplicaReconnectedMetric),
         nameof(DarlingSelfAlertEvaluator.AgSyncFellBehindMetric),
         nameof(DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric),
+        nameof(DarlingSelfAlertEvaluator.DagLinkDisconnectedMetric),
+        nameof(DarlingSelfAlertEvaluator.DagLinkNotHealthyMetric),
+        nameof(DarlingSelfAlertEvaluator.DagLagMetric),
         nameof(DarlingSelfAlertEvaluator.AgentDownMetric),
         nameof(DarlingSelfAlertEvaluator.BackupOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.LogBackupOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.CheckDbOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.AgentAlertSetupMetric),
         nameof(DarlingSelfAlertEvaluator.IdentityCapacityMetric),
+        nameof(DarlingSelfAlertEvaluator.ReportFailureMetric),
         nameof(DarlingSelfAlertEvaluator.CollectorCostDigestMetric),
         nameof(DarlingSelfAlertEvaluator.FleetSweepRollupMetric),
         nameof(DarlingSelfAlertEvaluator.AnalysisSinglesDigestMetric),
@@ -441,7 +445,7 @@ internal static class DarlingMcpAgentActions
         string definitionJson, int requestServerId, string which, CancellationToken ct)
     {
         /* Scope only: the rate check (#7565) runs where the definition is saved, so a stored rule or an unrelated edit is not judged here. */
-        var (definition, parseError) = CustomAlertRuleDefinition.TryParse(definitionJson, enforcePerfmonRate: false);
+        var (definition, parseError) = CustomAlertRuleDefinition.TryParse(definitionJson, enforceWriteRules: false);
         /* A definition that does not parse has no scope to judge: refuse it as invalid, naming the field, so the agent fixes the
            JSON rather than rewriting a scope that was never the problem. (A stored rule that does not parse is rule_scope.) */
         if (definition is null && which == "after")

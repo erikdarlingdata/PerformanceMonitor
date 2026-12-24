@@ -21,16 +21,14 @@ public sealed record StorageTierIo(
 public sealed record StorageTierText(string Finding, string Detail);
 
 /// <summary>
-/// #7706: the low IO latency (storage-tier) recommendation, as one definition for both products. Darling's
-/// <c>FinOpsRecommendationFigures.StorageTier</c> and Lite's recommendations read both call it, so the qualifying test, the
-/// "no writes" wording and the judged-on-reads sentence cannot drift apart.
+/// The low IO latency (storage-tier) recommendation, shared by Darling's <c>FinOpsRecommendationFigures.StorageTier</c>
+/// and Lite's recommendations reads so the qualifying test and wording cannot drift (#7706).
 /// </summary>
 public static class StorageTierFigures
 {
     /// <summary>
-    /// The storage-tier advice for the databases whose average read latency is under 5 ms and write latency under 3 ms, or null when
-    /// none qualify. A database with no writes is not a 0 ms write latency: it stays null, still qualifies on its reads, prints as
-    /// "no writes", and the detail says it was judged on reads only. The window and sample totals cover the qualifying databases only.
+    /// The storage-tier advice for databases under the read and write latency thresholds, or null when none qualify.
+    /// A database with no writes stays null for write latency (not 0 ms), qualifies on reads, and is judged on reads only.
     /// </summary>
     public static StorageTierText? Evaluate(IEnumerable<StorageTierIo> rows)
     {

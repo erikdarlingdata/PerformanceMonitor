@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// Agent Alerts (#6874): one server's SQL Server Agent alerts and the gaps in them, read only, the Viewer twin of the web's
-/// Configuration tab panels. The read is <see cref="ViewerDataService.ReadAgentAlertsAsync"/> and the words are
-/// <see cref="ViewerAgentAlertsText"/>. A server with no Agent alerts (Azure SQL Database, Managed Instance), or whose collector is
-/// refused, shows the read's own sentence in place of the lists. Load failures surface on the host status bar via <see cref="StatusChanged"/>.
+/// Configuration tab panels. A server with no Agent alerts or whose collector is refused shows the read's own sentence in
+/// place of the lists. Load failures surface on the host status bar via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class AgentAlertsTab : UserControl
 {

@@ -203,8 +203,8 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.Contains("    interval_length_minutes bigint,\n    query_capture_mode text,\n    wait_stats_capture_mode text\n);", v76, StringComparison.Ordinal);
 
         /* No table, no collector: the censuses did not move; the health payload grew by exactly two. */
-        Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
+        Assert.Equal(76, TimescaleSupport.HypertableCount);
+        Assert.Equal(75, TimescaleSupport.HypertableTables.Count);
         Assert.Equal(12, QueryStoreHealthCollector.Instance.PayloadColumns.Count);
     }
 
@@ -345,7 +345,7 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.True(ProbeOrdinal < arity - 1);
 
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
         Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
@@ -396,6 +396,10 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
+
+        /* #11307: the climb below replays every migration from V137, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
 
         var bodySucceeded = false;
         var seededSettingsRow = false;
@@ -559,6 +563,7 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 if (seededSettingsRow)
                 {

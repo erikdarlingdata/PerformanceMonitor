@@ -780,9 +780,36 @@ public sealed class ComposeSourceRouterTests
     }
 
     [Fact]
-    public void HourlyRawEdges_AWindowNotEndingNow_IsNull()
+    public void HourlyRawEdges_AWindowThatEndedInThePast_YieldsTheWholeHoursInsideItsOwnEnds()
     {
-        Assert.Null(Edge(start: Now.AddHours(-30), end: Now.AddHours(-2)));
+        /* 24 hours ending 6 hours and 10 minutes before now: partial hours at both ends, inside the raw route age and the rollup's coverage */
+        var end = Now.AddHours(-6).AddMinutes(10);
+
+        var candidate = Edge(start: end.AddHours(-24), end: end);
+
+        Assert.NotNull(candidate);
+        Assert.Equal(Now.AddHours(-29), candidate!.HourStartUtc);
+        Assert.Equal(Now.AddHours(-6), candidate.HourEndUtc);
+    }
+
+    [Fact]
+    public void HourlyRawEdges_AWindowThatEndedInThePastBeyondTheCeiling_KeepsItsMiddleAtTheCeilingHour()
+    {
+        var end = Now.AddHours(-6).AddMinutes(10);
+
+        /* the rollup's newest bucket is the hour at Now - 10 h: the middle ends there, hours before the window's last whole hour */
+        var candidate = Edge(start: end.AddHours(-24), end: end, coverage: EdgeCoverage(Now.AddDays(-3), Now.AddHours(-10).AddMinutes(30)));
+
+        Assert.NotNull(candidate);
+        Assert.Equal(Now.AddHours(-29), candidate!.HourStartUtc);
+        Assert.Equal(Now.AddHours(-10), candidate.HourEndUtc);
+    }
+
+    [Fact]
+    public void HourlyRawEdges_AWindowEndingAfterNowPlusTheSlack_IsNull()
+    {
+        Assert.Null(Edge(end: Now.AddMinutes(2)));
+        Assert.NotNull(Edge(end: Now.AddSeconds(30)));
         Assert.NotNull(Edge(end: Now.AddSeconds(-30)));
     }
 

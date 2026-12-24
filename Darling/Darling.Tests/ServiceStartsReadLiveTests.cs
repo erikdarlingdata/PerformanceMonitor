@@ -113,8 +113,11 @@ public sealed class ServiceStartsReadLiveTests
         try
         {
             await ServiceStartHistory.UpsertStartAsync(source, Start(Guid.NewGuid(), "svc-a", "3.14.0", 10), ct);
-            await ServiceStartHistory.UpsertStartAsync(source, Start(Guid.NewGuid(), "svc-b", "3.14.0", 8), ct);
+            var other = Start(Guid.NewGuid(), "svc-b", "3.14.0", 8);
+            await ServiceStartHistory.UpsertStartAsync(source, other, ct);
             await ServiceStartHistory.UpsertStartAsync(source, Start(Guid.NewGuid(), "svc-a", "3.14.0", 6), ct);
+            /* svc-b still runs, so it still flushes (#12637). */
+            await ServiceStartHistory.UpsertStartAsync(source, other with { LastFlushUtc = Now.AddHours(-6).AddMinutes(5) }, ct);
 
             var all = Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, cancellationToken: ct)).GetProperty("starts").EnumerateArray().ToArray();
             Assert.Equal(["svc-a", "svc-b", "svc-a"], all.Select(s => s.GetProperty("service_host").GetString()).ToArray());

@@ -77,8 +77,10 @@ public sealed record PerfCastOutcome(bool? CalledRight, int MeasuredHours, int W
 /// </summary>
 public static class PerfCastProjectionCheckRules
 {
-    /// <summary>The default tolerance in CPU points: how far outside the 80% band an actual hour lands before it is a miss.</summary>
-    public const double DefaultToleranceCpuPoints = 2.0;
+    /// <summary>The default tolerance in CPU points: how far outside the 80% band an actual hour lands before it is a miss. It is the best of the
+    /// tolerances 0, 1, 2, 3 and 5 in the out-of-sample check of #11551, the top of that range, so it is not a found optimum and nothing in that
+    /// check bounds it from above.</summary>
+    public const double DefaultToleranceCpuPoints = 5.0;
 
     /// <summary>The lowest tolerance a config may set.</summary>
     public const double MinToleranceCpuPoints = 0.0;
@@ -135,9 +137,9 @@ public static class PerfCastProjectionCheckRules
 
     /// <summary>
     /// True when a checked period can miss its band (#10531). <c>cpu_p95</c> has a band exactly when its projection's band was measured
-    /// (<see cref="BandMeasured"/>), so a measured band of zero width (a steady server, inner and outer equal to the point) can miss by more
-    /// than the tolerance. <c>cpu_mean</c> is saved with every band column equal to its point by design, so it never misses. Any other metric
-    /// (a storage day) has a band when some band column differs from its point (<see cref="HasBand"/>).
+    /// (<see cref="BandMeasured"/>), so a zero-width band (a steady server) can miss by more than the tolerance. <c>cpu_mean</c> is saved
+    /// with every band column equal to its point by design, so it never misses. Any other metric has a band when some band column differs
+    /// from its point (<see cref="HasBand"/>).
     /// </summary>
     public static bool CanMiss(string metric, bool bandMeasured, bool hasBand) => metric switch
     {
@@ -159,12 +161,11 @@ public static class PerfCastProjectionCheckRules
     }
 
     /// <summary>
-    /// The outcome of <paramref name="decision"/>. <paramref name="windowHours"/> is how many projected hours of the decision's metric start in
-    /// [saved_at, <see cref="WindowEnd"/>), and <paramref name="measuredActuals"/> the checked actuals (in the saved box) of those hours. A
-    /// measured hour at or over the limit is a crossing, and scores the window once at least <see cref="ScoredShare"/> of its hours are measured.
-    /// With no measured crossing, the window is scored only when every hour of it was measured, since a missing hour may have held the peak.
-    /// Otherwise, or with a window of no hours, it is not scored. A scored "crosses" decision is right when CPU crossed, and a "does not cross"
-    /// decision is right when it did not.
+    /// The outcome of <paramref name="decision"/>. <paramref name="windowHours"/> is how many projected hours of the decision's metric
+    /// start in [saved_at, <see cref="WindowEnd"/>), and <paramref name="measuredActuals"/> the checked actuals of those hours. A measured
+    /// hour at or over the limit is a crossing, and scores the window once at least <see cref="ScoredShare"/> of its hours are measured.
+    /// With no measured crossing, the window is scored only when every hour was measured, since a missing hour may have held the peak.
+    /// Otherwise it is not scored. A scored "crosses" decision is right when CPU crossed, and a "does not cross" decision when it did not.
     /// </summary>
     public static PerfCastOutcome Outcome(PerfCastDecision decision, int windowHours, IReadOnlyList<double> measuredActuals)
     {
@@ -214,8 +215,8 @@ public sealed record PerfCastGuardrailResult(bool Tripped, int MissedOfLast5, in
 /// <summary>
 /// The PerfCast guardrail (#10531): when 3 or more of a server's last 5 checked CPU hours (cpu_p95, across its saved projections that have a
 /// decision) missed the 80% band by more than the tolerance, get_headroom_projection is low confidence and shows the 95% band (none when the
-/// projection's band was not measured, <see cref="SentenceFor"/>). It never hides
-/// or drops the projection. With under 5 checks it is not tripped and says how many checks exist.
+/// projection's band was not measured, <see cref="SentenceFor"/>). It never hides or drops the projection. With under 5 checks it is not
+/// tripped and says how many checks exist.
 /// </summary>
 public static class PerfCastGuardrail
 {

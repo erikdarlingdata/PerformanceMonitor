@@ -324,6 +324,69 @@ public sealed class PgServerConfigOverrideLivePostgresTests
         }
     }
 
+    /// <summary>The first capture inside the window is compared with the newest one before it: a server-wide move and a role override changed,
+    /// set and reset all show, and the capture before the window reports nothing of its own.</summary>
+    [Fact]
+    public async Task TheChangeFeed_ComparesTheFirstCaptureInTheWindowWithTheOneBeforeIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the change-feed baseline round trip.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            DateTime appliedAt;
+            using (var stamp = new NpgsqlCommand("SELECT applied_at FROM darling_schema_version WHERE version = 138", connection))
+            {
+                appliedAt = DateTime.SpecifyKind((DateTime)(await stamp.ExecuteScalarAsync(ct))!, DateTimeKind.Utc);
+            }
+
+            /* Both captures are after the V138 stamp, so a new override counts as set. */
+            var before = DarlingMcpTestData.TruncateToSeconds(appliedAt).AddSeconds(1);
+            var inside = before.AddHours(1);
+
+            await SeedAsync(connection, ct, before, "work_mem", "4096", "configuration file", "4096", null, null);
+            await SeedAsync(connection, ct, before, "work_mem", "1000", "role", null, null, "changed_role");
+            await SeedAsync(connection, ct, before, "work_mem", "2000", "role", null, null, "reset_role");
+            await SeedAsync(connection, ct, inside, "work_mem", "8192", "configuration file", "4096", null, null);
+            await SeedAsync(connection, ct, inside, "work_mem", "3000", "role", null, null, "changed_role");
+            await SeedAsync(connection, ct, inside, "work_mem", "4000", "role", null, null, "set_role");
+
+            var rows = await DarlingPgServerConfigReader.GetConfigChangesAsync(postgres, ServerId, before.AddMinutes(30), inside.AddMinutes(1), 50, ct);
+            Assert.Equal(new (DateTime, string?, string?, string?, string)[]
+            {
+                (DarlingMcpTestData.Naive(inside), null, "4096", "8192", "changed"),
+                (DarlingMcpTestData.Naive(inside), "changed_role", "1000", "3000", "changed"),
+                (DarlingMcpTestData.Naive(inside), "reset_role", "2000", null, "reset"),
+                (DarlingMcpTestData.Naive(inside), "set_role", null, "4000", "set"),
+            }, rows.Select(r => (r.ChangedAtUtc, r.RoleName, r.OldValue, r.NewValue, r.ChangeKind)).ToArray());
+
+            /* A window that starts after the change reports nothing, although its baseline reads it. */
+            Assert.Empty(await DarlingPgServerConfigReader.GetConfigChangesAsync(postgres, ServerId, inside.AddMinutes(1), inside.AddMinutes(2), 50, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, cleanupCt);
+                using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
+                servers.Parameters.AddWithValue(ServerId);
+                await servers.ExecuteNonQueryAsync(cleanupCt);
+            });
+        }
+    }
+
     private static async Task<List<string>> NamesAsync(
         NpgsqlConnection connection, CancellationToken ct, string sql, bool includeDefaults, int limit, DateTime snapshot)
     {

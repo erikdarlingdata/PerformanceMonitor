@@ -19,11 +19,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The per-server, per-database and per-tag threshold overrides the alert engine and the PostgreSQL count checks resolve through
-/// (#5916): the Darling loader behind <see cref="IAlertThresholdOverrides"/>. It holds one immutable snapshot of
-/// <c>config.config_threshold_overrides</c> and answers from it, so the sweep path does no I/O. The service reloads it at
-/// start and on every control-plane reload (the table is on the <c>config_version</c> beacon), and a failed load keeps the
-/// snapshot already in force, as the mute rules do. Lite passes no overrides and stays advise-only.
+/// The per-server, per-database and per-tag threshold overrides the alert engine and the PostgreSQL count checks resolve
+/// through (#5916): the Darling loader behind <see cref="IAlertThresholdOverrides"/>. It holds one immutable snapshot of
+/// <c>config.config_threshold_overrides</c> so the sweep path does no I/O. Reloaded at start and on every control-plane
+/// reload (the table is on the <c>config_version</c> beacon). A failed load keeps the snapshot in force, as the mute
+/// rules do. Lite passes no overrides and stays advise-only.
 /// </summary>
 internal sealed class DarlingThresholdOverrides : IAlertThresholdOverrides
 {
@@ -42,11 +42,11 @@ internal sealed class DarlingThresholdOverrides : IAlertThresholdOverrides
     internal int Count => _snapshot.Direct.Count + _snapshot.Tag.Count;
 
     /// <summary>
-    /// Replaces the snapshot with the table's rows. The read is awaited before the swap and nothing here catches, so a
-    /// read that throws leaves the overrides already in force. A row whose key is not a tunable threshold, whose value is
-    /// not an integer inside the key's bounds, or whose database name sits on a server-only key is skipped and logged,
-    /// never applied: the engine uses the value as-is. Tag overrides (#6926) are resolved with the tag tree and the server-to-tag
-    /// map, read only when the table holds a tag row; a tag-table read that fails throws, so the whole snapshot already in force stays (it is not replaced by one with no tag overrides).
+    /// Replaces the snapshot with the table's rows. The read is awaited before the swap and nothing here catches, so a read
+    /// that throws leaves the overrides in force. A row whose key is not a tunable threshold, whose value is not an integer
+    /// inside the key's bounds, or whose database name sits on a server-only key is skipped and logged, never applied. Tag
+    /// overrides (#6926) are resolved with the tag tree and server-to-tag map, read only when the table holds a tag row. A
+    /// failed tag-table read throws, so the snapshot in force stays.
     /// </summary>
     internal async Task LoadAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
     {
@@ -146,10 +146,9 @@ internal sealed class DarlingThresholdOverrides : IAlertThresholdOverrides
         ResolveWire(DarlingThresholdKeys.For(key).Wire, serverKey, database, globalValue);
 
     /// <summary>
-    /// The value of the wire-named threshold for the server (and database): a database override first, then the
-    /// server's, then the tag's (#6926: the deepest tag the server is under), else <paramref name="globalValue"/>.
-    /// <paramref name="serverKey"/> is the store server id as text, the engine's server key. This is the one resolution the
-    /// PostgreSQL count thresholds use too.
+    /// The value of the wire-named threshold for the server (and database): a database override first, then the server's,
+    /// then the tag's (#6926: the deepest tag the server is under), else <paramref name="globalValue"/>.
+    /// <paramref name="serverKey"/> is the store server id as text. The PostgreSQL count thresholds resolve through this too.
     /// </summary>
     internal int ResolveWire(string wire, string serverKey, string? database, int globalValue)
     {

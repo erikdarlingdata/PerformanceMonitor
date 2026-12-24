@@ -175,7 +175,13 @@ check("unknown path among known ones: all", run(["README.md", "unknown/odd.txt"]
 check("unknown path says which", "unknown/odd.txt" in run(["unknown/odd.txt"])["why"], True)
 check("base main: all", run(["README.md"], base="main")["areas"], "all")
 check("base main: builds", run(["README.md"], base="main")["build"], "true")
-check("base release branch: all", run(["README.md"], base="release/3.10")["areas"], "all")
+# #11283: a pull request into a release branch plans from its changed files as one into dev does. The release pull request into main
+# (base main, above) still runs every area. A base that only starts like release/ is not on the line.
+check("base release branch: planned as dev is (docs only)", run(["README.md"], base="release/3.16.0")["areas"], "docs-only")
+check("base release branch: a Lite file gives the Lite suite", run(["Lite/X.cs"], base="release/3.16.0")["areas"], "lite")
+check("base release branch: unknown path stays all", run(["unknown/odd.txt"], base="release/3.16.0")["areas"], "all")
+check("base releases (no slash): all", run(["README.md"], base="releases/3.16.0")["areas"], "all")
+check("base other branch: all", run(["README.md"], base="feature/x")["areas"], "all")
 check("dev push: all", run(["README.md"], event="push", base="dev")["areas"], "all")
 check("dev push of Lite files: all", run(["Lite/X.cs"], event="push")["areas"], "all")
 check("empty file list: all", run([])["areas"], "all")
@@ -313,6 +319,20 @@ check("classes lite: missing from the map is full", cc([LT + "Gone.cs"])["lite_s
 check("classes lite: product file keeps today's rules", cc([LT + "L1Tests.cs", "Lite/X.cs"])["lite_scope"], "full")
 check("classes: a push is never narrowed", run([DT + "D1Tests.cs"], event="push", base="dev", cat=cc_cat)["areas"], "all")
 check("classes: a non-dev base is never narrowed", run([DT + "D1Tests.cs"], base="main", cat=cc_cat)["areas"], "all")
+# #11284: a pull request into main (a release) settles "every area" before any class scan, and the one scan it still needs for the
+# estimate skips the Reads=Lite / Reads=Darling traits, which no full-scope estimate reads. It loaded the whole catalog, test files in
+# the list or not, which took over 8 minutes on a runner for a plan whose answer was known from the base alone.
+_loads = []
+_real_load = cp.load_catalog
+cp.load_catalog = lambda root=cp.ROOT, reads=True: (_loads.append(reads), cc_cat)[1]
+try:
+    _main_plan = cp.plan("pull_request", "main", "dev", [], [DT + "D1Tests.cs", "Lite/X.cs", "README.md"], rules)
+    _dev_plan = cp.plan("pull_request", "dev", "x", [], [DT + "D1Tests.cs"], rules)
+finally:
+    cp.load_catalog = _real_load
+check("base main: the catalog loads once, without the Reads scan, and the plan is every class", (_loads[:1], _main_plan["areas"], _main_plan["darling_scope"]),
+      ([False], "all", "full"))
+check("base dev: a narrowed plan still loads the whole catalog", _loads[1:2], [True])
 
 # A same-file helper (no test) stays safe but is never picked: the test host's class listing may not name it (#6734).
 with tempfile.TemporaryDirectory() as hroot:
@@ -421,6 +441,7 @@ NOW = _dt.datetime(2026, 11, 5, 12, 0, tzinfo=_dt.timezone.utc)
 SVC_Y = "Darling/PerformanceMonitor.Darling.Service/Y.cs"
 MAP_FILES = [SERVICE, SVC_Y, LITE_SRC, DT + "D1Tests.cs", DT + "D3Tests.cs", LT + "L1Tests.cs", LT + "L2Tests.cs",
              "PerformanceMonitor.Common/Shared.cs"]
+MAP_FILES += [cs.RUNG_MIGRATIONS, cs.RUNG_VERSION]  # #11437: the two store files the rung rows change, known to the map as they are in the nightly one
 
 
 def fid(path):
@@ -759,14 +780,15 @@ check("compiled: the enum header with no name flags the change and names nothing
 r = ready_run([SHARED], selection=sel(shared_diff=_unnamed, compiled=cs.compiled_readers(tempfile.mkdtemp(), cs.compiled_names([SHARED], _unnamed), [])))
 check("map: a const or enum change with no readable name is FULL, not narrowed to no readers (#10554)", (r.get("areas"), r.get("darling_scope")), ("all", "full"))
 # On the real tree, a change to HealthSeverity names the classes that name it and not the whole suite (#10554: the words of
-# the doc comments that say "enum <word>" had selected every class).
+# the doc comments that say "enum <word>" had selected every class). The bound is the whole suite, not a share of it,
+# because more classes name HealthSeverity as features land (#12346).
 _real_idx = cs.test_file_index(cs.ROOT)
 _hs = cs.compiled_readers(cs.ROOT, {"HealthSeverity"}, _real_idx)
 _hs_named = {(s_, c_) for s_, v_ in _hs["named"].items() for c_ in v_}
 _hs_direct = {(s_, c_) for s_, _f, cls_, _g, w_ in _real_idx if "HealthSeverity" in w_ for c_ in cls_}
 _all_classes = {(s_, c_) for s_, _f, cls_, _g, _w in _real_idx for c_ in cls_}
-check("compiled: a HealthSeverity change selects the classes that name it, a small part of the suite (#10554)",
-      (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes) // 4), (True, True, True))
+check("compiled: a HealthSeverity change selects the classes that name it, not the whole suite (#10554)",
+      (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes)), (True, True, True))
 # #10590: a pull request that edits a single-line const and the continuation line of a multiline const (its `const T Name =` header
 # is an unchanged context line) names both consts, so the readers of the multiline one run. A second multiline const sits in another
 # shared file whose diff holds no const header line. A test-project file that holds only an enum whose member reads a changed const
@@ -1038,10 +1060,40 @@ r = quiet_run([SERVICE, Q], readers=broken)
 check("quiet: a failed scan is every area", (r["areas"], "scan for test classes that read" in r["why"]), ("all", True))
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
-                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the compiler settings", ".editorconfig"),
+                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
+# #11437: the compiler settings are read by the build alone: .editorconfig plans the build and the Guard classes, not every class.
+r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel())
+check("editorconfig alone: the build and the Guard classes, not every area",
+      (r["areas"], r["build"], r["darling_classes"], r["full_suite"], r["script_tests"]), ("classes", "true", "D1", "false", "false"))
+r = quiet_run([".editorconfig"], readers=NO_READERS)
+check("editorconfig alone, no map: still the Guard classes, not every area", (r["areas"], r["darling_classes"]), ("classes", "D1"))
+r = quiet_run([".editorconfig"], readers=lambda files: {"darling": ["D3"], "lite": []}, selection=sel())
+check("editorconfig alone: a class that reads it as text joins", r["darling_classes"], "D1,D3")
+r = quiet_run([".editorconfig", SERVICE], readers=NO_READERS, selection=sel())
+check("editorconfig beside a product file: the map's classes plus the Guard classes", (r["areas"], r["darling_classes"]), ("classes", "D1,D2"))
+r = quiet_run([".editorconfig", "Directory.Packages.props"], readers=NO_READERS, selection=sel())
+check("editorconfig beside Directory.Packages.props stays the whole suite", r["areas"], "all")
+r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel(), event="push")
+check("editorconfig on a dev push: the same plan as a pull request (a push runs no test leg)", r["areas"], "classes")
+# #11437: TestMapShadowGuardTests and CiSelectReplayGuardTests carry no Guard trait, so a pull request runs one only when the map holds
+# a text pattern for a file it changes. Here L3 stands for the class that reads ci-select.py and D4 for the one that reads build.yml.
+SELECT_PY = ".github/scripts/ci-select.py"
+BUILD_YML = ".github/workflows/build.yml"
+input_map = make_map()
+input_map["text_patterns"] = {"L3": [SELECT_PY], "D4": [BUILD_YML]}
+
+
+def input_classes(files):
+    r = quiet_run(files, readers=NO_READERS, selection=sel(map=input_map))
+    return ("L3" in r["lite_classes"].split(","), "D4" in r["darling_classes"].split(","))
+
+
+check("a product-only diff selects neither input-guard class", input_classes([SERVICE, LITE_SRC]), (False, False))
+check("a diff that touches ci-select.py selects the class that reads it", input_classes([SERVICE, SELECT_PY]), (True, False))
+check("a diff that touches build.yml selects the class that reads it", input_classes([SERVICE, BUILD_YML]), (False, True))
 # A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
 # else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
 ACTION = ".github/actions/setup-pinned-dotnet/action.yml"
@@ -1323,6 +1375,8 @@ for name, files in (
     check(f"harness restore: {name} does not restore", harness(files), False)
 check("harness restore: a plan of every area restores", harness([LITE_SOURCE], areas="all"), True)
 check("harness restore: a pull request into main restores", harness([LITE_SOURCE], base="main"), True)
+check("harness restore: a pull request into a release branch is planned as dev is", harness([LITE_SOURCE], base="release/3.16.0"), False)
+check("harness restore: a pull request into a non-release branch restores", harness([LITE_SOURCE], base="feature/x"), True)
 check("harness restore: a dispatch restores", harness([LITE_SOURCE], event="workflow_dispatch"), True)
 check("harness restore: a dev push with a source file does not restore", harness([LITE_SOURCE], event="push"), False)
 check("harness restore: a dev push with a restore input restores", harness(["Directory.Packages.props"], event="push"), True)
@@ -1709,6 +1763,63 @@ with open(_wf, "w", encoding="utf-8") as _fh:
 _nested = cp.load_weights(_wf)
 check("load_weights: a nested class is keyed by its own name", sorted(_nested), ["Inner", "Outer", "Plain"])
 check("suite_minutes: a nested class counts its table weight", cp.suite_minutes(["Inner"], _nested, 0.0), 10.0)
+
+# #11437: a change that only adds a migration rung runs the fixed rung classes, not the map's edges of the three store files.
+# End to end through git: build_selection() reads the rung check from a real two-commit repo, and the plan is the one the run would make.
+RUNG_MIG, RUNG_VER = cs.RUNG_MIGRATIONS, cs.RUNG_VERSION
+_rung_ladder = ("namespace X;\npublic static class PgMigrations\n{\n    public static IReadOnlyList<Migration> Scripts { get; } = new[]\n    {\n"
+                '        new Migration(1, "one", V1Sql),\n        new Migration(354, "grant", V354Sql),\n%s    };\n\n'
+                '    private static string Helper() { return "%s"; }\n}\n')
+_rung_entry = '        new Migration(355, "n", V355Sql),\n'
+
+
+def _rung_version(n):
+    return "namespace X;\npublic static class StorageVersion\n{\n    public const int SchemaVersion = %d;\n}\n" % n
+
+
+def rung_selection(head_files):
+    """Two commits in a temp repo: the base ladder at V354, and `head_files` ({path: text}) on top. The selection is built from the
+    second, with the stand-in map and the clock of the other map checks."""
+    with tempfile.TemporaryDirectory() as rroot:
+        def rgit(*args):
+            return subprocess.run(["git", "-C", rroot, *args], capture_output=True, text=True, check=True).stdout
+
+        def rput(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(rroot, rel)), exist_ok=True)
+            with open(os.path.join(rroot, rel), "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        rput(RUNG_MIG, _rung_ladder % ("", "a"))
+        rput(RUNG_VER, _rung_version(354))
+        rput(SERVICE, "class X { int a = 1; }\n")
+        rput(DT + "D4Tests.cs", "public class D4\n{\n    [Fact]\n    public void T() { var v = StorageVersion.SchemaVersion; }\n}\n")
+        rgit("init", "-q")
+        rgit("add", "-A")
+        rgit("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "base")
+        for rel, text in head_files.items():
+            rput(rel, text)
+        rgit("add", "-A")
+        rgit("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "head")
+        files = [ln for ln in rgit("diff", "--name-only", "--no-renames", "HEAD^1", "HEAD").split("\n") if ln.strip()]
+        mpath = os.path.join(rroot, "test-map.json")
+        with open(mpath, "w", encoding="utf-8") as fh:
+            json.dump(make_map(), fh)
+        built = cp.build_selection(mpath, "", root=rroot, event="push", files=files)
+        built["now"] = NOW
+        return files, built, ready_run(files, selection=built)
+
+
+_rung_pair = {RUNG_MIG: _rung_ladder % (_rung_entry, "a"), RUNG_VER: _rung_version(355)}
+files, built, r = rung_selection(_rung_pair)
+check("rung: a change that only adds a rung passes the check", (sorted(files), built.get("rung", {}).get("versions"), built.get("rung_reason")),
+      (sorted([RUNG_MIG, RUNG_VER]), [355], None))
+check("rung: it runs the Guard class and the rung classes, not every class", (r.get("darling_scope"), r.get("darling_classes")), ("classes", "D1,D4"))
+check("rung: the why line says the rung rule applied", "migration rung rule applied" in r.get("why", ""), True)
+files, built, r = rung_selection({**_rung_pair, SERVICE: "class X { int a = 2; }\n"})
+check("rung: with another file, the check still passes", built.get("rung", {}).get("versions"), [355])
+check("rung: with another file, the other file's class joins the rung classes", r.get("darling_classes"), "D1,D2,D4")
+files, built, r = rung_selection({RUNG_MIG: _rung_ladder % (_rung_entry, "b"), RUNG_VER: _rung_version(355)})
+check("rung: an edit of a helper beside the new rung fails the check", ("rung" in built, bool(built.get("rung_reason"))), (False, True))
+check("rung: an edit beside the rung keeps today's plan, which names no rung rule", "migration rung rule" in r.get("why", ""), False)
 
 if failures:
     print("\\n".join(failures))

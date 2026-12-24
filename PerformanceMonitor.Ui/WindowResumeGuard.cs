@@ -13,21 +13,9 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Restores a window that was auto-hidden to the system tray when Windows turned a
-    /// sleep- or lock-driven minimize into a hidden window (#1050). On resume from sleep or
-    /// on session unlock, if the window was visible before the transition but is now hidden
-    /// or minimized, the supplied <paramref name="restoreToForeground"/> action is invoked
-    /// on the window's UI thread.
-    ///
-    /// This guard does NO rendering work. The companion "blank window after resume" symptom
-    /// is handled separately by disabling hardware acceleration
-    /// (<c>RenderOptions.ProcessRenderMode = SoftwareOnly</c>) at application startup.
-    ///
-    /// It subscribes to the static <see cref="SystemEvents"/> events, which hold strong
-    /// references to their handlers and raise on a dedicated (non-UI) thread. Callers MUST
-    /// <see cref="Dispose"/> the guard when the window really closes, or it leaks the window
-    /// and fires against a destroyed HWND. Construct it once per window (e.g. guard the
-    /// construction site against a double <c>Loaded</c>).
+    /// Restores a window that a sleep or lock minimize hid to the tray (#1050), on resume or unlock, on its UI thread.
+    /// <see cref="SystemEvents"/> holds strong references and raises off the UI thread, so callers MUST
+    /// <see cref="Dispose"/> it when the window closes, or the window leaks. Construct once per window.
     /// </summary>
     public sealed class WindowResumeGuard : IDisposable
     {
@@ -50,9 +38,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Pure decision: restore only when the window was visible before the transition but is
-        /// now hidden or minimized. A window the user deliberately sent to the tray beforehand
-        /// (<paramref name="wasVisibleBeforeSuspend"/> == false) is left alone.
+        /// Restore only when the window was visible before the transition but is now hidden or minimized. A window the user
+        /// sent to the tray beforehand (<paramref name="wasVisibleBeforeSuspend"/> == false) is left alone.
         /// </summary>
         internal static bool ShouldRestore(bool wasVisibleBeforeSuspend, bool isVisibleNow, WindowState state)
             => wasVisibleBeforeSuspend && (!isVisibleNow || state == WindowState.Minimized);

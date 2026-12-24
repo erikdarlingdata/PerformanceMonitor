@@ -13,11 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The words a recommendation card shows for a finding that has no headline and so is named by its fact token. A wait type keeps its
-/// name, since that is what a reader looks up, and says that it is a wait ("SOS_SCHEDULER_YIELD waits"); a wait is one the wait
-/// drill-down classifies (<see cref="WaitDrillDownHelper.Classify"/>), so a key that merely looks like one ("CONFIG_MAXDOP_UNSET") reads as
-/// its words. A resource monitor notification reads as what it means ("Low physical memory"). A headline that is already prose is
-/// unchanged. Lite's and the Darling Viewer's recommendation cards both read their titles through this.
+/// The words a recommendation card shows for a finding with no headline, named by its fact token. A wait type keeps its name
+/// and says it is a wait ("SOS_SCHEDULER_YIELD waits"), where a wait is one <see cref="WaitDrillDownHelper.Classify"/>
+/// classifies, so "CONFIG_MAXDOP_UNSET" reads as its words. A resource monitor notification reads as what it means
+/// ("Low physical memory"). A headline that is already prose is unchanged.
 /// </summary>
 public static class RecommendationTitleText
 {

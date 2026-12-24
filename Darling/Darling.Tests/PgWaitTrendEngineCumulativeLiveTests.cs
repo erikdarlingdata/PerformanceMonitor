@@ -23,8 +23,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8074, against a live store: on an Aurora PostgreSQL target the wait history is the per-collection deltas of the engine's
-/// cumulative counters in <c>pg_wait_stats</c> (the sampler collector is gated off there, so <c>pg_wait_sampling</c> holds
-/// nothing for it), and <c>get_pg_wait_trend</c> serves its series from those rows, disclosing <c>engine_cumulative</c>. An
+/// cumulative counters in <c>pg_wait_stats</c> (the sampler collector also runs there, #12055, but its rows are by statement
+/// and are not read for the trend), and <c>get_pg_wait_trend</c> serves its series from those rows, disclosing <c>engine_cumulative</c>. An
 /// Aurora target with no wait rows in the window is <c>empty</c>, not a permanent gap pointing at a read with no time axis. A
 /// stock target still reads the sampler.
 /// </summary>
@@ -90,14 +90,14 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     }
 
     [Fact]
-    public async Task AnAuroraTarget_WithNoWaitRows_IsEmpty_AndIsNotSentToTheWindowRead()
+    public async Task AnAuroraTarget_WithNoWaitRowsAndNoRun_IsUnavailable_AndIsNotSentToTheWindowRead()
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", Hours, AsOfText, cancellationToken: ct));
 
-            /* The engine supplies the signal and the collector runs here, so nothing was found is the whole story. */
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            /* The engine supplies the signal, but no run of its collector is logged, so nothing was watched (#12948). */
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var message = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("never will", message, StringComparison.Ordinal);
             Assert.DoesNotContain("Check that panel", message, StringComparison.Ordinal);
@@ -113,9 +113,12 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
-            var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", 24, AsOfText, cancellationToken: ct));
+            /* #12948: the run history only reaches back so far, so this window ends now, over a server added before it. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", 24, cancellationToken: ct));
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             var note = hints.GetProperty("truncation_note").GetString()!;

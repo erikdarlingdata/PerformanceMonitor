@@ -375,7 +375,8 @@ VALUES ($1, $2, $3, $4, $5,
     }
 
     /* #10266: the VM right-sizing rule gives no advice for a window with no CPU sample (its P95 of 0 is not a measurement). Server A
-       gives the VM memory row while its CPU samples are there, and gives neither it nor a CPU row once they are gone. */
+       uses 4,000 MB of its 64 GB here, so the VM memory row (keep a quarter, 16 GB) replaces the compute row (keep 8 GB) while the CPU
+       samples are there. Once they are gone the compute row is back, with no VM memory row and no CPU row. */
     [Fact]
     public async Task VmRightSizing_GivesNoAdvice_WhenTheWindowHoldsNoCpuSample()
     {
@@ -390,13 +391,17 @@ VALUES ($1, $2, $3, $4, $5,
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
             await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+            await using var small = new NpgsqlCommand(
+                "UPDATE memory_stats SET total_server_memory_mb = 4000 WHERE server_id = " + FinOpsRecommendationsGoldenLiveTests.ServerIdA, connection);
+            await small.ExecuteNonQueryAsync(ct);
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
 
         var withCpu = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
-        Assert.Contains(withCpu, r => r.Finding.StartsWith("Memory: reduce from", StringComparison.Ordinal));
+        var vmRow = Assert.Single(withCpu, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory: reduce from 64GB to 16GB", vmRow.Finding, StringComparison.Ordinal);
 
         await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
         {
@@ -406,7 +411,8 @@ VALUES ($1, $2, $3, $4, $5,
         }
 
         var withoutCpu = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
-        Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("Memory: reduce from", StringComparison.Ordinal));
+        var computeRow = Assert.Single(withoutCpu, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
+        Assert.StartsWith("Memory over-provisioned", computeRow.Finding, StringComparison.Ordinal);
         Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("CPU", StringComparison.Ordinal));
     }
 }

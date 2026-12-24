@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Collections;
 using System.Collections.Generic;
 using System.Data;
@@ -138,6 +139,25 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
 
         /* Not every database fails, so the run itself must not throw. */
         await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(), token);
+    }
+
+    /// <summary>
+    /// The scheduled sweep's payload leaves the statement text out, so the sweep itself has to fetch and store it: without
+    /// that pass, the text is never stored anywhere.
+    /// </summary>
+    [Fact]
+    public async Task TheScheduledSweep_StoresTheStatementTextItsPayloadLeavesOut()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the Query Store text fetch pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: null, token);
+
+        await using var read = rig.Source.CreateCommand(
+            "SELECT string_agg(query_sql_text, ',' ORDER BY query_sql_text) FROM collect.query_store_text WHERE server_id = $1");
+        read.Parameters.AddWithValue(LiveServerId);
+        Assert.Equal("SELECT alpha,SELECT zeta", await read.ExecuteScalarAsync(token) as string);
     }
 
     /// <summary>
@@ -294,7 +314,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         public DbConnection CreateConnection(string connectionString) => new FakeConnection(connectionString, rowsByDatabase);
 
         public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) =>
-            new FakeCommand((FakeConnection)connection, readFaultOn);
+            new FakeCommand((FakeConnection)connection, readFaultOn, query.Text.Contains("#text_fetch_text", StringComparison.Ordinal));
 
         public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -325,7 +345,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
-    private sealed class FakeCommand(FakeConnection owner, string? readFaultOn) : DbCommand
+    private sealed class FakeCommand(FakeConnection owner, string? readFaultOn, bool textFetch) : DbCommand
     {
         [System.Diagnostics.CodeAnalysis.AllowNull]
         public override string CommandText { get; set; } = string.Empty;
@@ -352,7 +372,10 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
                 throw new InvalidOperationException("injected read failure for " + readFaultOn);
             }
 
-            return new Reader(owner.Rows);
+            /* The by-ids text fetch answers query_id, query_hash and text for the database's one row. */
+            return new Reader(textFetch
+                ? owner.Rows.Select(r => new object[] { r[0], DBNull.Value, "SELECT " + owner.DatabaseName }).ToArray()
+                : owner.Rows);
         }
     }
 

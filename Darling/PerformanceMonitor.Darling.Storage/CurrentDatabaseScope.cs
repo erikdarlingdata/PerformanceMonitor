@@ -18,29 +18,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5633 item 4: which databases a server has NOW, so a read over stored history can leave out a database that was
-/// dropped. The set is the newest <c>database_states</c> snapshot for the server, the same source and the same SQL text
-/// (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>) that #5486's gone-database check in the Query Store
-/// backfill reads, not a second list.
-///
-/// <para><b>Unknown is not empty.</b> <see cref="ReadAsync"/> returns <c>null</c> when the server has no snapshot (an older
-/// store, an Azure SQL Database, where the collector does not apply), when the newest one is older than
-/// <see cref="SnapshotHorizon"/> (a collector that stopped: its list still names a database dropped since), when it names
-/// no database, or when the read fails. Every caller treats <c>null</c> as "filter nothing".</para>
-///
-/// <para><b>Plan cost.</b> One indexed read per call: <c>MAX(collection_time)</c> over
-/// <c>idx_database_states_server_time_cover (server_id, collection_time) INCLUDE (database_name)</c> bounded below by the horizon, then the few rows (one per
-/// database) at that stamp. It never touches the fact tables the reads filter.</para>
-///
-/// <para>A database created after the newest snapshot is out of the set until the next snapshot (the collector runs every
-/// 30 minutes by default). <see cref="OmitDroppedAsync"/> keeps a row stamped after the snapshot's own time (no extra query);
-/// the backfill's per-database fact-table probe is not applied here. <see cref="NarrowAsync"/>, which filters by name BEFORE a
-/// ranking read, does not use the newest snapshot's names as an include list (that hid a new database until the next snapshot): it
-/// excludes only names an earlier snapshot listed that the newest does not (<see cref="ReadDroppedAsync"/>), so a name no
-/// snapshot ever listed is read.</para>
-///
-/// <para><b>Historical reads.</b> With an <c>as_of</c> the set is the newest snapshot at or before it, with the horizon measured
-/// from it (#5633 review M2), so a window that ended before a drop still sees the database.</para>
+/// #5633 item 4: which databases a server has NOW, so a history read can leave out a dropped database. The set is the
+/// newest <c>database_states</c> snapshot (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>, as in #5486).
+/// <para><see cref="ReadAsync"/> returns <c>null</c> (unknown: filter nothing) with no snapshot (Azure SQL Database),
+/// one older than <see cref="SnapshotHorizon"/>, one naming no database, or a failed read.</para>
+/// <para>A database created after the newest snapshot is not in the set. <see cref="OmitDroppedAsync"/> keeps a row
+/// stamped after the snapshot. <see cref="NarrowAsync"/> filters by name BEFORE a ranking read, so it excludes only
+/// names an earlier snapshot listed and the newest does not (<see cref="ReadDroppedAsync"/>).</para>
+/// <para>With an <c>as_of</c> the set is the newest snapshot at or before it, horizon measured from it (#5633).</para>
 /// </summary>
 public static class CurrentDatabaseScope
 {
@@ -62,9 +47,8 @@ public static class CurrentDatabaseScope
 
     /// <summary>
     /// The databases the server's newest <c>database_states</c> snapshot names, or <c>null</c> when that is unknown.
-    /// Never throws except for cancellation: a failed read is "unknown", so a monitoring read never fails on this lookup.
-    /// <paramref name="asOfUtc"/> (#5633 review M2) is a historical read's anchor: the newest snapshot AT OR BEFORE it, with the
-    /// horizon measured from it, so a database dropped after the window is still in the set for a window it existed in.
+    /// Never throws except for cancellation: a failed read is "unknown". <paramref name="asOfUtc"/> (#5633 review M2) anchors a
+    /// historical read: the newest snapshot AT OR BEFORE it, with the horizon measured from it.
     /// </summary>
     public static async Task<IReadOnlySet<string>?> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime? nowUtc = null, DateTime? asOfUtc = null, ILogger? logger = null,
@@ -115,20 +99,18 @@ public static class CurrentDatabaseScope
 
     /// <summary>
     /// #10247: the newest <c>database_states</c> snapshot at or before <c>$3</c> (and newer than <c>$2</c>, the horizon floor), reduced to the
-    /// databases that snapshot records in a state other than ONLINE (OFFLINE, RECOVERING, RESTORING, SUSPECT and the rest), each with its state:
-    /// <c>$1</c> server_id. A NULL state is unknown, never "not online". Same shape as <see cref="QueryStoreBackfillState.NewestSnapshotAtOrBeforeSql"/>, and the same index read.
+    /// databases recorded in a state other than ONLINE, each with its state. <c>$1</c> server_id. A NULL state is unknown, never "not online".
+    /// Same shape as <see cref="QueryStoreBackfillState.NewestSnapshotAtOrBeforeSql"/>.
     /// </summary>
     public const string NewestNotOnlineAtOrBeforeSql =
         "SELECT database_name, collection_time, state_desc FROM database_states WHERE server_id = $1 AND collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3) AND state_desc IS NOT NULL AND state_desc <> 'ONLINE'";
 
     /// <summary>
-    /// #10247: the databases the server's newest <c>database_states</c> snapshot at or before <paramref name="asOfUtc"/> records as not ONLINE, and
-    /// the OFFLINE ones among them, both on that one snapshot read with its time, for a read of collected per-database facts that must stop counting
-    /// a database nobody can query (the identity capacity scans of a database set OFFLINE stay in the store for the whole window). Only OFFLINE
-    /// leaves a database's facts out (<see cref="IsOffline"/>): RECOVERING, RESTORING, SUSPECT and the rest are states a restart or failover passes
-    /// through, and a finding must not clear and fire again across one. Null when none is not online, and when the snapshot is
-    /// unknown (none stored, older than <see cref="SnapshotHorizon"/> before <paramref name="asOfUtc"/>, or the read failed): missing data
-    /// never clears a finding. Never throws except for cancellation.
+    /// #10247: the databases the newest snapshot at or before <paramref name="asOfUtc"/> records as not ONLINE, and the
+    /// OFFLINE ones among them, with the snapshot time. Only OFFLINE leaves facts out (<see cref="IsOffline"/>):
+    /// RECOVERING, RESTORING and SUSPECT pass through a restart or failover, and a finding must not clear and fire again.
+    /// Null when none is not online or the snapshot is unknown (older than <see cref="SnapshotHorizon"/> or a failed
+    /// read): missing data never clears a finding. Throws only on cancellation.
     /// </summary>
     public static async Task<NotOnlineStates?> ReadNotOnlineAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, ILogger? logger = null, CancellationToken cancellationToken = default)
@@ -170,10 +152,9 @@ public static class CurrentDatabaseScope
     }
 
     /// <summary>
-    /// #10247: true when <paramref name="states"/> (<see cref="ReadNotOnlineAsync"/>) records <paramref name="databaseName"/> in any state other than
-    /// ONLINE and the fact being judged was stamped no later than the snapshot. For a listing that clears nothing (the "not yet scanned" list):
-    /// a database in any not-online state is not waiting for the collector, which scans only ONLINE databases. A fact stamped after the snapshot
-    /// was collected while the database was ONLINE, so it may be back and the fact stays.
+    /// #10247: true when <paramref name="states"/> (<see cref="ReadNotOnlineAsync"/>) records <paramref name="databaseName"/> in any state
+    /// other than ONLINE and the fact was stamped no later than the snapshot. For a listing that clears nothing (the "not yet scanned"
+    /// list): the collector scans only ONLINE databases. A fact stamped after the snapshot may be from a database that is back.
     /// </summary>
     public static bool IsNotOnline(NotOnlineStates? states, string? databaseName, DateTime? factTime)
         => states is not null && Names(states.All, databaseName, factTime);
@@ -190,9 +171,9 @@ public static class CurrentDatabaseScope
            && !(factTime is { } time && time > snapshot.TakenAt);
 
     /// <summary>
-    /// #10247: <see cref="OmitDroppedAsync"/>'s twin for a database the server holds but nobody can query: <paramref name="rows"/> without the rows
-    /// of a database the newest snapshot at or before <paramref name="asOfUtc"/> records as OFFLINE (any other state keeps its rows), unless the row is stamped after the snapshot
-    /// (<paramref name="timeOf"/>). One <see cref="ReadNotOnlineAsync"/> per distinct server. A server whose snapshot is unknown keeps its rows.
+    /// #10247: <see cref="OmitDroppedAsync"/>'s twin for a database nobody can query: <paramref name="rows"/> without the rows of a database
+    /// the newest snapshot at or before <paramref name="asOfUtc"/> records as OFFLINE, unless the row is stamped after the snapshot
+    /// (<paramref name="timeOf"/>). One <see cref="ReadNotOnlineAsync"/> per distinct server. A server with no known snapshot keeps its rows.
     /// </summary>
     public static async Task<List<T>> OmitOfflineAsync<T>(
         NpgsqlDataSource postgres, List<T> rows, Func<T, int> serverOf, Func<T, string?> databaseOf, DatabaseFilter filter,
@@ -222,11 +203,10 @@ public static class CurrentDatabaseScope
         => current is not null && databaseName is not null && !current.Contains(databaseName);
 
     /// <summary>
-    /// #10651: true when <paramref name="snapshot"/> is known, does not list <paramref name="databaseName"/>, and the database's newest
-    /// collected row (<paramref name="newestRowAt"/>) is not newer than the snapshot. A row at the snapshot's own time is not newer. A
-    /// newer row keeps the database, because it may have been created since the snapshot. The one cutoff the PerfCast limits read
-    /// (<see cref="DarlingSqlLimitsReader"/>) and storage read (<see cref="FinOps.DarlingPerfCastStorageReader"/>) both apply, so one
-    /// <c>get_headroom_projection</c> answer never leaves a database out of one section and lists it in the other.
+    /// #10651: true when <paramref name="snapshot"/> is known, does not list <paramref name="databaseName"/>, and
+    /// <paramref name="newestRowAt"/> is not newer than it (a newer row may mean it was created since). Shared by
+    /// <see cref="DarlingSqlLimitsReader"/> and <see cref="FinOps.DarlingPerfCastStorageReader"/>, so one
+    /// <c>get_headroom_projection</c> never lists a database in one section and omits it in the other.
     /// </summary>
     public static bool DroppedBeforeSnapshot(Snapshot? snapshot, string? databaseName, DateTime newestRowAt)
         => snapshot is not null && IsDropped(snapshot.Databases, databaseName) && !(newestRowAt > snapshot.TakenAt);
@@ -238,14 +218,11 @@ public static class CurrentDatabaseScope
     public static readonly TimeSpan DropLookBack = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// #5633 review: the databases the server DROPPED, for a ranking read that must leave them out: names an earlier
-    /// <c>database_states</c> snapshot lists that the newest one does not. A name no snapshot ever lists (a database created after the
-    /// newest snapshot, or one the snapshots never cover) is not in the set, so it is never left out; this replaces narrowing to the
-    /// newest snapshot's names, which hid a new database until the next snapshot listed it. One grouped read of <c>database_states</c> over
-    /// <c>idx_database_states_server_time_cover</c>, from the window's start (<paramref name="windowStartUtc"/>) back no further than
-    /// <see cref="DropLookBack"/> and no nearer than <see cref="SnapshotHorizon"/>; no fact table is touched.
-    /// Null is unknown (no snapshot, the newest older than <see cref="SnapshotHorizon"/>, a failed read); an empty set is "nothing
-    /// dropped". <paramref name="asOfUtc"/> anchors a historical read as in <see cref="ReadSnapshotAsync"/>.
+    /// #5633: the DROPPED databases, for a ranking read to leave out: names an earlier <c>database_states</c> snapshot
+    /// lists and the newest does not. Reads from the window's start (<paramref name="windowStartUtc"/>) back no further
+    /// than <see cref="DropLookBack"/> and no nearer than <see cref="SnapshotHorizon"/>. Null is unknown (no snapshot,
+    /// newest too old, failed read), an empty set is "nothing dropped". <paramref name="asOfUtc"/> anchors a historical
+    /// read as in <see cref="ReadSnapshotAsync"/>.
     /// </summary>
     public static async Task<IReadOnlySet<string>?> ReadDroppedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime? nowUtc = null, DateTime? asOfUtc = null, DateTime? windowStartUtc = null,
@@ -284,9 +261,8 @@ public static class CurrentDatabaseScope
     }
 
     /// <summary>
-    /// #5633 review: the fail-open is kept (a monitoring read never fails on this lookup), but a SQL or ordinal mistake in it
-    /// turns all of item 4 off, so each failure is logged once per occurrence at Warning, the way the rest of this assembly logs a
-    /// best-effort step that gave up (<c>logger?.LogWarning</c> with the exception message; a caller with no logger passes none).
+    /// #5633 review: the fail-open keeps a monitoring read from failing on this lookup, but a SQL or ordinal mistake turns item 4 off,
+    /// so each failure is logged at Warning, as the rest of this assembly logs a best-effort step that gave up.
     /// </summary>
     private static void WarnFailOpen(ILogger? logger, string what, int serverId, Exception ex)
         => logger?.LogWarning(
@@ -328,8 +304,7 @@ public static class CurrentDatabaseScope
 
     /// <summary>
     /// <paramref name="filter"/> with the dropped databases left out when it chose none (<see cref="DatabaseFilter.IsAll"/>) and some
-    /// are known (<see cref="DatabaseFilter.Excluding"/>); otherwise the filter unchanged. A database the caller names is read as
-    /// asked: naming a dropped database is a question about its history, and the filter answers it.
+    /// are known (<see cref="DatabaseFilter.Excluding"/>), else unchanged. A database the caller names is read as asked.
     /// </summary>
     public static DatabaseFilter Narrow(DatabaseFilter filter, IReadOnlySet<string>? dropped)
         => filter.IsAll && dropped is { Count: > 0 } ? DatabaseFilter.Excluding(dropped) : filter;
@@ -342,16 +317,13 @@ public static class CurrentDatabaseScope
         => filter.IsAll ? Narrow(filter, await ReadDroppedAsync(postgres, serverId, nowUtc, asOfUtc, windowStartUtc, logger, cancellationToken)) : filter;
 
     /// <summary>
-    /// <paramref name="rows"/> without the rows of a database its server no longer has, for a read that lists per-database
-    /// rows and chose none (<paramref name="filter"/> is <see cref="DatabaseFilter.IsAll"/>). The rows are OMITTED, not
-    /// marked, because the verdict counts and the recommendations built from them must not count a dropped database.
-    /// One <see cref="ReadSnapshotAsync"/> per distinct server in the rows; a server whose set is unknown keeps its rows.
-    /// <para><paramref name="asOfUtc"/> (#5633 review M3) is a historical read's anchor, passed to <see cref="ReadSnapshotAsync"/>: the
-    /// newest snapshot at or before it, so a database dropped after the window is kept for a window it existed in.</para>
-    /// <para><paramref name="omittedDatabases"/> (#5633 review, finding D) receives the name of every database whose rows were left out, so
-    /// the page a human reads can say what it left out instead of reading as "nothing there". Null collects nothing.</para>
-    /// <para><paramref name="timeOf"/> (#5633 review M2): a row stamped AFTER the snapshot was taken is kept, because its database
-    /// may have been created since (the snapshot is up to 30 minutes old). It costs no extra query. Null keeps no such row.</para>
+    /// <paramref name="rows"/> without rows of a database not on its server now, when <paramref name="filter"/> chose
+    /// none (<see cref="DatabaseFilter.IsAll"/>). Omitted, not marked, so verdict counts and recommendations skip them.
+    /// A server whose set is unknown keeps its rows.
+    /// <para><paramref name="asOfUtc"/> anchors a historical read, as in <see cref="ReadSnapshotAsync"/>.</para>
+    /// <para><paramref name="omittedDatabases"/> receives every database left out. Null collects nothing.</para>
+    /// <para><paramref name="timeOf"/>: a row stamped after the snapshot is kept, its database may be new (#5633).
+    /// Null keeps no such row.</para>
     /// </summary>
     public static async Task<List<T>> OmitDroppedAsync<T>(
         NpgsqlDataSource postgres, List<T> rows, Func<T, int> serverOf, Func<T, string?> databaseOf, DatabaseFilter filter,

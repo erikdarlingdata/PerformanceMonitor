@@ -84,12 +84,9 @@ public sealed class ServerCheckItem : INotifyPropertyChanged
 }
 
 /// <summary>
-/// The bulk tag editor: a tag tree with create/rename/delete/nest on the left, and a searchable server
-/// checklist for the selected tag on the right. Every action persists immediately through
-/// <see cref="LocalDataService"/> (no dirty-tracking), and <see cref="ChangedAny"/> tells the caller to
-/// reload the sidebar tree on close. The 4-level nesting cap and cycle-safety are enforced here, mirroring
-/// the store's intent — DuckDB cannot express either. Lite has no read-only seat, so unlike the Darling
-/// viewer there is no privilege gate: the window always opens fully enabled.
+/// The bulk tag editor: a tag tree on the left, a searchable server checklist for the selected tag on the right. Every
+/// action persists immediately through <see cref="LocalDataService"/>, and <see cref="ChangedAny"/> tells the caller to
+/// reload the sidebar tree. The 4-level cap and cycle-safety are enforced here because DuckDB cannot express either.
 /// </summary>
 public partial class ManageTagsWindow : Window
 {
@@ -484,7 +481,7 @@ public partial class ManageTagsWindow : Window
        when known) and one Warning line; the caller gets false and stops. Any other failure is rethrown to the caller's
        existing catch, which keeps the old Error line and message. The write is passed already wrapped in Task.Run
        (TabLoadsOffUiThreadTests reads that at the call), so the window stays responsive for the whole wait. */
-    private async Task<bool> WriteWhileWaitingAsync(string doing, string logAction, Func<Task> write, bool reloadAfterBusy = false)
+    private async Task<bool> WriteWhileWaitingAsync(string doing, string logAction, Func<Task> write, bool reloadAfterBusy = false, Action<string>? onBusy = null)
     {
         TagWorkArea.IsEnabled = false;
         WriteWaitText.Text = StoreBusyReport.WaitingText(doing);
@@ -500,6 +497,12 @@ public partial class ManageTagsWindow : Window
             if (!IsLoaded)
             {
                 return false;   // closed while it waited: nothing left to show or reload
+            }
+
+            if (onBusy is not null)
+            {
+                onBusy(text);
+                return false;
             }
 
             MessageBox.Show(this, text, "Manage Tags", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -520,16 +523,10 @@ public partial class ManageTagsWindow : Window
 
     private void ServerFilterBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshMembers();
 
-    private async void NewRoot_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptName("New Tag", "Tag name:");
-        if (name is not null)
-        {
-            await CreateTagAsync(name, parentId: null);
-        }
-    }
+    private void NewRoot_Click(object sender, RoutedEventArgs e) =>
+        PromptName("New Tag", "Tag name:", "", name => CreateTagAsync(name, parentId: null));
 
-    private async void NewChild_Click(object sender, RoutedEventArgs e)
+    private void NewChild_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedNode is null)
         {
@@ -543,66 +540,66 @@ public partial class ManageTagsWindow : Window
             return;
         }
 
-        var name = PromptName("New Child Tag", $"New tag under ‘{_selectedNode.Tag.Name}’:");
-        if (name is not null)
-        {
-            await CreateTagAsync(name, _selectedNode.Tag.Id);
-        }
+        var parentId = _selectedNode.Tag.Id;
+        PromptName("New Child Tag", $"New tag under ‘{_selectedNode.Tag.Name}’:", "", name => CreateTagAsync(name, parentId));
     }
 
-    private async Task CreateTagAsync(string name, int? parentId)
+    /// <summary>Null when the tag was created, else what to show in the prompt.</summary>
+    private async Task<string?> CreateTagAsync(string name, int? parentId)
     {
+        string? busy = null;
         try
         {
             if (!await WriteWhileWaitingAsync(
                     "creating the tag", "Create tag",
-                    () => Task.Run(() => _dataService.CreateServerTagAsync(name, parentId))))
+                    () => Task.Run(() => _dataService.CreateServerTagAsync(name, parentId)), onBusy: text => busy = text))
             {
-                return;
+                return busy;
             }
 
             ChangedAny = true;
             await ReloadTagsAsync();
+            return null;
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageTags", "Create tag failed", ex);
-            MessageBox.Show(this, $"Could not create the tag: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            return $"Could not create the tag: {ex.Message}";
         }
     }
 
-    private async void Rename_Click(object sender, RoutedEventArgs e)
+    private void Rename_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedNode is null)
         {
             return;
         }
 
-        var name = PromptName("Rename Tag", "New name:", _selectedNode.Tag.Name);
-        if (name is null || name == _selectedNode.Tag.Name)
-        {
-            return;
-        }
+        var renamedId = _selectedNode.Tag.Id;
+        PromptName("Rename Tag", "New name:", _selectedNode.Tag.Name, name => RenameTagAsync(renamedId, name));
+    }
 
+    /// <summary>Null when the tag was renamed, else what to show in the prompt.</summary>
+    private async Task<string?> RenameTagAsync(int renamedId, string name)
+    {
+        string? busy = null;
         try
         {
-            var renamedId = _selectedNode.Tag.Id;
             if (!await WriteWhileWaitingAsync(
                     "renaming the tag", "Rename tag",
-                    () => Task.Run(() => _dataService.RenameServerTagAsync(renamedId, name))))
+                    () => Task.Run(() => _dataService.RenameServerTagAsync(renamedId, name)), onBusy: text => busy = text))
             {
-                return;
+                return busy;
             }
 
             ChangedAny = true;
             await ReloadTagsAsync();
+            return null;
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageTags", "Rename tag failed", ex);
-            MessageBox.Show(this, $"Could not rename the tag: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            return $"Could not rename the tag: {ex.Message}";
         }
     }
 
@@ -718,11 +715,9 @@ public partial class ManageTagsWindow : Window
         return ids.Count;
     }
 
-    private string? PromptName(string title, string prompt, string initial = "")
-    {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
-    }
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
+    private void PromptName(string title, string prompt, string initial, Func<string, Task<string?>> save) =>
+        new TagNameDialog(title, prompt, initial) { Owner = this, Save = save }.ShowDialog();
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 }

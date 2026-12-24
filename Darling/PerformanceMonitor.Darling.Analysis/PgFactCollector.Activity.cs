@@ -17,48 +17,72 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgFactCollector
 {
-    /* #5320: no statement text. The fact is keyed on the query hash and carries only numbers, so the read used to
-       fetch a 200-character cut of the text for nothing, and a cut text read here would have been judged as a prefix.
-       The text is read, judged whole and then cut where an answer prints it (the BAD_ACTOR drill-down).
-       #8403: every row of the window counts, including a row whose execution delta is 0 while its CPU and reads
-       deltas are not. The store holds such rows, and the BAD_ACTOR drill-down and the totals already sum them, so
-       the fact sums the same rows and the finding's headline average and the drill-down beside it describe the
-       same work. The execution bar in HAVING still gates on the execution sum, and the ordering guards its divisor.
-       #9879: PostgreSQL sorts a NULL first under DESC. A group whose CPU deltas are all NULL (an unknowable counter,
-       #4394) scores NULL, so NULLS LAST keeps it behind every group with a known score instead of first in the five. */
-    public const string BadActorSql = @"
+    /* #5320: no statement text. The fact is keyed on the query hash and carries only numbers. The text is read, judged whole and cut where an answer prints it (the BAD_ACTOR drill-down).
+       #8403: every row of the window counts, including a row whose execution delta is 0 while its CPU and reads deltas are not, so the headline average matches the drill-down and totals. The HAVING bar gates on the execution sum and the ordering guards its divisor.
+       #9879: PostgreSQL sorts a NULL first under DESC. A group whose CPU deltas are all NULL (#4394) scores NULL, so NULLS LAST keeps it behind known scores.
+       #11356: rows are the interval-honest ones (sample_interval_seconds IS DISTINCT FROM 0), as the hourly host rollup holds, so rollup hours and raw edges give one sum. */
+    public static string BadActorSql => BadActorStatement(hostHourly: false);
+
+    /// <summary>#11356: <see cref="BadActorSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and the rest of the window from raw. Same ten columns. Not in <see cref="AllSql"/>, for the reason <see cref="QueryStatsHostHourlySql"/> gives.</summary>
+    internal static string BadActorHostHourlySql => BadActorStatement(hostHourly: true);
+
+    private static string BadActorStatement(bool hostHourly) => $@"
 SELECT
-    database_name,
-    query_hash,
-    SUM(delta_execution_count)::BIGINT AS exec_count,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_worker_time)::DOUBLE PRECISION / SUM(delta_execution_count) / 1000.0
+    u.database_name,
+    u.query_hash,
+    SUM(u.executions)::BIGINT AS exec_count,
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.cpu_time_us)::DOUBLE PRECISION / SUM(u.executions) / 1000.0
          ELSE 0 END AS avg_cpu_ms,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_elapsed_time)::DOUBLE PRECISION / SUM(delta_execution_count) / 1000.0
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.elapsed_time_us)::DOUBLE PRECISION / SUM(u.executions) / 1000.0
          ELSE 0 END AS avg_elapsed_ms,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_logical_reads)::DOUBLE PRECISION / SUM(delta_execution_count)
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.logical_reads)::DOUBLE PRECISION / SUM(u.executions)
          ELSE 0 END AS avg_reads,
-    SUM(delta_worker_time)::BIGINT AS total_cpu_us,
-    SUM(delta_logical_reads)::BIGINT AS total_reads,
-    SUM(delta_spills)::BIGINT AS total_spills,
-    MAX(max_dop) AS max_dop
-FROM v_query_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
-GROUP BY database_name, query_hash
-HAVING SUM(delta_execution_count) >= 100
-ORDER BY SUM(delta_worker_time)::DOUBLE PRECISION / GREATEST(SUM(delta_execution_count), 1) *
-         LN(GREATEST(SUM(delta_execution_count), 1)) DESC NULLS LAST
+    SUM(u.cpu_time_us)::BIGINT AS total_cpu_us,
+    SUM(u.logical_reads)::BIGINT AS total_reads,
+    SUM(u.spills)::BIGINT AS total_spills,
+    MAX(u.max_dop) AS max_dop
+FROM
+(
+{BadActorUnits(hostHourly)}
+) AS u
+GROUP BY u.database_name, u.query_hash
+HAVING SUM(u.executions) >= 100
+ORDER BY SUM(u.cpu_time_us)::DOUBLE PRECISION / GREATEST(SUM(u.executions), 1) *
+         LN(GREATEST(SUM(u.executions), 1)) DESC NULLS LAST
 LIMIT 5";
 
+    private static string BadActorUnits(bool hostHourly) => hostHourly
+        ? @"    SELECT v.database_name, v.query_hash, CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us,
+           CAST(v.delta_elapsed_time AS bigint) AS elapsed_time_us, CAST(v.delta_logical_reads AS bigint) AS logical_reads,
+           CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0
+    AND   (v.collection_time < $4::timestamp OR v.collection_time >= $5::timestamp)
+    UNION ALL
+    SELECT h.database_name, h.query_hash, h.total_executions, h.total_cpu_us, h.total_elapsed_us, h.total_reads, h.total_spills, h.max_dop
+    FROM collect.query_stats_host_hourly AS h
+    WHERE h.server_id = $1
+    AND   h.bucket >= $4::timestamp
+    AND   h.bucket < $5::timestamp
+    AND   h.raw_rows > 0"
+        : @"    SELECT v.database_name, v.query_hash, CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us,
+           CAST(v.delta_elapsed_time AS bigint) AS elapsed_time_us, CAST(v.delta_logical_reads AS bigint) AS logical_reads,
+           CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0";
+
     /// <summary>
-    /// Identifies individual queries that are consistently terrible ("bad actors").
-    /// These queries don't necessarily cause server-level symptoms but waste resources
-    /// on every execution. Detection uses execution count tiers x per-execution impact.
-    /// Top 5 worst offenders become individual BAD_ACTOR facts.
+    /// Identifies queries that waste resources on every execution ("bad actors"), by execution count tier x per-execution impact.
+    /// The top 5 become individual BAD_ACTOR facts.
     /// </summary>
     private async Task CollectBadActorFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -66,10 +90,29 @@ LIMIT 5";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            using var cmd = new NpgsqlCommand(BadActorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            /* #11344: the planner setting and the read share one transaction, because set_config(..., true) lasts only to its end,
+               so the next fact that takes this connection from the pool does not inherit it. */
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+            await using (var settings = new NpgsqlCommand(FactReadParallelSettingsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                await settings.ExecuteNonQueryAsync(context.CancellationToken);
+            }
+
+            /* #11356: whole hours the host hourly rollup holds are read from it, under the coverage check on this snapshot. The rollup's
+               per-hour maximum DOP is the same maximum the statement takes per group, so no setting keeps this read on raw. */
+            var mid = await UsableHostHourlyMidAsync(connection, transaction, context, CollectionFailure.FamilyOf(nameof(CollectBadActorFactsAsync)), null);
+
+            /* #11406: this family chooses its own route, so it stamps its own first covered instant, after the route is chosen. */
+            await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.BadActorFamily, QueryStatsFirstRowSql, mid?.MidStart);
+
+            using var cmd = new NpgsqlCommand(mid is null ? BadActorSql : BadActorHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            if (mid is { } span)
+            {
+                AddMidParameters(cmd, span);
+            }
 
             /* #8317: the read ranks (database, hash) pairs, so one hash running in several databases can take
                more than one of the five rows, and the key carries the hash alone. One fact per hash, for the
@@ -113,6 +156,9 @@ LIMIT 5";
                     }
                 });
             }
+
+            await reader.CloseAsync();
+            await transaction.CommitAsync(context.CancellationToken);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -192,24 +238,11 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
         }
     }
 
-    /* #3653 (A9): the fifth column names the job. The four aggregates say how MANY jobs overran and by
-       how much; they cannot say WHICH, so the story, the advice card and the persisted finding all read
-       "1 Agent job running long" and sent the operator to the Running Jobs view to learn the name. One
-       name, chosen among the rows that were running long (the FILTER — a job merely present in the
-       window is not the subject), by percent_of_average first because "running long" is defined
-       against the job's OWN history and the furthest past its own average is the story's subject;
-       current_duration_seconds breaks a tie the way the collector's own ORDER BY does; job_name last
-       so two rows equal on both still yield the same answer on every pass — the composed advice is
-       frozen into the finding's StoryText, and a pick that flipped between passes would rewrite the
-       finding's text over an unchanged window. A job running long across several collection ticks
-       appears in several rows; that is harmless for the name (the same name sorts first each time).
-       The counts are #7883: distinct job RUNS (job id plus the run's start time), not rows, because one
-       row lands per job per collection tick and the advice and the severity ramp both read the count as
-       a number of jobs.
-       ARRAY_AGG … FILTER … [1] rather than a second scan or a subquery: one round trip, one row, and
-       the same clause runs unchanged on DuckDB (1-based lists, FILTER, ordered aggregates), so the Lite
-       twin carries it verbatim over v_running_jobs. NULL when nothing ran long — the fact still emits (running_count > 0)
-       and the advice keeps its unnamed sentence. */
+    /* #3653 (A9): the fifth column names the job. The aggregates say how many jobs overran, not which. The name comes from
+       the running-long rows (the FILTER), ordered by percent_of_average, then current_duration_seconds, then job_name, so the pick is
+       stable across passes: the advice is frozen into the finding's StoryText.
+       #7883: counts are distinct job RUNS (job id plus start time), not rows, because one row lands per job per collection tick.
+       ARRAY_AGG ... FILTER ... [1] runs unchanged on DuckDB, so the Lite twin carries it verbatim over v_running_jobs. NULL when nothing ran long. */
     public const string RunningJobsSql = @"
 SELECT
     COUNT(DISTINCT COALESCE(job_id, job_name, '') || '|' || COALESCE(start_time::text, '')) AS running_count,
@@ -257,12 +290,9 @@ AND   collection_time <= $3";
                 Key = "RUNNING_JOBS",
                 Value = runningLong,
                 ServerId = context.ServerId,
-                /* #3653: the job's NAME rides in ObjectName — the string slot the object-scoped facts
-                   use for what their source query selected — and never in Metadata, which is
-                   Dictionary<string, double> by contract: every reader (scorer, advice, MCP, the finding
-                   stores' JSON) treats a metadata value as a number, so an identifier there is either a
-                   compile error or a NaN. The counts are of distinct job runs (#7883), the maxima are
-                   over ALL rows in the window, and the name alone is scoped to the running-long rows. */
+                /* #3653: the job's NAME rides in ObjectName, never in Metadata, which is Dictionary<string, double>
+                   by contract and read as numbers everywhere. Counts are distinct job runs (#7883), maxima span all
+                   rows in the window, and the name alone is scoped to the running-long rows. */
                 ObjectName = worstLongJobName,
                 Metadata = new Dictionary<string, double>
                 {

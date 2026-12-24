@@ -15,86 +15,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table bloat — the DAMAGE, next to the cause chain we already collect (#2542).
-/// <para><see cref="PgAutovacuumStatsCollector"/>, <see cref="PgWraparoundStatsCollector"/> and
-/// <see cref="PgXminHorizonCollector"/> between them collect the entire CAUSE chain for bloat and nothing
-/// that measures what it cost. This is that measurement — or rather, deliberately, an ESTIMATE of it, which
-/// is the substance of the collector and is argued below rather than assumed.</para>
-///
-/// <para><b>The measurement decision.</b> Three options, and the cheap one wins on a measured margin rather
-/// than on reasoning:</para>
+/// Per-table heap bloat (#2542). Deliberately an ESTIMATE from <c>pg_class</c> and <c>pg_stats</c>, whose cost scales
+/// with table count: <c>pgstattuple</c> reads the whole relation and may be absent, and <c>pgstattuple_approx</c>
+/// degrades on churning tables.
 /// <list type="bullet">
-/// <item><b><c>pgstattuple</c></b> gives exact live/dead/free byte counts and is the canonical answer. It
-/// reads the WHOLE relation. Measured on a 54 MB table entirely in shared buffers: 11.8 ms warm — about
-/// 4.6 GB/s, i.e. bounded by memory bandwidth in the best case and by storage bandwidth in the normal one.
-/// A 1 TB table therefore costs minutes, per table, per cycle, even fully cached. It is also an extension,
-/// so it is absent unless somebody installed it. Not viable on a cadence; the collector records whether it
-/// is installed so the read can name it as the escalation for one table.</item>
-/// <item><b><c>pgstattuple_approx</c></b> skips all-visible pages using the visibility map — 0.58 ms on the
-/// same table. That number is its BEST case and is not representative: the pages it must still read are
-/// exactly the recently-written ones, so on the churning table you actually care about the visibility map
-/// is cold and it degrades toward the full scan. Still an extension, so it shares the availability problem
-/// without solving the cost one.</item>
-/// <item><b>The statistics-based estimate</b> — what ships. It reads <c>pg_class</c> and <c>pg_stats</c>
-/// only and never touches the relation, so its cost is independent of table SIZE and scales with table
-/// COUNT: measured at 44 ms for a 2,001-table / 854 MB database, against 860 ms for <c>pgstattuple</c> over
-/// the same tables. That 19x is a FLOOR on the ratio, not a typical value, because those tables were tiny
-/// and fully cached — the gap widens with every gigabyte that is not.</item>
+/// <item>Stale <c>avg_width</c> statistics (a widening UPDATE) can badly overestimate, so
+/// <c>mods_since_analyze</c> is carried (width stats go stale only through modifications).</item>
+/// <item>A never-analyzed table has no <c>pg_stats</c> rows: <c>estimate_unavailable</c>.</item>
+/// <item><c>pgstattuple</c> counts fillfactor reserve as free space and the estimate does not, so <c>fillfactor</c>
+/// is carried.</item>
 /// </list>
-///
-/// <para><b>How wrong the estimate can be, measured rather than hedged.</b> Against <c>pgstattuple</c> on
-/// the same tables, with current statistics, the error was under 2.1 percentage points on every table
-/// tested (churn-bloated 75.14 vs 74.82, delete-bloated 60.73 vs 59.52, clean 0.58 vs 0.50). That is the
-/// good case, and it is not the case that matters. The failure modes, each reproduced:</para>
-/// <list type="number">
-/// <item><b>Stale column-width statistics — the dangerous one.</b> Two byte-identical 8,998-page tables
-/// with identical true bloat of 10.93%: the one whose <c>pg_stats.avg_width</c> predated a widening UPDATE
-/// estimated <b>92.64%</b>, the one analyzed afterwards estimated <b>11.01%</b>. 81.7 percentage points, on
-/// a difference invisible in the arithmetic. <c>mods_since_analyze</c> is carried for exactly this: the
-/// stale table showed 300,000 modifications against 150,000 live rows, the fresh one showed 0, and width
-/// statistics can only go stale THROUGH modifications, which is what makes the ratio a sound proxy rather
-/// than a coincidence.</item>
-/// <item><b>A never-analyzed table</b> has no <c>pg_stats</c> rows at all and estimated 92.68% against a
-/// true 48.86%. Caught by <c>estimate_unavailable</c>.</item>
-/// <item><b>A non-default <c>fillfactor</c> is a definitional disagreement, not an error.</b> A
-/// fillfactor-70 table estimated 3.79% where <c>pgstattuple</c> reported 32.52%, because
-/// <c>pgstattuple</c>'s <c>free_space</c> counts the space fillfactor RESERVES ON PURPOSE for HOT updates.
-/// The estimate is the more useful of the two readings there; <c>fillfactor</c> is carried so a read can
-/// say which question it answered.</item>
-/// </list>
-///
-/// <para><b>The permissions trap, which would have shipped a tool that tells everyone to
-/// <c>VACUUM FULL</c> everything.</b> <c>pg_stats</c> is filtered by <c>has_column_privilege(...'select')</c>,
-/// and <c>pg_monitor</c> — the one grant the PostgreSQL runbook says Darling needs — does NOT confer SELECT
-/// on user tables. Measured against a <c>pg_monitor</c>-only role on a live target: <b>zero</b>
-/// <c>pg_stats</c> rows visible, and the estimator did not fail. It returned a confident 88.59% for a table
-/// whose true bloat is 0.50%, 95.03% for one that is really 74.82%, and 22.57% for one that is really
-/// 0.46% — every row an argument for rewriting a production table. Adding <c>pg_read_all_data</c>
-/// (PostgreSQL 14+; absent on 13, where explicit <c>GRANT SELECT</c> is the only route — both verified)
-/// restored byte-identical agreement with the superuser's numbers.
-/// <b>So <c>estimate_unavailable</c> is not advisory.</b> It is TRUE in exactly that state, and the read
-/// must suppress the number rather than caption it — a footnote under a large red percentage is not a
-/// safeguard.</para>
-///
-/// <para><b>What is always available, whatever the grants.</b> <c>live_tuples</c> and <c>dead_tuples</c>
-/// come from the server's own counters and need no width model, so a dead-tuple fraction is computable from
-/// this row even when the estimate is suppressed. It is a different and narrower quantity — it counts dead
-/// tuples, not the free space a completed vacuum left behind and did not return to the OS — but it is the
-/// server's own number rather than our arithmetic, and it is what autovacuum itself acts on. The row
-/// carries both so the read can fall back to the honest narrow measure instead of to nothing.</para>
-///
-/// <para><b>Heap only; TOAST reported beside it, not folded in.</b> The classic estimator adds the TOAST
-/// relation's pages to the total and models its tuple count as <c>toasttuples / 4</c>, which is a guess
-/// standing next to an arithmetic estimate, and <c>pg_class.relpages</c> on a TOAST relation is 0 until
-/// that relation is itself vacuumed — so the fold-in is both crude and frequently zero. <c>toast_bytes</c>
-/// is instead a MEASURED <c>pg_relation_size</c> beside the heap estimate. Keeping the bloat arithmetic to
-/// the heap is also what makes the accuracy figures above meaningful: <c>pgstattuple</c> on a relation
-/// measures its heap and not its TOAST, so the comparison is like for like.</para>
-///
-/// <para>Runs once per database and hourly, matching <see cref="PgAutovacuumStatsCollector"/> deliberately
-/// rather than by copying: the point of this collector is to be read ALONGSIDE the autovacuum lag that
-/// caused the bloat, and correlating a cause with its damage requires a common grain. Two fan-outs on the
-/// same cadence also share one connection budget decision instead of splitting it.</para>
+/// <para><b>Permissions trap:</b> <c>pg_stats</c> is filtered by column privilege and <c>pg_monitor</c> gives no SELECT
+/// on user tables, so the estimator returns confident, wrong numbers (<c>pg_read_all_data</c>, or <c>GRANT SELECT</c> on
+/// PostgreSQL 13, fixes it). <c>estimate_unavailable</c> is TRUE then and the read must suppress the number, not
+/// caption it. Dead-tuple fraction stays computable from server counters.</para>
+/// <para>TOAST is measured apart as <c>toast_bytes</c>, as <c>pgstattuple</c> also measures only the heap.</para>
 /// </summary>
 public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase<PgTableBloatStatsCollector.Row>
 {
@@ -105,12 +40,10 @@ public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase
     }
 
     /// <summary>
-    /// Tables at or above this heap size are collected. Bloat is only ever actionable as an absolute amount
-    /// of space or an amount of scan work, and under a megabyte neither is: a 90%-bloated 500 KB table is a
-    /// finding worth 450 KB. The floor is the fan-out cost control — measured on a 2,001-table database it
-    /// removed 2,000 of them — and it is stated in BYTES from <c>pg_relation_size</c> rather than in
-    /// <c>relpages</c>, because <c>relpages</c> is only refreshed by VACUUM or ANALYZE and would let a table
-    /// that has grown since its last maintenance fall through the filter it most needs to pass.
+    /// Tables at or above this heap size are collected. Bloat is only actionable as an absolute amount of space or scan work,
+    /// and under a megabyte neither is. The floor also controls fan-out cost. It is in BYTES from <c>pg_relation_size</c>, not
+    /// <c>relpages</c>, which only VACUUM or ANALYZE refresh and would let a table that grew since its last maintenance
+    /// fall through the filter.
     /// </summary>
     internal const long MinimumHeapBytes = 1048576;
 
@@ -132,7 +65,15 @@ public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase
         decimal BloatPctEstimate,
         bool EstimateUnavailable,
         int AlignmentBytes,
-        bool PgstattupleAvailable);
+        bool PgstattupleAvailable,
+        long? SeqScan,
+        long? SeqTupRead,
+        long? IdxScan,
+        long? IdxTupFetch,
+        long? TupIns,
+        long? TupUpd,
+        long? TupDel,
+        long? TupHotUpd);
 
     /* VERSION FLOORS: none, and that is a measured result rather than an omission. Every catalog column
        this query reads was confirmed present by listing the live catalogs on PostgreSQL 13, 14, 15, 16, 17
@@ -163,10 +104,10 @@ public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase
     internal static readonly string QueryText = BuildQueryText(string.Empty);
 
     /// <summary>
-    /// The collector statement, with <paramref name="tableFilterSql"/> (empty for the collector itself, so its text is unchanged)
-    /// added as one more condition on <c>tbl</c> in the innermost query, before the column and statistics joins and before the
-    /// size functions run. The store table health read (#8806) passes the oids of the relations that reach the size floor, so
-    /// a store with thousands of chunks does the estimate work for the few that matter and not for every one.
+    /// The collector statement, with <paramref name="tableFilterSql"/> (empty for the collector itself) added as one more
+    /// condition on <c>tbl</c> in the innermost query, before the joins and size functions run. The store table health read
+    /// (#8806) passes the oids of the relations that reach the size floor, so a store with thousands of chunks estimates only
+    /// the few that matter.
     /// </summary>
     internal static string BuildQueryText(string tableFilterSql) => @"
 SELECT
@@ -197,7 +138,21 @@ SELECT
        the 1 MB size floor, but probably-unreachable is not the standard the flag is held to. */ @"
     (s.estimate_unavailable OR s.estimated_heap_pages IS NULL)      AS estimate_unavailable,
     s.alignment_bytes,
-    s.pgstattuple_available
+    s.pgstattuple_available,
+    " + /* #12051 (V367): the table access counters of the same pg_stat_user_tables row, appended last. They join
+       on the outside so the estimate arithmetic below is untouched. A table with no statistics row yields NULLs,
+       which a read treats as not sampled. All eight are cumulative since the database's stats_reset and exist on
+       every major this repo monitors (13 and later). idx_scan and idx_tup_fetch are NULL in pg_stat_user_tables for a table
+       with no index, which is a measured zero here (#12051): a large heap with no index reads as all sequential scans, not as
+       "not recorded". NULL stays for a table with no statistics row at all. */ @"
+    u.seq_scan::bigint                                                   AS seq_scan,
+    u.seq_tup_read::bigint                                               AS seq_tup_read,
+    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_scan, 0)::bigint END         AS idx_scan,
+    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_tup_fetch, 0)::bigint END    AS idx_tup_fetch,
+    u.n_tup_ins::bigint                                                  AS n_tup_ins,
+    u.n_tup_upd::bigint                                                  AS n_tup_upd,
+    u.n_tup_del::bigint                                                  AS n_tup_del,
+    u.n_tup_hot_upd::bigint                                              AS n_tup_hot_upd
 FROM
 (
     SELECT
@@ -272,16 +227,16 @@ FROM
                 current_setting('block_size')::int                       AS block_size,
                 CASE WHEN version() ~ '64-bit|x86_64|ppc64|ia64|amd64|aarch64|arm64'
                      THEN 8 ELSE 4 END                                   AS alignment_bytes,
-                (23 + CASE WHEN MAX(coalesce(sts.null_frac, 0)) > 0
-                           THEN (7 + count(sts.attname)) / 8 ELSE 0 END)::int AS tuple_header_bytes,
+                (23 + CASE WHEN MAX(coalesce(sts.null_frac, 0)) > 0 OR bool_or(gen.is_virtual)
+                           THEN (7 + count(att.attname)) / 8 ELSE 0 END)::int AS tuple_header_bytes,
                 sum((1 - coalesce(sts.null_frac, 0)) * coalesce(sts.avg_width, 0))::numeric AS tuple_data_bytes,
                 " + /* Three separate ways the estimate has no basis, collapsed into one flag the read must
                    honour: a name-typed column (pg_stats reports its width as the padded 64 bytes rather
                    than the stored text), any column with no pg_stats row at all (never analyzed, or - far
                    more likely in production - the login lacks SELECT and pg_stats filtered every row out),
                    and reltuples < 0, PG14's explicit "never analyzed" marker. */ @"
-                (   bool_or(att.atttypid = 'pg_catalog.name'::regtype)
-                 OR count(sts.attname) <> count(att.attname)
+                (   bool_or(att.atttypid = 'pg_catalog.name'::regtype AND NOT gen.is_virtual)
+                 OR count(sts.attname) <> count(att.attname) FILTER (WHERE NOT gen.is_virtual)
                  OR MAX(tbl.reltuples) < 0 )                             AS estimate_unavailable,
                 " + /* A fourth condition - estimated_heap_pages IS NULL - is OR-ed into this column in the
                    OUTERMOST select, where that value first exists. */ @"
@@ -294,6 +249,9 @@ FROM
               ON ns.oid = tbl.relnamespace
             LEFT JOIN pg_catalog.pg_stat_user_tables AS st
               ON st.relid = tbl.oid
+            " + /* #12643: a PostgreSQL 18 virtual generated column stores no value and ANALYZE keeps no statistics for it.
+               It stays in the null bitmap. to_jsonb reads attgenerated without failing on a major that lacks it. */ @"
+            CROSS JOIN LATERAL (SELECT coalesce(pg_catalog.to_jsonb(att) ->> 'attgenerated', '') = 'v' AS is_virtual) AS gen
             LEFT JOIN LATERAL (SELECT s.attname, s.null_frac, s.avg_width
                                FROM pg_catalog.pg_stats AS s
                                WHERE s.schemaname = ns.nspname
@@ -312,6 +270,9 @@ FROM
         ) AS b
     ) AS a
 ) AS s
+LEFT JOIN pg_catalog.pg_stat_user_tables AS u
+  ON u.schemaname = s.schema_name
+ AND u.relname = s.table_name
 WHERE s.heap_bytes >= " + MinimumHeapBytes + @"
 ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
                THEN (s.heap_pages - s.estimated_heap_pages) * s.block_size
@@ -320,34 +281,23 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
     public override string Name => "pg_table_bloat_stats";
 
     /// <summary>
-    /// <c>pg_table_bloat_stats</c> shadows no <c>pg_catalog</c> object — checked rather than assumed,
-    /// because <c>pg_catalog</c> is searched implicitly and FIRST and a store table named after a catalog
-    /// object breaks <c>CREATE INDEX</c> with 42809 and makes unqualified reads resolve to the MONITORING
-    /// store's own copy. <c>CollectorTableCatalogShadowTests</c> asserts it against a live catalog.
+    /// <c>pg_table_bloat_stats</c> shadows no <c>pg_catalog</c> object. <c>pg_catalog</c> is searched implicitly and first, and
+    /// a store table named after a catalog object breaks <c>CREATE INDEX</c> with 42809 and makes unqualified reads resolve to
+    /// the monitoring store's own copy. <c>CollectorTableCatalogShadowTests</c> asserts it against a live catalog.
     /// </summary>
     public override string TargetTable => "pg_table_bloat_stats";
 
     /// <summary>
-    /// Writers only, for two independent reasons either of which would be sufficient.
-    /// <para><b>The trust signals are zero on a standby.</b> <c>pg_stat_user_tables</c> reports the
-    /// STANDBY's counters, and they are not the writer's — measured on Aurora 17.7 for
-    /// <see cref="PgAutovacuumStatsCollector"/>, same cluster and same tables, writer 13.6M dead tuples
-    /// against reader 0. The bloat ARITHMETIC would still be right on a replica, because it reads
-    /// replicated catalog rows; what would be wrong is <c>mods_since_analyze</c> and <c>last_analyzed</c>,
-    /// which would both read as "statistics are perfectly fresh" on a replica that has never analyzed
-    /// anything. Given the stale-statistics failure documented above is the one that produces an 81-point
-    /// error, silently zeroing the signal that detects it is the worst possible way to be wrong here.</para>
-    /// <para><b>And it would be duplicate data anyway.</b> Bloat is a property of the shared heap. The
-    /// writer's answer IS the replica's answer, so collecting both stores the same measurement twice under
-    /// two server ids and invites a reader to average them.</para>
+    /// Writers only. A standby's <c>pg_stat_user_tables</c> counters are its own, so <c>mods_since_analyze</c> would read
+    /// fresh and silence the stale-statistics signal. Bloat belongs to the shared heap, so collecting a replica too
+    /// would store it twice.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 
     /// <summary>
-    /// <c>pg_stats</c> and <c>pg_stat_user_tables</c> are scoped to the connected database and PostgreSQL
-    /// has no cross-database read, so this is necessarily a fan-out — sharing
-    /// <see cref="PgAutovacuumStatsCollector"/>'s hourly cadence so cause and damage line up sample for
-    /// sample.
+    /// <c>pg_stats</c> and <c>pg_stat_user_tables</c> are scoped to the connected database and PostgreSQL has no
+    /// cross-database read, so this is a fan-out. It shares <see cref="PgAutovacuumStatsCollector"/>'s hourly cadence so
+    /// cause and damage line up sample for sample.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
@@ -419,6 +369,18 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
            exist". Constant per database, carried per row for the same reason stats_reset is in
            pg_index_usage_stats: it makes the row self-contained rather than dependent on a join. */
         new CollectorColumn("pgstattuple_available", CollectorColumnType.Boolean),
+        /* V367 (#12051): the table access counters, cumulative since the database's stats_reset and differenced
+           by a read. Appended last because an ALTER on an existing store can only append. NULL on every row
+           written before the rung. Only tables at or above MinimumHeapBytes are collected, so a small table's
+           counters are not kept. */
+        new CollectorColumn("seq_scan", CollectorColumnType.BigInt),
+        new CollectorColumn("seq_tup_read", CollectorColumnType.BigInt),
+        new CollectorColumn("idx_scan", CollectorColumnType.BigInt),
+        new CollectorColumn("idx_tup_fetch", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_ins", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_upd", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_del", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_hot_upd", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -452,12 +414,22 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
                 BloatPctEstimate: reader.IsDBNull(14) ? 0m : reader.GetDecimal(14),
                 EstimateUnavailable: !reader.IsDBNull(15) && reader.GetBoolean(15),
                 AlignmentBytes: reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
-                PgstattupleAvailable: !reader.IsDBNull(17) && reader.GetBoolean(17)));
+                PgstattupleAvailable: !reader.IsDBNull(17) && reader.GetBoolean(17),
+                SeqScan: Nullable(reader, 18),
+                SeqTupRead: Nullable(reader, 19),
+                IdxScan: Nullable(reader, 20),
+                IdxTupFetch: Nullable(reader, 21),
+                TupIns: Nullable(reader, 22),
+                TupUpd: Nullable(reader, 23),
+                TupDel: Nullable(reader, 24),
+                TupHotUpd: Nullable(reader, 25)));
         }
 
         return rows;
 
         static long Long(DbDataReader r, int ordinal) => r.IsDBNull(ordinal) ? 0 : r.GetInt64(ordinal);
+
+        static long? Nullable(DbDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetInt64(ordinal);
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
@@ -485,6 +457,14 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
             .Value(row.BloatPctEstimate)
             .Value(row.EstimateUnavailable)
             .Value(row.AlignmentBytes)
-            .Value(row.PgstattupleAvailable);
+            .Value(row.PgstattupleAvailable)
+            .Value(row.SeqScan)
+            .Value(row.SeqTupRead)
+            .Value(row.IdxScan)
+            .Value(row.IdxTupFetch)
+            .Value(row.TupIns)
+            .Value(row.TupUpd)
+            .Value(row.TupDel)
+            .Value(row.TupHotUpd);
     }
 }

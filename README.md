@@ -56,6 +56,14 @@ Before you upgrade an older install with `Setup.exe`, read the warning in the [L
 
 To remove the service, run `uninstall-darling.ps1` from the install folder. The release also has `PerformanceMonitorDarling-<version>.msi`, an alternative to steps 1 to 3 ([Installing with the MSI](docs/darling/install.md#installing-with-the-msi)). For Linux and the web dashboard, read the [Darling quick start](docs/darling-quick-start.md). The [Darling operator guide](Darling/README.md) is the configuration reference.
 
+## Availability Groups
+
+Both editions monitor Availability Groups, and they also cover distributed availability groups. A distributed group joins two availability groups, so each of its two sides is a whole group. Each monitored server that is part of a distributed group records one row per link from its own side. The global primary sees both links, and the forwarder sees its own.
+
+Three alerts watch each link. **Distributed AG Link Disconnected** fires when a link is disconnected. **Distributed AG Link Not Healthy** fires when a link reports NOT_HEALTHY or PARTIALLY_HEALTHY. **Distributed AG Lag** fires when the worst database on a link is behind by the AG lag threshold.
+
+One monitored server judges each distributed group, so a link that two servers both report alerts once. The replicas inside each member group are not read through the link. Add those servers to the monitor, and each one reports its own group from its own connection.
+
 ## Documentation
 
 | Page | What it covers |

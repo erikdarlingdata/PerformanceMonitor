@@ -12,13 +12,8 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Hue / saturation / value in the ranges a slider wants — hue in degrees [0, 360), saturation and value
-/// in [0, 1] — with the two conversions the color picker in <see cref="ThemeColorsPanel"/> needs (#3577).
-///
-/// <para>WPF ships no color picker, and the picker here is deliberately the smallest honest one: three
-/// sliders over this model plus a live swatch, opened from the row's button, writing hex back into the
-/// row's text box. A hue wheel, an eyedropper or a saved-swatches strip would each be more control than
-/// the twelve rows justify; the text box takes any <c>#RRGGBB</c> an operator brings from elsewhere.</para>
+/// Hue / saturation / value in the ranges a slider wants (hue in degrees [0, 360), saturation and value in [0, 1]),
+/// with the two conversions the color picker in <see cref="ThemeColorsPanel"/> needs (#3577). WPF ships no color picker.
 /// </summary>
 public readonly record struct HsvColor(double Hue, double Saturation, double Value)
 {

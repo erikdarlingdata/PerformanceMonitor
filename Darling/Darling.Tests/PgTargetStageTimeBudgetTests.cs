@@ -358,6 +358,44 @@ public sealed class PgTargetStageBudgetLiveTests
     }
 
     [Fact]
+    public async Task APassCutAtTheDeadline_NamesEveryFamilyInItsTimeline_TheHeavyOnesNotStartedAndTheRestStarted()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PostgreSQL-target timeline test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var windowEnd = await PlantTargetAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var collector = new PgTargetFactCollector(postgres);
+
+        /* #11356: a deadline that fired before the pass starts leaves the two heavy families unstarted. The timeline still
+           names every family, and the line a pass logs names them all, not only the two that went through the deadline. */
+        using var fired = new CancellationTokenSource();
+        fired.Cancel();
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+        var cut = Pass(windowEnd, ct);
+        cut.FamilyDeadline = fired.Token;
+        cut.FamilyBudget = TimeSpan.FromSeconds(3);
+        cut.ReadTimeline = timeline;
+        await collector.CollectFactsAsync(cut).WaitAsync(Limit, ct);
+
+        var families = timeline.Snapshot().Where(t => t.Stage == ReadTimeline.FamilyStage).ToList();
+        Assert.Equal(new[] { "queries", "io" }, families.Where(t => !t.Started).Select(t => t.Name));
+        Assert.All(families.Where(t => t.Name is not ("queries" or "io")), t => Assert.True(t.Started));
+        Assert.Contains(families, t => t.Name == "server_metadata");
+        Assert.Contains(families, t => t.Name == "growth");
+
+        var line = timeline.DescribeOverBudget(cut.FamilyBudget, null, 1, familyDeadlineFired: true, detectorDeadlineFired: false);
+        Assert.NotNull(line);
+        Assert.Contains("queries not started", line, StringComparison.Ordinal);
+        Assert.Contains("growth started at", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ADetectorHeldOnItsBaselineRead_IsNamedAtTheDeadline_AndWithNoDeadlineEveryDetectorIsRead()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -391,8 +429,9 @@ public sealed class PgTargetStageBudgetLiveTests
         Assert.Equal(detectors.Select(PgAnomalyDetector.DetectorName), unread.DetectorsLeftOutForTime);
         Assert.Equal(detectors.Length, unread.DetectorsLeftOutForTime.Count);
 
-        /* The growth detector is the last of the fourteen. Its baseline read of the database size table is held by a
-           lock, the thirteen before it finish, and the deadline fires while it waits. The compute it was waiting for
+        /* The growth detector is the fourteenth of the fifteen. Its baseline read of the database size table is held by a
+           lock, the thirteen before it finish, and the deadline fires while it waits. The maintenance-shape detector after it (#12132)
+           is not started once the deadline has fired, so it is named too. The compute it was waiting for
            goes on (#9972), so the test waits for it once the lock is gone. */
         using var deadline = new CancellationTokenSource();
         var cut = Pass(windowEnd, ct);
@@ -411,7 +450,7 @@ public sealed class PgTargetStageBudgetLiveTests
             await Task.WhenAll(detector.Baselines.KeptComputes.Running()).WaitAsync(Limit, ct);
         }
 
-        Assert.Equal(new[] { "database_growth" }, cut.DetectorsLeftOutForTime);
+        Assert.Equal(new[] { "database_growth", "maintenance_shape" }, cut.DetectorsLeftOutForTime);
         Assert.DoesNotContain("Database-growth anomaly detection failed", logger.Joined, StringComparison.Ordinal);
         Assert.Contains("not an all-clear", StageTimeBudget.Describe(new StageTimeCuts(cut.DetectorsLeftOutForTime, null, [], null))!, StringComparison.Ordinal);
     }
@@ -607,7 +646,7 @@ VALUES ($1, $2, $3, $4, 'appdb', $5, NULL, FALSE, TRUE)", connection);
     /// An on-demand pass starts its detectors beside the families (#9966). With a family held on its store read, every
     /// detector reads to its end before the deadline, so none is named when the deadline then fires for both stages at
     /// once with the family stage still reading. With the detectors after the families they would start past their
-    /// deadline and all fourteen would be named. With no deadline the pass holds the same facts in the same order
+    /// deadline and all fifteen would be named. With no deadline the pass holds the same facts in the same order
     /// whether the detectors run after the families (the scheduled pass) or beside them.
     /// </summary>
     [Fact]

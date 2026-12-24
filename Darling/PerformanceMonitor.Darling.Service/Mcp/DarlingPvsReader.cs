@@ -18,38 +18,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The ADR persistent version store reads for the MCP/web surface (#2029) — the Viewer's
-/// <c>ViewerDataService.FinOps.Pvs.cs</c> reads, mirrored service-side by the same twin convention as
-/// <see cref="DarlingPlanCorrectionReader"/>. The latest read is the FinOps grid's newest-collection
-/// snapshot, one row per database; the trend read is the #2018 chart's window — every stored point for the
-/// TOP-5 databases by PVS size at the newest collection, with percent-of-database computed per POINT from
-/// the same row's data-file denominator the grid uses, so no surface can tell a different story.
-///
-/// <para><b>The four cleaner times are converted to naive UTC at this boundary.</b>
-/// <c>PvsStatsCollector</c> ships them verbatim off <c>sys.dm_tran_persistent_version_store_stats</c>, so the
-/// stored values are the monitored server's LOCAL wall clock, while the <c>collection_time</c> beside them —
-/// and the <c>as_of</c> the tool derives from it — are naive UTC. Left raw, the payload says the off-row
-/// cleaner last ran one whole offset ago: measured on the production fleet the cleaner had run 0.6 to 41
-/// seconds before the snapshot and the payload read 4 h 00 m. That lands exactly on the question this read
-/// exists to answer — the tool's own description sends a caller here "when ADR cleanup looks stuck" — so a
-/// phantom four-hour stall is the worst place for an unmarked frame. The trend read needs nothing: it
-/// returns only <c>collection_time</c>.</para>
-///
-/// <para><b>Converted per row with the server's clock (#4793).</b> The SQL returns the four times as stored and
-/// <see cref="MapPvsStatsRow"/> converts each one through the server's <see cref="ServerClock"/>
-/// (<see cref="DarlingServerClockReader"/>): its time zone where SQL Server reports one, else the newest
-/// collected offset. The off-row cleaner runs continuously, but <c>aborted_version_cleaner_*</c> can reach back
-/// weeks on a quiet database — a live read showed 2026-08-26 against a 2026-09-09 snapshot — so it can cross a
-/// daylight saving change. One subtracted offset put such a time an hour off; the zone puts it at its real UTC
-/// time.</para>
+/// The persistent version store reads for MCP/web (#2029), mirroring the Viewer's. The trend read covers the TOP-5 databases by
+/// PVS size at the newest collection, with percent-of-database computed per POINT from that row's data-file size.
+/// <para>The cleaner times are stored as server LOCAL time while <c>collection_time</c> is naive UTC, so
+/// <see cref="MapPvsStatsRow"/> converts each through the server's <see cref="ServerClock"/> (#4793): one offset is an hour off
+/// across a daylight saving change.</para>
 /// </summary>
 internal static class DarlingPvsReader
 {
-    /// <summary>Latest PVS snapshot, one row per database, biggest version store first, with the four cleaner
-    /// times as stored (the server's local clock; <see cref="MapPvsStatsRow"/> converts them to naive UTC). The
-    /// snapshot self-subquery and the ordering both stay off the cleaner columns, so neither depends on the
-    /// clock. $1 server_id, $2 database filter (#5244: a text[], NULL = every database; the shape of
-    /// <see cref="DatabaseFilter.Clause"/>), applied AFTER the newest-collection anchor, which stays the server's.</summary>
+    /// <summary>Latest PVS snapshot, one row per database, biggest version store first, with the four cleaner times as stored (the
+    /// server's local clock, converted to naive UTC by <see cref="MapPvsStatsRow"/>). The snapshot self-subquery and the ordering stay
+    /// off the cleaner columns, so neither depends on the clock. $1 server_id, $2 database filter (#5244: a text[], NULL = every
+    /// database; <see cref="DatabaseFilter.Clause"/>), applied AFTER the newest-collection anchor, which stays the server's.</summary>
     public const string PvsStatsLatestSql = @"
 SELECT
     database_name,
@@ -127,13 +107,10 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         long? SkippedMinUsefulXts,
         long? SkippedOldestAborted);
 
-    /// <summary>One trend point (per database, per collection). <see cref="PvsSizeMb"/> is null for an
-    /// UNMEASURED collection (#3653) — the DMV reported no size that pass — never coerced to 0. The first
-    /// version of this reader read the column as a bare <c>double</c> with <c>IsDBNull ? 0</c>, so a pass on
-    /// which <c>sys.dm_tran_persistent_version_store_stats</c> had nothing to say for a database was published
-    /// as <c>pvs_size_mb: 0</c> in the trend series and plotted as a cliff in a series that had none. Lite's
-    /// shared reader (<c>LocalDataService.FinOps.Pvs.cs</c>) carries the same nullable since #3666; this is its
-    /// Darling twin, with the same field name so the cross-SKU payload pins hold.</summary>
+    /// <summary>One trend point (per database, per collection). <see cref="PvsSizeMb"/> is null for an UNMEASURED collection (#3653):
+    /// the DMV reported no size that pass, so it is never coerced to 0, which plotted as a cliff in a series that had none. Lite's
+    /// shared reader (<c>LocalDataService.FinOps.Pvs.cs</c>) carries the same nullable (#3666), and this Darling twin keeps its field
+    /// name so the cross-SKU payload pins hold.</summary>
     public sealed record PvsTrendPoint(
         string DatabaseName,
         DateTime CollectionTime,

@@ -12,11 +12,8 @@ using System.Text;
 
 namespace PerformanceMonitor.Ui
 {
-    /// <summary>
-    /// #6832: a chart caption set as the plot title is drawn as one centred line, so at 1366x768 a long one ("Source: raw
-    /// (one point per collection). Data begins ...") is cut at both ends. <see cref="Wrap"/> breaks it at spaces so each line
-    /// fits the width the title is centred over.
-    /// </summary>
+    /// <summary>#6832: a caption set as the plot title is one centred line and is cut at both ends at 1366x768.
+    /// <see cref="Wrap"/> breaks it at spaces so each line fits the width the title is centred over.</summary>
     public static class ChartCaption
     {
         /// <summary>Average glyph width as a fraction of the font size; the same figure <see cref="ChartAxisTitle"/> uses.</summary>

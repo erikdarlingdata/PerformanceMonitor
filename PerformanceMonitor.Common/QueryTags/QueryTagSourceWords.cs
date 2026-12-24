@@ -12,10 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
-/// What each Resource Use By Tag section's data is called in words, for the sentence a window shows when the section's source is missing
-/// (#6850). Lite and the Darling Viewer both build "This store has no ... data yet." from here, so the two read the same and neither
-/// shows a table or view name. Keyed by the section's name; every section has an entry and an unknown name throws, so a new section
-/// cannot silently read as another one.
+/// What each Resource Use By Tag section's data is called in words, for the sentence shown when its source is
+/// missing (#6850). Lite and the Darling Viewer both build it from here. An unknown section name throws.
 /// </summary>
 public static class QueryTagSourceWords
 {
@@ -27,6 +25,7 @@ public static class QueryTagSourceWords
         ["blocking_reports"] = "blocked process report",
         ["blocking_snapshots"] = "blocking snapshot",
         ["deadlocks"] = "deadlock",
+        ["pg_active_sessions"] = "PostgreSQL session sample",
     };
 
     /// <summary>The words for one section, for example "query stats". Throws for a section with no entry.</summary>

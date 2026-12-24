@@ -95,7 +95,7 @@ public sealed class PgServerConfigScopeRungTests
         var arity = method.GetParameters().Length;
         Assert.True(ProbeOrdinal < arity - 1);
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
         Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
         var behind = (object[])atThisRung.Clone();

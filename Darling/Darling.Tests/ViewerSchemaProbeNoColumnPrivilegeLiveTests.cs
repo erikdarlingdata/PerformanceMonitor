@@ -47,7 +47,7 @@ public sealed class ViewerSchemaProbeNoColumnPrivilegeLiveTests
         var map = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var names = map.GetParameters().Select(p => p.Name!).ToArray();
         var owner = await ProbeAsync(connection, names.Length, ct);
-        Assert.Equal(StorageVersion.SchemaVersion, (int)map.Invoke(null, owner.Cast<object>().ToArray())!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, owner.Cast<object>().ToArray())!);
 
         /* Roles are cluster-wide, so each run mints its own. CONNECT is PUBLIC's by default, and USAGE on both schemas lets to_regclass
            name their relations. No SELECT on any table, so information_schema shows the role none of their columns. */
@@ -78,8 +78,8 @@ public sealed class ViewerSchemaProbeNoColumnPrivilegeLiveTests
 
             var version = (int)map.Invoke(null, asRole.Cast<object>().ToArray())!;
             var lost = names.Where((_, i) => owner[i] && !asRole[i]).ToList();
-            Assert.True(StorageVersion.SchemaVersion == version,
-                $"the role maps the store to {version}, not {StorageVersion.SchemaVersion}; sentinels true for the owner and false for the role: {string.Join(", ", lost)}");
+            Assert.True(PgStoreVersionsFunction.Version == version,
+                $"the role maps the store to {version}, not {PgStoreVersionsFunction.Version}; sentinels true for the owner and false for the role: {string.Join(", ", lost)}");
             bodySucceeded = true;
         }
         finally

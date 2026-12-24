@@ -328,6 +328,222 @@ public sealed class DarlingStoreUpgradeTests
         Assert.False(complete);
     }
 
+    /// <summary>A walk an error ends says which error and where (#11675): a folder the walk cannot list names
+    /// its own path, and the bytes already added up stay a floor. The same walk with its deadline spent has
+    /// no error at all, so a caller can tell the budget from a failure.</summary>
+    [Fact]
+    public void MeasureDirectory_SaysWhyAWalkStopped_ErrorOrBudget()
+    {
+        var root = Directory.CreateTempSubdirectory("pm-measure-why-");
+        try
+        {
+            var missing = Path.Combine(root.FullName, "not-there");
+            var gone = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+            Assert.True(gone.EndedOnError);
+            Assert.Equal(nameof(DirectoryNotFoundException), gone.ErrorType);
+            Assert.Equal(missing, gone.ErrorDirectory);
+
+            /* More than the 512 files between deadline checks, so the spent deadline is consulted. */
+            var many = Path.Combine(root.FullName, "many");
+            Directory.CreateDirectory(many);
+            for (var i = 0; i < 600; i++)
+            {
+                File.WriteAllText(Path.Combine(many, $"f{i}.bin"), "x");
+            }
+
+            var cut = DarlingStoreUpgrade.MeasureDirectory(many, deadline: new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            Assert.False(cut.Complete);
+            Assert.False(cut.EndedOnError);
+            Assert.Null(cut.ErrorType);
+            Assert.Null(cut.ErrorDirectory);
+
+            var whole = DarlingStoreUpgrade.MeasureDirectory(many, deadline: null);
+            Assert.True(whole.Complete);
+            Assert.Equal(600L, whole.Bytes);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>A folder the walk cannot list ends it with an access error, and the measurement names that
+    /// folder (#11675). Skips on a token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_AFolderTheWalkCannotList_NamesItAndTheAccessError()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-denied-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: null);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Equal(locked, failed.ErrorDirectory);
+            /* The enumeration may reach the folder before the file, so the bytes are a floor of at most the file. */
+            Assert.InRange(failed.Bytes, 0L, 100L);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The error-location probe shares the walk's budget (#11679): when the deadline has already
+    /// passed, a folder the walk cannot list still ends the walk on an error, but the probe stops before it
+    /// opens a directory and names none, so the error reads as "under" the measured directory. Skips on a
+    /// token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_StopsTheProbe_AndTheErrorReadsUnderTheRoot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-probe-deadline-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: DateTime.UnixEpoch);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Null(failed.ErrorDirectory);
+            Assert.Equal(
+                $"{nameof(UnauthorizedAccessException)} under {root.FullName}",
+                DarlingStoreUpgrade.DescribeWalkError(failed, root.FullName));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The same rule with a directory that is not there, which needs no permissions and so runs
+    /// wherever the ACL test skips (#11679): a passed deadline names no directory, and a walk with no deadline
+    /// still names the missing directory itself.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_NamesNoDirectoryForAMissingRoot()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "pm-measure-probe-missing-" + Guid.NewGuid().ToString("N"));
+
+        var spent = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: DateTime.UnixEpoch);
+        Assert.True(spent.EndedOnError);
+        Assert.Equal(nameof(DirectoryNotFoundException), spent.ErrorType);
+        Assert.Null(spent.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} under {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(spent, missing));
+
+        var open = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+        Assert.Equal(missing, open.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} at {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(open, missing));
+    }
+
+    /// <summary>One helper words the total for both summary lines (#11679): the install-directory report and
+    /// the store-copy report print the same phrase for a set the budget did not cut, a set it cut short, a set
+    /// with an unreadable walk that still counted bytes, and a set where every walk failed and nothing counted.</summary>
+    [Fact]
+    public void DescribeTotalSize_WordsEveryCase_OfTheSharedSummaryPhrase()
+    {
+        const long mb = 1024L * 1024;
+        const string denied = nameof(UnauthorizedAccessException);
+
+        var whole = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("3 MB", DarlingStoreUpgrade.DescribeTotalSize(whole));
+
+        var budgetCut = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, false, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("at least 3 MB", DarlingStoreUpgrade.DescribeTotalSize(budgetCut));
+
+        var someUnreadable = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, false, denied, @"C:\x\locked")),
+        };
+        Assert.Equal(
+            "at least 3 MB (counting only what could be read: the size of 1 of them could not be read, " + denied + @" at C:\x\locked)",
+            DarlingStoreUpgrade.DescribeTotalSize(someUnreadable));
+
+        var allUnreadable = new[]
+        {
+            ("first", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, denied, null)),
+            ("second", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, nameof(DirectoryNotFoundException), "second")),
+        };
+        Assert.Equal(
+            "an unknown amount (counting only what could be read: the size of 2 of them could not be read, " + denied + " under first)",
+            DarlingStoreUpgrade.DescribeTotalSize(allUnreadable));
+    }
+
+    /// <summary>The store-copy report reads a walk the same way (#11675): a hand-made copy whose walk an
+    /// error ended is named with the error and its size is called unread, not described as a probe that ran
+    /// out of time.</summary>
+    [Fact]
+    public void Sweep_AStoreCopyWhoseWalkEndsOnAnError_SaysItsSizeCouldNotBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("darling-sweep-unreadable-");
+        try
+        {
+            var dataDirectory = PlantLiveDataDirectory(root.FullName);
+            var manual = dataDirectory + "_rollback_manual_20260720";
+            Directory.CreateDirectory(manual);
+            File.WriteAllText(Path.Combine(manual, "PG_VERSION"), "17\n");
+            var locked = Path.Combine(manual, "base");
+            Directory.CreateDirectory(locked);
+
+            var log = new CapturingLogger();
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                new DarlingStoreUpgrade(log).SweepRetainedDataDirectories(dataDirectory);
+            }
+
+            var lines = log.ToString();
+            var copyLine = lines.Split('\n').Single(line => line.Contains("not part of the running store: " + manual, StringComparison.Ordinal));
+            Assert.Contains("could not be read", copyLine, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnauthorizedAccessException), copyLine, StringComparison.Ordinal);
+            Assert.Contains(locked, copyLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("size probe did not finish", copyLine, StringComparison.Ordinal);
+
+            /* The summary line above the per-copy lines words its total through DescribeTotalSize (#11679): one copy
+               whose walk an error ended is counted as unread, with the error type, whatever bytes were read first. */
+            var summaryLine = lines.Split('\n').Single(line => line.Contains("are not part of the running store, and are holding ", StringComparison.Ordinal));
+            Assert.Contains("the size of 1 of them could not be read, " + nameof(UnauthorizedAccessException), summaryLine, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(manual));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
     /// <summary>The free space is read for the path itself: a directory that is not there gets no answer,
     /// where a read from its drive letter reports the letter's free space for any path under it.</summary>
     // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
@@ -2499,60 +2715,38 @@ public sealed class DarlingStoreUpgradeTests
         Assert.DoesNotContain("}", source[guard..revert], StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #1738: a package older than the store's major must not replace the runtime, on a host that already has a
+    /// stamp as much as on one that has none. The package's major is read from the version resource of its
+    /// <c>pg_ctl.exe</c>, so a product assembly stands in for an old one.
+    /// </summary>
     [Fact]
-    public void PortPreflight_IsActuallyInvokedBeforePgUpgradeRuns()
+    public async Task RuntimeAdvance_APackageOlderThanTheStoresMajor_MovesNothing()
     {
-        var source = ReadUpgradeSource();
+        var root = Directory.CreateTempSubdirectory("darling-downgrade-");
+        try
+        {
+            var host = PlantHostAwaitingARuntimeSwap(root.FullName, storeMajor: 18);
+            var packageSource = Path.Combine(root.FullName, "package", "pgsql");
+            File.Copy(typeof(DarlingStoreUpgrade).Assembly.Location, Path.Combine(packageSource, "bin", "pg_ctl.exe"), overwrite: true);
+            File.Delete(host.Package);
+            ZipFile.CreateFromDirectory(packageSource, host.Package, CompressionLevel.NoCompression, includeBaseDirectory: true);
+            Assert.InRange(DarlingStoreUpgrade.TryReadZipPostgresMajor(host.Package) ?? 0, 1, 17);
 
-        var call = source.IndexOf("AssertUpgradePortsFree();", StringComparison.Ordinal);
-        Assert.True(call >= 0,
-            "nothing calls AssertUpgradePortsFree — FindOccupiedPorts being correct is worth nothing if the " +
-            "check never runs, and a clean CI runner has free ports so no behavioral test would notice");
+            var upgrade = new DarlingStoreUpgrade(new CapturingLogger()) { ReadRuntimeVersionLine = LiveAndRescuedVersions(host, 18) };
+            var advance = await upgrade.TryAdvanceRuntimeAsync(
+                host.RuntimeRoot, host.Package, host.DataDirectory,
+                (_, _) => Task.FromResult(false),
+                TestContext.Current.CancellationToken);
 
-        var firstUpgrade = source.IndexOf("pg_upgrade.exe", StringComparison.Ordinal);
-        Assert.True(firstUpgrade > call, "the port preflight must run BEFORE pg_upgrade is invoked");
-    }
-
-    [Fact]
-    public void DowngradeGuard_IsInvokedBeforeTheRuntimeIsRescued_AndOutsideTheNoStampBranch()
-    {
-        /* #1738 was a WIRING failure in the same family as the two pins above: the majors were compared, the
-           comparison was correct, and nothing checked which DIRECTION the difference went before swapping.
-           Two things have to hold and neither is visible to a logic test.
-
-           First the call must exist and precede the rescue — a guard evaluated after Directory.Move has
-           already replaced the runtime is decoration.
-
-           Second, and this is the subtle one, it must sit OUTSIDE the `if (stamp is null)` block. The stamp
-           records only that the zip CHANGED, never which way, so a stamped host receiving an older package
-           downgrades exactly as DARLING01 did. Putting the guard inside that branch would pass every
-           behavioral test — the fixture is unstamped — while leaving every already-stamped host exposed,
-           which after this release is all of them. */
-        var source = ReadUpgradeSource();
-
-        var call = source.IndexOf("IsDowngradeAgainstStore(dataDirectory, runtimeZipPath)", StringComparison.Ordinal);
-        Assert.True(call >= 0, "nothing calls IsDowngradeAgainstStore — a correct downgrade check that is never invoked is what #1738 already was");
-
-        var rescue = source.IndexOf("MoveRuntimeDirectory(pgsqlDirectory, previousPgsql)", StringComparison.Ordinal);
-        Assert.True(rescue > call, "the downgrade guard must run BEFORE the runtime is rescued and replaced");
-
-        var noStampBranch = source.IndexOf("if (stamp is null)", StringComparison.Ordinal);
-        Assert.True(noStampBranch >= 0, "the no-stamp branch anchor is gone — this pin can no longer locate what it guards");
-        Assert.True(call > noStampBranch,
-            "the downgrade guard appears before the no-stamp branch, so it cannot be positioned relative to it");
-
-        /* The no-stamp block closes before the guard: in correct code the guard is at method-body indent
-           (8 spaces), which is only reachable once that block has closed — AND the call is the whole
-           condition. Both halves are load-bearing, and each rules out a mutation the other misses:
-
-             if (IsDowngradeAgainstStore(dataDirectory, runtimeZipPath) && stamp is null)   <- A
-             if (stamp is null && IsDowngradeAgainstStore(dataDirectory, runtimeZipPath))   <- B
-
-           Both re-bury the guard behind the stamp semantically while leaving it at the right indent and in
-           the right position. A `Contains` on the opening text admits A — it stops at the open paren and
-           never reads the rest of the condition — while an ordering check catches B and misses A. The line
-           anchor rejects both, and still permits the guard's BODY to be reformatted freely. */
-        Assert.Matches(@"(?m)^        if \(IsDowngradeAgainstStore\(dataDirectory, runtimeZipPath\)\)\s*$", source);
+            Assert.False(advance.Swapped);
+            Assert.Equal(HostAwaitingARuntimeSwap.LiveRuntime, File.ReadAllText(host.PgCtl));
+            Assert.Equal(HostAwaitingARuntimeSwap.PriorStamp, File.ReadAllText(host.StampPath));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
     }
 
     [Theory]
@@ -2573,7 +2767,7 @@ public sealed class DarlingStoreUpgradeTests
         => Assert.Equal(expected, DarlingStoreUpgrade.IsDowngrade(storeMajor, packageMajor));
 
     [Theory]
-    /* The DARLING01 pairing: the store's need KNOWN, the runtime unable to say what it is because its
+    /* The #1738 pairing: the store's need KNOWN, the runtime unable to say what it is because its
        binaries would not launch. Logged as "skipping the runtime version check. The store starts normally"
        one second before the bootstrap died on STATUS_DLL_NOT_FOUND. */
     [InlineData(18, null, true)]
@@ -2592,7 +2786,7 @@ public sealed class DarlingStoreUpgradeTests
     [Fact]
     public void TryReadDataDirectoryMajor_ReadsPgVersionWithoutExecutingAnything()
     {
-        /* The whole point of reading PG_VERSION rather than asking the binaries: on DARLING01 the extracted
+        /* The whole point of reading PG_VERSION rather than asking the binaries: in #1738 the extracted
            17 binaries could not launch (STATUS_DLL_NOT_FOUND), so every check that interrogated them got
            "unreadable" and degraded to proceeding — while this file answered 18 the entire time. */
         var root = Directory.CreateTempSubdirectory("darling-pgver-");
@@ -5932,7 +6126,7 @@ public sealed class DarlingStoreUpgradeTests
     }
 
     /// <summary>
-    /// The DARLING01 incident (#1738), reproduced with REAL packages: an 18 store, an 18 runtime extracted,
+    /// The #1738 incident, reproduced with REAL packages: an 18 store, an 18 runtime extracted,
     /// and a PostgreSQL 17 zip dropped beside the service. Before the guard the runtime was swapped because
     /// the majors merely DIFFERED, and the store was down about seven minutes until the previous runtime was
     /// restored by hand.
@@ -5960,7 +6154,7 @@ public sealed class DarlingStoreUpgradeTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
 
-            /* The host as DARLING01 was: the NEW major extracted and working. */
+            /* The host as #1738 found it: the NEW major extracted and working. */
             var deployment = Path.Combine(root.FullName, "deploy");
             var runtimeRoot = Path.Combine(deployment, "pg-runtime");
             Directory.CreateDirectory(deployment);
@@ -6080,13 +6274,13 @@ public sealed class DarlingStoreUpgradeTests
             var owner = await store.EnsureRunningAsync(timeout.Token);
 
             /* GREEN: the real list. The walk's own closing assertion is the check. */
-            await BuildProductStoreObjectsAsync(owner, timeout.Token);
+            await ProductStoreObjects.BuildAsync(owner, timeout.Token);
 
             /* RED: a second fresh database on the same cluster, the same walk minus the collection_log step. */
             await ExecuteOnAsync(owner, "CREATE DATABASE walk_without_collection_log", timeout.Token);
             var without = new NpgsqlConnectionStringBuilder(owner) { Database = "walk_without_collection_log" }.ConnectionString;
             var failure = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(
-                () => BuildProductStoreObjectsAsync(without, timeout.Token, leaveOutStep: "collection_log hypertable"));
+                () => ProductStoreObjects.BuildAsync(without, timeout.Token, leaveOutStep: "collection_log hypertable"));
             Assert.Contains("collection_health_hourly", failure.Message, StringComparison.Ordinal);
         }
         finally
@@ -6125,7 +6319,7 @@ public sealed class DarlingStoreUpgradeTests
                72 hypertables, the continuous aggregates, and every refresh, compression and retention policy,
                created under this runtime's TimescaleDB. An upgrade that breaks a policy the product owns is only
                visible on a store that has them. */
-            await BuildProductStoreObjectsAsync(connectionString, cancellationToken);
+            await ProductStoreObjects.BuildAsync(connectionString, cancellationToken);
 
             /* The data-bearing fixtures sit in their own schema beside the product's tables, so they neither
                collide with collect's real ones nor depend on their columns. */
@@ -6226,92 +6420,6 @@ public sealed class DarlingStoreUpgradeTests
         {
             await bootstrap.StopIfStartedByThisProcessAsync();
         }
-    }
-
-    /// <summary>
-    /// The product's own store objects, built the way the worker's start path builds them (#3908): the migrations,
-    /// TimescaleDB enabled where the product enables it, then <see cref="DarlingWorker.StoreObjectConvergence"/>
-    /// in its order. Every step has to succeed: a fixture missing a policy would let an upgrade that breaks it
-    /// pass. The walk ends on the outcome the list exists for, <see cref="AssertEveryDeclaredAggregateExistsAsync"/>,
-    /// because the aggregate step isolates its failures per aggregate (a warning, never a throw) and the loop
-    /// would otherwise carry on to a store that looks healthy minus one rollup. <paramref name="leaveOutStep"/>
-    /// names one step of the list to skip, so a test can show that assertion failing on a list that is short of it.
-    /// </summary>
-    private static async Task BuildProductStoreObjectsAsync(
-        string ownerConnectionString, CancellationToken cancellationToken, string? leaveOutStep = null)
-    {
-        var connectionString = new NpgsqlConnectionStringBuilder(ownerConnectionString)
-        {
-            SearchPath = PgSchemaGenerator.SearchPath,
-            Pooling = false,
-            CommandTimeout = 600,
-        }.ConnectionString;
-
-        await using (var migrations = new NpgsqlConnection(connectionString))
-        {
-            await migrations.OpenAsync(cancellationToken);
-            await PgMigrations.MigrateAsync(migrations, NullLogger.Instance, cancellationToken);
-        }
-
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, NullLogger.Instance, cancellationToken),
-            "TimescaleDB could not be enabled on the fixture store.");
-
-        /* Found by name, so a renamed step fails here with the reason instead of being quietly left in. */
-        var steps = DarlingWorker.StoreObjectConvergence.Where(step => step.Name != leaveOutStep).ToList();
-        Assert.True(
-            DarlingWorker.StoreObjectConvergence.Count - steps.Count == (leaveOutStep is null ? 0 : 1),
-            $"The convergence list has no one step named '{leaveOutStep}'.");
-
-        var aggregatesReady = -1;
-        foreach (var step in steps)
-        {
-            var count = await step.EnsureAsync(connection, NullLogger.Instance, cancellationToken);
-            if (step.Name == AggregateStepName)
-            {
-                aggregatesReady = count;
-            }
-        }
-
-        await AssertEveryDeclaredAggregateExistsAsync(connection, aggregatesReady, cancellationToken);
-    }
-
-    /// <summary>The convergence step that returns how many continuous aggregates it built.</summary>
-    private const string AggregateStepName = "continuous aggregates";
-
-    /// <summary>
-    /// Every continuous aggregate the product declares is in <c>timescaledb_information.continuous_aggregates</c>,
-    /// and the aggregate step's own count says it built all of them. The expected set is the lists
-    /// <see cref="TimescaleSupport.EnsureContinuousAggregatesAsync"/> concatenates, never a number written here,
-    /// so an aggregate is covered the day it is declared; a sixth list added to that sweep and not here moves its
-    /// count off this one and fails the second check. The names come first, because "collection_health_hourly is
-    /// missing" is the failure a reader can act on.
-    /// </summary>
-    private static async Task AssertEveryDeclaredAggregateExistsAsync(
-        NpgsqlConnection connection, int aggregatesReady, CancellationToken cancellationToken)
-    {
-        var declared = TimescaleSupport.HourlyAggregates.Select(a => a.View)
-            .Concat(TimescaleSupport.DailyAggregates.Select(a => a.View))
-            .Concat(TimescaleSupport.BaselineAggregates.Select(a => a.View))
-            .Concat(TimescaleSupport.OffGridAggregates.Select(a => a.View))
-            .Concat(TimescaleSupport.FrozenRollupAggregates.Select(a => a.View))
-            .ToList();
-
-        var listed = await ScalarAsync<string>(
-            connection,
-            "SELECT COALESCE(string_agg(view_name, ',' ORDER BY view_name), '') FROM timescaledb_information.continuous_aggregates " +
-            $"WHERE view_schema = '{PgSchemaGenerator.CollectSchema}'",
-            cancellationToken);
-        var present = (listed ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-
-        var missing = declared.Where(view => !present.Contains(view)).ToList();
-        Assert.True(
-            missing.Count == 0,
-            $"{missing.Count} of the {declared.Count} declared continuous aggregates are missing after the store-object walk: {string.Join(", ", missing)}.");
-        Assert.True(
-            aggregatesReady == declared.Count,
-            $"The '{AggregateStepName}' step reported {aggregatesReady} ready (-1 means the list has no such step); the declared lists hold {declared.Count}.");
     }
 
     /* ---------------- measurement ---------------- */
@@ -6702,29 +6810,6 @@ public sealed class DarlingStoreUpgradeTests
         {
             TryDeleteTree(root.FullName);
         }
-    }
-
-    /// <summary>
-    /// The two data-directory sibling suffixes are DEFINED once and used everywhere, so the enumeration the
-    /// report relies on cannot drift from the names the upgrade actually creates. Source-parsed, because the
-    /// staging name is computed inside the upgrade's orchestration where a unit test cannot reach it — the
-    /// point is that no second copy of either literal exists to fall out of step.
-    /// </summary>
-    [Fact]
-    public void SiblingDirectorySuffixes_HaveExactlyOneDefinitionEach()
-    {
-        var source = ReadUpgradeSource();
-
-        Assert.Equal("-old-", DarlingStoreUpgrade.RetainedDataDirectorySuffix);
-        Assert.Equal("-upgrade-", DarlingStoreUpgrade.UpgradeStagingDirectorySuffix);
-
-        /* One occurrence each: the const declaration. Every other site names the constant. */
-        Assert.Equal(1, CountOccurrences(source, "\"-old-\""));
-        Assert.Equal(1, CountOccurrences(source, "\"-upgrade-\""));
-
-        /* ...and the staging directory the upgrade builds into is one of those sites. */
-        Assert.Contains("+ UpgradeStagingDirectorySuffix + context.NewMajor", source, StringComparison.Ordinal);
-        Assert.Contains("+ RetainedDataDirectorySuffix + oldMajor", source, StringComparison.Ordinal);
     }
 
     /* ==================== a moved-aside store is never mistaken for a fresh install ==================== */

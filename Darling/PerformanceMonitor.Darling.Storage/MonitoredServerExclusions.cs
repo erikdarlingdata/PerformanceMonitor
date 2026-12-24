@@ -18,16 +18,19 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one write of a monitored server's excluded-databases list (#6230). The Viewer's Excluded Databases editor and the
-/// <c>set_server_excluded_databases</c> MCP tool both build their statement here, so the SQL and the bounds (at most
-/// <see cref="ExcludedDatabaseNames.MaxEntries"/> names of at most <see cref="ExcludedDatabaseNames.MaxNameLength"/> characters,
-/// no control character) exist once. The service re-reads the list on its next config poll; no restart.
+/// The one write of a monitored server's excluded-databases list (#6230), shared by the Viewer's editor and the <c>set_server_excluded_databases</c> MCP tool.
+/// Bounds: <see cref="ExcludedDatabaseNames.MaxEntries"/> names of at most <see cref="ExcludedDatabaseNames.MaxNameLength"/> characters, no control character.
+/// The service re-reads the list on its next config poll.
 /// </summary>
 public static class MonitoredServerExclusions
 {
     /// <summary>Rewrites just <c>excluded_databases</c> and stamps <c>modified_at</c>. $1 server_id, $2 text[].</summary>
     public const string SetSql =
         "UPDATE config.config_monitored_servers SET excluded_databases = $2, modified_at = (now() AT TIME ZONE 'UTC') WHERE server_id = $1";
+
+    /// <summary><see cref="SetSql"/> for an editor that read the list first (#12970): $3 is the list it read. Writes no row when the
+    /// stored list is another one.</summary>
+    public const string SetIfUnchangedSql = SetSql + " AND excluded_databases = $3";
 
     /// <summary>The refusal text for a list that breaks the bounds, or null when it is acceptable.</summary>
     public static string? Refusal(IEnumerable<string>? names) => ExcludedDatabaseNames.Refusal(names, "excluded_databases");
@@ -50,6 +53,16 @@ public static class MonitoredServerExclusions
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
             Value = (names ?? Enumerable.Empty<string>()).ToArray(),
         });
+        return command;
+    }
+
+    /// <summary>The <see cref="SetIfUnchangedSql"/> write. Zero rows affected means the list changed, or the server is gone.</summary>
+    public static NpgsqlCommand CreateSetIfUnchangedCommand(
+        NpgsqlDataSource dataSource, int serverId, IEnumerable<string> names, IEnumerable<string> readNames, int commandTimeoutSeconds)
+    {
+        var command = CreateSetCommand(dataSource, serverId, names, commandTimeoutSeconds);
+        command.CommandText = SetIfUnchangedSql;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = readNames.ToArray() });
         return command;
     }
 

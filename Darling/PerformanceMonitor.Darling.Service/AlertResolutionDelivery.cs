@@ -15,14 +15,11 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// How one alert resolution is delivered (#5825), beside what <see cref="AlertResolution"/> carries.
+/// How one alert resolution is delivered (#5825), beside <see cref="AlertResolution"/>.
 /// </summary>
-/// <param name="ExternalSource">The external alert source the clear came from (#5654), so a mute rule scoped to that
-/// source stops it; null for every other clear.</param>
-/// <param name="ClosePagerDuty">Whether this send closes the fire's PagerDuty incident. False for a caller that closes it
-/// itself: the external alert drain resolves PagerDuty first and retries a failed resolve on its own schedule.</param>
-/// <param name="ContextJson">The history row's context, when the caller has one to keep (the external drain's pending
-/// id); null leaves the resolution row's context empty, as before.</param>
+/// <param name="ExternalSource">The external source the clear came from (#5654), so a mute rule scoped to it applies, else null.</param>
+/// <param name="ClosePagerDuty">False when the caller closes the PagerDuty incident itself (the external alert drain).</param>
+/// <param name="ContextJson">The history row's context to keep, or null.</param>
 public sealed record AlertResolutionSendOptions(
     string? ExternalSource = null, bool ClosePagerDuty = true, string? ContextJson = null)
 {
@@ -32,8 +29,8 @@ public sealed record AlertResolutionSendOptions(
 
 /// <summary>
 /// Writes an alert resolution's history row and, when the store sends resolutions, posts the clear to the destinations
-/// its delivered fire reached (#5825). <see cref="DarlingAlertDeliverer"/> is the one implementation; a producer that
-/// holds an <see cref="IAlertDeliverer"/> asks for this interface and keeps the history-only row when it is absent.
+/// its delivered fire reached (#5825). A producer holding an <see cref="IAlertDeliverer"/> asks for this interface and
+/// keeps the history-only row when it is absent.
 /// </summary>
 public interface IAlertResolutionSender
 {

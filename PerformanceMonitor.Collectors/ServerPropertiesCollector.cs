@@ -15,31 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server edition, version, and CPU/memory hardware metadata for license audit and FinOps cost
-/// attribution (on-load-only collector). Extracted verbatim from Lite's
-/// RemoteCollectorService.ServerProperties.cs, including: the Azure SQL DB edition/service-tier
-/// naming, the vCore parse from the service objective (dm_os_sys_info.cpu_count reports the
-/// compute node's cores on Azure, not the per-database allocation), and the WS5 server-health
-/// probe (LPIM / IFI / memory-dump count) as a best-effort SUPPLEMENTAL query — its failure can
-/// never fail the properties row, mirroring install/53_collect_server_properties.sql.
-///
-/// <para><b>The zone beside the offset (Darling V134 / Lite v63, #3653 item 13, Q8).</b>
-/// <c>utc_offset_minutes</c> is <c>DATEDIFF(MINUTE, GETUTCDATE(), GETDATE())</c> — the offset IN FORCE at
-/// collection, which is exact only for a stored instant on the same side of a DST transition as the
-/// collection was. Every de-skew that subtracts it from a column that can outlive a transition
-/// (<c>get_index_usage</c>'s <c>last_user_access</c>, the PVS cleaner stamps, #3231) is an hour wrong for
-/// the far side, and an offset cannot say which side a given instant was on; a ZONE can. <c>time_zone_id</c>
-/// is <c>CURRENT_TIMEZONE_ID()</c>, the engine's own zone name (a Windows zone id such as
-/// <c>Eastern Standard Time</c>, the key <c>AT TIME ZONE</c> takes), stored verbatim beside the offset the
-/// ruling keeps alongside it. NULL where the engine cannot say: the function exists on SQL Server 2022+
-/// and on Azure SQL Database / Managed Instance only, and on an older engine it is not a missing OBJECT
-/// but a missing built-in, so the batch that names it fails to COMPILE — an <c>OBJECT_ID</c> guard has
-/// nothing to test and a <c>CASE</c> cannot help, because the whole statement is rejected before any
-/// branch runs. The read therefore sits in its own <c>sp_executesql</c> batch, behind a version / edition
-/// gate so a pre-2022 engine never even attempts it, and inside <c>TRY … CATCH</c> so an engine the gate
-/// admits but that still lacks the function (or refuses it) leaves NULL rather than losing the row —
-/// the same isolation the hardware read has for a missing grant (#1591). A NULL zone id means "pre-2022
-/// engine: only the offset is known", and the MCP <c>get_server_properties</c> payload says so.</para>
+/// Server edition, version and CPU/memory hardware for license audit and FinOps (on load only), with a best-effort health
+/// probe whose failure never fails the row. On Azure the vCore count comes from the service objective (<c>cpu_count</c> is
+/// the compute node's).
+/// <para><c>utc_offset_minutes</c> is the offset IN FORCE at collection, so de-skewing a time across a DST change is off by an
+/// hour (#3231). <c>time_zone_id</c> (#3653) uses <c>CURRENT_TIMEZONE_ID()</c>, which fails to COMPILE before SQL Server 2022
+/// (Azure SQL DB and MI have it), so it runs in its own gated <c>sp_executesql</c> batch in <c>TRY … CATCH</c> (also for a
+/// missing grant, #1591). NULL means pre-2022.</para>
 /// </summary>
 public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPropertiesCollector.Row>
 {
@@ -410,9 +392,8 @@ SELECT /* PerformanceMonitorLite */
     memory_dump_count = @dumps;";
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (socket_count and cores_per_socket), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Whole-collector version floor (#9099): the SQL reads columns SQL Server 2014 and older lack (socket_count and
+    /// cores_per_socket). Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
@@ -588,10 +569,8 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// Parses the vCore count from an Azure SQL DB service objective string.
-    /// vCore tiers follow the pattern {Tier}_{Gen}_{VcoreCount}
-    /// (e.g. "HS_Gen5_14", "GP_Gen5_6", "BC_Gen5_8", "GP_S_Gen5_2").
-    /// DTU tiers (e.g. "P1", "S0") and elastic pools return null.
+    /// Parses the vCore count from an Azure SQL DB service objective like "HS_Gen5_14" or "GP_S_Gen5_2" ({Tier}_{Gen}_{VcoreCount}).
+    /// DTU tiers (e.g. "P1") and elastic pools return null.
     /// </summary>
     public static int? ParseVcoreFromServiceObjective(string serviceObjective)
     {

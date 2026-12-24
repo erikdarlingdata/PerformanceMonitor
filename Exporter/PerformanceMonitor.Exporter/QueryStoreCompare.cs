@@ -3,9 +3,9 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// `--query-store-source compare`: compares the raw read's deduplicated rows with the wide table's rows, both loaded in
-/// the same DuckDB file (`query_store_raw` and `query_store_wide`). The output file is always written from the raw rows;
-/// this only counts. The dedup key is the one <see cref="SqlBuilder.BuildQueryStoreDedupSql"/> uses.
+/// `--query-store-source compare`: compares the raw read's deduplicated rows with the wide table's rows, both loaded in the
+/// same DuckDB file. The output file is always written from the raw rows and this only counts. The dedup key is the one
+/// <see cref="SqlBuilder.BuildQueryStoreDedupSql"/> uses.
 /// </summary>
 public static class QueryStoreCompare
 {

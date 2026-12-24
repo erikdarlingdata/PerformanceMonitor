@@ -226,7 +226,8 @@ public sealed class TopQueriesDatabaseFilterLiveTests
             var anyRecording = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, serverName, 1, 10, Of(A, "TopFilterNoRows"), null, null, null, false, 400, ct)).RootElement;
             Assert.NotEqual("precondition", anyRecording.GetProperty("status").GetString());
 
-            /* The execution_type empty answer: B has Regular rows only. */
+            /* The execution_type empty answer: B has Regular rows only, and the collector ran over the whole window (#12948). */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "query_store", now.AddHours(-4), now, ct);
             var two = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, serverName, 3, 10, Of(A, B), null, "Aborted", null, false, 400, ct)).RootElement;
             Assert.Equal("empty", two.GetProperty("status").GetString());
             Assert.Contains("No Aborted executions for the chosen databases in the 3-hour window", two.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -240,7 +241,7 @@ public sealed class TopQueriesDatabaseFilterLiveTests
             Assert.Contains("matched module_name 'dbo.usp_Missing' for the chosen databases in the 3-hour window", moduleTwo.GetProperty("message").GetString(), StringComparison.Ordinal);
             var moduleOne = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, serverName, 3, 10, DatabaseFilter.One(B), null, null, "dbo.usp_Missing", false, 400, ct)).RootElement;
             Assert.Contains("matched module_name 'dbo.usp_Missing' in database '" + B + "' in the 3-hour window", moduleOne.GetProperty("message").GetString(), StringComparison.Ordinal);
-        }, Cleanup);
+        }, Cleanup + "; DELETE FROM collection_log WHERE server_id = {0}");
 
     /// <summary>
     /// #6181: a server just added, with Query Store READ_WRITE in the newest health row and a successful query_store run,
@@ -294,7 +295,7 @@ public sealed class TopQueriesDatabaseFilterLiveTests
     [InlineData(nameof(DarlingDataReader.TopQueriesSql), 3)]
     [InlineData(nameof(DarlingDataReader.TopQueriesByHostObjectSql), 2)]
     [InlineData(nameof(DarlingDataReader.TopQueriesHourlySql), 1)]
-    [InlineData(nameof(DarlingDataReader.TopProceduresSql), 2)]
+    [InlineData(nameof(DarlingDataReader.TopProceduresSql), 1)]
     [InlineData(nameof(DarlingDataReader.TopProceduresHourlySql), 1)]
     public void EveryStatement_CarriesTheListPredicate_InEveryPass(string statement, int passes)
     {

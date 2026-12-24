@@ -20,45 +20,19 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10224: the query-tag sightings whose next flush is known to change nothing, so the writer sends the store no probe for them.
-/// A flush's two statements each probe the seven-part identity index for every identity they carry: the sighting upsert
-/// (<see cref="QueryTagSightingWriter.UpsertSql"/>) reads the row to see whether it has anything to fill, and the stamp statement
-/// (<see cref="QueryTagSightingStamps.StampSql"/>) reads the row and its stamp to see whether the key's last-seen is due. Nearly every
-/// identity of a flush is a re-sighting that is neither, and each probe is a random read of a wide heap row.
-///
-/// <para><b>What an entry says.</b> The identity has a sighting row, the row has an object name and a text sample or does not
-/// (<see cref="Misses"/> compares that with what the flush row carries), and the later of the row's last-seen and its stamp is far enough
-/// forward that the stamp statement cannot write before a known time. A flush row that the entry covers would be filtered out of
-/// both statements by the store, so skipping it leaves the table exactly as the full path would. A flush row the entry does not
-/// cover (an object name or text sample the row lacks, an identity not held, an entry past its time) takes the full path, which
-/// writes what is due and then learns the identity again.</para>
-///
-/// <para><b>Where entries come from.</b> Only from a read of the store after the batch's own writes
-/// (<see cref="ReadSql"/>, <see cref="LearnAsync"/>), never from the flush's own contents, so an entry is the store's state and not
-/// a guess: the row's flags and the instant its stamp becomes due, worked out from the store's clock as the
-/// duration to that instant. The cache keeps it as a reading of the host's monotonic clock, taken before the read is sent
-/// and shortened by <see cref="EarlyBy"/>, so an entry always ends before the stamp it vouches for is due. A stamp is written at the
-/// first flush after it is due, exactly as it is without the cache. A row that is not found, or is due, is not remembered.</para>
-///
-/// <para><b>Last-seen only moves forward, and a row only leaves with the purge.</b> A fill, a stamp and the purge's restamp all move
-/// a key's last-seen later, never earlier, so an entry's due time can only be too early. The purge is the one writer that removes
-/// sighting rows (<see cref="QueryTagSlimSightings.MoveSliceSql"/>). It calls <see cref="Clear"/> before and after its pass, and
-/// <see cref="Clear"/> advances <see cref="Generation"/>: a flush that began before a clear learns nothing from the read it makes
-/// after it, so no entry outlives a purge that could have removed its row. An entry also ends within
-/// <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/> of being learned, far inside the purge's cutoff, which is at least a day
-/// back.</para>
-///
-/// <para><b>Memory.</b> An entry is a 128-bit hash of the identity plus 16 bytes, about 48 bytes in the dictionary, and only identities
-/// sighted inside one refresh width are held. The count is capped at
-/// <see cref="MaxEntries"/> (about 48 MB). A full cache first drops its expired entries (at most once a minute) and then stops
-/// learning new identities: it never evicts a live entry, and an identity that is not held takes the full path as it does without
-/// the cache.</para>
-///
-/// <para><b>The hash.</b> The identity's text (server, kind, key, application, login, host, database, each part separated by a NUL
-/// that no part can hold, an empty field and a missing one the same as the unique index reads them) is hashed with SHA-256 and cut
-/// to 128 bits, so two identities share a hash with probability about 2<sup>-128</sup> a pair. A collision would make one identity
-/// read as another's entry, and it would last only until that entry ends (the refresh width at most), after which the identity
-/// takes the full path and its row is written as it would have been.</para>
+/// #10224: the query-tag sightings whose next flush would change nothing, so the writer skips the store probes of
+/// <see cref="QueryTagSightingWriter.UpsertSql"/> and <see cref="QueryTagSightingStamps.StampSql"/>.
+/// <para>An entry says the identity has a sighting row, whether it has an object name and a text sample (<see cref="Misses"/>),
+/// and that the stamp is not due before a known time. The store would filter a covered row out of both statements.</para>
+/// <para>Entries come only from a store read after the batch's own writes (<see cref="ReadSql"/>, <see cref="LearnAsync"/>),
+/// never from the flush's contents. The time to the stamp is measured on the store's clock, added to a host monotonic reading
+/// taken before the read, and shortened by <see cref="EarlyBy"/>, so an entry ends before its stamp is due.</para>
+/// <para>Last-seen only moves forward, so a due time can only be too early. The purge (<see cref="QueryTagSlimSightings.MoveSliceSql"/>)
+/// is the one writer that removes sighting rows. It calls <see cref="Clear"/> before and after its pass, and a flush that began
+/// before a clear (<see cref="Generation"/>) learns nothing, so no entry survives a purge that could delete its row.</para>
+/// <para>An entry is keyed by a truncated SHA-256 of the identity (NUL-separated, empty and missing fields alike, as the unique
+/// index reads them), capped at <see cref="MaxEntries"/>. A full cache drops expired entries, never a live one, then stops
+/// learning. A collision lasts only until that entry ends.</para>
 /// </summary>
 public sealed class QueryTagSightingSeenCache
 {
@@ -66,9 +40,8 @@ public sealed class QueryTagSightingSeenCache
     public const int MaxEntries = 1_000_000;
 
     /// <summary>
-    /// How much sooner than the stamp's due time an entry ends. It covers the difference between the store's clock and the host's
-    /// monotonic clock over the refresh width, and the time between the store's read and the host's. An early end costs one more
-    /// full-path probe of the identity, which finds nothing due and is not remembered until its due time is further than this away.
+    /// How much sooner than the stamp's due time an entry ends, covering the store clock against the host's monotonic clock over the
+    /// refresh width and the gap between the two reads. An early end costs one more full-path probe.
     /// </summary>
     public static readonly TimeSpan EarlyBy = TimeSpan.FromMinutes(2);
 
@@ -101,11 +74,9 @@ public sealed class QueryTagSightingSeenCache
     }
 
     /// <summary>
-    /// The identities and columns one read needs: the unique index's seven parts of each flushed row, as the stamp statement takes
-    /// them (<c>$1</c> server ids, then kind, key, database, application, login and host). One row comes back for each identity that
-    /// has a sighting row: its ordinal, whether the row has an object name and a text sample, the later of its last-seen and its stamp
-    /// (<c>GREATEST</c> skips a missing stamp), and the store's clock, so the due time is worked out as a duration inside the store's
-    /// own clock and never compared with the host's. The statement only reads, after the batch's writes have committed.
+    /// Reads one row per flushed identity that has a sighting row. The parameters are the unique index's parts in the stamp
+    /// statement's order. <c>GREATEST</c> skips a missing stamp, and the store's clock is returned so the due time is a duration
+    /// inside it. Read only, after the batch's writes have committed.
     /// </summary>
     public const string ReadSql = """
 SELECT u.ord, s.object_name IS NOT NULL, s.text_sample IS NOT NULL, GREATEST(s.last_seen, p.last_seen), clock_timestamp()
@@ -170,8 +141,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// The rows of <paramref name="rows"/> (from <paramref name="start"/>, <paramref name="length"/> of them) the store must still be
-    /// asked about, in their own order: every row the cache does not cover. A covered row is one whose identity is held, whose entry has
-    /// not ended, and whose row has the object name and text sample the flush row carries.
+    /// asked about, in their own order: every row the cache does not cover. A covered row has a held identity, an entry that has not
+    /// ended, and a row with the object name and text sample the flush row carries.
     /// </summary>
     internal List<QueryTagSightingWriter.CollapsedSighting> Misses(IReadOnlyList<QueryTagSightingWriter.CollapsedSighting> rows, int start, int length)
     {
@@ -210,10 +181,10 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// Reads the store's state of <paramref name="length"/> rows of <paramref name="rows"/> (from <paramref name="start"/>) on
-    /// <paramref name="connection"/>, which has just committed their writes, and holds each row that has a sighting row and whose
-    /// stamp is not due for more than <see cref="EarlyBy"/>. <paramref name="generation"/> is <see cref="Generation"/> as it was before
-    /// the batch's lookups: a clear since then (the purge) makes this learn nothing. It never throws for a store failure, which only
-    /// means the batch's identities take the full path again next flush, and it lets a cancellation escape.
+    /// <paramref name="connection"/>, which has just committed their writes, and holds each with a sighting row whose stamp is not due
+    /// within <see cref="EarlyBy"/>. <paramref name="generation"/> is <see cref="Generation"/> as read before the batch's lookups: after
+    /// a later clear (the purge) this learns nothing. A store failure does not throw (those identities take the full path next
+    /// flush). A cancellation escapes.
     /// </summary>
     internal async Task LearnAsync(
         NpgsqlConnection connection, IReadOnlyList<QueryTagSightingWriter.CollapsedSighting> rows, int start, int length,

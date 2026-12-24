@@ -12,25 +12,16 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for data-file I/O latency (design §3.9). Value-stated from the <c>pg_io_stats</c> fact — the measured ms per read / write, the PostgreSQL major (the family is 16+ only), and <c>track_io_timing</c>'s state when the timings are absent, never folklore about storage; every recommendation names its counter-objective (filled by lane 11 of #3691).
-///
-/// <para><b>Four renderings of the read fact, one per trackedness shape, and none of them prints a latency it
-/// does not have (the #3541 A8 lesson).</b> <c>pg_stat_io</c> absent (major &lt; 16): the block says which major
-/// and what the engine offers instead. <c>track_io_timing</c> off: the block says how many reads were counted and
-/// that none were timed, points at the <c>CONFIG_PG_TRACK_IO_TIMING</c> card (lane 2's advisory — this family
-/// emits no duplicate), and states the knob's counter-objective. Under the operations floor: the quotient is
-/// stated with its operation count and marked not graded. Measured: the ms per read, the operation count and
-/// rate, the window, the bars WITH their population (Aurora storage, 50 clusters, 2026-09-19), and — when the
-/// anomaly co-fired — the hour-of-week routine it departed from.</para>
-///
-/// <para><b>The Aurora / stock split is in the LEVER, not the number.</b> On <c>aurora-postgres</c> a data-file
-/// read is a storage-tier fetch over the network; there is no disk to replace and no filesystem to tune, so the
-/// remediation is the working set (<c>shared_buffers</c>, the cache-pressure finding) and the query that misses.
-/// On stock PostgreSQL the same number can be the disk, the volume class, or the filesystem — the block says
-/// which population the bars were read from and that a local-NVMe host sits far under them by construction.
-/// Neither branch recommends <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c> (posture, never a
-/// performance lever) and neither emits DDL (D8).</para>
+/// Advice for data-file I/O latency, value-stated from the <c>pg_io_stats</c> fact. Every recommendation names its
+/// counter-objective (#3691).
 /// </summary>
+/// <remarks>
+/// No rendering prints a latency it does not have (#3541): <c>pg_stat_io</c> is PG 16+ only, <c>track_io_timing</c> off means
+/// reads were counted but not timed (point at <c>CONFIG_PG_TRACK_IO_TIMING</c>), and under the operations floor the quotient
+/// is not graded. On <c>aurora-postgres</c> a read is a storage-tier fetch with no disk to replace, so the remedy is the working
+/// set. On stock PostgreSQL it can be disk, volume class or filesystem. Never recommends <c>fsync</c>,
+/// <c>synchronous_commit</c> or <c>full_page_writes</c>, and emits no DDL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_ioReadStatic = new(

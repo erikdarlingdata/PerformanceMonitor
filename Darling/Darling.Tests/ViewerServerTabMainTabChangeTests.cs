@@ -78,6 +78,10 @@ public sealed class ViewerServerTabMainTabChangeTests
             }
             finally
             {
+                /* #11390: a body that fails before this point leaves the handler's refresh running. It would end after the body, on the shared
+                   thread, and write ViewerTimeHelper.ActiveServerClock while another test reads it. */
+                store.Release();
+                SettleBeforeLeaving(tab.Dispatcher, () => context.Outstanding == 0 && context.Pending == 0);
                 window.Close();
             }
         }));
@@ -96,12 +100,13 @@ public sealed class ViewerServerTabMainTabChangeTests
         {
             var tab = NewTab(store);
             var window = Host(tab);
+            Task? refresh = null;
             try
             {
                 /* A synchronous body runs with no context, as the rendered classes' bodies do. */
                 Assert.Null(SynchronizationContext.Current);
                 StaTestThread.Step("starting the active-tab refresh with no synchronization context");
-                var refresh = tab.RefreshActiveInnerTabAsync();
+                refresh = tab.RefreshActiveInnerTabAsync();
                 Assert.False(refresh.IsCompleted, "the refresh completed before its clock read: nothing was held");
                 Assert.True(store.WaitForConnection(Limit), "the refresh never opened the store connection for the clock read");
 
@@ -112,6 +117,9 @@ public sealed class ViewerServerTabMainTabChangeTests
             }
             finally
             {
+                /* #11390: see the handler test above. A refresh the body left running ends after it and writes the process-wide clock. */
+                store.Release();
+                SettleBeforeLeaving(tab.Dispatcher, () => refresh is null || refresh.IsCompleted);
                 window.Close();
             }
         }));
@@ -169,6 +177,22 @@ public sealed class ViewerServerTabMainTabChangeTests
         Assert.True(satisfied, $"waited {limit.TotalMilliseconds:0} ms for {what}");
     }
 
+    /// <summary>
+    /// #11390: lets work the body started finish before the body returns, so it cannot run after the body on the shared thread and write
+    /// the process-wide clock or display mode while another test reads them. Best effort: a wait that runs out is left to the test's own
+    /// failure, which the caller is already reporting.
+    /// </summary>
+    private static void SettleBeforeLeaving(Dispatcher dispatcher, Func<bool> done)
+    {
+        try
+        {
+            PumpUntil(dispatcher, done, TimeSpan.FromSeconds(10), "the work the body started to end before the body returns");
+        }
+        catch (Xunit.Sdk.XunitException)
+        {
+        }
+    }
+
     /// <summary>Runs <paramref name="body"/> with the Viewer's dark theme merged into the application resources, as the rendered classes do, and removes it after.</summary>
     private static T WithTheme<T>(Func<T> body)
     {
@@ -204,8 +228,9 @@ public sealed class ViewerServerTabMainTabChangeTests
 
     /// <summary>
     /// A store that holds every read: a loopback listener that accepts each connection and never answers, so a read parks at its first await
-    /// until <see cref="Release"/> closes what it accepted and stops listening, after which the read fails at once and every later connection
-    /// is refused at once.
+    /// until <see cref="Release"/>. From then on every connection, held or new, is closed as soon as it is accepted, so its read fails at once.
+    /// The listener keeps accepting until <see cref="Dispose"/>: the tab opens two connections at once, and one that arrived while the listener
+    /// stopped would be neither answered nor closed, and its read would wait out the connection timeout.
     /// </summary>
     private sealed class HeldStore : IDisposable
     {
@@ -213,6 +238,7 @@ public sealed class ViewerServerTabMainTabChangeTests
         private readonly List<Socket> _accepted = new();
         private readonly ManualResetEventSlim _connected = new();
         private readonly CancellationTokenSource _stopping = new();
+        private bool _released;
 
         public HeldStore()
         {
@@ -228,9 +254,9 @@ public sealed class ViewerServerTabMainTabChangeTests
 
         public void Release()
         {
-            _stopping.Cancel();
             lock (_accepted)
             {
+                _released = true;
                 foreach (var socket in _accepted)
                 {
                     socket.Close();
@@ -238,13 +264,13 @@ public sealed class ViewerServerTabMainTabChangeTests
 
                 _accepted.Clear();
             }
-
-            _listener.Stop();
         }
 
         public void Dispose()
         {
             Release();
+            _stopping.Cancel();
+            _listener.Stop();
             _connected.Dispose();
             _stopping.Dispose();
         }
@@ -258,7 +284,14 @@ public sealed class ViewerServerTabMainTabChangeTests
                     var socket = await _listener.AcceptSocketAsync(_stopping.Token);
                     lock (_accepted)
                     {
-                        _accepted.Add(socket);
+                        if (_released)
+                        {
+                            socket.Close();
+                        }
+                        else
+                        {
+                            _accepted.Add(socket);
+                        }
                     }
 
                     _connected.Set();

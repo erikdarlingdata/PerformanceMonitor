@@ -113,7 +113,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var script = ReproScriptBuilder.BuildReproScript(queryText, databaseName, planXml, isolationLevel, source, productName: "SQL Server Performance Monitor Lite");
+        var script = ReproScriptBuilder.BuildReproScript(queryText, databaseName, planXml, isolationLevel, source, _isAzureSqlDatabase, "SQL Server Performance Monitor Lite");
 
         /* Use SetDataObject with copy=false to avoid WPF's problematic Clipboard.Flush() operation.
            See: https://github.com/dotnet/wpf/issues/9901 */

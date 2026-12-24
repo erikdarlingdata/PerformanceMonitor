@@ -21,23 +21,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_pg_logging_audit</c> (#3607): whether a PostgreSQL target's logging settings are producing the lines
-/// they could, setting by setting, with the remedy for each in the hosting flavour's own syntax.
-///
-/// <para>The judgment is <see cref="DarlingPgLoggingAudit"/>'s and the rows are
-/// <see cref="DarlingPgLoggingAuditReader"/>'s; this class is the wire. It sits beside
-/// <c>get_pg_plan_capture_readiness</c> deliberately: that read judges plan capture's own preconditions
-/// and this one judges the rest of the logging surface, and between them target onboarding has one "is this
-/// target telling us everything it could" answer, which is the issue's ask. The two do not overlap —
-/// the plan-capture settings appear here as observed values with a pointer, never as a second verdict.</para>
-///
-/// <para><b>No <c>hours_back</c> and no <c>as_of</c> PARAMETER, and that is the Stamped latest-read shape
-/// (#3541 A10) rather than an omission.</b> Configuration is a state, not a window: the audit is of the
-/// NEWEST snapshot, and the response carries that snapshot's collection time as <c>captured_at</c> — the
-/// one stamp every row shares, selected on the row statement — so the reader knows how old the state is. A
-/// windowed form would answer "no logging configuration" about a server whose hourly collector last ran
-/// just outside the window. <c>McpLatestSnapshotStampTests</c> holds the dialect; this tool is its
-/// Darling-only allowance because the roster's other half is a Lite file and Lite has no PostgreSQL.</para>
+/// <c>get_pg_logging_audit</c> (#3607): whether a PostgreSQL target's logging settings produce the lines they could, with the remedy.
+/// <para>Plan capture is judged by <c>get_pg_plan_capture_readiness</c>.</para>
+/// <para>No <c>hours_back</c> or <c>as_of</c> (#3541 A10): configuration is a state, and a window would report none when the hourly
+/// collector ran just outside it. <c>McpLatestSnapshotStampTests</c> holds the dialect.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgLoggingAuditTools
@@ -128,7 +115,7 @@ public sealed class DarlingMcpPgLoggingAuditTools
             status = "logging_audit",
             /* The snapshot's collection time, under the #3541 A10 name every stamped latest read uses. It
                is how old this state is, not a window. */
-            captured_at = audit.CapturedAt.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(audit.CapturedAt),
             source = "pg_server_config, newest snapshot - stored configuration, not the live server",
             hosting = audit.Managed ? "managed (RDS/Aurora)" : "self-hosted",
             hosting_evidence = audit.HostingEvidence,

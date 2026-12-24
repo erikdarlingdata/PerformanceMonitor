@@ -17,10 +17,11 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7882 and #7899. The showplan schema records MemoryGrantInfo's GrantWaitTime in SECONDS. The parser
-/// stores milliseconds (seconds * 1000), so the warning text, its severity cut, the benefit score and
-/// every other consumer keep their millisecond meaning. #7899: the benefit scorer keys the grant-wait
-/// benefit on the analyzer's "Memory Grant Wait" warning, and a modified table variable is one finding.
+/// #7882, #7899 and #11670. MemoryGrantInfo's GrantWaitTime is already MILLISECONDS (#7882 read it as
+/// seconds, which made every wait 1,000 times too long, #11670). The parser stores it as read, so the
+/// warning text, its severity cut, the benefit score and every other consumer see the real wait.
+/// #7899: the benefit scorer keys the grant-wait benefit on the analyzer's "Memory Grant Wait" warning,
+/// and a modified table variable is one finding.
 /// </summary>
 public sealed class PlanSync7882GrantWaitTests
 {
@@ -30,13 +31,13 @@ public sealed class PlanSync7882GrantWaitTests
     /// <summary>The fixture's statement ran 26,819 ms, so a wait is a fraction of that.</summary>
     private const long FixtureElapsedMs = 26819;
 
-    private static ParsedPlan AnalyzeWithWaitSeconds(int seconds)
+    private static ParsedPlan AnalyzeWithWaitMs(int milliseconds)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", Fixture);
         var xml = File.ReadAllText(path);
         Assert.Contains(FixtureWait, xml);
 
-        var plan = ShowPlanParser.Parse(xml.Replace(FixtureWait, $"GrantWaitTime=\"{seconds}\""));
+        var plan = ShowPlanParser.Parse(xml.Replace(FixtureWait, $"GrantWaitTime=\"{milliseconds}\""));
         PlanAnalysisPipeline.Run(plan, null, null, CancellationToken.None);
         return plan;
     }
@@ -48,9 +49,9 @@ public sealed class PlanSync7882GrantWaitTests
         Assert.Single(FirstStatement(plan).PlanWarnings, w => w.WarningType == "Memory Grant Wait");
 
     [Fact]
-    public void ParsedGrantWait_IsSecondsConvertedToMilliseconds()
+    public void ParsedGrantWait_IsTheAttributeAsMilliseconds()
     {
-        var plan = AnalyzeWithWaitSeconds(12);
+        var plan = AnalyzeWithWaitMs(12_000);
 
         Assert.Equal(12_000, FirstStatement(plan).MemoryGrant!.GrantWaitTimeMs);
     }
@@ -58,7 +59,7 @@ public sealed class PlanSync7882GrantWaitTests
     [Fact]
     public void WaitWarningText_ReadsTheWaitInMilliseconds()
     {
-        var plan = AnalyzeWithWaitSeconds(12);
+        var plan = AnalyzeWithWaitMs(12_000);
 
         Assert.Contains("12,000ms", WaitWarning(plan).Message);
     }
@@ -66,23 +67,23 @@ public sealed class PlanSync7882GrantWaitTests
     [Fact]
     public void FiveSecondWait_IsCritical()
     {
-        Assert.Equal(PlanWarningSeverity.Critical, WaitWarning(AnalyzeWithWaitSeconds(5)).Severity);
+        Assert.Equal(PlanWarningSeverity.Critical, WaitWarning(AnalyzeWithWaitMs(5_000)).Severity);
     }
 
     [Fact]
     public void FourSecondWait_IsWarning()
     {
-        Assert.Equal(PlanWarningSeverity.Warning, WaitWarning(AnalyzeWithWaitSeconds(4)).Severity);
+        Assert.Equal(PlanWarningSeverity.Warning, WaitWarning(AnalyzeWithWaitMs(4_999)).Severity);
     }
 
     /// <summary>The scorer used to key on the parser's "Memory Grant" warning, so the analyzer's wait
     /// warning was never scored and a query that waited a third of its time for a grant ranked last.</summary>
     [Fact]
-    public void WaitWarning_GetsBenefitOfWaitOverElapsed()
+    public void WaitWarning_GetsBenefitOfWaitOverWaitPlusElapsed()
     {
-        var plan = AnalyzeWithWaitSeconds(12);
+        var plan = AnalyzeWithWaitMs(12_000);
 
-        var expected = Math.Round(12_000.0 / FixtureElapsedMs * 100, 1);
+        var expected = Math.Round(12_000.0 / (FixtureElapsedMs + 12_000) * 100, 1);
         Assert.Equal(expected, WaitWarning(plan).MaxBenefitPercent);
     }
 
@@ -105,6 +106,60 @@ public sealed class PlanSync7882GrantWaitTests
         BenefitScorer.Score(plan, CancellationToken.None);
 
         Assert.Null(stmt.PlanWarnings.Single(w => w.WarningType == "Memory Grant").MaxBenefitPercent);
+    }
+
+    /// <summary>#11670: a real SQL Server 2022 actual plan whose statement held for a memory grant. The
+    /// attribute reads 26003 beside Warnings/Wait WaitTime="26" (seconds), so the parsed wait is 26,003 ms
+    /// and agrees with the wait warning's seconds. Read as seconds it was 26,003,000 ms.</summary>
+    [Fact]
+    public void RealPlanGrantWait_AgreesWithTheWaitWarningSeconds()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "memory_grant_wait_ms_plan.sqlplan");
+        var xml = File.ReadAllText(path);
+        var plan = ShowPlanParser.Parse(xml);
+        PlanAnalysisPipeline.Run(plan, null, null, CancellationToken.None);
+
+        var stmt = FirstStatement(plan);
+        var waitSeconds = double.Parse(
+            System.Xml.Linq.XDocument.Parse(xml).Descendants()
+                .First(e => e.Name.LocalName == "Wait" && (string?)e.Attribute("WaitType") == "Memory Grant")
+                .Attribute("WaitTime")!.Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Equal(26_003, stmt.MemoryGrant!.GrantWaitTimeMs);
+        Assert.InRange(stmt.MemoryGrant.GrantWaitTimeMs / 1000.0, waitSeconds - 1, waitSeconds + 1);
+        Assert.Contains("26,003ms", WaitWarning(plan).Message);
+    }
+
+    /// <summary>#11673: ElapsedTime (3,687 ms) does not include the 26,003 ms grant wait, so the wait is
+    /// 26003 / (26003 + 3687) of the statement's duration. Wait over elapsed alone clamped it to 100.</summary>
+    [Fact]
+    public void RealPlanGrantWait_BenefitIsWaitOverWaitPlusElapsed()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "memory_grant_wait_ms_plan.sqlplan");
+        var plan = ShowPlanParser.Parse(File.ReadAllText(path));
+        PlanAnalysisPipeline.Run(plan, null, null, CancellationToken.None);
+
+        Assert.Equal(87.6, WaitWarning(plan).MaxBenefitPercent);
+    }
+
+    /// <summary>#11673: a plan that carries a grant wait but no QueryTimeStats has no timings to compare
+    /// the wait against. The wait warning still appears, but it stays unscored instead of reading 100.</summary>
+    [Fact]
+    public void RealPlanGrantWait_WithoutQueryTimeStats_IsUnscored()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "memory_grant_wait_ms_plan.sqlplan");
+        var xml = File.ReadAllText(path);
+        var stripped = System.Text.RegularExpressions.Regex.Replace(
+            xml, @"<QueryTimeStats\b[^>]*?(/>|>.*?</QueryTimeStats>)", "",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.DoesNotContain("<QueryTimeStats", stripped);
+
+        var plan = ShowPlanParser.Parse(stripped);
+        PlanAnalysisPipeline.Run(plan, null, null, CancellationToken.None);
+
+        Assert.Null(FirstStatement(plan).QueryTimeStats);
+        Assert.Null(WaitWarning(plan).MaxBenefitPercent);
     }
 
     /// <summary>One table variable modified by one operator: the statement warning is the one report,

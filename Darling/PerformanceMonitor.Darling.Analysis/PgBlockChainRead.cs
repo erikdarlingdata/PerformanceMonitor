@@ -19,11 +19,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The lead-blocker tree of one blocked-process row for the web (#6292), built exactly as the Viewer builds it
-/// (<c>ViewerServerTab.BlockChain.cs</c>): the same pair-row read around the row's own event time, the same
-/// reconstruction (<see cref="BlockingChainReconstructor"/> scoped by monitor_loop, so two scans never merge), the same
-/// pick of the ONE chain that holds the clicked session, and the same shared <see cref="BlockingChainTreeBuilder"/>.
-/// There is no second tree builder: the page draws the model this returns.
+/// The lead-blocker tree of one blocked-process row for the web (#6292), built as the Viewer builds it
+/// (<c>ViewerServerTab.BlockChain.cs</c>): the same pair-row read around the row's event time, the same reconstruction
+/// (<see cref="BlockingChainReconstructor"/> scoped by monitor_loop), the same pick of the ONE chain holding the clicked session,
+/// and the same <see cref="BlockingChainTreeBuilder"/>.
 /// </summary>
 internal static class PgBlockChainRead
 {

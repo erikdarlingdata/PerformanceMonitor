@@ -12,11 +12,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9695: decides when the hourly store-log capture's failure is a Warning and when it is a Debug repeat. A failure the
-/// store itself causes and will not change on its own (58P01, no log folder: a stock Debian or Ubuntu PostgreSQL logs to
-/// stderr with logging_collector off; 42501, the login lacks the log read) warns once per service start, and the same
-/// cause repeats at Debug. A different cause warns again, and so does the same cause after a capture that worked. Any
-/// other fault (a timeout, a dropped connection) is not store configuration and warns every time it happens.
+/// #9695: warns once per service start for a failure the store itself causes (58P01, no log folder, as on a stock Debian or Ubuntu
+/// PostgreSQL with logging_collector off. 42501, the login lacks the log read), then repeats it at Debug. A different cause warns again,
+/// and so does the same cause after a capture that worked. Any other fault (a timeout, a dropped connection) warns every time.
 /// </summary>
 internal sealed class StoreLogCaptureNotice
 {

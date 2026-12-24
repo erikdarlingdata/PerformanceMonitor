@@ -13,20 +13,16 @@ using System.Windows;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Running Jobs inner tab — a COPY of Lite's Running Jobs grid (ServerTab.xaml + the
-/// <c>RefreshRunningJobsAsync</c> load), reads rewired to Postgres. The grid shows the latest snapshot
-/// of currently-running SQL Agent jobs with their historical duration comparison; the column-filter
-/// headers ride the shared W1g filter manager (<c>_runningJobsFilterMgr</c>, registered in
-/// ViewerServerTab.Filters.cs), and the <c>IsRunningLong</c> row highlight lives in the XAML row style.
-/// The one behavioral deviation from Lite is the msdb-access banner: Lite drives it from a live
-/// per-connection probe; the viewer derives it from the store (see <see cref="LoadRunningJobsAsync"/>).
+/// The Running Jobs inner tab, copied from Lite's Running Jobs grid with reads rewired to Postgres: the latest snapshot of
+/// currently-running SQL Agent jobs with their historical duration comparison. The column filters use the shared filter manager
+/// (<c>_runningJobsFilterMgr</c>, registered in ViewerServerTab.Filters.cs) and the <c>IsRunningLong</c> highlight is in the XAML
+/// row style. The msdb-access banner comes from the store (see <see cref="LoadRunningJobsAsync"/>), where Lite uses a live probe.
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Running Jobs tab load: the latest-snapshot grid read and the collector-status read (for the
-    /// msdb banner) fire concurrently — NpgsqlDataSource pools a connection for each — then the grid
-    /// goes through the filter manager's UpdateData so any active column filter survives the refresh.
+    /// Running Jobs tab load: the latest-snapshot grid read and the collector-status read (for the msdb banner) run concurrently,
+    /// then the grid goes through the filter manager's UpdateData so active column filters survive the refresh.
     /// </summary>
     private async Task LoadRunningJobsAsync(ViewerLoadTimer? timer = null)
     {
@@ -89,12 +85,10 @@ public partial class ViewerServerTab
         "The running jobs could not be read. The Viewer log has the cause.";
 
     /// <summary>
-    /// The msdb-access banner rule, derived from the store (the viewer has no live msdb probe): Lite shows
-    /// the "grant the login msdb access" banner strictly from its real <c>_hasMsdbAccess</c> probe, so the
-    /// store-side stand-in is ONLY the running_jobs collector's <c>PERMISSIONS</c> outcome — the sole signal
-    /// that the service was denied msdb. A transient <c>ERROR</c> (timeout / network blip) is NOT a
-    /// permission problem and must not raise the misleading "grant access" guidance; <c>SUCCESS</c> / null
-    /// (never run) also hides it. Static + internal so the PERMISSIONS-only condition is unit-testable.
+    /// The msdb-access banner rule, from the store because the viewer has no live msdb probe. The stand-in for Lite's
+    /// <c>_hasMsdbAccess</c> is ONLY the running_jobs collector's <c>PERMISSIONS</c> outcome, the sole signal that the service was
+    /// denied msdb. A transient <c>ERROR</c> (timeout, network blip) is not a permission problem and must not raise the "grant
+    /// access" guidance, and <c>SUCCESS</c> or null (never run) hides it. Static and internal so the condition is unit-testable.
     /// </summary>
     internal static bool ShouldShowMsdbBanner(string? runningJobsCollectorStatus) =>
         string.Equals(runningJobsCollectorStatus, "PERMISSIONS", StringComparison.OrdinalIgnoreCase);

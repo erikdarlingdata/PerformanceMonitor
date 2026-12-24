@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -402,5 +403,36 @@ public class TargetProviderTests
         using var pgConnection = new NpgsqlConnection("Host=nowhere");
         using var pgCommand = PostgresTargetProvider.Instance.CreateCommand(pgQuery, pgConnection, 60);
         Assert.Single(pgCommand.Parameters);
+    }
+
+    [Fact]
+    public async Task APostgresOpenThatTimesOut_IsAFailedConnection_AndDropsTheRuntime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        /* The listener's backlog completes the TCP handshake and nothing ever answers. */
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            var server = new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "silent", Host = "127.0.0.1" },
+                ConnectionString = $"Host=127.0.0.1;Port={port};Username=u;Password=p;Database=d;Timeout=1;SSL Mode=Disable;Pooling=false",
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+                StorageName = "silent",
+                ServerId = 1,
+            };
+
+            var failed = await Assert.ThrowsAnyAsync<Exception>(
+                () => DarlingCollectorRunner.OpenDatabaseConnectionAsync(PostgresTargetProvider.Instance, server, "d", ct));
+
+            Assert.Equal(CollectorTargetFault.ConnectionFatal, PostgresTargetProvider.Instance.Classify(failed, yieldsOnLockTimeout: false));
+            Assert.True(await ConnectionFaultDisposition.ShouldDropRuntimeAsync(failed, server, (_, _) => Task.FromResult(true), ct));
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 }

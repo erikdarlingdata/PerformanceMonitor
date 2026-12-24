@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects automatic plan correction state via the shared <see cref="PlanCorrectionCollector"/>
-    /// definition (#1952) — the 2017+ gate, the per-database enumeration, the details-JSON shredding
-    /// and the Query Store text resolution all live there, which is the cross-SKU parity contract.
+    /// Collects automatic plan correction state via the shared <see cref="PlanCorrectionCollector"/> definition (#1952).
     /// </summary>
     private Task<int> CollectPlanCorrectionAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(PlanCorrectionCollector.Instance, server, cancellationToken);

@@ -58,7 +58,7 @@ public partial class ServerTab : UserControl
                 control,
                 $"Deadlock Graph: {_server.DisplayName}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show(
                 Window.GetWindow(this)!,

@@ -67,9 +67,9 @@ public class SchemaWorkPlannerTests
     private static IReadOnlyList<SchemaDatabasePlan> Plan(
         IReadOnlyList<SchemaDatabaseProbe> probes, IReadOnlyDictionary<string, SchemaCaptureStateRow> states,
         SchemaEventBatch? batch, SchemaCaptureStateRow? server = null, bool runNow = false,
-        SchemaSessionState? session = null, IReadOnlyCollection<string>? inScope = null) =>
+        SchemaSessionState? session = null, IReadOnlyCollection<string>? inScope = null, int fullReadDays = 0) =>
         SchemaWorkPlanner.Plan(
-            ServerId, server ?? Server(), states, session ?? Running, batch, probes, inScope ?? SalesAndOps, runNow);
+            ServerId, server ?? Server(), states, session ?? Running, batch, probes, inScope ?? SalesAndOps, runNow, fullReadDays, Pass);
 
     private static Dictionary<string, SchemaCaptureStateRow> States(params SchemaCaptureStateRow[] rows) =>
         rows.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
@@ -600,5 +600,97 @@ public class SchemaWorkPlannerTests
             "SalesDb");
 
         Assert.Equal("returned_to_scope", plan.Reason);
+    }
+
+    /* #11788: the optional periodic full read. The state times below are set against Pass, the planner's clock. */
+    private static SchemaCaptureStateRow Read(DateTime? baseline, DateTime? reconcile, DateTime? complete) =>
+        Db("SalesDb", r => r with { BaselineAt = baseline, LastReconcileAt = reconcile, LastCompleteReadAt = complete });
+
+    private static readonly SchemaSessionState NotRunning = new(false, null, null, false);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Periodic_SettingOffByDefault_NeverPlansAPeriodicRead(int days)
+    {
+        var old = Read(Pass.AddDays(-400), null, null);
+
+        var plan = For(Plan([Probe("SalesDb")], States(old), Batch(10), fullReadDays: days), "SalesDb");
+
+        Assert.Equal(SchemaDatabaseWork.Skip, plan.Work);
+        Assert.NotEqual("periodic", plan.Reason);
+    }
+
+    /* Each of the three times, as the latest one, sets the due date; the other two are older and would make it due earlier. */
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Periodic_DueAtNDaysFromTheLatestOfTheThreeTimes_AndNotBefore(int latest)
+    {
+        DateTime?[] Times(DateTime when) =>
+            [latest == 0 ? when : Pass.AddDays(-30), latest == 1 ? when : Pass.AddDays(-20), latest == 2 ? when : Pass.AddDays(-10)];
+
+        SchemaDatabasePlan PlanAt(DateTime when)
+        {
+            var t = Times(when);
+            return For(Plan([Probe("SalesDb")], States(Read(t[0], t[1], t[2])), Batch(10), fullReadDays: 7), "SalesDb");
+        }
+
+        var notYet = PlanAt(Pass.AddDays(-7).AddSeconds(1));
+        Assert.Equal(SchemaDatabaseWork.Skip, notYet.Work);
+
+        var due = PlanAt(Pass.AddDays(-7));
+        Assert.Equal(SchemaDatabaseWork.Reconcile, due.Work);
+        Assert.Equal("periodic", due.Reason);
+        Assert.Empty(due.ObjectIds);
+    }
+
+    [Fact]
+    public void Periodic_DatabaseOverTheCap_IsNotReadOnEveryPass()
+    {
+        /* Over the object cap the read never completes, so last_complete_read_at stays null. The periodic read that ran an hour ago
+           moved last_reconcile_at, and that alone must hold the next one off. */
+        var overCap = Read(Pass.AddDays(-30), Pass.AddHours(-1), null);
+
+        var plan = For(Plan([Probe("SalesDb")], States(overCap), Batch(10), fullReadDays: 7), "SalesDb");
+
+        Assert.Equal(SchemaDatabaseWork.Skip, plan.Work);
+    }
+
+    [Fact]
+    public void Periodic_SessionNotRunning_StillReadsADueDatabase()
+    {
+        var due = Read(Pass.AddDays(-8), null, null);
+        var fresh = Read(Pass.AddDays(-1), null, null);
+
+        var plans = Plan([Probe("SalesDb"), Probe("OpsDb")], States(due, fresh with { DatabaseName = "OpsDb" }), null, session: NotRunning, fullReadDays: 7);
+
+        Assert.Equal("periodic", For(plans, "SalesDb").Reason);
+        Assert.Equal(SchemaDatabaseWork.Reconcile, For(plans, "SalesDb").Work);
+        Assert.Equal(SchemaDatabaseWork.Skip, For(plans, "OpsDb").Work);
+        Assert.StartsWith(SchemaWorkPlanner.NoChangeTrackingPrefix, For(plans, "OpsDb").Reason);
+    }
+
+    [Fact]
+    public void Guard_ReturnedToScopeOutranksPeriodic()
+    {
+        var due = Read(Pass.AddDays(-8), null, null) with { LastSeenInScopeAt = Pass.AddMinutes(-15) };
+
+        var plan = For(Plan([Probe("SalesDb")], States(due), Batch(10), fullReadDays: 7), "SalesDb");
+
+        Assert.Equal("returned_to_scope", plan.Reason);
+    }
+
+    [Fact]
+    public void Guard_PeriodicOutranksARenameEvent()
+    {
+        var due = Read(Pass.AddDays(-8), null, null);
+
+        var plan = For(
+            Plan([Probe("SalesDb")], States(due), Batch(11, Event(11, "SalesDb", "module_end", type: 0, objectId: -78, objectName: "sp_rename")), fullReadDays: 7),
+            "SalesDb");
+
+        Assert.Equal("periodic", plan.Reason);
     }
 }

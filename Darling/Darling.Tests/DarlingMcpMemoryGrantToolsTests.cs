@@ -9,9 +9,11 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -86,46 +88,6 @@ public sealed class DarlingMcpMemoryGrantToolsSurfaceAndSqlTests
                 : new[] { "server_name", "hours_back", "as_of" };
         Assert.Equal(expected, p.Select(x => x.Name).ToArray());
         Assert.All(p, x => Assert.True(x.Optional, $"{toolName}.{x.Name} must be optional"));
-    }
-
-    /// <summary>
-    /// #3653 A15/A16: <c>get_resource_semaphore</c> returned the same rows in a DIFFERENT order on the two SKUs —
-    /// Darling's latest-snapshot and window reads ordered <c>resource_semaphore_id, pool_id</c>, Lite's ordered
-    /// <c>pool_id, resource_semaphore_id</c>. Both take the newest snapshot in the window through the same
-    /// <c>MAX(collection_time)</c> probe (that part never drifted); the drift was the ORDER BY alone. The parity
-    /// pin reads Lite's SQL from source (this project does not reference the desktop app — the arrangement
-    /// <see cref="McpPageContractTests"/> uses) and holds both reads on both SKUs to ONE clause, pool first.
-    /// </summary>
-    [Fact]
-    public void TheSameToolName_OrdersTheSemaphoreRowsTheSameWay_OnBothSkus()
-    {
-        const string latestOrder = "ORDER BY pool_id, resource_semaphore_id";
-        const string windowOrder = "ORDER BY a.pool_id, a.resource_semaphore_id";
-
-        /* The drifted spelling, as a FINAL clause only: the peak subquery's DISTINCT ON legitimately leads with
-           `resource_semaphore_id, pool_id, waiter_count DESC, ...` on both SKUs (DISTINCT ON must sort by its own
-           keys first) and is not the row order the payload carries, so the lookahead excludes a trailing comma. */
-        var drifted = new System.Text.RegularExpressions.Regex(@"ORDER BY (?:a\.)?resource_semaphore_id, (?:a\.)?pool_id(?!,)");
-        /* The discriminator against literals written for it, so a matcher that quietly stopped matching cannot
-           report a clean bill of health. */
-        Assert.Matches(drifted, "ORDER BY resource_semaphore_id, pool_id\n");
-        Assert.Matches(drifted, "ORDER BY a.resource_semaphore_id, a.pool_id\"");
-        Assert.DoesNotMatch(drifted, "ORDER BY resource_semaphore_id, pool_id, waiter_count DESC");
-
-        var darlingLatest = DarlingMemoryGrantReader.ResourceSemaphoreLatestSql;
-        var darlingWindow = DarlingMemoryGrantReader.ResourceSemaphoreWindowSql;
-        Assert.Contains(latestOrder, darlingLatest, StringComparison.Ordinal);
-        Assert.Contains(windowOrder, darlingWindow, StringComparison.Ordinal);
-        Assert.DoesNotMatch(drifted, darlingLatest);
-        Assert.DoesNotMatch(drifted, darlingWindow);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.MemoryGrants.cs");
-        /* Positive control first: the two Lite reads this pin speaks for are where it thinks they are. */
-        Assert.Contains("GetResourceSemaphoreSnapshotAsync(", lite, StringComparison.Ordinal);
-        Assert.Contains("GetResourceSemaphoreWindowAsync(", lite, StringComparison.Ordinal);
-        Assert.Contains(latestOrder, lite, StringComparison.Ordinal);
-        Assert.Contains(windowOrder, lite, StringComparison.Ordinal);
-        Assert.DoesNotMatch(drifted, lite);
     }
 
     [Fact]
@@ -453,75 +415,136 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
        process indicator at 3 and every seventh has the system indicator at 2, so those are the samples at 2 or more (the chart's bar). */
     private const int PagedSamples = 205;
 
-    private static Task SeedPagedEventsAsync(NpgsqlConnection c, string window, DateTime end) =>
+    /* #11243: the paging test reads 105 samples at a page of 100, which fit the response budget. The web read keeps the 205 and no budget. */
+    private const int PageSamples = 105;
+    private const int PageLimit = 100;
+
+    private static Task SeedPagedEventsAsync(NpgsqlConnection c, string window, DateTime end, int samples = PagedSamples) =>
         DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
             @"INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system)
 SELECT $1::bigint + g, $2::timestamp, $3::int, $4::text, $5::timestamp - (g * interval '1 minute'),
        CASE WHEN g % 2 = 0 THEN 'RESOURCE_MEMPHYSICAL_LOW' ELSE 'RESOURCE_MEM_STEADY' END,
        CASE WHEN g % 5 = 0 THEN 3 ELSE 0 END,
        CASE WHEN g % 7 = 0 THEN 2 ELSE 1 END
-FROM generate_series(1, " + PagedSamples + ") g",
+FROM generate_series(1, " + samples + ") g",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end), ServerIdHelper.GetDeterministicHashCode(WindowName(window)), WindowName(window),
             DarlingMcpTestData.Naive(end));
 
-    private static int PagedMediumOrWorse(Func<int, bool> include) =>
-        Enumerable.Range(1, PagedSamples).Count(g => include(g) && (g % 5 == 0 || g % 7 == 0));
+    private static int PagedMediumOrWorse(Func<int, bool> include, int samples = PagedSamples) =>
+        Enumerable.Range(1, samples).Count(g => include(g) && (g % 5 == 0 || g % 7 == 0));
+
+    /// <summary>#13021: rows with no event at medium or worse carry the watched range only when it was not watched to its end.</summary>
+    [Fact]
+    public async Task RowsWithNoPressure_SayWhatWasWatched_OnlyWhenTheRangeWasNot_AgainstDevPostgres() =>
+        await RunWindowAsync("lowonly", async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await SeedWindowAsync(c, "lowonly", end.AddDays(-3), null, 30, end);
+            await SeedEventAsync(c, "lowonly", end.AddHours(-2), end.AddHours(-2));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE memory_pressure_events SET memory_indicators_process = 1, memory_indicators_system = 0 WHERE server_name = $1", WindowName("lowonly"));
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-6), end, ct);
+
+            var reply = await CallWindowAsync(ds, "lowonly", 24, end);
+            var partly = WindowFloorLiveHarness.Parse(reply);
+            Assert.Equal("partly_watched", partly.GetProperty("window_state").GetString());
+            Assert.StartsWith("Only ", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("nothing was found", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1, partly.GetProperty("events").GetArrayLength());
+
+            /* The page reads the same sentence, so its panel names the part that was watched. */
+            var page = WindowFloorLiveHarness.Parse(await WebDataStartNote.AddAsync(
+                ds, "get_memory_pressure_events", WindowName("lowonly"), 24, WebDataStartNote.FormatWindowEnd(end), reply, null, ct));
+            Assert.Equal("partly_watched", page.GetProperty("window_state").GetString());
+            Assert.Equal(partly.GetProperty("truncation_note").GetString(), page.GetProperty("truncation_note").GetString());
+
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-25), end, ct);
+            var watched = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end));
+            Assert.False(watched.TryGetProperty("window_state", out _));
+        });
 
     [Fact]
     public async Task AWindowOverTheLimit_ReturnsTheNewestRows_TheTrueTotal_AndTheTrueCounts_AgainstDevPostgres() =>
         await RunWindowAsync("paged", async (c, ds, end) =>
         {
             await SeedWindowAsync(c, "paged", end.AddDays(-2), end.AddDays(-2), 30, end);
-            await SeedPagedEventsAsync(c, "paged", end);
+            await SeedPagedEventsAsync(c, "paged", end, PageSamples);
             var asOf = WebDataStartNote.FormatWindowEnd(end);
 
-            /* The default read: the newest 200, oldest first, and the summary names the 5 left out. */
-            var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, as_of: asOf));
+            /* A page of the newest 100, oldest first, and the summary names the 5 left out. The tool's default of 200 of these rows is wider than
+               the 32,768-byte response budget (#11243, DarlingEventListResponseBudgetLiveTests), so the paging is read at a page that fits. */
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PageLimit, asOf));
             var events = root.GetProperty("events").EnumerateArray().ToList();
-            Assert.Equal(DarlingMcpMemoryGrantTools.DefaultPressureEventsLimit, events.Count);
-            Assert.Equal(200, root.GetProperty("limit").GetInt32());
+            Assert.Equal(PageLimit, events.Count);
+            Assert.Equal(PageLimit, root.GetProperty("limit").GetInt32());
             Assert.True(root.GetProperty("truncated").GetBoolean());
-            Assert.Equal(200, root.GetProperty("events_returned").GetInt32());
-            Assert.Contains("newest 200 of 205", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(PageLimit, root.GetProperty("events_returned").GetInt32());
+            Assert.Contains("newest 100 of 105", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
             var times = events.Select(e => DateTime.Parse(e.GetProperty("sample_time").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind)).ToList();
             Assert.Equal(times.OrderBy(t => t).ToList(), times);
-            Assert.Equal(end.AddMinutes(-200), times[0]);
+            Assert.Equal(end.AddMinutes(-PageLimit), times[0]);
             Assert.Equal(end.AddMinutes(-1), times[^1]);
             Assert.Equal(McpHelpers.FormatEffectiveStart(times[0]), root.GetProperty("oldest_returned_at").GetString());
             Assert.Equal(McpHelpers.FormatEffectiveStart(times[^1]), root.GetProperty("newest_returned_at").GetString());
 
             var summary = root.GetProperty("summary");
-            Assert.Equal(PagedSamples, summary.GetProperty("total_events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(_ => true), summary.GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(PageSamples, summary.GetProperty("total_events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(_ => true, PageSamples), summary.GetProperty("medium_or_worse_events").GetInt64());
             var byNotification = summary.GetProperty("by_notification").EnumerateArray().ToDictionary(n => n.GetProperty("memory_notification").GetString()!);
-            Assert.Equal(Enumerable.Range(1, PagedSamples).Count(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("events").GetInt64());
-            Assert.Equal(Enumerable.Range(1, PagedSamples).Count(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("medium_or_worse_events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(Enumerable.Range(1, PageSamples).Count(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("events").GetInt64());
+            Assert.Equal(Enumerable.Range(1, PageSamples).Count(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(g => g % 2 == 0, PageSamples), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(g => g % 2 != 0, PageSamples), byNotification["RESOURCE_MEM_STEADY"].GetProperty("medium_or_worse_events").GetInt64());
 
             /* A smaller limit cuts the page and nothing else. */
             var small = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 3, asOf));
             Assert.Equal(3, small.GetProperty("events").GetArrayLength());
             Assert.True(small.GetProperty("truncated").GetBoolean());
-            Assert.Equal(PagedSamples, small.GetProperty("summary").GetProperty("total_events").GetInt64());
+            Assert.Equal(PageSamples, small.GetProperty("summary").GetProperty("total_events").GetInt64());
             Assert.StartsWith(end.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm:ss"), small.GetProperty("events")[2].GetProperty("sample_time").GetString(), StringComparison.Ordinal);
 
             /* A window under the limit is unchanged apart from the summary: every row, not truncated, no note. */
             var all = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 1000, asOf));
-            Assert.Equal(PagedSamples, all.GetProperty("events").GetArrayLength());
+            Assert.Equal(PageSamples, all.GetProperty("events").GetArrayLength());
             Assert.False(all.GetProperty("truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, all.GetProperty("limit_note").ValueKind);
-            Assert.Equal(PagedSamples, all.GetProperty("summary").GetProperty("total_events").GetInt64());
+            Assert.Equal(PageSamples, all.GetProperty("summary").GetProperty("total_events").GetInt64());
 
             /* A limit equal to the row count still answers every row: the boundary is not truncated. */
-            var exact = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PagedSamples, asOf));
-            Assert.Equal(PagedSamples, exact.GetProperty("events").GetArrayLength());
+            var exact = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PageSamples, asOf));
+            Assert.Equal(PageSamples, exact.GetProperty("events").GetArrayLength());
             Assert.False(exact.GetProperty("truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, exact.GetProperty("limit_note").ValueKind);
 
             /* A limit outside 1-1000 is refused by name. */
             Assert.Contains("limit", await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 0), StringComparison.Ordinal);
             Assert.Contains("exceeds maximum", await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 1001), StringComparison.Ordinal);
+        });
+
+    /// <summary>#12519: a window one row over the limit names the one older event left out, its verb and noun agreeing with that count.</summary>
+    [Fact]
+    public async Task AWindowOneOverTheLimit_SaysTheOneOlderEventWasLeftOut_AgainstDevPostgres() =>
+        await RunWindowAsync("rowcap", async (c, ds, end) =>
+        {
+            await SeedWindowAsync(c, "rowcap", end.AddDays(-2), end.AddDays(-2), 30, end);
+            await SeedPagedEventsAsync(c, "rowcap", end, 4);
+            var asOf = WebDataStartNote.FormatWindowEnd(end);
+
+            foreach (var limit in new[] { 3, 2 })
+            {
+                var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("rowcap"), 24, limit, asOf));
+                Assert.True(root.GetProperty("truncated").GetBoolean());
+                var expected = root.GetProperty("summary").GetProperty("total_events").GetInt64() - root.GetProperty("events_returned").GetInt64();
+                Assert.Equal(4 - limit, expected);
+
+                var note = root.GetProperty("limit_note").GetString()!;
+                var m = Regex.Match(note, @"(?<n>[\d,]+) older (?<noun>events?) (?<verb>was|were) left out");
+                Assert.True(m.Success, note);
+                var leftOut = long.Parse(m.Groups["n"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+                Assert.Equal(expected, leftOut);
+                Assert.Equal(leftOut == 1 ? "event" : "events", m.Groups["noun"].Value);
+                Assert.Equal(leftOut == 1 ? "was" : "were", m.Groups["verb"].Value);
+            }
         });
 
     [Fact]
@@ -603,11 +626,11 @@ FROM generate_series(1, " + PagedSamples + ") g",
 
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of memory_pressure_events", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("did not run in this range, so nothing was watched.", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
 
     [Fact]

@@ -76,7 +76,11 @@ public partial class MainWindow : Window
     /// once the server's first collection has finished. One wording for the moment the tab opens and every later switch to it.
     /// </summary>
     internal static string ConnectedStatusText(string displayName, string? suffix) =>
-        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+        suffix == CollectionOffSuffix ? $"Collection is off for {displayName}"
+        : string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+
+    /// <summary>#12900: the suffix of a server whose collection is off and that has no data: the bar says only that.</summary>
+    internal const string CollectionOffSuffix = "Collection is off";
 
     /// <summary>
     /// The status bar text for a server tab whose server the last connection check could not reach (#8304): the server is named
@@ -92,7 +96,7 @@ public partial class MainWindow : Window
     /// word the bar (a tab switch, the end of the tab's first collection, and the 30-second connection check) cannot disagree.
     /// </summary>
     internal static string ServerTabStatusText(bool? isOnline, string displayName, string? suffix) =>
-        isOnline == false ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
+        isOnline == false && suffix != CollectionOffSuffix ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
 
     /// <summary>The server list and connection-status cache this window reads; the status bar is worded from it.</summary>
     internal ServerManager ServerManager => _serverManager;
@@ -112,6 +116,8 @@ public partial class MainWindow : Window
         if (ServerTabControl.SelectedItem is TabItem { Content: ServerTab serverTab })
         {
             _serverStatusSuffix.TryGetValue(serverTab.Server.Id, out var suffix);
+            if (suffix == CollectionOffSuffix && serverTab.Server.IsEnabled)
+                suffix = null;
             _wordedStatusIsOnline = _serverManager.GetConnectionStatus(serverTab.Server.Id).IsOnline;
             _wordedStatusText = ServerTabStatusText(_wordedStatusIsOnline, serverTab.Server.DisplayNameWithIntent, suffix);
             StatusText.Text = _wordedStatusText;
@@ -172,6 +178,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _statusTimer;
     /* #10946: whether the status timer's tick runs the Overview refresh. */
     private readonly OverviewRefreshGate _overviewRefreshGate = new();
+    /* #11847: the post-round alert checks, in sequence. Created on first use, on the UI thread. */
+    private AlertSweepRunner? _alertSweeps;
 
     /* #8533: the collection label's own tick. Its age is worded to the second and a cycle ends once a minute, so the 30 second
        status timer alone would repaint it at the same two points of every cycle. StartCollectionStatus starts it. */
@@ -196,6 +204,7 @@ public partial class MainWindow : Window
     /// engine. The decisions themselves are the shared PerformanceMonitor.Common.AgAlertPolicy, so both apps
     /// fire on identical rules under identical metric names.</summary>
     private readonly Services.AgAlertEvaluator _agAlertEvaluator;
+    private readonly Services.DagAlertEvaluator _dagAlertEvaluator = new();
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
     /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_previousConnectionStates"/> uses.</summary>
@@ -249,6 +258,10 @@ public partial class MainWindow : Window
 
         // Initialize services (with loggers wired to AppLogger)
         _databaseInitializer = new DuckDbInitializer(App.DatabasePath, new AppLoggerAdapter<DuckDbInitializer>());
+        /* #12042: a store found damaged stops collection. The status bar says so and so does a tray balloon. Reads fail in many places and none
+           shares a catch, so the one process hook sees the DuckDB error where it is thrown. */
+        _databaseInitializer.StoreDamaged += OnStoreDamaged;
+        AppDomain.CurrentDomain.FirstChanceException += _databaseInitializer.OnFirstChanceException;
         /* Webhook service is constructed first and injected into the email service
            (Plan E E3c): the shared send core fans out to it. The history store is shared
            by both so the webhook service can seed its cooldown across restart (#1145). */
@@ -349,12 +362,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The one true window-restore path. Minimize-to-tray calls <see cref="Window.Hide"/>, which
-    /// sets WPF <see cref="UIElement.Visibility"/> = Hidden. Only <see cref="Window.Show"/> reconciles
-    /// that state and re-runs layout/render — a raw Win32 ShowWindow leaves the HWND visible but the
-    /// WPF tree un-arranged, i.e. a blank window (#1050). Every restore entry point — tray double-click,
-    /// the "Show Window" menu, the sleep/unlock resume guard, and the second-instance signal — routes
-    /// here so the window can never be left visible-but-blank. Must be called on the UI thread.
+    /// The one window-restore path, for every restore entry point. Only <see cref="Window.Show"/> reconciles the
+    /// Visibility that <see cref="Window.Hide"/> sets. A raw Win32 ShowWindow leaves a blank window (#1050).
+    /// Must be called on the UI thread.
     /// </summary>
     public void RestoreFromTray()
     {
@@ -435,14 +445,10 @@ public partial class MainWindow : Window
     internal Task StartHeadlessAsync() => InitializeServicesAsync();
 
     /// <summary>
-    /// Opens the store. A start with a window tries once and shows the error. A headless start has no one to read it and Task
-    /// Scheduler does not restart a task that exits with code 3, so it retries for 30 minutes first (#9184). Only this step is
-    /// retried: <see cref="DuckDbInitializer.InitializeAsync"/> is written to run again on the same instance, while the steps
-    /// after it start collectors and subscribe handlers that a second pass would start twice. The exit channel is open only while the
-    /// start waits, so <c>--stop</c> ends the retry. It is closed again before each attempt, because an attempt opens the store
-    /// and can migrate or rebuild it, and a newer build that finds the channel open kills this one after 20 seconds. So a
-    /// <c>--stop</c> sent during an attempt finds nobody listening and exits 1, as it does during any start's first attempt.
-    /// A start that is only waiting holds the single-instance lock, so a second copy is refused as it is during any other start.
+    /// Opens the store. A headless start has nobody to read an error and Task Scheduler does not restart exit code 3, so
+    /// it retries for 30 minutes (#9184). Only this step is retried: the later steps would start collectors twice.
+    /// The exit channel is open only while waiting, so <c>--stop</c> ends the retry. It is closed during each attempt,
+    /// which may migrate the store and must not be killed by a newer build. A waiting start holds the single-instance lock.
     /// </summary>
     private Task InitializeStoreAsync()
     {
@@ -579,6 +585,9 @@ public partial class MainWindow : Window
             var muteReadStore = new PerformanceMonitorLite.Analysis.FindingStore(_databaseInitializer);
             var analysisNotificationService = _analysisNotificationService = new AnalysisNotificationService(
                 _emailAlertService, _alertSettings, f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>(),
+                /* #12638: a finding carries the store's server id, so the server is looked up before the silence is asked. */
+                isServerSilenced: storeId => _alertStateService.IsDeliverySilenced(_serverManager.GetAllServers().FirstOrDefault(s =>
+                    RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)).ToString() == storeId)),
                 isStoryMuted: async (serverId, storyPathHash) =>
                     (await muteReadStore.GetMutedStoryHashesAsync(serverId)).Contains(storyPathHash),
                 /* #7084 part 4: a finding that would page attaches to an engine alert still open on its server. */
@@ -602,14 +611,9 @@ public partial class MainWindow : Window
             /* #9885: the parse cache get_object_usage reads is warmed only while the MCP server is up, so a Lite with MCP off pays nothing. */
             _backgroundService.ObjectUsageWarmEnabled = () => _mcpService != null;
 
-            // Start background collection.
-            // Off the UI thread on purpose: DuckDB.NET is synchronous and Lite has no
-            // ConfigureAwait(false), so starting this from the Loaded handler would run the entire
-            // collection/checkpoint/archive pipeline on the WPF dispatcher (per-minute jank, and a
-            // multi-second-to-minutes freeze on archive/reset). A pool thread has no
-            // SynchronizationContext, so StartAsync and every subsequent continuation stay off-UI.
-            // Safe: the pipeline only touches DuckDB + the email/webhook notification service; the
-            // UI reads data by polling DuckDB on its own timers, fully decoupled.
+            // Start background collection off the UI thread: DuckDB.NET is synchronous and there is no
+            // ConfigureAwait(false), so starting from the Loaded handler would run collection, checkpoint and archive
+            // on the dispatcher and freeze the window. The UI reads DuckDB on its own timers.
             /* #2761 moved the CTS construction above the slice-repair launch so that call can take the same
                app-lifetime token; this stays the only place the background service is started with it. */
             _ = Task.Run(() => _backgroundService.StartAsync(_backgroundCts.Token));
@@ -641,13 +645,19 @@ public partial class MainWindow : Window
             }
 
             // Initialize data service for overview
-            _dataService = new LocalDataService(_databaseInitializer);
+            _dataService = new LocalDataService(_databaseInitializer)
+            {
+                RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
+                EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(_serverManager, serverId, collector),
+            };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs
                cadence. The adapter keys servers by the deterministic int hash; ScheduleManager keys by
                the connection GUID — the same hash-match FetchFailedJobsForAlertAsync already does. */
+            /* #11847: the alert reads go through their own service, whose archive reads take the alert limiter's one slot, so the
+               shared two stay for the tabs' reads. */
             _alertReadAdapter = new LiteAlertReadAdapter(
-                _dataService,
+                LocalDataService.ForAlerts(_databaseInitializer),
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "running_jobs"),
                 /* #1839: the same resolution for the blocking snapshot the total-wait gate reads. */
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"));
@@ -856,17 +866,28 @@ public partial class MainWindow : Window
         return newVersion == null ? null : $"v{newVersion.TargetFullRelease.Version}";
     }
 
+    /// <summary>#12042: the store is damaged. Raised on the thread that found it, so the paint and the balloon go to the UI
+    /// thread.</summary>
+    private void OnStoreDamaged(LocalDatabaseHealth health)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            UpdateStatusBar();
+            if (HeadlessUi.Skips("the damaged store balloon"))
+            {
+                return;
+            }
+
+            _trayService?.ShowNotification(
+                "Local database damaged",
+                $"Lite's local database file is damaged: {health.DamagedPath}. Collection is stopped. Close Lite, then restore the file from a backup or move it aside.",
+                Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Error);
+        });
+    }
+
     /// <summary>
-    /// One tray balloon per session when an update is found. The title-bar suffix was the only signal,
-    /// and a title bar nobody reads is how installs stayed on old builds — or got upgraded by re-running
-    /// Setup.exe, which used to delete the data directory (#1832). The About button in the sidebar does
-    /// it safely and in place. The update check itself runs once per launch, so no extra suppression is
-    /// needed.
-    /// <para>This balloon and the two title-bar suffixes name the BUTTON, not a path to it (#2416).
-    /// They used to say "Help &gt; About"; Lite has never had a menu bar, so the one instruction given
-    /// to a user who has just been told an update exists pointed at nothing, and a user who fails to
-    /// find it falls back to re-running Setup.exe — the exact outcome this balloon was written to
-    /// prevent. A label survives the button being moved; a path does not.</para>
+    /// The update balloon, once per launch (#1832). It and the title-bar suffixes name the About button, not a menu
+    /// path: Lite has no menu bar (#2416).
     /// </summary>
     private void AnnounceUpdate(string? version)
     {
@@ -921,6 +942,7 @@ public partial class MainWindow : Window
         // Dispose system tray
         _resumeGuard?.Dispose();
         _trayService?.Dispose();
+        AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
         // Stop background collection with timeout
         _backgroundCts?.Cancel();
@@ -1196,7 +1218,9 @@ public partial class MainWindow : Window
         _collectionStoppedShown = localDatabase.CollectionStopped;
         if (localDatabase.CollectionStopped)
         {
-            CollectionStatusText.Text = "Collection: Stopped (local database failed)";
+            CollectionStatusText.Text = localDatabase.State == LocalDatabaseState.Damaged
+                ? "Collection: Stopped (local database damaged)"
+                : "Collection: Stopped (local database failed)";
         }
         else if (_backgroundService != null)
         {
@@ -1267,11 +1291,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Paints the status bar's collector-health text (#4679). The ink is a <c>SetResourceReference</c>, not a copy of
-    /// the brush: a copy kept the OLD theme's colour after a live theme switch (Dark's #E4E6EB on Light's white bar,
-    /// 1.25:1) until the next 30 s tick. Every theme in Lite and the Darling Viewer declares <c>CriticalTextBrush</c>
-    /// (Viewer4629Tests pins it), so there is no fallback brush. "Logging: BROKEN" used a fixed Brushes.Red, 4.00:1 on
-    /// Light, 3.84:1 on Dark and 3.61:1 on Cool Breeze; CriticalTextBrush is 6.41, 5.59 and 5.79.
+    /// Paints the status bar's collector-health text (#4679). Use <c>SetResourceReference</c>: a copied brush keeps the
+    /// old theme's colour after a theme switch. Every Lite and Viewer theme declares <c>CriticalTextBrush</c>.
     /// </summary>
     internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health)
     {
@@ -1318,13 +1339,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Names the Extended Events captures the "Capture Not Running" notice reports down (#1086, #4731), each by
-    /// its collector: <c>blocked_process_report</c> is blocking, <c>deadlocks</c> is deadlock and
-    /// <c>long_query_completions</c> is long-query. Any other collector is named as itself, so a capture this map has
-    /// not learned about is never announced as a different one. The notice took every collector that was not
-    /// blocking for deadlock, so a long-query capture whose session could not be created (the Azure SQL Database
-    /// ensure refuses it per database) was announced as a deadlock capture that cannot start. Two or more join
-    /// with " and ".
+    /// Names the XE captures the "Capture Not Running" notice reports down, by collector (#1086, #4731). An unmapped
+    /// collector is named as itself, so it is never announced as a different capture. Two or more join with " and ".
     /// </summary>
     internal static string NameXeCaptures(IEnumerable<string> collectorNames)
         => string.Join(" and ", collectorNames.Select(name => name switch
@@ -1408,10 +1424,9 @@ public partial class MainWindow : Window
             /* Alerts run over the WHOLE fleet, never the filtered view — a search box narrowing what's on
                screen must not silence alerts for the servers it hides. */
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
-            foreach (var summary in DisabledServerGate.SummariesToSweep(summaries, servers))
-            {
-                CheckPerformanceAlerts(summary);
-            }
+            /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
+               The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {
@@ -1850,7 +1865,8 @@ public partial class MainWindow : Window
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
-                _serverStatusSuffix[server.Id] = "Data loaded";
+                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
                    tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
@@ -1860,7 +1876,7 @@ public partial class MainWindow : Window
                 }
                 else if (StatusText.Text == collecting)
                 {
-                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, "Data loaded");
+                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
                 }
                 serverTab.RefreshData();
                 UpdateCollectorHealth();
@@ -2118,11 +2134,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The clock of the open server tab for <paramref name="serverId"/> (#4766), or null when that server has no tab
-    /// open. It is what the Alerts History and Recommendations lists convert a server's rows on when the store holds
-    /// no clock for it yet: the tab keeps the fixed offset its connect probe read until the first collected row
-    /// arrives, so the lists agree with that server's own tab. It reads UI objects, so callers ask it on the UI
-    /// thread.
+    /// The clock of <paramref name="serverId"/>'s open server tab (#4766), or null. Alerts History and Recommendations
+    /// use it when the store holds no clock yet, so they agree with the tab. Reads UI objects: call on the UI thread.
     /// </summary>
     private ServerClock? OpenTabClockFor(int serverId)
     {
@@ -2157,12 +2170,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// When alerts are cleared from Alert History via "Dismiss All", acknowledge the matching
-    /// server tab badge(s) so the at-a-glance indicator stays consistent with the cleared list
-    /// (issue #1092). The argument is the DB server_id filter that was in effect; null means the
-    /// list spanned all servers, so every open tab is acknowledged. The badge tracks blocking/
-    /// deadlock counts (a separate system from the notification alerts the list shows), so this
-    /// uses the same acknowledge-until-new-event semantics as the badge's own context menu.
+    /// "Dismiss All" in Alert History also acknowledges the matching tab badges (#1092). A null id means all servers.
+    /// The badge counts blocking/deadlocks, so this uses acknowledge-until-new-event.
     /// </summary>
     private void OnAlertHistoryDismissed(int? dbServerId)
     {
@@ -2232,8 +2241,8 @@ public partial class MainWindow : Window
                tab read after the tab is gone. Off the UI thread, and the trim never waits on a busy store (the next tick takes it). */
             _databaseInitializer.OnServerTabClosedInBackground(_serverManager.GetServerById(serverId)?.DisplayName ?? serverId);
 
-            /* Clean up alert state for this server */
-            _alertStateService.RemoveServerState(serverId);
+            /* #12638: the silence outlives the tab, because the server is still monitored. */
+            _alertStateService.RemoveAcknowledgement(serverId);
 
             /* #1128 review fix: drop the per-server badge state so a stale low-disk / failed-job flag
                doesn't flash on reopen, and the dicts don't grow with tab churn. */
@@ -2267,14 +2276,11 @@ public partial class MainWindow : Window
     private void AddMultipleServersButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new AddMultipleServersDialog(_serverManager, _profileManager) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.AddedCount > 0)
+        dialog.ShowDialog();
+        if (dialog.AddedCount > 0)
         {
             RefreshServerList();
-            var msg = $"Added {CountText.Plural(dialog.AddedCount, "server")}";
-            if (dialog.SkippedCount > 0) msg += $", skipped {CountText.Plural(dialog.SkippedCount, "duplicate")}";
-            if (dialog.CollidedCount > 0) msg += $", {dialog.CollidedCount} collided";
-            if (dialog.FailedCount > 0) msg += $", {dialog.FailedCount} failed";
-            StatusText.Text = msg + ".";
+            StatusText.Text = dialog.CountsText() + ".";
         }
     }
 
@@ -2436,49 +2442,53 @@ public partial class MainWindow : Window
         try
         {
             // Import server connections (upsert by server name)
-            var (imported, skipped, collided) = _serverManager.ImportServersFromFile(serversJsonPath);
+            var (imported, skipped, collided, refused) = _serverManager.ImportServersFromFile(serversJsonPath);
 
             // Import credential profiles from the SHARED config dir (M-1: NOT the per-user copy loop
             // below — profiles.json, like servers.json, lives in App.SharedConfigDirectory, so it must
             // be imported via ProfileManager which is backed by that dir). Source path is built from
             // the SAME oldConfigDir variable serversJsonPath uses (M1-R2).
-            int profilesImported = 0;
+            int profilesImported = 0, profilesSkipped = 0, profilesRefused = 0;
+            string? profilesProblem = null;
             var profilesJsonPath = System.IO.Path.Combine(oldConfigDir, "profiles.json");
             if (System.IO.File.Exists(profilesJsonPath))
             {
                 try
                 {
-                    (profilesImported, _) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
+                    (profilesImported, profilesSkipped, profilesRefused) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
                 }
                 catch (Exception pex)
                 {
                     AppLogger.Warn("Import", $"Failed to import profiles.json: {pex.Message}");
+                    profilesProblem = pex.Message;
                 }
             }
 
             /* Copy the config files and alert_state.json that don't already exist in the current install. The lists
                live in SettingsImport (#4961), which a test reads: the previous install's install-id.json is never
                among them, because two installs that shared an id would drop each other's Extended Events sessions. */
+            var settingsFailed = new List<string>();
             int settingsCopied = SettingsImport.CopyMissing(
-                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory);
+                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory, settingsFailed);
 
-            var message = $"Imported {CountText.Plural(imported, "server connection")}.";
-            if (skipped > 0)
-                message += $"\nSkipped {CountText.Plural(skipped, "duplicate")} (already configured).";
-            if (collided > 0)
-                message += $"\n{collided} collided: not imported because the server's id matches a different server already configured (see the log).";
-            if (profilesImported > 0)
-                message += $"\nImported {CountText.Plural(profilesImported, "credential profile")}.";
-            if (settingsCopied > 0)
-                message += $"\nCopied {CountText.Plural(settingsCopied, "settings file")}.";
-            if (imported > 0)
-                message += "\n\nCredentials from the previous install are preserved.\nIf any connections fail to authenticate, re-enter the password in Manage Servers.";
-            if (profilesImported > 0)
-                message += "\n\nCredential profile secrets are NOT importable (they live only in Windows Credential Manager, per user).\nEdit each imported profile once in Manage Servers → Credential Profiles to re-enter its secret.";
-            if (settingsCopied > 0)
-                message += "\n\nRestart the application to apply imported settings.";
+            var outcome = new SettingsImport.Outcome
+            {
+                Imported = imported,
+                Skipped = skipped,
+                Collided = collided,
+                Refused = refused,
+                ProfilesImported = profilesImported,
+                ProfilesSkipped = profilesSkipped,
+                ProfilesRefused = profilesRefused,
+                ProfilesProblem = profilesProblem,
+                ServersMissingProfile = _serverManager.GetAllServers().Count(s =>
+                    !string.IsNullOrEmpty(s.CredentialProfileId) && _profileManager.GetProfile(s.CredentialProfileId) is null),
+                SettingsCopied = settingsCopied,
+                SettingsFailed = settingsFailed,
+            };
 
-            MessageBox.Show(message, "Import Settings", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(SettingsImport.ClosingMessage(outcome), "Import Settings", MessageBoxButton.OK,
+                outcome.HasProblems ? MessageBoxImage.Warning : MessageBoxImage.Information);
 
             if (imported > 0)
                 RefreshServerList();
@@ -2556,16 +2566,13 @@ public partial class MainWindow : Window
 
             if (result.Success)
             {
-                StatusText.Text = "Import complete";
+                StatusText.Text = result.HasFailures ? "Import finished with problems" : "Import complete";
 
                 MessageBox.Show(
-                    $"Import completed successfully.\n\n" +
-                    $"Tables flushed from old database: {result.TablesFlushed}\n" +
-                    $"Parquet files imported: {result.FilesImported}\n\n" +
-                    "Historical data is now available in all views.",
-                    "Import Complete",
+                    DataImportService.ClosingMessage(result),
+                    result.HasFailures ? "Import Finished With Problems" : "Import Complete",
                     MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                    result.HasFailures ? MessageBoxImage.Warning : MessageBoxImage.Information);
             }
             else
             {
@@ -2669,19 +2676,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The ONE removal of a server from monitoring (#2033) — every piece of per-server runtime
-    /// state keyed on the deterministic storage-name hash, which a removed-then-re-added server gets BACK:
-    /// collection health, AG edge state (#1696 — stale role state pages a phantom failover on re-add), and
-    /// tag assignments (#2020 — stale rows silently resurrect the old tags) — and then the registry entry
-    /// itself (#4795). Both doors call this — the sidebar context menu's Remove and Manage Servers' Delete —
-    /// so the two paths cannot drift again; before this, Manage Servers deleted the registry entry and left
-    /// all three behind.
-    ///
-    /// <para>Returns <c>false</c> when the tag clear gave up on a busy local database (#5650): the server is still removed,
-    /// and the status bar holds the message that says its tag assignments were not cleared. The caller must leave
-    /// that text alone. <c>true</c> means the status bar is blank and the caller may report the removal. Manage Servers'
-    /// Delete takes this method as a plain <c>Func&lt;ServerConnection, Task&gt;</c>, ignores the outcome, and so
-    /// leaves the status bar as this method set it.</para>
+    /// The one removal of a server from monitoring (#2033), used by both Remove and Manage Servers' Delete. State keyed
+    /// on the storage-name hash (health, AG edge state #1696, tags #2020) returns if not cleared here, then the registry
+    /// entry goes (#4795).
+    /// <para>Returns <c>false</c> when the tag clear gave up on a busy database (#5650): the server is still removed, and
+    /// the caller must leave the status bar message. Manage Servers ignores the result.</para>
     /// </summary>
     private async Task<bool> RemoveServerAsync(ServerConnection server)
     {
@@ -2740,7 +2739,9 @@ public partial class MainWindow : Window
            state that had just been dropped. */
         _collectorService?.ClearHealthForServer(removedServerId);
         _agAlertEvaluator.Forget(removedServerId);
+        _dagAlertEvaluator.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
+        _alertStateService.RemoveServerState(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the
            storage-name hash. The pending retry goes with the server, and so do the two marks a send still in
            flight would read when its answer arrives: without the previous-state mark, that answer would find the
@@ -2866,16 +2867,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The tray notice for a webhook channel that keeps failing (#4750), on the same status timer as
-    /// <see cref="CheckConnectionsAndNotify"/>: one notice when a channel reaches
-    /// <see cref="WebhookAlertService.FailingChannelThreshold"/> failures in a row, one when it delivers again
-    /// or is turned off (no destination left in the settings or on an enabled route), and none in between — an
-    /// edge like the server-down notice, decided by the same
-    /// <see cref="WebhookChannelFailurePolicy"/> Darling's "Notification Channel Failing" alert uses. A channel
-    /// can fail for weeks while another one delivers every alert, and nothing else told the user.
-    /// The text names the channel and the count and never the error, which can carry the webhook URL.
-    /// The edge state advances whether or not alerts are enabled (the XE-session notice's rule), so switching
-    /// alerts back on does not announce a failure that was already standing.
+    /// Tray notice for a failing webhook channel (#4750): one at <see cref="WebhookAlertService.FailingChannelThreshold"/>
+    /// failures, one when it delivers again or is turned off (<see cref="WebhookChannelFailurePolicy"/>, as Darling).
+    /// The text never includes the error, which can carry the webhook URL. The edge state advances even with alerts off,
+    /// so re-enabling does not announce a standing failure.
     /// </summary>
     private void CheckWebhookChannelsAndNotify()
     {

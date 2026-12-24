@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
@@ -18,9 +19,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The add and edit form for one custom alert rule (#6390, S4). Validate and Save build the definition through
-/// <see cref="AlertRuleEditorModel.TryBuild"/> (which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's validator) and the
-/// expiry through <see cref="CustomAlertExpiry"/>, and show the refusal in place, leaving the dialog open. The window does the store write.
+/// The add and edit form for one custom alert rule (#6390). Validate and Save build the definition through
+/// <see cref="AlertRuleEditorModel.TryBuild"/>, which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
+/// validator, and show the refusal in place. The window's <c>save</c> delegate does the store write while the dialog is
+/// open, and the dialog closes only when it succeeds (#12951).
 /// </summary>
 public partial class AlertRuleEditDialog : Window
 {
@@ -28,6 +30,8 @@ public partial class AlertRuleEditDialog : Window
     private readonly string? _baseJson;
     private readonly IReadOnlyList<DarlingTag> _tags;
     private bool _loading = true;
+    private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
+    private readonly DialogSave _saver;
 
     public string RuleName { get; private set; } = "";
 
@@ -43,12 +47,15 @@ public partial class AlertRuleEditDialog : Window
     public CustomAlertRule? Rule => _existing;
 
     public AlertRuleEditDialog(
-        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null)
+        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
+        Func<AlertRuleEditDialog, Task<string?>>? save = null)
     {
         InitializeComponent();
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
+        _save = save;
+        _saver = new DialogSave(this, SaveButton, StatusText);
         _existing = existing;
         _tags = tags;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
@@ -85,6 +92,7 @@ public partial class AlertRuleEditDialog : Window
             FillAggregateAndUnit(null, null);
         }
 
+        GroupsNote.Visibility = AlertRuleEditorModel.HasGroups(existing?.DefinitionJson) ? Visibility.Visible : Visibility.Collapsed;
         _loading = false;
         RefreshOpFields();
     }
@@ -139,7 +147,7 @@ public partial class AlertRuleEditDialog : Window
         var choices = AlertRuleEditorModel.AggregateChoicesFor(measure);
         AggregateCombo.ItemsSource = choices;
         AggregateCombo.IsEnabled = aggregates.Count > 0;
-        AggregateCombo.SelectedItem = aggregates.Count == 0 ? choices[0] : aggregates.Contains(aggregate ?? "") ? aggregate : AlertRuleEditorModel.DefaultAggregateFor(measure);
+        AggregateCombo.SelectedItem = AlertRuleEditorModel.ShownAggregate(measure, aggregate) ?? choices[0];
         FillUnits(measure, unit);
     }
 
@@ -154,7 +162,7 @@ public partial class AlertRuleEditDialog : Window
         var real = AlertRuleEditorModel.IsChoice(units[0]);
         UnitCombo.ItemsSource = units;
         UnitCombo.IsEnabled = real;
-        UnitCombo.SelectedItem = !real ? units[0] : unit is not null && units.Contains(unit) ? unit : units.Contains(measure.DefaultUnit) ? measure.DefaultUnit : units[0];
+        UnitCombo.SelectedItem = AlertRuleEditorModel.ShownUnit(measure, ChosenAggregate, unit) ?? units[0];
     }
 
     private void MeasureCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -259,7 +267,7 @@ public partial class AlertRuleEditDialog : Window
         RuleEnabled = EnabledCheck.IsChecked == true;
         DefinitionJson = definitionJson;
         ExpiresAtUtc = expiry;
-        DialogResult = true;
+        _saver.Run(_save is null ? null : () => _save(this));
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

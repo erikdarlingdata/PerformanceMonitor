@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using DuckDB.NET.Data;
@@ -5,15 +6,11 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Opens every DuckDB connection the exporter uses, with bounded memory and threads. The exporter runs on a monitoring
-/// host beside Darling and its store. DuckDB's defaults (80% of physical memory, one thread per core) let one large
-/// table push that host out of memory: the first plan_shape export on a large store grew to tens of GB of private
-/// memory. With a limit, DuckDB spills to <c>&lt;database&gt;.spill</c> instead. The default is 4 GB,
-/// not less, because a parquet COPY cannot live under a small limit. DuckDB pre-reserves most of memory_limit when a
-/// parquet COPY starts, and makes allocations that bypass the buffer manager and never spill. Performance Monitor Lite
-/// hit this in its own parquet archive (erikdarlingdata/PerformanceMonitor#933): it calls a limit below 2 GB
-/// known-broken and runs its COPYs at 4 GB. At 2 GB (1.86 GiB) a scheduled export failed three times in plan_shape
-/// ("1.9 GiB/1.8 GiB used"). A monitoring host usually has far more than that free.
+/// Opens every DuckDB connection the exporter uses, with bounded memory and threads, because DuckDB's defaults (80% of physical
+/// memory, one thread per core) let one large table push the monitoring host out of memory. Past the limit DuckDB spills to
+/// <c>&lt;database&gt;.spill</c>. The default is 4 GB, not less: a parquet COPY pre-reserves most of memory_limit and makes
+/// allocations that bypass the buffer manager and never spill, so it cannot live under a small limit
+/// (erikdarlingdata/PerformanceMonitor#933).
 /// </summary>
 public static partial class DuckDbSession
 {
@@ -53,9 +50,75 @@ public static partial class DuckDbSession
         Threads = threads;
     }
 
-    /// <summary>Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits.</summary>
+    /// <summary>
+    /// The run's raw window databases (query_stats, procedure_stats, Query Store), keyed by the path the window cache hands its
+    /// consumers. Each is an in-memory DuckDB instance held open by this owner connection until <see cref="DeleteTempDatabase"/>.
+    /// It keeps the configured memory limit and spills to <c>&lt;path&gt;.spill</c> past it.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, DuckDBConnection> WindowDatabases = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Creates the raw window database for <paramref name="databasePath"/>: in memory when <paramref name="windowSpan"/> is at
+    /// most <see cref="InMemoryWindowMaxSpan"/>, otherwise the on-disk temp file at that path. Consumers open either kind with
+    /// <see cref="Open"/> and the same path.
+    /// </summary>
+    public static DuckDBConnection CreateWindowDatabase(string databasePath, TimeSpan windowSpan) =>
+        windowSpan > InMemoryWindowMaxSpan ? Open(databasePath) : CreateWindowDatabase(databasePath);
+
+    /// <summary>
+    /// The longest export window whose raw window is held in memory. Each in-memory window grows toward its own memory limit, so
+    /// several multi-hour catch-up windows on a large store could pass the process memory alarm. The span is ToUtc - FromUtc, and
+    /// the Query Store read reaches two hours past ToUtc, so a one-hour Query Store window can hold more than an hour of rows.
+    /// </summary>
+    internal static readonly TimeSpan InMemoryWindowMaxSpan = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Creates the in-memory window database for <paramref name="databasePath"/> (no file is written there). Every later
+    /// <see cref="Open"/> of the same path connects to this database until <see cref="DeleteTempDatabase"/> closes it.
+    /// </summary>
+    public static DuckDBConnection CreateWindowDatabase(string databasePath)
+    {
+        var owner = OpenInMemory(SpillDirectoryFor(databasePath));
+        if (!WindowDatabases.TryAdd(databasePath, owner))
+        {
+            owner.Dispose();
+            throw new InvalidOperationException($"A window database already exists for '{databasePath}'.");
+        }
+
+        try
+        {
+            return Connect(owner);
+        }
+        catch
+        {
+            DeleteTempDatabase(databasePath);
+            throw;
+        }
+    }
+
+    /// <summary>True while <paramref name="databasePath"/> names a live in-memory window database.</summary>
+    internal static bool IsWindowDatabase(string databasePath) => WindowDatabases.ContainsKey(databasePath);
+
+    /// <summary>
+    /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. For a live window database this is
+    /// a new connection to the in-memory instance, whose limits were set when it was created.
+    /// </summary>
     public static DuckDBConnection Open(string databasePath) =>
-        OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
+        WindowDatabases.TryGetValue(databasePath, out var window)
+            ? Connect(window)
+            : OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
+
+    /// <summary>A new connection to <paramref name="window"/>'s database. DuckDB.NET returns a duplicate closed; opening it attaches it to the same instance.</summary>
+    private static DuckDBConnection Connect(DuckDBConnection window)
+    {
+        var connection = window.Duplicate();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            connection.Open();
+        }
+
+        return connection;
+    }
 
     /// <summary>Opens a new in-memory DuckDB instance with the configured limits, spilling to <paramref name="spillDirectory"/>.</summary>
     public static DuckDBConnection OpenInMemory(string spillDirectory) =>
@@ -97,9 +160,14 @@ public static partial class DuckDbSession
         }
     }
 
-    /// <summary>Deletes a temp database, its WAL and its spill directory. Never throws.</summary>
+    /// <summary>Deletes a temp database (closing it first when it is an in-memory window database), its WAL and its spill directory. Never throws.</summary>
     public static void DeleteTempDatabase(string databasePath)
     {
+        if (WindowDatabases.TryRemove(databasePath, out var window))
+        {
+            window.Dispose();
+        }
+
         TryDeleteFile(databasePath);
         TryDeleteFile(databasePath + ".wal");
         DeleteSpillDirectory(SpillDirectoryFor(databasePath));

@@ -152,7 +152,7 @@ public class PgReplicationSlotsCollectorDefinitionTests
     {
         var columns = PgReplicationSlotsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(16, columns.Count);
+        Assert.Equal(25, columns.Count);
         Assert.Equal("slot_name", columns[0].Name);
         Assert.Equal("wal_status", columns[8].Name);
         Assert.Equal("retained_wal_bytes", columns[10].Name);
@@ -185,6 +185,7 @@ public class PgReplicationSlotsCollectorDefinitionTests
                 "debezium_orphan", "logical", "pgoutput", "appdb", false, 0L, false, false,
                 "extended", -1L, 48_318_382_080L, 900_000L, 900_000L,
                 new DateTime(2026, 7, 20, 3, 0, 0, DateTimeKind.Unspecified), DBNull.Value, false,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgReplicationSlotsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -215,7 +216,7 @@ public class PgReplicationSlotsCollectorDefinitionTests
 
         PgReplicationSlotsCollector.Instance.WritePayload(
             new PgReplicationSlotsCollector.Row(
-                "s", "physical", null, null, true, 1, false, false, "reserved", -1, 0, -1, -1, null, null, false),
+                "s", "physical", null, null, true, 1, false, false, "reserved", -1, 0, -1, -1, null, null, false, null, null, null, null, null, null, null, null, null),
             new RecordingCollectorRowWriter(),
             context);
 

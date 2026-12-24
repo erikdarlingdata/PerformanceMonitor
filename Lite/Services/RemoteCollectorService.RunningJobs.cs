@@ -21,24 +21,17 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects currently running SQL Agent jobs via the shared <see cref="RunningJobsCollector"/>
-    /// definition (the p95 duration comparison and the no-collection_id prefix live there — the
-    /// cross-SKU parity contract). The failed-jobs alert query below rides the shared
-    /// <see cref="FailedJobsQuery"/> (Phase-5 slice E).
+    /// Collects currently running SQL Agent jobs via <see cref="RunningJobsCollector"/>. The failed-jobs alert query rides
+    /// <see cref="FailedJobsQuery"/>.
     /// </summary>
     private Task<int> CollectRunningJobsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(RunningJobsCollector.Instance, server, cancellationToken);
 
     /// <summary>
-    /// Live query against the monitored server's msdb for SQL Agent job runs that FAILED within the
-    /// lookback window — the SQL text and row mapping live in the shared
-    /// <see cref="FailedJobsQuery"/> (Phase-5 slice E; see its doc for the query semantics and the
-    /// server-local RunDateTime note). Runs at alert-check time — failure outcomes are not part of
-    /// the collected running_jobs snapshot. Reuses the collector's connection path (MFA
-    /// serialization, throttle, retry) and degrades gracefully: any error (a login without SELECT on
-    /// msdb.dbo.sysjobs and sysjobhistory, a transient failure, etc.) returns an empty list rather
-    /// than failing the alert cycle. The caller skips Azure SQL DB (no Agent) and no-msdb logins
-    /// before calling.
+    /// Live query against msdb for Agent job runs that failed within the lookback window, run at alert-check time
+    /// (see <see cref="FailedJobsQuery"/> for the semantics). Any error, such as a login without SELECT on
+    /// msdb.dbo.sysjobs, returns an empty list rather than failing the alert cycle. The caller skips Azure SQL DB and
+    /// no-msdb logins.
     /// </summary>
     public async Task<List<FailedJobInfo>> GetRecentlyFailedJobsAsync(
         ServerConnection server,
@@ -85,14 +78,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The #3497 Agent-job name lookup for a firing Long-Running Query card — the shared
-    /// <see cref="AgentJobStepQuery"/> run live against the monitored server's msdb at alert-check
-    /// time, on the same connection path and with the same degrade discipline as
-    /// <see cref="GetRecentlyFailedJobsAsync"/> above: a login without SELECT on the msdb job tables,
-    /// or any transient fault, answers an EMPTY map rather than failing the alert cycle, and the card
-    /// then renders the unresolved form carrying the raw job-id marker — annotation, never suppression;
-    /// the card itself fired before this read ran. The caller gates Azure SQL DB (no Agent) and
-    /// no-msdb logins before calling, mirroring the failed-jobs caller.
+    /// #3497: the Agent-job name lookup for a firing Long-Running Query card, via <see cref="AgentJobStepQuery"/> run live
+    /// against msdb. A login without SELECT on the msdb job tables, or any transient fault, answers an empty map, and the
+    /// card renders with the raw job-id marker. The caller gates Azure SQL DB and no-msdb logins.
     /// </summary>
     public async Task<IReadOnlyDictionary<AgentJobStepKey, AgentJobStepNames>> GetAgentJobStepNamesAsync(
         ServerConnection server,

@@ -1,0 +1,6 @@
+{"Plan":{"Node Type":"Hash Join","Join Type":"Inner","Total Cost":500.0,"Plan Rows":100,"Plans":[
+  {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"orders","Alias":"o","Total Cost":100.0,"Plan Rows":1000},
+  {"Node Type":"Hash","Parent Relationship":"Inner","Total Cost":50.0,"Plan Rows":200,"Plans":[
+    {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"customers","Alias":"c","Total Cost":40.0,"Plan Rows":200}
+  ]}
+]}}

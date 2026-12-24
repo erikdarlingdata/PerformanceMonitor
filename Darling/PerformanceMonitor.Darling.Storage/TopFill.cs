@@ -16,23 +16,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5313: the bounded fill behind the Top Queries reads. Those statements rank candidate groups, look up each
-/// one's latest text and drop the WAITFOR shells, then cap at <c>top</c>. A fixed over-fetch of five covers up
-/// to five shells; a window whose top groups hold more of them (a WAITFOR runs long and costs almost no CPU, so
-/// a duration ranking puts them high) returned a short page. This asks again with a larger candidate limit while
-/// the page is short AND the last round filled its whole candidate limit (so more candidates may exist), up to a
-/// hard bound.
-/// <para><b>The bound.</b> At most <see cref="MaxRounds"/> rounds, and the candidate limit never passes
-/// <c>top + </c><see cref="MaxExtraCandidates"/>. Round one is exactly the old statement (<c>top + 5</c>), so a
-/// read that was already full costs what it did; the fill only adds rounds when a page came back short while the
-/// candidates had not run out, and the worst case is three runs of the old shape.</para>
-/// <para><b>Exhaustion.</b> Each round reports how many candidates pass 1 produced. Fewer than asked for means
-/// the window has no more, so the short page is the whole answer. The count rides on its own row, not on the page
-/// rows (<see cref="ReadPageAsync{T}"/>): a round whose candidates were ALL trimmed (every one a WAITFOR statement)
-/// returns no page row, and used to read as exhausted, so the list came back empty although more candidates existed.
-/// Each statement now ends <c>SELECT p.*, c.candidate_count FROM (count) AS c LEFT JOIN page AS p ON TRUE</c>, so
-/// there is always one row; <c>page_ord</c> (the page's last column, before <c>candidate_count</c>) is NULL on the
-/// row that carries only the count.</para>
+/// #5313: the bounded fill behind the Top Queries reads, which drop WAITFOR shells after ranking and can come up short. It
+/// re-asks with a larger candidate limit while the page is short and the last round filled its limit, for at most
+/// <see cref="MaxRounds"/> rounds and never past <c>top + </c><see cref="MaxExtraCandidates"/>.
+/// <para>The candidate count comes on its own row (<see cref="ReadPageAsync{T}"/>), so a round with all candidates trimmed does
+/// not read as exhausted: <c>page_ord</c>, the last column, is NULL on that row.</para>
 /// </summary>
 public static class TopFill
 {
@@ -52,14 +40,9 @@ public static class TopFill
     public static int FirstCandidates(int top) => Clamp((long)top + FirstExtra);
 
     /// <summary>
-    /// #5815: the candidate limit the last round <see cref="RunAsync{T}"/> could reach for <paramref name="top"/> (every
-    /// round short, the candidates never running out): <see cref="FirstCandidates"/> grown by <see cref="NextCandidates"/>
-    /// until it stops. One run at this limit returns exactly what the rounds return, whenever they stop: the candidates
-    /// are a prefix of one fixed order, and a page is the first <c>top</c> candidates the WAITFOR trim keeps, so a round
-    /// that filled its page, or found fewer candidates than it asked for, has the same page at any larger limit, and the
-    /// rounds never pass this one. The Query Store read's tail resolves text for every candidate key once, in one batch
-    /// (#10417), so the single run at this limit pays for the text of all its candidates. #10417's measurement found that
-    /// cheaper than the earlier per-row lookup, so the read runs once instead of up to <see cref="MaxRounds"/> times.
+    /// #5815: the largest candidate limit <see cref="RunAsync{T}"/> could reach for <paramref name="top"/>. One run at it equals
+    /// the rounds, since candidates are a prefix of one fixed order. The Query Store read runs once at it, because batch text
+    /// resolution measured cheaper than the per-row lookup (#10417).
     /// </summary>
     public static int FinalCandidates(int top)
     {
@@ -77,15 +60,13 @@ public static class TopFill
     }
 
     /// <summary>
-    /// The next round's candidate limit, or null when the page is done: it holds <paramref name="top"/> rows,
-    /// the last round did not fill its candidate limit (the candidates ran out), the round bound is reached, or
-    /// the limit cannot grow any further.
+    /// The next round's candidate limit, or null when the page is full, candidates ran out, rounds are used up or it cannot grow.
     /// </summary>
     /// <param name="top">Rows the caller asked for.</param>
     /// <param name="round">The round just run, 1-based.</param>
-    /// <param name="candidates">The candidate limit that round ran with.</param>
-    /// <param name="returned">Rows that round returned after the WAITFOR trim.</param>
-    /// <param name="candidateCount">How many candidates pass 1 produced, as the round reported it (0 when it found none).</param>
+    /// <param name="candidates">That round's candidate limit.</param>
+    /// <param name="returned">Rows it returned after the WAITFOR trim.</param>
+    /// <param name="candidateCount">Candidates pass 1 produced, as reported (0 when none).</param>
     public static int? NextCandidates(int top, int round, int candidates, int returned, int candidateCount)
     {
         if (returned >= top || round >= MaxRounds || candidateCount < candidates)
@@ -120,9 +101,8 @@ public static class TopFill
     }
 
     /// <summary>
-    /// Reads one round's result: every row whose <paramref name="pageOrdinal"/> column (<c>page_ord</c>) is not NULL
-    /// is a page row, mapped by <paramref name="map"/>; the column right after it is <c>candidate_count</c>, which
-    /// every row carries, the count-only row included (so a round whose page was trimmed to nothing still reports it).
+    /// Reads one round's result: every row whose <paramref name="pageOrdinal"/> column (<c>page_ord</c>) is not NULL is a
+    /// page row, mapped by <paramref name="map"/>. The column after it is <c>candidate_count</c>, which every row carries.
     /// </summary>
     public static async Task<(List<T> Rows, int CandidateCount)> ReadPageAsync<T>(
         DbDataReader reader, int pageOrdinal, Func<DbDataReader, T> map, CancellationToken cancellationToken)

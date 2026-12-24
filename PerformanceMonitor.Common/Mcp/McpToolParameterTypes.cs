@@ -25,17 +25,10 @@ namespace PerformanceMonitor.Common;
 public sealed record McpParameterType(Type Type, bool AllowsNull);
 
 /// <summary>
-/// The CLR type and nullability of each parameter the caller supplies, per tool. Filled by
-/// <c>McpSchemaCompat.WithGeminiCompatibleTools</c> as each tool is created (one instance per service collection,
-/// found-or-added like <see cref="McpToolGuideCatalog"/>), and read by <see cref="McpUnknownArgumentGuard"/> through
-/// the request's services.
-///
-/// <para>The served schema cannot stand in for this. It says <c>"integer"</c> for an <c>int</c>, a <c>long</c>, a
-/// <c>short</c> and a <c>byte</c> alike, carries no <c>format</c>, and does not say which parameters take a null, while
-/// the SDK's binder reads each value into the real type and throws on a value that type cannot hold. Only what a caller
-/// may send is here: the host records the parameters the created tool's served schema lists, so a parameter it resolves
-/// from DI (a data source, a logger) or the SDK supplies (a cancellation token) is left out of the record as it is out
-/// of the schema.</para>
+/// The CLR type and nullability of each caller-supplied parameter per tool, filled by
+/// <c>McpSchemaCompat.WithGeminiCompatibleTools</c> and read by <see cref="McpUnknownArgumentGuard"/>.
+/// <para>The served schema cannot stand in: it says <c>"integer"</c> for every integral type and does not say which take
+/// null, while the SDK binder throws. DI and SDK-supplied parameters are left out, as in the schema.</para>
 /// </summary>
 public sealed class McpToolParameterTypes
 {
@@ -45,9 +38,8 @@ public sealed class McpToolParameterTypes
     private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, object>> _defaults =
         new(StringComparer.Ordinal);
 
-    /// <summary>Records one tool's parameters, skipping any that <paramref name="include"/> rejects. A second
-    /// registration of the same name replaces the first, so a host that builds its tools twice records the same
-    /// answer twice.</summary>
+    /// <summary>Records one tool's parameters, skipping any that <paramref name="include"/> rejects. A second registration of the same
+    /// name replaces the first.</summary>
     /// <param name="toolName">The name the tool is served under.</param>
     /// <param name="method">The tool method.</param>
     /// <param name="include">Whether a parameter is one the caller supplies; null includes every parameter.</param>
@@ -114,19 +106,10 @@ public sealed class McpToolParameterTypes
 }
 
 /// <summary>
-/// Decides whether the SDK's binder can read an argument's value into a parameter's declared type, and words the
-/// refusal when it cannot.
-///
-/// <para><b>The decision is the binder's own.</b> The SDK binds a tool's arguments with
-/// <c>System.Text.Json</c>, using <see cref="McpJsonUtilities.DefaultOptions"/> unless a tool is created with its
-/// own. This reads the value into the same declared type with the same options and refuses exactly when
-/// <see cref="JsonException"/> is thrown, which is what the binder would throw. So it needs no table of what each type
-/// accepts (an <c>int</c> reads <c>"5"</c>, a <c>bool</c> does not read <c>"true"</c>, a <c>ulong</c> reads
-/// 18446744073709551615, a string reads no number), and it cannot refuse a value the binder reads. Anything else the
-/// serializer does (no converter for the type, or a converter that throws something other than a
-/// <see cref="JsonException"/>, say) is a case this cannot judge, and the value passes. The one type it does not read
-/// is a string, which takes a String token or a Null one and nothing else: that is decided from the token, so a
-/// caller-sized text (a plan's XML) is not copied only to be thrown away.</para>
+/// Decides whether the SDK binder can read an argument into the parameter's declared type, and words the refusal.
+/// <para>It reads the value with <see cref="McpJsonUtilities.DefaultOptions"/> and refuses exactly on
+/// <see cref="JsonException"/>, so there is no table of accepted forms and a readable value is never refused. Other
+/// serializer behavior passes. A string parameter is decided from the token, so large text is not copied.</para>
 /// </summary>
 internal static class McpArgumentValueCheck
 {
@@ -216,13 +199,12 @@ internal static class McpArgumentValueCheck
         };
     }
 
-    /// <summary>"too large" or "too small" when <paramref name="value"/> is a whole number (a JSON number with no
-    /// fraction or exponent, or a string of digits with an optional sign) outside the type's range; otherwise null. For
-    /// an unsigned type a minus sign is too small on its own, "-0" included, because the type does not read the sign.
+    /// <summary>"too large" or "too small" when <paramref name="value"/> is a whole number (a JSON number with no fraction or exponent, or
+    /// a string of digits with an optional sign) outside the type's range, otherwise null. For an unsigned type a minus sign is too small,
+    /// "-0" included.
     ///
-    /// <para>The caller sets the length of the text, and parsing a long run of digits as a big integer costs more than
-    /// the length grows. The widest integer type (<see cref="ulong"/>) holds 20 digits, so after the leading zeros a
-    /// longer run is out of every range, and is answered by its length and sign without being parsed (#4956).</para></summary>
+    /// <para>A long run of digits costs more to parse than it grows. <see cref="ulong"/> holds 20 digits, so after the leading zeros a
+    /// longer run is out of every range and is answered by its length and sign without parsing (#4956).</para></summary>
     private static string? OutOfRange(JsonElement value, (BigInteger Min, BigInteger Max) bounds)
     {
         var text = value.ValueKind switch

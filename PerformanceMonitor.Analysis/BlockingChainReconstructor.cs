@@ -54,12 +54,9 @@ internal sealed class BlockingPairRow
 }
 
 /// <summary>
-/// Stable session identity mirroring sp_HumanEventsBlockViewer: spid:ecid scoped to a monitor_loop (one
-/// blocked-process-report scan = one episode). MonitorLoop is null only when the caller does not scope by monitor_loop
-/// (a unit-test or ad-hoc call: the fact, both drill-downs and both viewers scope per scan, #6931); ecid
-/// distinguishes parallel workers.
-/// Transaction start is NOT part of the identity — the blocking-process node omits it, so it is null on every
-/// blocker and cannot disambiguate.
+/// Stable session identity mirroring sp_HumanEventsBlockViewer: spid:ecid scoped to a monitor_loop (one scan = one
+/// episode, #6931). MonitorLoop is null only when the caller does not scope by it. ecid distinguishes parallel workers.
+/// Transaction start is not part of the identity: the blocking-process node omits it.
 /// </summary>
 internal readonly record struct SessionKey(int? MonitorLoop, int Spid, int Ecid);
 
@@ -99,9 +96,8 @@ internal sealed class ChainLevel
 }
 
 /// <summary>
-/// The event key of one pair-row (#5361): its event time and both sides' spid:ecid, with a missing spid or ecid
-/// read as 0 exactly as <c>Read</c> maps it. Two rows of one source with the same key are the same event, so the
-/// drill-downs fetch statement text by it, for the levels they show, after the reconstruction picked the rows.
+/// The event key of one pair-row (#5361): its event time and both sides' spid:ecid, a missing spid or ecid read as 0 as
+/// <c>Read</c> maps it. The drill-downs fetch statement text by it for the levels they show.
 /// </summary>
 internal readonly record struct PairRowKey(DateTime EventTime, int BlockedSpid, int BlockedEcid, int BlockingSpid, int BlockingEcid);
 
@@ -137,16 +133,14 @@ internal sealed class BlockingReconstruction
 }
 
 /// <summary>
-/// Reconstructs blocking chains (apex head blocker, depth, victim count) from the per-pair
-/// blocked_process_reports rows. Pure — no DB dependency — so the collector and the
-/// drill-down collector share one implementation and it is directly unit-testable.
+/// Reconstructs blocking chains (apex head blocker, depth, victim count) from the per-pair blocked_process_reports rows.
+/// Pure, so the collector and drill-down collector share it and it is unit-testable.
 /// </summary>
 internal static class BlockingChainReconstructor
 {
     /// <summary>
-    /// SQL Server's blocked-process-report emits lasttranstarted="1900-01-01T00:00:00"
-    /// (a real, parseable value — not NULL) for a session with no open transaction.
-    /// A transaction start at or before this floor is treated as "no transaction".
+    /// The blocked-process report emits lasttranstarted="1900-01-01T00:00:00" (parseable, not NULL) for a session with no open
+    /// transaction. A transaction start at or before this floor means "no transaction".
     /// </summary>
     private static readonly DateTime SentinelFloor = new(1900, 1, 2);
 
@@ -171,12 +165,10 @@ internal static class BlockingChainReconstructor
         tranStarted.HasValue && tranStarted.Value > SentinelFloor ? tranStarted : null;
 
     /// <summary>
-    /// Finds the single reconstructed chain that contains the clicked session, matched by spid:ecid within
-    /// its episode (monitor_loop). The session may be the apex, a mid-level blocker, or a leaf victim. When
-    /// the clicked monitor_loop is unavailable (e.g. a lead-blocker grid row), it falls back to a
-    /// monitor_loop-agnostic spid:ecid match — the reconstruction window is already tight, so this still lands
-    /// on the right chain rather than reporting "no reconstructable chain." Returns null when no chain holds
-    /// the session. Only the viewer calls this; the collector takes the worst chain directly.
+    /// Finds the single reconstructed chain that contains the clicked session, matched by spid:ecid within its episode
+    /// (monitor_loop). When the monitor_loop is unavailable (a lead-blocker grid row) it falls back to a loop-agnostic
+    /// spid:ecid match, which still lands on the right chain because the window is tight. Null when no chain holds the
+    /// session. Only the viewer calls this.
     /// </summary>
     public static ReconstructedChain? FindChainForSession(
         BlockingReconstruction reconstruction, int? monitorLoop, int spid, int ecid)
@@ -388,9 +380,8 @@ internal static class BlockingChainReconstructor
     }
 
     /// <summary>
-    /// Longest downward path (in edges) from a node. Memoized when the graph is a DAG
-    /// (memo is path-independent there); on a cyclic graph memo is disabled and the
-    /// per-path visited set plus the global step budget bound the traversal.
+    /// Longest downward path (in edges) from a node. Memoized on a DAG. On a cyclic graph memo is disabled (it is
+    /// path-dependent there) and the per-path visited set plus the global step budget bound the traversal.
     /// </summary>
     private static int LongestDepth(
         SessionKey node,

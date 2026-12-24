@@ -18,9 +18,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's own WAL figures as an hourly series (#9419), read from the <c>wal</c> rows <see cref="StoreWalFigures"/> writes. The rows hold
-/// CUMULATIVE counters, so this class takes the difference between each row and the one before it, the way <see cref="DarlingStoreMetricsReader.CheckpointerReading"/>
-/// does for the checkpointer. The arithmetic is pure so it is tested without a store.
+/// The store's own WAL figures as an hourly series (#9419), from the <c>wal</c> rows <see cref="StoreWalFigures"/> writes. The rows hold
+/// CUMULATIVE counters, so this takes the difference between consecutive rows, as <see cref="DarlingStoreMetricsReader.CheckpointerReading"/>
+/// does. The arithmetic is pure so it is tested without a store.
 /// </summary>
 internal static class DarlingStoreWalReader
 {
@@ -109,9 +109,8 @@ ORDER BY metric_time";
     private static long? Delta(long? newer, long? older) => newer is long n && older is long o ? n - o : null;
 
     /// <summary>
-    /// True when the server's statistics were reset between the two rows: <c>pg_stat_wal.stats_reset</c> moved (null to a value counts, since that is the
-    /// first reset) or any counter both rows carry fell. The stats reset stamp is the sure sign. A fall is the backstop for a row written before a reset
-    /// stamp was readable.
+    /// True when the statistics were reset between the two rows: <c>pg_stat_wal.stats_reset</c> moved (null to a value counts) or any
+    /// counter both rows carry fell. A fall is the backstop for a row written before the reset stamp was readable.
     /// </summary>
     public static bool IsReset(Sample older, Sample newer)
     {

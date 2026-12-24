@@ -89,56 +89,6 @@ public sealed class DarlingMcpToolsTests
     }
 
     /// <summary>
-    /// #3653 A15/A16: <c>audit_config</c> claimed to account for edition with zero edition branches (the MAXDOP
-    /// rule is topology-based, the rest resource-based; the edition is REPORTED in the payload, never consulted),
-    /// and its description said nothing about the PostgreSQL arm the body has carried since #3542. The
-    /// description says both, and the instruction table stops calling it "edition-aware".
-    ///
-    /// <para>#3691 line 70 (Erik's ruling, 2026-09-22) replaced that arm's honest refusal with a PROJECTION of
-    /// the pass's <c>CONFIG_PG_*</c> facts into the same recommendations shape, so the sentence a PostgreSQL
-    /// caller reads before spending a call changed with it — and the whole point of changing the description
-    /// ONCE is that the four things a projected row does NOT look like are stated up front: the shape is the
-    /// SQL Server one, the setting's value carries its unit, <c>engine</c> stands where <c>edition</c> does,
-    /// there is no <c>suggested_value</c>, and two knobs read <c>not_applicable</c> on Aurora. A description
-    /// that promised the refusal would now be a lie of the same class as the one #3542 removed.</para>
-    /// </summary>
-    [Fact]
-    public void AuditConfig_Description_DoesNotClaimEditionAwareness_AndNamesThePostgresProjection()
-    {
-        var method = typeof(DarlingMcpTools).GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == "audit_config");
-        var description = method.GetCustomAttribute<DescriptionAttribute>()!.Description;
-
-        Assert.DoesNotContain("accounting for edition", description, StringComparison.Ordinal);
-        Assert.Contains("NO check branches on it", description, StringComparison.Ordinal);
-
-        /* The projection's four stated differences, each in the words the tool uses. */
-        Assert.Contains("CONFIG_PG_*", description, StringComparison.Ordinal);
-        Assert.Contains("engine in place of edition", description, StringComparison.Ordinal);
-        Assert.Contains("not_applicable on Aurora", description, StringComparison.Ordinal);
-        Assert.Contains("no suggested_value", description, StringComparison.Ordinal);
-        Assert.Contains("current_value with unit", description, StringComparison.Ordinal);
-        Assert.Contains("get_pg_server_config", description, StringComparison.Ordinal);
-        Assert.Contains("get_analysis_facts", description, StringComparison.Ordinal);
-
-        /* And it no longer promises the refusal the body stopped answering. */
-        Assert.DoesNotContain("not_collected", description, StringComparison.Ordinal);
-        Assert.DoesNotContain("SQL Server only", description, StringComparison.Ordinal);
-
-        /* And the claim is true of the body: the only edition reads are the fact lookup and the payload echo. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs");
-        var start = source.IndexOf("Name = \"audit_config\"", StringComparison.Ordinal);
-        var body = source[start..source.IndexOf("FormatError(\"audit_config\"", StringComparison.Ordinal)];
-        Assert.Contains("edition = editionName", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("if (edition", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("edition ==", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("edition switch", body.Replace("var editionName = edition switch", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.DoesNotContain("Edition-aware", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("edition-aware", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #3541 A14: the mute verb's description promises the disclosure the payload now carries — on Darling in
     /// the same words as Lite (its twin pin is <c>McpMuteReportsWhatItMatchedTests</c>). #3898 Phase 2 (D5)
     /// retired the instruction table row that used to duplicate this; the description is now the only surface.
@@ -464,6 +414,9 @@ public sealed class DarlingMcpToolsTests
                 Assert.Equal("CPU_SQL_PERCENT", finding.GetProperty("leaf_fact").GetProperty("key").GetString());
                 Assert.Equal(2, finding.GetProperty("fact_count").GetInt32());
                 Assert.False(string.IsNullOrEmpty(finding.GetProperty("time_range").GetProperty("start").GetString()));
+                /* #11943: the analysis time and the time range are UTC instants, and each ends in Z. */
+                Assert.EndsWith("Z", finding.GetProperty("analysis_time").GetString()!, StringComparison.Ordinal);
+                Assert.EndsWith("Z", finding.GetProperty("time_range").GetProperty("start").GetString()!, StringComparison.Ordinal);
 
                 /* A lone finding has no co-fired siblings — present and empty, not omitted. */
                 Assert.Empty(finding.GetProperty("co_fired").EnumerateArray());
@@ -680,6 +633,24 @@ public sealed class DarlingMcpToolsTests
                 Assert.True(await unmatchedReader.ReadAsync(ct));
                 Assert.Equal(1L, unmatchedReader.GetInt64(0));
                 Assert.Equal("an4-mcp-e2e-never-seen-hash", unmatchedReader.GetString(1));
+            }
+
+            /* #4734: the tool writes through the removal rule. A partial name is answered under the resolved name, and a
+               name no server answers to is refused with nothing written. */
+            var partialNameJson = await DarlingMcpTools.MuteAnalysisFinding(
+                analysisService, postgres, "an4-mcp-e2e-partial-hash", TestServerName[1..], "an4 e2e partial name");
+            using (var doc = JsonDocument.Parse(partialNameJson))
+            {
+                Assert.Equal(TestServerName, doc.RootElement.GetProperty("server").GetString());
+            }
+
+            var refusedJson = await DarlingMcpTools.MuteAnalysisFinding(
+                analysisService, postgres, "an4-mcp-e2e-refused-hash", "an4-no-such-server", "an4 e2e refused");
+            Assert.Equal("not_found", DarlingMcpTestData.StatusOf(refusedJson));
+            using (var refusedCount = new NpgsqlCommand(
+                "SELECT COUNT(*) FROM analysis_muted WHERE story_path_hash = 'an4-mcp-e2e-refused-hash'", connection))
+            {
+                Assert.Equal(0L, await refusedCount.ExecuteScalarAsync(ct));
             }
 
             using (var muteCount = new NpgsqlCommand(

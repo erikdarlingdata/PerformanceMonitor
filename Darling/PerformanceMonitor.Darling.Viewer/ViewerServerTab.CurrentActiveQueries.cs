@@ -14,30 +14,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries → Current Active Queries sub-tab (headless-plan live-snapshot wave): a LIVE, on-demand DMV
-/// snapshot of what is running on the monitored server RIGHT NOW, distinct from the stored "Active Queries"
-/// sub-tab (the collector's hourly snapshots). The store-only viewer cannot hit the server itself, so the
-/// Refresh button drives the SERVICE via the Stage-2 <c>fetch_active_queries</c> command
-/// (<see cref="ViewerDataService.RequestActiveQueriesLiveAsync"/>); the service runs the shared Active Queries
-/// collector's query on the target and returns the rows, which render in a grid mirroring the stored one.
-///
-/// <para>The fetch is ON-DEMAND only — it is NOT auto-loaded on tab selection or the toolbar-range refresh (a
-/// live server hit should be an explicit operator action), so <c>LoadQueriesAsync</c> leaves this sub-tab to its
-/// Refresh button. Enqueuing a command is a config write, so a read-only <c>viewer</c> seat cannot do it: the
-/// handler short-circuits with an explanation, and the enqueue's <see cref="ViewerReadOnlyException"/> is the
-/// belt-and-braces backstop. A timeout / unreachable-server / service failure each degrade to a friendly status
-/// message (mirroring how the live-plan fetch surfaces those). The Estimated / Actual plan buttons reuse the
-/// stored grid's handlers (the row is a <see cref="ViewerQuerySnapshotRow"/> either way), opening the plan the
-/// live DMV read carried inline.</para>
+/// The Queries, Current Active Queries sub-tab: a LIVE snapshot of the monitored server, fetched through the service's
+/// <c>fetch_active_queries</c> command (<see cref="ViewerDataService.RequestActiveQueriesLiveAsync"/>).
+/// On-demand only: <c>LoadQueriesAsync</c> leaves it to the Refresh button. Enqueuing a command is a config write,
+/// so a read-only seat is refused, with <see cref="ViewerReadOnlyException"/> as the backstop.
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// #2400: the read-only refusal names WHICH write is blocked, because the previous wording ("reconnect
-    /// with a read-write profile") reads as "grant this viewer write access to my production SQL Server" —
-    /// which is the one thing it does not mean, and a reasonable person declines rather than asks. The write
-    /// is an INSERT into config_command in the monitoring store; the monitored server is only ever READ, by
-    /// the service, over its own connection.
+    /// #2400: names WHICH write is blocked. The write is an INSERT into config_command in the monitoring store,
+    /// and the monitored server is only ever READ, by the service.
     /// </summary>
     private const string ReadOnlySeatMessage =
         "Read-only viewer: the live fetch queues a request for the service in the MONITORING STORE, which a "

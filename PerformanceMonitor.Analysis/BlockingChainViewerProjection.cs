@@ -14,9 +14,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The projection from the analysis engine's internal <see cref="BlockingReconstruction"/> into the shared public
-/// <see cref="BlockingChainModel"/> the Block Chain window renders. Lite and the Darling viewer both call it, so the
-/// two apps build the same tree from the same chain and show the same empty-state text.
+/// Projects the engine's internal <see cref="BlockingReconstruction"/> into the public <see cref="BlockingChainModel"/> the
+/// Block Chain window renders. Lite and the Darling viewer share it, so both build the same tree and empty-state text.
 /// </summary>
 public static class BlockingChainViewerProjection
 {
@@ -27,11 +26,9 @@ public static class BlockingChainViewerProjection
         "have overlapped a collection in this window.";
 
     /// <summary>
-    /// Builds the model for the ONE chain that contains the clicked session (matched by SessionKey — the
-    /// clicked session may be the apex, a mid-level blocker, or a leaf victim). The chain is rooted at its
-    /// apex with the full descendant hierarchy. Returns null when the session isn't in any reconstructed
-    /// chain (its wait may not have met the blocked-process threshold in the selected range).
-    /// Internal because <see cref="BlockingReconstruction"/> is; both apps and both test projects see the engine's internals.
+    /// Builds the model for the one chain that contains the clicked session (apex, mid-level blocker or leaf victim), rooted
+    /// at its apex. Null when the session is in no reconstructed chain. Internal because
+    /// <see cref="BlockingReconstruction"/> is.
     /// </summary>
     internal static BlockingChainModel? BuildModelForSession(
         BlockingReconstruction reconstruction,

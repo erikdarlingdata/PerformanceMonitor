@@ -18,15 +18,9 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgFactCollector
 {
-    // Latest value PER configuration_name (ROW_NUMBER, not LIMIT N): server_config accumulates
-    // a row per capture, so LIMIT-N-ORDER-BY-time returns the newest N ROWS — which collapses to
-    // one config when captures are frequent, silently dropping settings. Partition by name and
-    // take rn = 1 so each requested setting is its latest value at or before $2, the analysis window's end.
-    // #11009: the read takes only the newest capture for each server within the bound, which is why unchanged hours (no rows
-    // written) do not hide the current values: the newest capture still holds every setting as it stands.
-    // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting), through a
-    // scalar subquery TimescaleDB runs as an InitPlan so it drops the older chunks at run time. Without it the only index is on
-    // capture_time, so the read walked every capture the server had ever written to return seven rows.
+    // Latest value PER configuration_name (ROW_NUMBER, not LIMIT N): server_config gains a row per capture, so LIMIT N would return the newest N rows and drop settings.
+    // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting) through a scalar subquery
+    // TimescaleDB runs as an InitPlan, so it drops older chunks at run time. The only index is on capture_time.
     public const string ServerConfigSql = @"
 WITH latest AS (
     SELECT
@@ -52,9 +46,8 @@ FROM latest
 WHERE rn = 1";
 
     /// <summary>
-    /// Collects server configuration settings relevant to analysis.
-    /// These become facts that amplifiers and the config audit tool can reference
-    /// to make recommendations specific (e.g., "your CTFP is 50" vs "check CTFP").
+    /// Collects server configuration settings relevant to analysis, so amplifiers and the config audit tool can be specific
+    /// (e.g., "your CTFP is 50" vs "check CTFP").
     /// </summary>
     private async Task CollectServerConfigFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -155,17 +148,12 @@ LIMIT 1";
         }
     }
 
-    /* #3896: the NEWEST capture only. database_config is an on-load snapshot — every database in one
-       capture shares its capture_time — so a database dropped since is simply absent from the newest one,
-       and a per-database latest-ever read kept counting it (and its auto_shrink, its recovery model) until
-       retention aged its old captures out. The drill-down that lists these databases
-       (PgDrillDownCollector.ConfigIssuesSql) was already anchored this way. No lookback bound: an on-load
-       capture can be weeks old on a healthy, long-connected server.
+    /* #3896: the NEWEST capture only. database_config is an on-load snapshot, every database in one capture shares its
+       capture_time, so a dropped database is absent from the newest one. No lookback bound: an on-load capture can be weeks old.
+       PgDrillDownCollector.ConfigIssuesSql is anchored the same way.
 
-       #9587: master, msdb, model, tempdb and rdsadmin are left out of every count. rdsadmin is the platform's own
-       database on Amazon RDS for SQL Server: the customer cannot change its settings, so an RCSI-off count that
-       included it would raise DB_CONFIG on a server whose user databases are all fine. The drill-down
-       (PgDrillDownCollector.ConfigIssuesSql) leaves out the same five. */
+       #9587: master, msdb, model, tempdb and rdsadmin are left out of every count. rdsadmin is Amazon RDS's own database and its
+       settings cannot be changed, so counting it would raise DB_CONFIG on a healthy server. The drill-down leaves out the same five. */
     public const string DatabaseConfigSql = @"
 WITH latest AS (
     SELECT database_name, recovery_model, is_auto_shrink_on, is_auto_close_on,
@@ -258,10 +246,9 @@ AND database_name NOT IN ('master', 'msdb', 'model', 'tempdb', 'rdsadmin')";
 
     /// <summary>
     /// #7675: ONE <c>QUERY_STORE_ERROR</c> fact when the newest <c>query_store_health</c> capture holds a database whose actual state is
-    /// <c>ERROR</c>: the store stopped on an internal error, so its newest rows are old and nothing else in the analysis says so. The
-    /// capture is read whatever the window, as the <c>DB_CONFIG</c> fact's is. <c>read_write_count</c> counts the databases that WANT to
-    /// record (desired state READ_WRITE), which the scorer ranks above a store that was turned OFF and then errored; the database names ride
-    /// <see cref="Fact.ObjectName"/>. The same shape, key and metadata in Lite and Darling.
+    /// <c>ERROR</c>: the store stopped on an internal error and nothing else in the analysis says so. The capture is read whatever the window,
+    /// as the <c>DB_CONFIG</c> fact's is. <c>read_write_count</c> counts databases that WANT to record (desired state READ_WRITE), which the
+    /// scorer ranks above a store turned OFF then errored. Names ride <see cref="Fact.ObjectName"/>. Same shape in Lite and Darling.
     /// </summary>
     public const string QueryStoreErrorSql = @"
 SELECT database_name, desired_state
@@ -314,18 +301,11 @@ ORDER BY database_name";
         }
     }
 
-    /* #3929: bounded by capture_time BETWEEN $2 AND $3 (the on-load-aware lookback PgLatestValueBounds stamps,
-       and the window's end), NOT unbounded across all retained history like before. Without the lower bound, a
-       flag's ROW_NUMBER partition never gets a fresh row once the flag is turned off (DBCC TRACESTATUS(-1)
-       lists only flags that are ON), so its last ON row stayed rn = 1 for the rest of the table's 30-day
-       retention. With it, a flag missing from every capture inside the window has no row there at all and
-       simply never appears - including a server with NO flags on, where the window can be entirely empty. The
-       upper bound matches every other latest-value read (#3896): a historical window (compare_analysis,
-       analyze_server's anchored mode) must read the state as it stood AT ITS END, not pick up a flag flipped
-       after it. The flags are the ones in the window's NEWEST capture, not each flag's own newest row: a flag
-       turned off while another stays on drops out at the next daily capture instead of lingering until its
-       last ON row leaves the window. Only a capture that finds every flag off, which writes no row, still
-       falls back to the capture before it, and the window bounds that too. */
+    /* #3929: bounded by capture_time BETWEEN $2 AND $3 (the lookback PgLatestValueBounds stamps, and the window's end). Without the
+       lower bound a flag turned off (DBCC TRACESTATUS(-1) lists only flags that are ON) kept its last ON row at rn = 1 for the table's
+       retention. The upper bound matches every latest-value read (#3896): a historical window reads the state as it stood at its end.
+       The flags are the window's NEWEST capture's, not each flag's own newest row. A capture with every flag off writes no row and
+       falls back to the capture before it, still inside the window. */
     public const string TraceFlagsSql = @"
 SELECT trace_flag
 FROM trace_flags
@@ -391,12 +371,10 @@ ORDER BY trace_flag";
 
     /// <summary>
     /// The newest <c>server_properties</c> row for the SERVER_HARDWARE fact. On an Azure SQL Database (engine_edition 5) the CPU
-    /// count is the vcore_count parsed from the service objective (NULL for a DTU objective or an elastic pool, which leaves no
-    /// fact), not the stored cpu_count: that is the number of schedulers the database can see, which can be higher than its vCores
-    /// (a 1-vCore database reads 2). There hyperthread_ratio, physical_memory_mb, socket_count and cores_per_socket describe the
-    /// HOST, and <see cref="FactCollectorHelpers.BuildServerHardwareFact"/> carries none of them; the recommended MAXDOP is taken
-    /// from the vCores. A Managed Instance (engine_edition 8) keeps its cpu_count with its vCores recorded (#10566), the count its ring
-    /// buffer CPU percent is a share of. Every other edition reads as it always did. Lite's DuckDbFactCollector carries the same CASE.
+    /// count is the vcore_count from the service objective (NULL for a DTU objective or elastic pool, which leaves no fact), not
+    /// cpu_count, which is the schedulers the database sees (a 1-vCore database reads 2). The other hardware columns describe the
+    /// HOST, and <see cref="FactCollectorHelpers.BuildServerHardwareFact"/> carries none of them. A Managed Instance (engine_edition 8)
+    /// keeps its cpu_count, the count its ring buffer CPU percent is a share of (#10566). Lite's DuckDbFactCollector carries the same CASE.
     /// </summary>
     public const string ServerPropertiesSql = @"
 SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,

@@ -9,13 +9,11 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A database whose collected state deviates from its expected (baseline/override) state in the two
-/// most recent collections — the unit the database-state alert fires on. The read adapter returns only
-/// the deviating rows (current != expected in both samples, expected not the "ignore" sentinel), having
-/// already auto-seeded a first-observation baseline for any database it has never seen in a HEALTHY
-/// (non-critical) state; a critical first observation is left pending and alerts. The engine keys
-/// per-database dedup/resolution off <see cref="DatabaseName"/> and grades severity off
-/// <see cref="StateDesc"/> (the current effective state).
+/// A database whose collected state deviates from its expected (baseline or override) state in the two most recent
+/// collections, the unit the database-state alert fires on. The read adapter returns only deviating rows (current != expected
+/// in both samples, expected not the "ignore" sentinel), after auto-seeding a baseline for any database never seen in a HEALTHY
+/// state. A critical first observation is left pending and alerts. The engine keys per-database dedup and resolution off
+/// <see cref="DatabaseName"/> and grades severity off <see cref="StateDesc"/>.
 /// </summary>
 public sealed class DatabaseStateInfo
 {
@@ -25,21 +23,17 @@ public sealed class DatabaseStateInfo
     public string StateDesc { get; set; } = "";
 
     /// <summary>
-    /// The expected state this database is compared against — its auto-seeded first-observation
-    /// baseline, or the user's override. Shown in the alert so an operator sees the transition
-    /// (e.g. "ONLINE → OFFLINE").
+    /// The expected state this database is compared against: its auto-seeded baseline or the user's override. Shown in the
+    /// alert so an operator sees the transition (e.g. "ONLINE to OFFLINE").
     /// </summary>
     public string ExpectedState { get; set; } = "";
 
     /// <summary>
-    /// The effective state this database was LAST alerted about (#2166), or empty when it has never been
-    /// alerted. Persisted per (server, database) so it survives a service restart — without that, an
-    /// edge-triggered alert would re-fire every deliberately-parked database on every restart, which is
-    /// worse than the cooldown-repeat it replaces.
+    /// The effective state this database was LAST alerted about (#2166), or empty when never alerted. Persisted per
+    /// (server, database) so an edge-triggered alert does not re-fire every deliberately parked database on a service restart.
     ///
-    /// <para>The engine compares this against <see cref="StateDesc"/> for the states where repetition is
-    /// noise rather than signal (a chosen OFFLINE, a flickering RESTORING). The integrity states are
-    /// never chosen, so they keep re-firing on the cooldown and ignore this field.</para>
+    /// <para>The engine compares it against <see cref="StateDesc"/> for the states where repetition is noise (a chosen OFFLINE,
+    /// a flickering RESTORING). The integrity states keep re-firing on the cooldown and ignore it.</para>
     /// </summary>
     public string LastAlertedState { get; set; } = "";
 

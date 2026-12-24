@@ -21,7 +21,7 @@ import { el, mount, bandClass } from "./util.js";
 import { navigateServer } from "./panels.js";
 import { healthBandClass, healthLabel, currentFirst, currentMark } from "./store-picker.js";
 import {
-  favoritesFirst, isFavorite, isSidebarGrouped, setSidebarGrouped, isSidebarGroupCollapsed, toggleSidebarGroup,
+  favoritesFirst, isFavorite, isSidebarGrouped, setSidebarGrouped, isSidebarGroupCollapsed, toggleSidebarGroup, rememberEngine,
 } from "./viewer-local.js";
 import { favoriteStar, alertBadge } from "./viewer-local-ui.js";
 import { sidebarRows } from "./fleet-groups.js";
@@ -108,12 +108,19 @@ function groupHeader(g) {
   return header;
 }
 
+/* #12527: the server page needs a server's engine before its card is in, to hold that engine's header room on a first visit. A row is keyed
+   as the link it opens. */
+function noteEngines(cards) {
+  for (const c of cards || []) rememberEngine(c.server_name || c.display_name, c.is_postgres === true);
+}
+
 /**
  * Paints the server list into `container` from the /api/fleet payload. `activeParam` is the server named by the
  * current route (null when the route is not a server page).
  */
 export function paintServerList(container, fleet, activeParam) {
   rememberFleet(fleet.cards);
+  noteEngines(fleet.cards);
   const refocus = focusedGroupId(container);
   const rows = serverNodes(fleet, activeParam, undefined, true, false);
   if (rows.empty) {
@@ -150,7 +157,10 @@ export function paintStoreServerLists(container, groups, activeParam, current) {
       continue;
     }
     anyRead = true;
-    if (name === current) rememberFleet(g.res.data.cards);
+    if (name === current) {
+      rememberFleet(g.res.data.cards);
+      noteEngines(g.res.data.cards);
+    }
     const rows = serverNodes(g.res.data, name === current ? activeParam : null, name, name === current, true);
     nodes.push(header);
     if (rows.empty) continue;

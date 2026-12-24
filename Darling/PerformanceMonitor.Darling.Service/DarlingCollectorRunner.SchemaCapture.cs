@@ -45,6 +45,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>The pass budget and the per-database budget of the schema pass and of the <c>column_stats</c> run, replaced by a test. Null in production: five minutes and 120 seconds.</summary>
     internal (TimeSpan Pass, TimeSpan Database)? SchemaBudgetsForTests { get; set; }
 
+    /// <summary>#11788: the period of the schema pass's periodic full read in days; 0 or less is off.</summary>
+    internal int SchemaFullReadDays => _schemaFullReadDays();
+
     /// <summary>
     /// The servers whose disabled collector was last found to leave no session to drop (#7643): the store showed none, or the drop ran. The
     /// disable path asks the store once per server and then not again, until a pass runs for it and forgets the entry.
@@ -58,9 +61,9 @@ public sealed partial class DarlingCollectorRunner
     internal void UnsettleSchemaSession(int serverId) => _schemaSessionSettled.TryRemove(serverId, out _);
 
     /// <summary>
-    /// When the schema pass last started each database's work, by server and database name (#7643). The pass orders its databases by
-    /// this and the stored "seen in scope" stamp, oldest first, so a database whose read fails every pass, which no pass stamps, still
-    /// goes to the back once it was tried. Kept for the process only: after a restart the stored stamps alone order the databases.
+    /// When the schema pass last started each database's work, by server and database name (#7643). The pass orders its databases by this
+    /// and the stored "seen in scope" stamp, oldest first, so a database whose read fails every pass still goes to the back once tried.
+    /// Process-only: after a restart the stored stamps alone order the databases.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database), DateTime> _schemaAttempts = new();
 

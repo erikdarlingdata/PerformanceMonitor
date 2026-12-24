@@ -19,12 +19,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The destinations half of the MCP route tools (#6231): the Slack, Teams, generic webhook and PagerDuty values and the email
-/// recipients of a route's own row. The shape rule, the seal bound to the route's own row and the recipient rule are the ones the
-/// Viewer's route window uses (<see cref="NotificationRouteWriter"/>); the <c>mcp</c> login writes the row only through
-/// <c>config.set_notification_route_destinations</c>, which stores a sealed value or an empty one, so the service seals here.
-/// An answer never carries a URL or a key: it says whether each webhook or key is saved (with the host for Teams and Slack, whose
-/// hosts are fixed), and shows the recipient list in full, because the caller may change it and needs it to undo an overwrite.
+/// The destinations half of the MCP route tools (#6231): the Slack, Teams, generic webhook and PagerDuty values and the email recipients
+/// of a route's own row. The shape rule, the seal bound to the row and the recipient rule are the Viewer's (<see cref="NotificationRouteWriter"/>).
+/// The <c>mcp</c> login writes only through <c>config.set_notification_route_destinations</c>, which stores a sealed or empty value.
+/// An answer never carries a URL or key: it says whether each is saved (with the host for Teams and Slack, whose hosts are fixed) and
+/// shows the recipient list in full, because the caller may change it and needs it to undo an overwrite.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {
@@ -45,17 +44,15 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// What a destination write changed, as the answer shows it: the field names, and each changed channel's new and previous state
-    /// (the host for Teams and Slack, saved or none for the other webhooks, the recipient list for email).
+    /// What a destination write changed: the field names, and each changed channel's new and previous state.
     /// <paramref name="PreviousRecipients"/> is the list before the write when the call changed it, else null.
     /// </summary>
     internal sealed record RouteDestinationChange(
         IReadOnlyList<string> Fields, IReadOnlyDictionary<string, string> Now, IReadOnlyDictionary<string, string> Previous, string? PreviousRecipients = null);
 
     /// <summary>
-    /// The sealer a route write uses: the Viewer's, which refuses a value that cannot be stored (too long, a lone surrogate) with its words,
-    /// as invalid, and the sentence to refuse with when the ring cannot seal. The MCP route tools and the web dashboard's route writes (#6264)
-    /// both take it here, so the two cannot seal a destination differently.
+    /// The sealer a route write uses: the Viewer's, which refuses a value that cannot be stored (too long, a lone surrogate), and the
+    /// sentence to refuse with when the ring cannot seal. The MCP route tools and the web dashboard's route writes (#6264) share it.
     /// </summary>
     internal static (Func<string, PasswordBinding, string>? Seal, string? Refusal) RouteSealer(IPasswordKeyRing ring)
     {
@@ -68,8 +65,8 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// Seals and stores the destinations in <paramref name="request"/> on route <paramref name="routeId"/>, on the caller's open
-    /// transaction (a create runs it in the transaction that made the route, so a refusal leaves no route behind). Throws
-    /// <see cref="NotificationRouteRefusedException"/> for a value that cannot be stored; a database refusal propagates as a
+    /// transaction (a create runs it in the route's own, so a refusal leaves no route behind). Throws
+    /// <see cref="NotificationRouteRefusedException"/> for a value that cannot be stored. A database refusal propagates as a
     /// <see cref="PostgresException"/> for <see cref="RouteFunctionOutcome"/>.
     /// </summary>
     internal static async Task<RouteDestinationChange> ApplyRouteDestinationsAsync(
@@ -154,10 +151,9 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// Says what a destination value is without showing a URL or a key: "none", the recipient list for email, "routing key saved"
-    /// for PagerDuty, "generic webhook saved" for the generic webhook (its host can itself be the credential), and for Teams and Slack
-    /// (fixed, non-secret hosts) the host. A sealed value is opened for its own row to read the host; one that cannot be opened
-    /// (the key changed, or its proxy did) is only "saved". A value saved before sealing existed is read as text.
+    /// Says what a destination value is without showing a URL or a key: "none", the recipient list for email, "routing key saved" for
+    /// PagerDuty, "generic webhook saved" for the generic webhook (its host can itself be the credential), and the host for Teams and Slack
+    /// (fixed, non-secret). A sealed value is opened for its own row to read the host. One that cannot be opened is only "saved".
     /// </summary>
     internal static string DescribeDestination(string channel, string stored, int routeId, string? proxy, IPasswordKeyRing ring)
     {

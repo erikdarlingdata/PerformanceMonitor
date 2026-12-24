@@ -9,6 +9,7 @@
 using System;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -65,6 +66,48 @@ public sealed class FinOpsUtilizationGrantFiguresTests : IClassFixture<SharedDuc
         Assert.Equal(2L, Convert.ToInt64(row.ForcedGrants));
         /* 250 MB granted of a 1,000 MB target. */
         Assert.Equal(25m, Convert.ToDecimal(row.GrantUtilizationPct));
+    }
+
+    /// <summary>#2246: a waiting grant is memory pressure, so a quiet server with one is under-provisioned in the Utilization read
+    /// and in the Server Inventory read alike.</summary>
+    [Fact]
+    public async Task BothVerdictReads_WithAGrantWaiter_SayUnderProvisioned()
+    {
+        await SeedAsync(withGrantSample: true);
+
+        using (var readLock = _fixture.DuckDb.AcquireReadLock())
+        {
+            using (var properties = _seedConn!.CreateCommand())
+            {
+                properties.CommandText = @"
+INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level,
+                               engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES (-790603, $1, $2, $3, 'Test Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384)";
+                properties.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+                properties.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                properties.Parameters.Add(new DuckDBParameter { Value = ServerName });
+                await properties.ExecuteNonQueryAsync();
+            }
+
+            for (var i = 0; i < 24; i++)
+            {
+                using var sample = _seedConn.CreateCommand();
+                sample.CommandText = @"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, $4, $2, 5, 1)";
+                sample.Parameters.Add(new DuckDBParameter { Value = -790_700L - i });
+                sample.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddMinutes(-5 * (i + 1)) });
+                sample.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                sample.Parameters.Add(new DuckDBParameter { Value = ServerName });
+                await sample.ExecuteNonQueryAsync();
+            }
+        }
+
+        var service = new LocalDataService(_fixture.DuckDb);
+
+        Assert.Equal(ProvisioningVerdict.UnderProvisioned, (await service.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
+        Assert.Equal(ProvisioningVerdict.UnderProvisioned, (await service.GetServerMetricsAsync())[ServerId].ProvisioningStatus);
     }
 
     // ── seeding ──

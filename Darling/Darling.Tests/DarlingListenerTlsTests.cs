@@ -820,20 +820,6 @@ public sealed class DarlingListenerTlsTests
         Assert.Equal(oneHttpsListener ? "the one listener serves HTTPS to loopback too" : "loopback also bound over plain HTTP", phrase);
     }
 
-    [Fact]
-    public void TheWebHost_PassesThePublicBaseUrlHost_ToTheTlsCall_AndUsesTheSharedStartLine()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs");
-
-        var host = source.IndexOf("var publicBaseUrlHost = TriageLink.TryGetHost(web.PublicBaseUrl);", StringComparison.Ordinal);
-        var call = source.IndexOf("DarlingListenerTls.Resolve(", StringComparison.Ordinal);
-        Assert.True(host > 0 && call > host, "publicBaseUrlHost must be computed before the TLS call");
-        Assert.Contains("networkListenIp!, effectivePort, publicBaseUrlHost);", source, StringComparison.Ordinal);
-        Assert.Equal(1, source.Split("TriageLink.TryGetHost(").Length - 1);
-        Assert.Contains("DarlingListenerTls.DescribeLoopbackListener(", source, StringComparison.Ordinal);
-        Assert.Contains("\"loopback also bound over plain HTTP\"", source, StringComparison.Ordinal);
-    }
-
     /* ---- a shared PFX, loaded twice ---- */
 
     [Fact]

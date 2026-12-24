@@ -17,6 +17,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// (<c>ToString</c>, and so any interpolation) names the <see cref="TokenId"/> only, never the value or the hash.</summary>
 internal sealed record MintedToken(string Value, string TokenId, byte[] SecretSha256)
 {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "The compiler-made record ToString calls PrintMembers, so the token value and hash stay out of it.")]
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("TokenId = ").Append(TokenId);
@@ -25,9 +26,8 @@ internal sealed record MintedToken(string Value, string TokenId, byte[] SecretSh
 }
 
 /// <summary>
-/// The personal MCP token (#8737): <c>dpt1_</c> + 16 lowercase hex characters (the token id, 8 random bytes) + <c>_</c> + 43 base64url
-/// characters without padding (the secret, 32 random bytes), 65 characters in all. The store keeps the id and the SHA-256 of the secret's
-/// text, never the secret. The secret may hold <c>_</c> and <c>-</c>, so a value is split on its first two <c>_</c> only.
+/// The personal MCP token (#8737): <c>dpt1_</c> + 16 lowercase hex characters (token id) + <c>_</c> + 43 base64url characters (the secret, 32 bytes).
+/// The store keeps the id and the SHA-256 of the secret's text. The secret may hold <c>_</c> and <c>-</c>, so split on the first two <c>_</c> only.
 /// </summary>
 internal static class PersonalTokenFormat
 {

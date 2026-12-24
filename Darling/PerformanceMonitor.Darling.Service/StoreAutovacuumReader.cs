@@ -4,28 +4,33 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// What the Store Autovacuum Behind check (#7368) read from the service's OWN PostgreSQL store in one statement:
-/// how many big tables are past three times their autoanalyze threshold, the worst of them, and the autovacuum
-/// workers. Every field after <paramref name="TablesOverLine"/> is only the evidence the alert text names.
+/// What the Store Autovacuum Behind check (#7368) read from the service's own store in one statement. Fields after
+/// <paramref name="TablesOverLine"/> are alert-text evidence.
 /// </summary>
-/// <param name="TablesOverLine">Regular tables with over 1,000,000 live rows whose changes since the last ANALYZE are over
-/// three times the table's autoanalyze threshold.</param>
-/// <param name="WorstTable"><c>schema.name</c> of the table with the highest changes-to-threshold ratio, or null when none is over.</param>
-/// <param name="WorstRatio">That table's changes since its last ANALYZE divided by its threshold (1.0 is the point autovacuum starts),
-/// or null when the worst table's threshold works out to 0 so there is no ratio. Tables with a ratio sort ahead of those without.</param>
-/// <param name="WorkersInUse">Autovacuum workers running now. Visible to every role: <c>backend_type</c> is not a privileged column.</param>
+/// <param name="TablesOverLine">Regular tables over the live-row floor whose changes since ANALYZE exceed a multiple of
+/// the autoanalyze threshold.</param>
+/// <param name="WorstTable"><c>schema.name</c> with the highest changes-to-threshold ratio, or null when none.</param>
+/// <param name="WorstRatio">That ratio (1.0 is where autovacuum starts), or null when the threshold is 0.</param>
+/// <param name="WorkersInUse">Autovacuum workers running now, visible to every role.</param>
 /// <param name="MaxWorkers"><c>autovacuum_max_workers</c>.</param>
-/// <param name="LongestWorkerSeconds">How long the oldest running worker's current table has been in progress, or null when the role cannot see
-/// <c>query_start</c> (no <c>pg_read_all_stats</c>) or no worker is running.</param>
-/// <param name="LongestWorkerTable"><c>schema.name</c> of that worker's table, or null when the role cannot see other backends' query text.</param>
-/// <param name="ServerVersionNum"><c>server_version_num</c>, which decides whether raising <c>autovacuum_max_workers</c> takes a reload.</param>
-/// <param name="AutovacuumOn"><c>current_setting('autovacuum')</c>. When it is off nothing analyzes the tables, and the advice is to turn it on,
-/// not to raise the cost limit or the workers.</param>
+/// <param name="LongestWorkerSeconds">Age of the oldest worker's current table, or null without
+/// <c>pg_read_all_stats</c> or a worker.</param>
+/// <param name="LongestWorkerTable">That table as <c>schema.name</c>, or null when the role cannot see others' query
+/// text.</param>
+/// <param name="ServerVersionNum"><c>server_version_num</c>: decides whether raising <c>autovacuum_max_workers</c>
+/// takes a reload.</param>
+/// <param name="AutovacuumOn"><c>current_setting('autovacuum')</c>. When off, the advice is to turn it on.</param>
+/// <param name="OnWindows">Whether <c>version()</c> names Windows
+/// (<see cref="WindowsVacuumTick.WindowsVersionPattern"/>), which sleeps a short cost delay a whole timer tick
+/// (#11520).</param>
+/// <param name="CostDelayMs"><c>autovacuum_vacuum_cost_delay</c>, or <c>vacuum_cost_delay</c> when -1. Null when not
+/// reported, 0 is unthrottled.</param>
 internal sealed record StoreAutovacuumReading(
     int TablesOverLine,
     string? WorstTable,
@@ -35,8 +40,14 @@ internal sealed record StoreAutovacuumReading(
     double? LongestWorkerSeconds,
     string? LongestWorkerTable,
     int ServerVersionNum,
-    bool AutovacuumOn = true)
+    bool AutovacuumOn = true,
+    bool OnWindows = false,
+    double? CostDelayMs = null)
 {
+    /// <summary>True when the store runs on Windows with a throttled cost delay shorter than the timer tick (#11520), so autovacuum
+    /// runs slower than its cost limit and delay say.</summary>
+    public bool SleepsATick => OnWindows && CostDelayMs is double delay && WindowsVacuumTick.SleepsATick(delay);
+
     /// <summary>True when at least one big table is over the line.</summary>
     public bool IsBehind => TablesOverLine > 0;
 }
@@ -108,7 +119,12 @@ SELECT (SELECT count(*) FROM behind)::int,
        (SELECT age_seconds FROM longest),
        (SELECT query FROM longest),
        current_setting('server_version_num')::int,
-       current_setting('autovacuum') = 'on'";
+       current_setting('autovacuum') = 'on',
+       pg_catalog.version() ~* '" + WindowsVacuumTick.WindowsVersionPattern + @"',
+       (SELECT CASE WHEN a.setting::float8 >= 0 THEN a.setting::float8 ELSE v.setting::float8 END
+        FROM pg_catalog.pg_settings AS a
+        JOIN pg_catalog.pg_settings AS v ON v.name = 'vacuum_cost_delay'
+        WHERE a.name = 'autovacuum_vacuum_cost_delay')";
 
     /// <summary>Reads the store. Throws on a failed read, so the caller can leave every piece of alert state alone.</summary>
     internal static async Task<StoreAutovacuumReading> ReadAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -133,7 +149,9 @@ SELECT (SELECT count(*) FROM behind)::int,
             LongestWorkerSeconds: reader.IsDBNull(5) ? null : reader.GetDouble(5),
             LongestWorkerTable: ParseWorkerTable(reader.IsDBNull(6) ? null : reader.GetString(6)),
             ServerVersionNum: reader.GetInt32(7),
-            AutovacuumOn: reader.GetBoolean(8));
+            AutovacuumOn: reader.GetBoolean(8),
+            OnWindows: !reader.IsDBNull(9) && reader.GetBoolean(9),
+            CostDelayMs: reader.IsDBNull(10) ? null : reader.GetDouble(10));
     }
 
     /* An autovacuum worker's query text reads "autovacuum: VACUUM ANALYZE public.t", "autovacuum: ANALYZE public.t" or

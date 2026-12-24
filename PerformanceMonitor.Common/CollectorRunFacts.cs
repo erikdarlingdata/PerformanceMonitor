@@ -13,27 +13,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// What <c>collection_log</c> says about one collector on one server: the evidence an empty MCP read needs to tell
-/// "the collector ran and found nothing" from "the collector has barely run" (#5633 items 3 and 19). Authored once
-/// here, the way <see cref="ConfigChangeDiff"/> is, because Darling reads it from PostgreSQL and Lite from DuckDB and
-/// the words they say must not drift. Each store supplies only the numbers; the sentences live here.
-///
-/// <para>Only SUCCESS rows count. A PERMISSIONS or ERROR row is a collector that did not look, so it is never
-/// evidence that there was nothing to find.</para>
+/// What <c>collection_log</c> says about one collector on one server, so an empty MCP read can tell "ran and found nothing"
+/// from "barely ran" (#5633). Darling and Lite supply the numbers, and the sentences live here.
+/// Only SUCCESS rows count: a PERMISSIONS or ERROR row is a collector that did not look.
 /// </summary>
-/// <param name="SuccessfulRuns">The collector's successful runs in all retained history, capped at
-/// <see cref="RunsCap"/> (callers only ask whether there are two).</param>
-/// <param name="SuccessfulRunsInWindow">Successful runs inside the read's window, or null when the caller asked no
-/// window question.</param>
-/// <param name="LastSuccessUtc">The newest successful run, or null when there is none.</param>
-/// <param name="LastSuccessRows"><c>rows_collected</c> of that newest successful run, or null when it was not
-/// recorded (an older log row).</param>
-/// <param name="FirstSuccessInWindowUtc">The earliest successful run inside the read's window (#7442), or null when the store
-/// did not ask or there is none. A run in the window does not show when collection began: this is the instant a window note
-/// measures coverage from, the way an empty answer's floor does when rows exist.</param>
-/// <param name="RowsCollectedInWindow">The sum of <c>rows_collected</c> over those runs (#9341), or null when the store did not ask or
-/// no run recorded a count. Above zero, the collector stored rows in the window, so an empty ranking is not "the collector found
-/// nothing".</param>
+/// <param name="SuccessfulRuns">Successful runs in all retained history, capped at <see cref="RunsCap"/>.</param>
+/// <param name="SuccessfulRunsInWindow">Successful runs inside the read's window, or null when no window was asked.</param>
+/// <param name="LastSuccessUtc">The newest successful run, or null.</param>
+/// <param name="LastSuccessRows"><c>rows_collected</c> of that run, or null when not recorded (an older log row).</param>
+/// <param name="FirstSuccessInWindowUtc">The earliest successful run inside the window (#7442), or null. A window note measures
+/// coverage from this instant.</param>
+/// <param name="RowsCollectedInWindow">The sum of <c>rows_collected</c> over those runs (#9341), or null. Above zero, an empty
+/// ranking is not "the collector found nothing".</param>
 public sealed record CollectorRunFacts(
     long SuccessfulRuns,
     long? SuccessfulRunsInWindow,
@@ -60,20 +51,20 @@ public sealed record CollectorRunFacts(
     public bool LastRunFoundNothing => LastSuccessUtc is not null && LastSuccessRows == 0;
 
     /// <summary>
-    /// The sentence for an empty <c>get_top_procedures_by_cpu</c> page, with its status word.
+    /// The status and sentence for an empty <c>get_top_procedures_by_cpu</c> page.
     /// <list type="bullet">
-    /// <item>Fewer than two successful runs: <c>unavailable</c>, the two-cycles explanation. That text is true only for a
-    /// collector this new.</item>
-    /// <item>Two or more runs, and at least one inside the window: <c>empty</c>. The collector looked and no procedure ran
-    /// (or none matched the request).</item>
-    /// <item>Two or more runs, none inside the window: <c>unavailable</c>. The collector is not new, but it did not look at
-    /// this window, so "nothing ran" would be a claim nobody measured.</item>
+    /// <item>Fewer than two successful runs: <c>unavailable</c>, the two-cycles explanation.</item>
+    /// <item>Two or more, at least one inside the window: <c>empty</c>.</item>
+    /// <item>Two or more, none inside: <c>unavailable</c>, because the collector did not look at this window.</item>
     /// </list>
-    /// <paramref name="databasesLeftOut"/> (#5633 review, finding D) is how many dropped databases the read left out; in the
-    /// <c>empty</c> case a positive count changes the words so they claim only the databases the server still has.
+    /// A positive <paramref name="databasesLeftOut"/> (dropped databases, #5633) limits the <c>empty</c> claim to the databases
+    /// the server still has. A <paramref name="watched"/> verdict that is not an all-clear ends the <c>empty</c> sentence (#12948).
     /// </summary>
-    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0)
+    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
+        /* #12948: runs in one part of the range say nothing for the part nobody watched. */
+        var notWatched = watched is { IsAllClear: false } ? " " + watched.Sentence : "";
+
         if (!HasDeltaBaseline)
         {
             return ("unavailable",
@@ -86,59 +77,59 @@ public sealed record CollectorRunFacts(
                deny rows the collector did record there. Say what was measured: nothing in the databases it still has. */
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure ran in the last {hoursBack}h in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them."));
+                    $"No procedure ran {McpHelpers.InTheLast($"{hoursBack}h")} in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them.{notWatched}"));
         }
 
         if (SuccessfulRunsInWindow is > 0)
         {
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure executed in the last {hoursBack}h that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it."));
+                    $"No procedure executed {McpHelpers.InTheLast($"{hoursBack}h")} that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it.{notWatched}"));
         }
 
         var last = LastSuccessUtc is { } at ? string.Create(CultureInfo.InvariantCulture, $" (its last successful run was {at:yyyy-MM-dd HH:mm:ss} UTC)") : "";
         return ("unavailable",
-            $"The procedure_stats collector has no successful run inside the last {hoursBack}h{last}, so this window was not measured. This is a collection gap, not an all-clear: check collection health.");
+            $"The procedure_stats collector has no successful run {McpHelpers.InTheLast($"{hoursBack}h")}{last}, so this window was not measured. This is a collection gap, not an all-clear: check collection health.");
     }
 
     /// <summary>
-    /// #6226: the sentence for a ranking that came back empty over a window the collector DID run in, or null when it has no
-    /// successful run inside the window (the caller then keeps its <c>unavailable</c>, "could have it, does not right now").
-    /// A collector that stores only what changed or ran since its watermark (query_stats, Query Store, pg_stat_statements) logs
-    /// a SUCCESS with zero rows when nothing did, so successful runs and no rows is a measurement: we looked, and nothing ran.
-    /// <paramref name="found"/> is the noun phrase for what it looked for ("executed statements"). <paramref name="scope"/>
-    /// names a database the caller filtered to: the runs may have stored rows for other databases, so the sentence then claims
-    /// only the chosen one. <paramref name="storedRowsExplanation"/> (#9341) is the caller's own reason for an empty ranking when the
-    /// runs in the window stored rows (<see cref="RowsCollectedInWindow"/>), such as an interval-placed window. <paramref name="requireDeltaBaseline"/> is for a collector whose FIRST run stores nothing by design
-    /// (it has nothing to difference against), so one run in the window is not yet a measurement.
+    /// #6226: the sentence for a ranking empty over a window the collector ran in, or null when it has no successful run there
+    /// (the caller keeps <c>unavailable</c>). A watermark collector logs SUCCESS with zero rows when nothing changed, so that is a
+    /// measurement. <paramref name="found"/> is the noun phrase looked for, <paramref name="scope"/> a filtered database,
+    /// <paramref name="storedRowsExplanation"/> the reason when runs stored rows (#9341). <paramref name="requireDeltaBaseline"/>
+    /// is for a collector whose first run stores nothing.
     /// </summary>
     public string? RanFoundNothing(string collectorName, int hoursBack, string found, string? scope = null, bool requireDeltaBaseline = false,
-        string? storedRowsExplanation = null)
+        string? storedRowsExplanation = null, WatchVerdict? watched = null)
     {
         if (SuccessfulRunsInWindow is not > 0 || (requireDeltaBaseline && !HasDeltaBaseline))
         {
             return null;
         }
 
+        /* #12948: runs in one part of the range say nothing for the part nobody watched. */
+        var notWatched = watched is { IsAllClear: false } ? watched.Sentence : null;
+
         /* #9341: the runs stored rows, so the collector did find something. An empty ranking over them is a filter or a window
            placement, never "found no X to store". The caller's explanation says which one, when it knows. */
         if (RowsCollectedInWindow is > 0)
         {
             var storedAll = scope is null ? "" : " across all databases";
+            /* #12948: the run log counts rows that retention has removed since, so only the rows still stored were searched. */
+            var searched = notWatched is null ? "none of them" : "none of those still stored";
             return string.Create(CultureInfo.InvariantCulture,
-                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but none of them match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}");
+                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but {searched} match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}{(notWatched is null ? "" : " " + notWatched)}");
         }
 
         var verdict = scope is null ? $"found no {found} to store" : $"stored no {found} for {scope}";
         return string.Create(CultureInfo.InvariantCulture,
-            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the last {CountText.Plural(hoursBack, "hour")} and {verdict}. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.");
+            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {verdict}. {notWatched ?? "This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it."}");
     }
 
     /// <summary>
-    /// The sentence for a trace-flag read that came back with no flags, or null when the collector's newest run does not
-    /// show it found none (no run, or a run that stored rows). <c>DBCC TRACESTATUS(-1)</c> lists only flags that are on,
-    /// so a successful run that stored zero rows is the collector saying no trace flag is enabled, which is a measurement
-    /// and not a missing snapshot.
+    /// The sentence for a trace-flag read that came back with no flags, or null when the collector's newest run does not show
+    /// it found none. <c>DBCC TRACESTATUS(-1)</c> lists only flags that are on, so a successful run that stored zero rows
+    /// means no trace flag is enabled.
     /// </summary>
     public string? NoTraceFlagsEnabled()
     {
@@ -152,9 +143,8 @@ public sealed record CollectorRunFacts(
 
     /// <summary>
     /// #7459: the answer for a trace-flag read that came back with no flags. <c>empty</c> only when the trace_flags collector's
-    /// newest successful run stored nothing, which is the collector saying no flag is on (<see cref="NoTraceFlagsEnabled"/>).
-    /// With no successful run, or a newest run that did not record finding none, the store cannot say no flag is enabled, so
-    /// the status is <c>unavailable</c>: <c>empty</c> always means somebody looked.
+    /// newest successful run stored nothing (<see cref="NoTraceFlagsEnabled"/>). Otherwise <c>unavailable</c>, so
+    /// <c>empty</c> always means somebody looked.
     /// </summary>
     public (string Status, string Message) TraceFlagsEmpty()
     {
@@ -167,9 +157,8 @@ public sealed record CollectorRunFacts(
     }
 
     /// <summary>
-    /// #7459: the answer for a running-jobs read that came back with no jobs and no fresher explanation. A successful
-    /// running_jobs run says no SQL Agent job was running as of that run, so <c>empty</c>, stating the run's time. With no
-    /// successful run the tool never looked, so <c>unavailable</c>.
+    /// #7459: the answer for a running-jobs read that came back with no jobs. A successful running_jobs run means no SQL
+    /// Agent job was running as of that run, so <c>empty</c> with the run's time. With no successful run, <c>unavailable</c>.
     /// </summary>
     public (string Status, string Message) RunningJobsEmpty()
     {

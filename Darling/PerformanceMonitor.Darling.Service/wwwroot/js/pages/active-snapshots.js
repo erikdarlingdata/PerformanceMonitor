@@ -96,9 +96,9 @@ function snapshotPicker(options, selected, truncatedNote, onPick) {
  * `snapshotTime` is null, otherwise that one snapshot, with `control` (the picker) placed under its title. The list is read once
  * per slot (the tab rebuilds every 60 s, so "Latest" follows the newest capture); a pick draws the grid again over the same list.
  * A list read that does not answer with data (empty, refused, failed) draws the whole-window grid with no picker, and that grid
- * says its own empty or error state.
+ * says its own empty or error state. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
  */
-export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTable) {
+export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTable, placeholder = null) {
   const slot = el("div", {}, []);
   slot.style.display = "contents";
   let drawing = null;
@@ -135,7 +135,8 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
     const outer = getPanelSignal();
     if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
     if (list === null) {
-      mount(slot, [loadingStrip("Loading active-query snapshots…")]);
+      /* #11930: while the snapshot list is read the slot holds a panel of the grid's reserved size (`placeholder`, from the caller), not a one-line strip, so the grid that replaces it does not push the page down. */
+      mount(slot, [placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);
       let res;
       try {
         /* #6301: a narrowed window (ctx.narrowed) is read with its own end (as_of) as well as its hours. */

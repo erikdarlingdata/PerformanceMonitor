@@ -18,9 +18,9 @@ public enum ColumnAction
 public sealed record ColumnRule(string Column, ColumnAction Action, string? PredicateSql = null, int? TruncateChars = null);
 
 /// <summary>
-/// The full column policy for one table. <see cref="KeepOnly"/>, when set, is a keep-list: the projection is the
-/// discovered columns intersected with the list, so a new store column is dropped by default. <see cref="Version"/> is
-/// the policy_version stamped into the manifest; it must be bumped whenever a rule changes.
+/// The full column policy for one table. <see cref="KeepOnly"/>, when set, is a keep-list: the projection is the discovered
+/// columns intersected with the list, so a new store column is dropped by default. <see cref="Version"/> is the policy_version
+/// stamped into the manifest and is bumped whenever a rule changes.
 /// </summary>
 public sealed record TablePolicy(IReadOnlyList<ColumnRule> Rules, IReadOnlyList<string>? KeepOnly = null, int Version = 1);
 
@@ -115,12 +115,9 @@ public static class ColumnPolicies
                 },
                 Version: 2),
 
-            // The plan XML reaches the export through plan_shape and the plan_* feature tables, which QuerySnapshotsExporter
-            // builds from query_plan. It is never exported inline, so both plan columns are out of the fact row.
-            // QuerySnapshotsExporter reads this list for its fact columns; query_plan is read separately, last, to
-            // build those plan tables.
-            // login_name and host_name name people and client machines (owner decision 2026-11-29): the table is kept,
-            // those two columns are not exported. Version 2 added the two drops.
+            // The plan XML reaches the export through plan_shape and the plan_* feature tables that QuerySnapshotsExporter builds from
+            // query_plan (read separately, last), so both plan columns are out of the fact row.
+            // login_name and host_name name people and client machines: the table is kept and those two columns are not exported.
             "query_snapshots" => new TablePolicy(
                 Rules: new[]
                 {

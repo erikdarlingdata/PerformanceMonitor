@@ -18,41 +18,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store half of the #2511 engine-capability answer: reads this server's probed engine edition and, when
-/// the collector serving a read cannot run on that engine, returns the <c>not_collected</c> envelope both
-/// SKUs emit. The DECISION and the WORDS both come from
-/// <see cref="CollectorEngineCapability"/> — nothing about which collectors are gated, and nothing about how
-/// the gap is described, lives in this file or in its Lite twin (<c>McpEngineCapability</c>).
+/// #2511: the <c>not_collected</c> envelope when a read's collector cannot run on this engine, decided by
+/// <see cref="CollectorEngineCapability"/> (shared with Lite). Not <c>unavailable</c>, which sends an operator to restart a
+/// collector over a permanent gap.
 ///
-/// <para><b>Why <c>not_collected</c> rather than <c>unavailable</c>.</b> The miss vocabulary already has the
-/// right word: <c>not_collected</c> is "the input names something this server does not collect", which is
-/// exactly true and final here. <c>unavailable</c> means "supported here, just not retrievable now", and it
-/// sends an operator hunting for a collector to restart — which is the defect #2511 was filed about, not the
-/// fix for it.</para>
-///
-/// <para><b>Called only on the miss path.</b> Every call site checks capability after its read came back
-/// empty, never before it. That costs nothing in the common case, and — more importantly — a server whose
-/// registry row says one engine while its collected rows say another (a re-registration, a restored
-/// database) still gets its DATA rather than a confident explanation of why it cannot have any.
-/// The first exception is <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159), which runs BEFORE the read: a PostgreSQL target
-/// has collection rows, so <c>get_server_summary</c>, <c>get_daily_summary</c> and <c>get_daily_summary_range</c> never miss there and
-/// would answer zeros and Healthy bands nothing measured. The price is that a <c>server_id</c> re-pointed from SQL Server to PostgreSQL
-/// no longer reads its SQL Server history through those three tools. <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565) runs before
-/// <c>get_query_store_aborts</c>' read for the same kind of reason, and also decides by the engine kind alone.</para>
+/// <para>Call sites check after an empty read, so a server whose registry engine disagrees with its rows still gets data.
+/// Two checks run BEFORE the read, by engine kind alone: <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159, the
+/// summaries would answer zeros as Healthy) and <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565, <c>get_query_store_aborts</c>).</para>
 /// </summary>
 internal static class DarlingEngineCapability
 {
     /// <summary>
-    /// The engine facts the registration upsert stamps on every connect
-    /// (<see cref="DarlingObservability"/>): the probed <c>SERVERPROPERTY('EngineEdition')</c>, since
-    /// V82 (#2530) the target's engine KIND, since V225 (#6894) whether the target is Amazon RDS for SQL Server, and since
-    /// V226 (#6893) whether that RDS instance is on the Web or Express edition.
-    /// Exposed as a const so Darling.Tests can pin the dialect without a live store. $1 server_id.
-    ///
-    /// <para>ONE round trip for all four, deliberately: they are read together on every miss, and separate reads would
-    /// also make it possible to answer the kind axis from one server's row and the edition or RDS axis from a stale
-    /// copy of another's. The service migrates its store to the current version before it serves, so the V225 and V226
-    /// columns are always there for it.</para>
+    /// The engine facts the registration upsert stamps on every connect (<see cref="DarlingObservability"/>). One round trip, so
+    /// kind, edition and RDS come from the same row. $1 server_id.
     /// </summary>
     public const string ServerEngineSql = @"
 SELECT sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version
@@ -60,13 +38,8 @@ FROM servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// The <c>not_collected</c> envelope when <paramref name="collectorName"/> cannot run on this server's
-    /// engine, or <c>null</c> when it can — in which case the caller falls through to its own
-    /// <c>empty</c>/<c>unavailable</c> miss, unchanged.
-    ///
-    /// <para>A registry read that FAILS answers null, deliberately. This runs on a path that has already
-    /// found no data; turning a capability probe into a read error would replace one honest miss with a
-    /// worse one.</para>
+    /// The <c>not_collected</c> envelope when <paramref name="collectorName"/> cannot run on this server's engine, or <c>null</c> when it
+    /// can. A registry read that FAILS answers null: this path already found no data, and a probe error would be a worse miss.
     /// </summary>
     public static async Task<string?> NotCollectedStatusAsync(
         NpgsqlDataSource postgres,
@@ -75,26 +48,15 @@ WHERE server_id = $1";
         string collectorName,
         CancellationToken cancellationToken = default)
     {
-        int engineEdition;
-        string? engineKind;
-        AwsRdsKind awsRdsKind;
-        int sqlMajorVersion;
-        try
-        {
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        var (read, message) = await EngineMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken);
+        if (!read)
         {
             return null;
         }
 
-        /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
-           for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
-        var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
-        var engineEnvelope = Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion);
-        if (engineEnvelope is not null || !IsReadableSecondaryGated(collectorName))
+        if (message is not null || !IsReadableSecondaryGated(collectorName))
         {
-            return engineEnvelope;
+            return message is null ? null : McpHelpers.Status("not_collected", message);
         }
 
         /* #6554: the collectors skip every readable-secondary database, so on a secondary these reads are empty by design. */
@@ -102,38 +64,62 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// #8913: the optional extensions the newest census shows as absent on this server, read only for an Aurora target and a collector in
-    /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>. Null when no read applies or the read fails, which makes
-    /// no claim.
+    /// #12273: the engine half of <see cref="NotCollectedStatusAsync"/> as a message, for a composite answer with a status word per part.
+    /// Null when the collector can run, or when the registry read failed.
     /// </summary>
-    internal static async Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
-        NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, CancellationToken cancellationToken)
+    public static async Task<string?> NotCollectedMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken = default) =>
+        (await EngineMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken)).Message;
+
+    /// <summary>The registry read and the engine message. <c>Read</c> is false when the registry read failed.</summary>
+    private static async Task<(bool Read, string? Message)> EngineMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
     {
-        if (!MonitoredEngineKind.IsAurora(engineKind) || !CollectorEngineCapability.AuroraOptionalExtensionCollectors.Contains(collectorName))
+        int engineEdition;
+        string? engineKind;
+        AwsRdsKind awsRdsKind;
+        int sqlMajorVersion;
+        int postgresMajorVersion;
+        bool? postgresIsInRecovery;
+        try
         {
-            return null;
+            /* #12033: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors answer not_collected
+               here as they do in collection health. A NULL role (never probed) makes no claim. */
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (false, null);
         }
 
-        var byServer = await ExtensionsNotOffered.ReadAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        return byServer.TryGetValue(serverId, out var names) ? names : null;
+        /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
+           for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
+        var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
+        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery));
     }
 
     /// <summary>
-    /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineSql"/> reads for one. $1 the
-    /// server ids.
+    /// #8913: optional extensions the newest census shows as absent, read only for an Aurora target and a collector in
+    /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>. Null when no read applies or the read fails.
+    /// </summary>
+    internal static Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
+        NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, CancellationToken cancellationToken)
+        => ExtensionsNotOffered.ForCollectorAsync(postgres, serverId, engineKind, collectorName, McpCommandDeadlines.ReadSeconds, cancellationToken);
+
+    /// <summary>
+    /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineGateSql"/> reads for one (#12033: with
+    /// the stored PostgreSQL role). $1 the server ids.
     /// </summary>
     public const string ServersEngineSql = @"
-SELECT server_id, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version
+SELECT server_id, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
 FROM servers
 WHERE server_id = ANY($1)";
 
     /// <summary>
-    /// #7374: which of <paramref name="servers"/> cannot run <paramref name="collectorName"/> on their engine (a PostgreSQL target for
-    /// a read of SQL Server sources), with the reason each one's <see cref="NotCollectedStatusAsync"/> envelope gives (the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> words), so a fleet read can answer <c>not_collected</c> per server as
-    /// the one-server form does. One registry read for all of them. A server it can run on, or whose registry row is missing, is left out
-    /// of the answer (no claim), and so is every server when the read fails, exactly as <see cref="NotCollectedStatusAsync"/> answers
-    /// null. A fleet read calls it AFTER its read, for the servers that came back with no rows (the contract in this class's summary).
+    /// #7374: which of <paramref name="servers"/> cannot run <paramref name="collectorName"/> on their engine, with each one's
+    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> words, in ONE registry read, so a fleet read can answer
+    /// <c>not_collected</c> per server. A server it can run on, or with no registry row, is left out, and so is every server when the
+    /// read fails. A fleet read calls it AFTER its read, for the servers that came back with no rows.
     /// </summary>
     public static async Task<System.Collections.Generic.Dictionary<int, string>> NotCollectedReasonsAsync(
         NpgsqlDataSource postgres,
@@ -152,10 +138,9 @@ WHERE server_id = ANY($1)";
     }
 
     /// <summary>
-    /// #10750: <see cref="NotCollectedReasonsAsync"/> for a caller whose own fallback is not a miss, where no claim would be a wrong answer.
-    /// A registry read that fails throws here, so the caller answers the failure. Only <c>get_headroom_projection</c>'s maintenance section
-    /// calls it: with no reason it goes down the SQL Server path, whose answer for an untagged server is a tagging hint, so a failed read
-    /// answers that section's <c>failed</c> instead. A server it can run on, or whose registry row is missing, is left out, as there.
+    /// #10750: <see cref="NotCollectedReasonsAsync"/> for a caller whose fallback is not a miss, so no claim would be a wrong answer. A
+    /// failed registry read throws. Only <c>get_headroom_projection</c>'s maintenance section calls it, so a failed read answers that
+    /// section's <c>failed</c> and not the SQL Server path's tagging hint.
     /// </summary>
     internal static async Task<System.Collections.Generic.Dictionary<int, string>> NotCollectedReasonsOrThrowAsync(
         NpgsqlDataSource postgres,
@@ -186,7 +171,9 @@ WHERE server_id = ANY($1)";
             var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
             var awsRdsKind = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
             var sqlMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
-            if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion) is { } message)
+            var postgresMajorVersion = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
+            bool? postgresIsInRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
+            if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery) is { } message)
             {
                 reasons[serverId] = message;
             }
@@ -205,11 +192,10 @@ WHERE server_id = ANY($1)";
         collectorName is "query_store" or "query_store_forced_plans" or "query_store_hints" or "plan_correction" or "query_store_health";
 
     /// <summary>
-    /// #7159: the <c>not_collected</c> envelope for a read whose every figure comes from SQL Server tables (CPU, memory, blocking,
-    /// deadlocks, waits: <c>get_server_summary</c>, <c>get_daily_summary</c>, <c>get_daily_summary_range</c>) when the server is a
-    /// PostgreSQL target, or <c>null</c> on any other engine. Unlike <see cref="NotCollectedStatusAsync"/> this runs BEFORE the read,
-    /// because a PostgreSQL target has collection rows, so those reads never miss: they answer zeros nothing measured and call every
-    /// collected day Healthy. A registry read that fails answers null, for the reason <see cref="NotCollectedStatusAsync"/> gives.
+    /// #7159: the <c>not_collected</c> envelope for a read whose every figure comes from SQL Server tables (<c>get_server_summary</c>,
+    /// <c>get_daily_summary</c>, <c>get_daily_summary_range</c>) when the server is a PostgreSQL target, else <c>null</c>. It runs
+    /// BEFORE the read, because a PostgreSQL target has collection rows and those reads would answer zeros and Healthy. A failed registry
+    /// read answers null, as in <see cref="NotCollectedStatusAsync"/>.
     /// </summary>
     public static async Task<string?> PostgresTargetSqlServerReadStatusAsync(
         NpgsqlDataSource postgres,
@@ -232,12 +218,10 @@ WHERE server_id = ANY($1)";
     }
 
     /// <summary>
-    /// #10565: the <c>not_collected</c> envelope <see cref="NotCollectedStatusAsync"/> gives a PostgreSQL target for
-    /// <paramref name="collectorName"/>, in the same words, or <c>null</c> on any other engine. It runs BEFORE the read, for a read whose
-    /// own fault (a gate's coverage read that times out) would answer <c>unavailable</c> on a PostgreSQL target. Like
-    /// <see cref="PostgresTargetSqlServerReadStatusAsync"/> it decides by the engine kind alone, so on a SQL Server target the read always runs:
-    /// the edition and version gates and the readable-secondary gate (#6554) stay on the empty path, where they never answer over stored rows.
-    /// A registry read that fails answers null, for the reason <see cref="NotCollectedStatusAsync"/> gives.
+    /// #10565: the <see cref="NotCollectedStatusAsync"/> envelope for a PostgreSQL target and <paramref name="collectorName"/>, else
+    /// <c>null</c>. It runs BEFORE the read, for a read whose own fault (a gate's coverage read that times out) would answer
+    /// <c>unavailable</c> there. It decides by the engine kind alone, so on a SQL Server target the read always runs and the edition,
+    /// version and readable-secondary (#6554) gates stay on the empty path. A failed registry read answers null.
     /// </summary>
     public static async Task<string?> PostgresTargetNotCollectedStatusAsync(
         NpgsqlDataSource postgres,
@@ -282,11 +266,9 @@ WHERE server_id = ANY($1)";
             : null;
 
     /// <summary>
-    /// #6439: the <c>not_collected</c> envelope for the tempdb file I/O read on an Azure SQL Database, or <c>null</c> on any other
-    /// engine. <c>file_io_stats</c> runs there, but the database sees only its own files, so a tempdb row never exists and no
-    /// collector setting can make one. The sentence carries the same engine-gate mark and engine name as
-    /// <see cref="NotCollectedStatusAsync"/>'s, so the web page shows the same plain "Azure SQL Database does not have this
-    /// data." line as its other Azure panels instead of sending the reader to check collection.
+    /// #6439: the <c>not_collected</c> envelope for the tempdb file I/O read on an Azure SQL Database, else <c>null</c>. <c>file_io_stats</c>
+    /// runs there but the database sees only its own files, so no tempdb row can exist. It carries the same engine-gate mark and engine
+    /// name as <see cref="NotCollectedStatusAsync"/>'s, so the web page shows its plain "does not have this data" line.
     /// </summary>
     public static async Task<string?> TempDbFileIoNotCollectedStatusAsync(
         NpgsqlDataSource postgres,
@@ -309,25 +291,21 @@ WHERE server_id = ANY($1)";
 
     /// <summary>
     /// The <c>not_collected</c> envelope for this engine and collector, or <c>null</c> when the collector can run there.
-    /// <paramref name="awsRdsKind"/> is the registry's Amazon RDS facts from the same row as the engine facts (#6894, #6893). It only matters
-    /// when the collector's own gate is closed on that kind of RDS target, and NULL (never stamped, or a PostgreSQL target) reads as
-    /// <see cref="AwsRdsKind.None"/>: no RDS claim.
+    /// <paramref name="awsRdsKind"/> (#6894, #6893) matters only when the collector's gate is closed on that kind of RDS target. NULL
+    /// reads as <see cref="AwsRdsKind.None"/>.
     /// </summary>
     private static string? Envelope(
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var message = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var message = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         return message is null ? null : McpHelpers.Status("not_collected", message);
     }
 
     /// <summary>
-    /// #8942: the PostgreSQL read that answers the same question as a SQL Server table, keyed by the gated table (the collector name every
-    /// engine-gated read asks the gate about). A refusal on a PostgreSQL target names it, so the caller does not have to guess which
-    /// <c>get_pg_*</c> read to try next. Only reads that are registered tools belong here, and only where the PostgreSQL read honestly answers the
-    /// same question. Two keys are absent on purpose: <c>database_size_stats</c> (<c>pg_database_size_stats</c> collects sizes, but no read serves
-    /// them) and <c>memory_stats</c> (it gates <c>get_memory_stats</c> and <c>get_memory_trend</c> too, and <c>get_pg_cpu_utilization</c> answers CPU on
-    /// Amazon Aurora only, so no registered PostgreSQL read answers memory).
+    /// #8942: the PostgreSQL read that answers the same question as a gated SQL Server table, so a refusal on a PostgreSQL target can name
+    /// it. Only registered tools whose answer is honest belong here. Absent on purpose: <c>database_size_stats</c> (no read serves the
+    /// sizes) and <c>memory_stats</c> (no registered PostgreSQL read answers memory, and <c>get_pg_cpu_utilization</c> is Aurora only).
     /// </summary>
     internal static readonly System.Collections.Generic.IReadOnlyDictionary<string, (string Read, string Answers)> PostgresReadFor =
         new System.Collections.Generic.Dictionary<string, (string Read, string Answers)>(StringComparer.OrdinalIgnoreCase)
@@ -343,9 +321,9 @@ WHERE server_id = ANY($1)";
     /// </summary>
     internal static string? NotCollectedMessage(
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var message = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var message = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         return message is not null && MonitoredEngineKind.IsPostgres(engineKind) && PostgresReadFor.TryGetValue(collectorName, out var read)
             ? $"{message} For a PostgreSQL target, {read.Read} reads {read.Answers}."
             : message;
@@ -359,10 +337,8 @@ ORDER BY server_name";
 
     /// <summary>
     /// #6178: the <c>not_collected</c> envelope for a read that covers every registered server and found nothing, when
-    /// <paramref name="collectorName"/> cannot run on ANY of them (a fleet of only Azure SQL Databases). It asks
-    /// <see cref="NotCollectedStatusAsync"/> about each server and returns the first envelope, which names the engine and the
-    /// collector (for a fleet of several, the first server). It returns <c>null</c> when at least one server could have had the
-    /// data, or when the fleet cannot be read or is empty, so the caller keeps its own <c>empty</c> answer.
+    /// <paramref name="collectorName"/> cannot run on ANY of them. It returns the first server's <see cref="NotCollectedStatusAsync"/>
+    /// envelope, and <c>null</c> when one server could have had the data or the fleet cannot be read or is empty.
     /// </summary>
     public static async Task<string?> FleetNotCollectedStatusAsync(
         NpgsqlDataSource postgres,
@@ -373,9 +349,8 @@ ORDER BY server_name";
             : null;
 
     /// <summary>
-    /// #8942: whether any server in the caller's scope is a PostgreSQL target, so a read that covers SQL Server only can say so beside its
-    /// true-negative <c>empty</c> on a mixed store. It reads the same servers the scoped fleet reads do (<see cref="DarlingServerResolver.WebAllowedServerIds"/>).
-    /// A failed read is false: no claim.
+    /// #8942: whether any server in the caller's scope is a PostgreSQL target, so a SQL Server only read can say so beside its
+    /// <c>empty</c> on a mixed store. Reads the same servers as <see cref="DarlingServerResolver.WebAllowedServerIds"/>. A failed read is false.
     /// </summary>
     public static async Task<bool> AnyPostgresTargetAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
     {
@@ -402,9 +377,8 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #8942: the words of <see cref="FleetNotCollectedStatusAsync"/> without the envelope, for a read that adds its own sentence. Under a web
-    /// scope it asks only about the servers the scoped read covers (<see cref="DarlingServerResolver.WebAllowedServerIds"/>), so neither the
-    /// decision nor a server name comes from a server the caller cannot see.
+    /// #8942: the words of <see cref="FleetNotCollectedStatusAsync"/> without the envelope, for a read that adds its own sentence. Under a
+    /// web scope it asks only about the servers the caller can see (<see cref="DarlingServerResolver.WebAllowedServerIds"/>).
     /// </summary>
     public static async Task<string?> FleetNotCollectedMessageAsync(
         NpgsqlDataSource postgres,
@@ -435,12 +409,13 @@ ORDER BY server_name";
         string? first = null;
         foreach (var (serverId, serverName) in servers)
         {
-            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. */
+            /* The same answer NotCollectedStatusAsync gives one server; a registry read that fails makes no claim. #12033: the stored PostgreSQL
+               major and role ride the same read, so a fleet of read replicas answers not_collected for a writer-only collector as each does alone. */
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
-                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -455,9 +430,8 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #6178: whether the newest stored server properties say this server's database is on Azure SQL Database Hyperscale (the
-    /// stored edition or an <c>HS_</c> service objective). A missing row or a failed read is false, so the caller falls back to
-    /// reading Hyperscale from its own rows. A cancellation still propagates.
+    /// #6178: whether the newest stored server properties say this database is on Azure SQL Database Hyperscale (the edition or an
+    /// <c>HS_</c> service objective). A missing row or a failed read is false. A cancellation still propagates.
     /// </summary>
     public static async Task<bool> IsHyperscaleAsync(
         NpgsqlDataSource postgres,
@@ -476,9 +450,8 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The server's probed engine edition from the registry, or <see cref="CollectorEngineCapability.UnknownEngineEdition"/>
-    /// when the registry has none or the read fails. The unknown edition makes no claim, so a failed read leaves every
-    /// answer as it was. A read that HAS data asks this too when one of its fields has no source on some engine
+    /// The server's probed engine edition, or <see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the registry has none
+    /// or the read fails, which makes no claim. A read that HAS data asks this when one field has no source on some engine
     /// (<c>get_memory_stats</c>' memory state on an Azure SQL Database). A cancellation still propagates.
     /// </summary>
     public static async Task<int> EngineEditionAsync(
@@ -497,15 +470,9 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The server's probed engine edition, engine kind and Amazon RDS kind, defaulting to
-    /// <see cref="CollectorEngineCapability.UnknownEngineEdition"/>, <c>null</c> and <see cref="AwsRdsKind.None"/> when the registry has no
-    /// row or a NULL. The RDS facts (V225, V226) ride the same row so a message never mixes two states of one server. The edition is the
-    /// real <c>SERVERPROPERTY('EngineEdition')</c> even for an RDS Web or Express instance (#6893): the Web or Express fact is its own column.
-    ///
-    /// <para>The two NULLs mean different things and are both correct. A PostgreSQL target always has edition
-    /// 0 — <c>SERVERPROPERTY</c> does not exist there — so the edition is unknown for it permanently, and it
-    /// is the KIND that carries the fact. A NULL kind is a row no connect has stamped since V82 landed, which
-    /// makes no claim on that axis and leaves the edition axis answering exactly as it did before (#2530).</para>
+    /// The server's engine edition, kind and RDS kind; unknown, <c>null</c> and None for no row or NULL. The edition stays the
+    /// real <c>SERVERPROPERTY</c> value even on RDS Web or Express (#6893). A PostgreSQL target has edition 0, so the KIND
+    /// carries the fact, and a NULL kind (#2530) makes no claim.
     /// </summary>
     internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion)> ReadServerEngineAsync(
         NpgsqlDataSource postgres,
@@ -532,11 +499,43 @@ ORDER BY server_name";
         return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion);
     }
 
+    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027), for the per-server collection-health gate. $1 server_id.</summary>
+    public const string ServerEngineGateSql = CollectorOutcomeStatements.ServerEngineGateSql;
+
     /// <summary>
-    /// The collector table an analysis read (get_analysis_findings, get_analysis_facts) asks "was this window collected at all"
-    /// of, chosen from the registry's engine kind by <see cref="PerformanceMonitor.Darling.Analysis.DarlingAnalysisService.CoverageTableFor"/>
-    /// (#7194): <c>wait_stats</c> for a SQL Server target, <c>pg_database_stats</c> for a PostgreSQL one. One registry read, the
-    /// same column <see cref="ReadServerEngineAsync"/> answers the <c>not_collected</c> envelopes from.
+    /// #12027: every fact the per-server collection-health gate asks <see cref="FleetEngineGatedCollectors.For"/> with, in ONE read:
+    /// <see cref="ReadServerEngineAsync"/>'s answer plus the stored PostgreSQL major and role. A NULL major is 0 and a NULL role is
+    /// null, and neither makes a claim.
+    /// </summary>
+    internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion, int PostgresMajorVersion, bool? PostgresIsInRecovery)> ReadServerEngineGateFactsAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(ServerEngineGateSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (CollectorEngineCapability.UnknownEngineEdition, null, AwsRdsKind.None, 0, 0, null);
+        }
+
+        var edition = reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0);
+        var kind = reader.IsDBNull(1) ? null : reader.GetString(1);
+        var isAwsRds = !reader.IsDBNull(2) && reader.GetBoolean(2);
+        var isAwsRdsWebOrExpress = !reader.IsDBNull(3) && reader.GetBoolean(3);
+        var sqlMajorVersion = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
+        var postgresMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+        bool? inRecovery = reader.IsDBNull(6) ? null : reader.GetBoolean(6);
+        return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion, postgresMajorVersion, inRecovery);
+    }
+
+    /// <summary>
+    /// The collector table an analysis read (get_analysis_findings, get_analysis_facts) asks "was this window collected at all" of,
+    /// chosen by <see cref="PerformanceMonitor.Darling.Analysis.DarlingAnalysisService.CoverageTableFor"/> (#7194): <c>wait_stats</c>
+    /// for a SQL Server target, <c>pg_database_stats</c> for a PostgreSQL one.
     /// </summary>
     internal static async Task<string> AnalysisCoverageTableAsync(
         NpgsqlDataSource postgres,
@@ -548,14 +547,8 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The registry's two PostgreSQL facts for one server (the major from V100 #2653, the kind from V82
-    /// #2530). $1 server_id.
-    ///
-    /// <para>ONE round trip for both, for the reason <see cref="ServerEngineSql"/> gives one axis over: they
-    /// are read together by every caller that has a NULL column to explain, and two reads would make it
-    /// possible to answer the VERSION axis from this server's row and the FLAVOUR axis from a stale copy —
-    /// which is how an explanation ends up naming a major belonging to one server and an engine belonging to
-    /// another. Exposed as a const so the tests can pin the shape without a live store.</para>
+    /// The registry's two PostgreSQL facts for one server (the major, V100 #2653, and the kind, V82 #2530) in ONE round trip, so an
+    /// explanation never names a major from one server's row and an engine from a stale copy. A const so tests can pin the shape. $1 server_id.
     /// </summary>
     public const string PostgresTargetFactsSql = @"
 SELECT postgres_major_version, engine_kind
@@ -563,21 +556,9 @@ FROM servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// The target's probed PostgreSQL major and its engine KIND token, each <c>null</c> when the registry
-    /// makes no claim about that fact — no row, a server no connect has stamped since the rung adding the
-    /// column landed, or a SQL Server target, where the major is not a fact about that server at all.
-    /// Decode the token through <see cref="MonitoredEngineKind"/> rather than comparing strings.
-    ///
-    /// <para><b>Neither null is an error.</b> A null major must not be rendered as a version, and a null
-    /// kind must not be read as "not Aurora". Callers use these to decide whether they may state that a
-    /// column is structurally absent on this server's version or on its flavour; with no claim they say
-    /// nothing rather than guessing, because a wrong version or a wrong engine inside an explanation is
-    /// worse than an unexplained NULL. <see cref="MonitoredEngineKind.IsAurora"/> already answers false for
-    /// null, which is the direction that stays honest.</para>
-    ///
-    /// <para>A registry read that FAILS answers both nulls, for the reason
-    /// <see cref="NotCollectedStatusAsync"/> does: this runs on a path that already has its data, and a
-    /// capability probe must never turn a good answer into a read error.</para>
+    /// The probed PostgreSQL major and engine kind, each <c>null</c> when the registry makes no claim or the read failed. A
+    /// null major must not render as a version, and a null kind must not read as "not Aurora"
+    /// (<see cref="MonitoredEngineKind.IsAurora"/> answers false for null). Callers then say nothing.
     /// </summary>
     public static async Task<(int? PostgresMajorVersion, string? EngineKind)> PostgresTargetFactsAsync(
         NpgsqlDataSource postgres,

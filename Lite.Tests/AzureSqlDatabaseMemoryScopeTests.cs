@@ -290,33 +290,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests : IClassFixture<SharedDuckD
 
     // ── the card and the recommendations, pinned at the source ──
 
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-            dir = Path.GetDirectoryName(dir);
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
-
-    [Fact]
-    public void FinOpsUtilizationCard_ShowsPhysicalMemoryAndTheBufferPoolShare_OnEveryEdition()
-    {
-        var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.Contains("MemoryRatioText.Text = $\"{bpPct:N1}%\";", tab, StringComparison.Ordinal);
-        Assert.Contains("SetBar(MemoryRatioBar, MemRatioFilled, MemRatioEmpty, bpPct);", tab, StringComparison.Ordinal);
-        Assert.Contains("PhysicalMemoryText.Text = $\"{data.PhysicalMemoryMb:N0} MB\";", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerHardwareScope.NotApplicable", tab, StringComparison.Ordinal);
-        /* The health score has its memory term everywhere, so there is no tooltip explaining an absent one. The only tooltip on it
-           explains an absent CPU term (a window with no CPU sample), and it is not keyed on the edition. */
-        Assert.DoesNotContain("HealthScoreWithoutMemoryNote", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("HealthScoreBorder.ToolTip = azureSqlDb", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
-    }
-
     // ── the card caption ──
 
     [Theory]

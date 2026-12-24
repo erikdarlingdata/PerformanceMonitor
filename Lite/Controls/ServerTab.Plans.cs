@@ -69,7 +69,7 @@ public partial class ServerTab : UserControl
             if (SavePlanFile(plan, $"QueryPlan_{row.QueryHash}")) btn.Content = $"Saved ({source})";
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show($"Could not get the plan for server {_server.DisplayName} from the collected data or the live plan cache: {DuckDbMemoryLimitSetting.Describe(ex)}. A plan that has left the plan cache can no longer be fetched.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -123,7 +123,7 @@ public partial class ServerTab : UserControl
             if (SavePlanFile(plan, $"ProcPlan_{row.FullName}")) btn.Content = $"Saved ({source})";
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             MessageBox.Show($"Could not get the plan for server {_server.DisplayName} from the collected data or the live plan cache: {DuckDbMemoryLimitSetting.Describe(ex)}. A plan that has left the plan cache can no longer be fetched.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -240,13 +240,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #1980: the Query Store grid's inline "View" button — the capability its two sibling grids
-    /// always had. Lite's QS rows carry no plan text, so the plan is fetched from the monitored server's
-    /// Query Store by the row's plan id, as the row's context menu and the history window fetch it,
-    /// opened in the Plan Viewer via <see cref="OpenPlanTab"/>, and the Plan Viewer tab is shown. The
-    /// button is gated on <c>HasQueryPlan</c> in XAML, so a row that names no plan is never clickable.
-    /// A plan Query Store no longer holds gets the history window's "Plan Not Found" message. A fetch
-    /// that fails says why it failed, as the history window's download does, and leaves the grid showing.
+    /// #1980: the Query Store grid's inline "View" button. Lite's QS rows carry no plan text, so the plan is fetched from the
+    /// monitored server's Query Store by plan id, as the context menu and history window do, and opened in the Plan Viewer
+    /// (<see cref="OpenPlanTab"/>). XAML gates the button on <c>HasQueryPlan</c>. A plan absent from Query Store gets the history
+    /// window's "Plan Not Found" message, and a failed fetch says why and leaves the grid showing.
     /// </summary>
     private async void ViewQueryStorePlanInline_Click(object sender, RoutedEventArgs e)
     {
@@ -269,7 +266,7 @@ public partial class ServerTab : UserControl
             {
                 plan = await (QueryStorePlanFetch ?? FetchQueryStorePlanFromServerAsync)(row);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 PlanMessage($"Could not get the plan for server {_server.DisplayName} from Query Store: {DuckDbMemoryLimitSetting.Describe(ex)}.", "Error", MessageBoxImage.Error);
                 return;
@@ -322,7 +319,7 @@ public partial class ServerTab : UserControl
                 MessageBoxImage.Warning);
             return;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             viewer.Cleanup();
             MessageBox.Show(
@@ -622,7 +619,7 @@ public partial class ServerTab : UserControl
                 MessageBox.Show("The query was cancelled or timed out.",
                     "Cancelled", MessageBoxButton.OK, MessageBoxImage.Information);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 if (_actualPlanRun.IsClosed) return;
                 MessageBox.Show($"Could not get the actual plan from server {_server.DisplayName}:\n\n{ex.Message}\n\nCheck that the query still runs on that server, then try Get Actual Plan again.",

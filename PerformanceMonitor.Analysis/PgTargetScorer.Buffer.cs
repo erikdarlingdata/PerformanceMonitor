@@ -12,21 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_buffer</c> — the buffer-cache pressure composite (lane 2): hit ratio + evictions (PG 16+, metadata
-/// <c>evictions_tracked</c>) + bgwriter, with the hit-ratio arm suppressed on Aurora (<c>hit_ratio_suppressed</c>).
-///
-/// <para><b>Composition rule.</b> Three arms, each graded through the shared formula on its OWN dimensionless
-/// ratio once it reaches its concerning line (below it an arm is 0 — see <c>GradeArm</c>), combined by MAX
-/// rather than by sum: the arms measure one condition (a working set larger than the
-/// cache) three ways, and adding them would count it three times — the D2 collapse the fact exists for. An
-/// arm whose honesty flag says it is unavailable on this flavour or major, or whose denominator the config
-/// snapshot did not supply, is skipped — not scored 0 and averaged in, which would dilute the arms that DO
-/// have evidence. <c>arms_graded</c> is stamped so the advice can say how many legs the finding stands on.</para>
-///
-/// <para><b>Lineage.</b> Every bar here is unmeasured and the fact carries <c>threshold_lineage = 0</c>. The
-/// denominators are engine-defined (block size, <c>shared_buffers</c>, <c>bgwriter_delay</c>) and the
-/// collector computes them; the lines drawn over the resulting ratios are chosen and say so. No SQL Server
-/// constant is reused: the SQL Server pass has no buffer-cache fact at all.</para>
+/// <c>pg_buffer</c>: the buffer-cache pressure composite of hit ratio, evictions (PG 16+, <c>evictions_tracked</c>) and
+/// bgwriter, with the hit-ratio arm suppressed on Aurora (<c>hit_ratio_suppressed</c>).
+/// <para>Each arm is graded on its own dimensionless ratio (0 below its concerning line, see <c>GradeArm</c>) and they
+/// combine by MAX, because they measure one condition. An unavailable arm or one without a denominator is skipped, not
+/// averaged in as 0. <c>arms_graded</c> tells the advice how many legs the finding stands on.</para>
+/// <para>Every bar is unmeasured and carries <c>threshold_lineage = 0</c>. The collector computes the denominators.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -56,12 +47,10 @@ public static partial class PgTargetScorer
     public const double BufferBgwriterHaltShareCritical = 0.50;
 
     /// <summary>
-    /// The composite: MAX over the arms that are graded. The hit-ratio arm is skipped when
-    /// <c>hit_ratio_suppressed</c> (Aurora) or below the block-rate floor; the eviction arm when
-    /// <c>evictions_tracked = 0</c> (below PG 16) or no <c>cache_turnovers_per_hour</c> was stamped
-    /// (<c>shared_buffers</c> unknown); the bgwriter arm when <c>bgwriter_tracked = 0</c> (below PG 14) or no
-    /// <c>bgwriter_halt_share</c> was stamped (<c>bgwriter_delay</c> unknown). Any other <c>pg_buffer</c> key
-    /// is 0.
+    /// The composite: MAX over the arms that are graded. The hit-ratio arm is skipped when <c>hit_ratio_suppressed</c>
+    /// (Aurora) or below the block-rate floor, the eviction arm when <c>evictions_tracked = 0</c> (below PG 16) or no
+    /// <c>cache_turnovers_per_hour</c> was stamped, and the bgwriter arm when <c>bgwriter_tracked = 0</c> (below PG 14) or
+    /// no <c>bgwriter_halt_share</c> was stamped. Any other <c>pg_buffer</c> key is 0.
     /// </summary>
     private static partial double ScoreBufferFact(Fact fact)
     {
@@ -101,12 +90,10 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// One arm through the shared formula, with the floor that makes the composite a CO-FIRE rather than a
-    /// presence: BELOW its concerning line an arm contributes 0, not the formula's fraction. <c>BaseSeverity &gt; 0</c>
-    /// is the predicate that lifts <c>CONFIG_PG_SHARED_BUFFERS</c> to the incident line (D5), and a healthy
-    /// cache's 1 % miss share graded as 0.05 would arm the knob on every server that ships with the default —
-    /// "fired" has to mean "at least one arm at its concerning line". The bars are the callers'; this is the
-    /// shape.
+    /// One arm through the shared formula, with the floor that makes the composite a CO-FIRE rather than a presence: below
+    /// its concerning line an arm contributes 0. <c>BaseSeverity &gt; 0</c> lifts <c>CONFIG_PG_SHARED_BUFFERS</c> to the
+    /// incident line (D5), and a healthy cache's 1 % miss share graded as 0.05 would arm the knob on every default server.
+    /// The bars are the callers'.
     /// </summary>
     private static double GradeArm(double value, double concerning, double critical) =>
         /* unmeasured: the floor is the caller's concerning bar, whose lineage is on its constant. */
@@ -118,10 +105,9 @@ public static partial class PgTargetScorer
     public const double BufferCauseBoost = 0.3;
 
     /// <summary>
-    /// The memory chain's Layer-2 amplifiers. <c>CONFIG_PG_SHARED_BUFFERS</c> is lifted to the incident line
-    /// by <c>PG_BUFFER_CACHE_PRESSURE</c> firing (<c>BaseSeverity &gt; 0</c> — the composite is emitted whenever
-    /// blocks moved, and a healthy cache's fact must not arm the knob); the composite is corroborated by the
-    /// knob at its default. Lane 5 adds the <c>IO:DataFileRead</c> confirmer here.
+    /// The memory chain's Layer-2 amplifiers. <c>CONFIG_PG_SHARED_BUFFERS</c> is lifted to the incident line when
+    /// <c>PG_BUFFER_CACHE_PRESSURE</c> fires (<c>BaseSeverity &gt; 0</c>, because the composite is emitted whenever blocks
+    /// moved). The composite is corroborated by the knob at its default and by the <c>IO:DataFileRead</c> confirmer.
     /// </summary>
     private static partial List<AmplifierDefinition> BufferAmplifiers(string key)
     {

@@ -18,10 +18,9 @@ namespace PerformanceMonitorLite.Services;
 internal static class FailureStreakAppLog
 {
     /// <summary>
-    /// Records one failure for the key and writes it at Error as its place in the streak says: with <paramref name="ex"/>
-    /// on the first failure of a streak, the message alone after that, and the streak's length appended on every
-    /// <see cref="FailureStreakLine.CountEvery"/>th. <see cref="AppLogger.Error(string, string, Exception?)"/> given the
-    /// exception writes the stack and every inner exception after the line, so those lines are written once per streak.
+    /// Records one failure for the key and writes it at Error by its place in the streak: with <paramref name="ex"/> on the first
+    /// failure, the message alone after that, and the streak's length appended on every <see cref="FailureStreakLine.CountEvery"/>th.
+    /// <see cref="AppLogger.Error(string, string, Exception?)"/> writes the stack after the line, so those lines appear once per streak.
     /// </summary>
     public static void Failed<TKey>(this FailureStreakLog<TKey> streaks, string source, TKey key, string message, Exception ex)
         where TKey : notnull

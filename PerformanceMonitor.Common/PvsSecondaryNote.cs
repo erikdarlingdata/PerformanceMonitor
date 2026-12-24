@@ -13,11 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #7706: the one sentence for a database this server holds only as an availability group secondary copy and that has no PVS row in
-/// the snapshot (the DMV reports nothing for it here), so the Version Store grid does not look as if the database were forgotten.
-/// One copy for every surface in both products: the MCP tool (<c>secondary_replica_note</c> on <c>get_pvs_stats</c>, which the web page
-/// shows) and the desktop grid strip, in Darling and in Lite. It lives beside <see cref="AgReplicaScope"/> because the set of
-/// secondary databases is that class's decision.
+/// #7706: the one sentence for a database this server holds only as an availability group secondary copy and that has no
+/// PVS row in the snapshot, so the Version Store grid does not look as if it forgot the database. One copy for the MCP tool
+/// (<c>secondary_replica_note</c> on <c>get_pvs_stats</c>) and the desktop grid strip, in Darling and in Lite. It sits beside
+/// <see cref="AgReplicaScope"/> because that class decides the set of secondary databases.
 /// </summary>
 public static class PvsSecondaryNote
 {
@@ -25,9 +24,9 @@ public static class PvsSecondaryNote
     public const string Key = "secondary_replica_note";
 
     /// <summary>
-    /// The instant the replica roles are judged at: the time of the snapshot the note explains, so a snapshot that is hours old is
-    /// judged against the roles it was taken under and not today's. <paramref name="snapshotUtc"/> is the newest row's collection time,
-    /// or null when no row came back (an empty reply), which is judged now. Every surface that builds the note calls this one rule.
+    /// The instant the replica roles are judged at: the snapshot's time, so an hours-old snapshot is judged against the roles
+    /// it was taken under. <paramref name="snapshotUtc"/> is the newest row's collection time, or null for an empty reply,
+    /// which is judged now.
     /// </summary>
     public static DateTime ScopeTimeUtc(DateTime? snapshotUtc) =>
         snapshotUtc is { } snapshot ? DateTime.SpecifyKind(snapshot, DateTimeKind.Utc) : DateTime.UtcNow;

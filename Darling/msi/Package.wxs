@@ -74,10 +74,18 @@
         <Component Id="DarlingService" Guid="*">
           <File Id="DarlingServiceExe" Source="$(PayloadDir)\PerformanceMonitor.Darling.Service.exe" KeyPath="yes" />
           <!-- Same record install-darling.ps1 makes with sc.exe create: own process, automatic start, the per-service
-               virtual account with no password. No recovery actions, dependencies or URL ACL are set by the script. -->
+               virtual account with no password. No dependencies or URL ACL are set by the script. Recovery actions (#12009):
+               restart the service 60 seconds after its process dies without reporting a stop, on the first, second and every
+               later failure, the failure count reset after one day. util:ServiceConfig sets the actions and not the flag that
+               would also run them when the service stops with an error it reported itself, so a normal stop, or a start the
+               service refuses on purpose, never loops. install-darling.ps1 sets the same for a script install and keeps an
+               administrator's own. -->
           <ServiceInstall Id="DarlingServiceInstall" Name="PerformanceMonitor Darling" DisplayName="PerformanceMonitor Darling"
                           Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
-                          Account="NT SERVICE\PerformanceMonitor Darling" />
+                          Account="NT SERVICE\PerformanceMonitor Darling">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                                RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
+          </ServiceInstall>
           <ServiceControl Id="DarlingServiceControl" Name="PerformanceMonitor Darling" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
 

@@ -13,34 +13,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6968: where to start looking for a server's newest row, so a read that wants only that row does not open every chunk
-/// between "now" and wherever the row happens to be.
-///
-/// <para><b>The cost this removes.</b> The alert pass reads the newest <c>cpu_utilization_stats</c> and <c>tempdb_stats</c> row of
-/// every server every 30 seconds, ordered on the hypertable's time column. For a server with a row in the newest chunk that is
-/// one chunk, but TimescaleDB's DeferredChunkAppend plans each chunk it VISITS at run time (about 25 buffers a chunk warm, about
-/// 200 on a backend that has not seen the chunk), and a server whose newest row is old, or that has none, visits every chunk
-/// between its newest row and now, compressed ones included. A server that was shut down for a fortnight, or whose collector
-/// never writes the table, therefore paid that on every tick for as long as the service ran: measured 1,300 buffers a read for
-/// a server five days stale and 4,400 for one with no rows, at twenty-one daily chunks.</para>
-///
-/// <para><b>Why a floor from the row itself, and not a window.</b> A fixed window (<c>collection_time</c> in the last hour)
-/// would be cheap and wrong: the engine still evaluates a server whose runtime dropped, from its last stored row, with the
-/// sample's age stamped on the alert, so the last row of a server offline for days has to come back, and a window would turn it
-/// into "no data", which freezes the gate instead of feeding it. A floor taken from the newest <c>collection_time</c> a
-/// previous read returned has no such cost: the newest row can only be at or after that row, so the bounded read returns
-/// the row an unbounded one would. It is a value off the column itself, so it carries no clock frame (the reason
-/// <c>DarlingWorker.LatestCpuSql</c> refuses a <c>now()</c> bound) and cannot be re-framed by the store session's TimeZone.</para>
-///
-/// <para><b>A server with no row.</b> Nothing to take a floor from, so the first read is unbounded. When it finds nothing, the
-/// floor becomes <see cref="EmptyProbeSlack"/> before that moment: every collector appends rows stamped with the current
-/// time (a day-old chunk never takes another write, the premise the compression policy relies on), so a row that
-/// appears later is at or after the floor. Each later empty read moves the floor forward, so the bounded range never grows.</para>
-///
-/// <para><b>When the floor row is gone</b> (retention dropped its chunk, or the server's data was purged), a bounded read finds
-/// nothing, and the floor cannot tell that from "no newer row". The caller reads again without a bound, which is today's read, and
-/// the floor starts over from whatever that finds. State is in memory only: the first read of a server after a restart is
-/// unbounded, which is the read that shipped before this.</para>
+/// Where to start looking for a server's newest row, so the alert pass does not open every chunk back to it (#6968). TimescaleDB plans each
+/// chunk it visits at run time, so a stale or empty server is expensive.
+/// <para>No fixed window: an offline server is still evaluated from its last row. A floor from a previous read's newest
+/// <c>collection_time</c> loses nothing, and it is a value off the column, so no clock frame or session TimeZone
+/// applies.</para>
+/// <para>A server with no row is read unbounded, then floored <see cref="EmptyProbeSlack"/> before that moment. A floor row dropped by
+/// retention or a purge is read again unbounded. State is in memory only.</para>
 /// </summary>
 internal sealed class NewestRowFloor
 {
@@ -56,13 +35,12 @@ internal sealed class NewestRowFloor
         => _floors.TryGetValue(serverId, out var floor) ? floor.Since : null;
 
     /// <summary>
-    /// Records what a read found. Returns true when the caller must read again with no bound, because a read bounded by a
-    /// row's own time found nothing (the row is gone).
+    /// Records what a read found. True when the caller must read again with no bound, because the floor row is gone.
     /// </summary>
     /// <param name="serverId">The server read.</param>
     /// <param name="sinceUsed">The bound the read carried, null for an unbounded read.</param>
-    /// <param name="newestFound">The <c>collection_time</c> of the row the read returned, null when it returned none.</param>
-    /// <param name="utcNow">The current UTC time, taken by the caller after the read.</param>
+    /// <param name="newestFound">The <c>collection_time</c> of the row returned, null when none.</param>
+    /// <param name="utcNow">The current UTC time, taken after the read.</param>
     internal bool Settle(int serverId, DateTime? sinceUsed, DateTime? newestFound, DateTime utcNow)
     {
         if (newestFound is { } found)
@@ -82,15 +60,12 @@ internal sealed class NewestRowFloor
     }
 
     /// <summary>
-    /// The read loop both callers share (the latest CPU read and the tempdb read): bound the read by the server's floor when there
-    /// is one, settle the floor from what it found, and read again without a bound when <see cref="Settle"/> says the floor row
-    /// is gone. An unbounded read never repeats, so the loop runs at most twice.
+    /// The shared read loop: bound by the server's floor, settle it, and read again unbounded when <see cref="Settle"/> says so.
     /// </summary>
     /// <param name="serverId">The server read.</param>
-    /// <param name="read">Runs ONE statement: the bounded one when <c>since</c> has a value, the unbounded one when it is null.
-    /// It captures the row into the caller's own locals and returns the row's <c>collection_time</c>, or null when it found no row.
-    /// A call that finds no row must leave the caller's locals as they were.</param>
-    /// <param name="utcNow">The clock for the empty-read floor, taken after each read; <see cref="DateTime.UtcNow"/> when null.</param>
+    /// <param name="read">Runs ONE statement, bounded when <c>since</c> has a value. It captures the row into the caller's locals and
+    /// returns its <c>collection_time</c>. On no row it returns null and must leave the locals as they were.</param>
+    /// <param name="utcNow">The empty-read floor's clock, read after each read; <see cref="DateTime.UtcNow"/> when null.</param>
     internal async Task ReadAsync(int serverId, Func<DateTime?, Task<DateTime?>> read, Func<DateTime>? utcNow = null)
     {
         var since = SinceFor(serverId);

@@ -18,31 +18,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Builds the persisted object usage chain (#9349) for one (server, database): it folds the pair's <c>collect.index_object_stats</c> snapshots
-/// forward with the shared stepper (<c>ObjectUsageStepper</c>, the same rules <c>get_object_usage</c>'s full fold runs) and stores what each step
-/// decided in <see cref="ObjectUsageChain"/>'s three tables. It never writes <c>index_object_stats</c> and never runs on a request path.
+/// Builds the persisted object usage chain (#9349) for one (server, database) by folding <c>collect.index_object_stats</c>
+/// snapshots with <c>ObjectUsageStepper</c>, the rules <c>get_object_usage</c>'s full fold runs. It never writes
+/// <c>index_object_stats</c> and never runs on a request path.
 ///
-/// <para><b>One step is one snapshot and one transaction.</b> The step's <c>object_usage_snapshots</c> row, its delta rows and its run changes
-/// commit together, so a reader never sees half a step. A failed step stops the build; the next call restores the chain's state from what was
-/// committed and goes on.</para>
+/// <para>One step is one snapshot and one transaction, so a reader never sees half a step. A failed step stops the build.</para>
 ///
-/// <para><b>Where a call starts.</b> A pair with no snapshots row, or with a row built under an older <see cref="ObjectUsageChainVersion.Current"/>,
-/// has all three tables' rows deleted and is built from its oldest retained snapshot (a backfill). Otherwise the stepper's state is restored from
-/// the pair's snapshots rows (each node's last snapshot and kept start, the previous node and the previous carried server name) and the raw rows
-/// of each node's last snapshot, and the call goes on with the raw snapshots after the watermark. A backfill and a build one snapshot per call
-/// store the same rows, apart from <c>built_at</c>.</para>
+/// <para>A pair with no snapshots row, or built under an older <see cref="ObjectUsageChainVersion.Current"/>, is
+/// rebuilt from its oldest retained snapshot. Otherwise the state is restored and the build continues after the
+/// watermark.</para>
 ///
-/// <para><b>Two runs of one server's <c>index_object_stats</c> never overlap on one host, so the raw snapshots of a pair arrive in
-/// <c>collection_time</c> order and a snapshot once there is complete.</b> The daily run holds the per-(server, collector) <c>DetachedCollectorGate</c> slot,
-/// and the at-connect run and <c>snapshot_now</c> take that same slot before they run (<c>DarlingWorker.TryTakeInlineDailySlot</c>, called from
-/// <c>RunOnLoadAsync</c> and from the snapshot path), so an inline run never starts beside a scheduled one. A run with a non-daily schedule override runs
-/// under the per-server <c>CollectionGate</c>, which <c>snapshot_now</c> also takes. A snapshot's <c>collection_time</c> comes from
-/// <c>CollectionTimeClock.NextStrictlyAfter</c> per (server, collector), so no two snapshots of one server share a time and a later run never lands before
-/// an earlier one. The builder therefore never scans for a snapshot that is missing from the middle of what it has built, and a call that finds
-/// the watermark behind the newest snapshot just goes on from it. The invariant is per host: a second host writing the same store is not covered by
-/// it.</para>
+/// <para>It never scans for a snapshot missing mid-chain: a server's <c>index_object_stats</c> runs never overlap
+/// (<c>DetachedCollectorGate</c>, <c>DarlingWorker.TryTakeInlineDailySlot</c>, or <c>CollectionGate</c> for a non-daily
+/// override), and <c>CollectionTimeClock.NextStrictlyAfter</c> keeps times distinct. This holds per host only: a second
+/// host writing the same store is not covered.</para>
 ///
-/// <para><b>Raw rows are read in batches</b> of whole snapshots, so a pair with years of rows is never held in memory or in one long read.</para>
+/// <para>Raw rows are read in batches of whole snapshots, never one long read.</para>
 /// </summary>
 public static class ObjectUsageChainBuilder
 {
@@ -180,8 +171,7 @@ public static class ObjectUsageChainBuilder
     private readonly record struct ChainRow(DateTime Time, string? Server, string NodeKey, DateTime? KeptStart);
 
     /// <summary>
-    /// Builds up to <paramref name="maxSteps"/> snapshots of one pair's chain and returns how many it built. Zero means the chain was already
-    /// up to date. See the type's remarks for where it starts.
+    /// Builds up to <paramref name="maxSteps"/> snapshots of one pair's chain and returns how many. Zero means up to date.
     /// </summary>
     /// <param name="dataSource">The store, opened as a role that writes the <c>collect</c> schema.</param>
     /// <param name="serverId">The server's id.</param>
@@ -451,10 +441,9 @@ public static class ObjectUsageChainBuilder
     }
 
     /// <summary>
-    /// Puts the stepper where the chain's last snapshot left it. The fold's state is each node's last snapshot, its kept start and that
-    /// snapshot's deduped counters, the node and the carried server name of the snapshot before, and the first snapshot (for the node baseline's
-    /// start rule). All but the counters come from the chain rows, and the counters from the raw rows of each node's last snapshot. An unnamed
-    /// node exists in the fold only until a name takes it over, so it is restored only while no snapshot has had a name.
+    /// Puts the stepper where the chain's last snapshot left it. The state is each node's last snapshot, its kept start and deduped counters, the node and carried server name of the snapshot before,
+    /// and the first snapshot (for the node baseline's start rule). All but the counters come from the chain rows, the counters from the raw rows of each node's last snapshot.
+    /// An unnamed node exists in the fold only until a name takes it over, so it is restored only while no snapshot has had a name.
     /// </summary>
     private static async Task RestoreAsync(
         NpgsqlConnection connection, int serverId, string databaseName, List<ChainRow> chain, ObjectUsageStepper stepper,

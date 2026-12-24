@@ -13,27 +13,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Arms exactly one out-of-band wait sample against a server-scoped read that is still in flight (#2880), and
-/// disarms when the read ends.
+/// Arms one out-of-band wait sample against a server-scoped read still in flight (#2880), disarmed when the read ends.
 ///
-/// <para><b>One timer, one evaluation, one probe — never a loop.</b> #2880's first constraint is "one shot,
-/// never retried", and this is that constraint expressed as structure rather than as a flag somebody has to
-/// remember to check: the arm waits <see cref="StallWaitProbePolicy.TriggerElapsedFor"/> once, asks
-/// <see cref="StallWaitProbePolicy.Decide"/> once, and is finished either way.
-/// <c>StallWaitProbePolicyTests.TheArm_WaitsOnce_FiresOnce_AndNeverRetries</c> counts the delays and the
-/// fires, so a regression to a polling loop that re-evaluates — the obvious "improvement", and the one that
-/// would put a second query on a struggling target every cycle — fails a test instead of shipping.</para>
+/// <para>One wait (<see cref="StallWaitProbePolicy.TriggerElapsedFor"/>), one
+/// <see cref="StallWaitProbePolicy.Decide"/>, one probe, never a loop, which would query a struggling target every
+/// cycle.</para>
 ///
-/// <para><b>The probe is never awaited by the read it observes.</b> <see cref="Start"/> hands
-/// <paramref name="fire"/> a task it does not join, and the arm's own task is not joined either. That is the
-/// bound that matters most and the reason the sample is stored on its own row rather than folded onto the
-/// stalled run's <c>collection_log</c> row: a run that waited for its own watchdog would carry the wait in
-/// <c>duration_ms</c> and could push it into the residual, which is precisely the misattribution the phase
-/// split exists to end — and it would delay the next collector on a server whose sweep is already blown.</para>
-///
-/// <para><b>Disposal cancels the arm, never the probe.</b> A fired probe has its own budget
-/// (<see cref="StallWaitProbePolicy.HardBudget"/>) and must survive the read ending, because the read ending
-/// IS the abandon the sample explains. Disposing the arm only stops a sample that has not fired yet.</para>
+/// <para>Neither the read nor anyone joins the probe's task, and the sample gets its own row, so it cannot inflate
+/// <c>duration_ms</c> or delay the next collector. Disposal cancels the arm, never a fired probe, which has its own
+/// <see cref="StallWaitProbePolicy.HardBudget"/> and must outlive the read.</para>
 /// </summary>
 public sealed class StallProbeArm : IDisposable
 {
@@ -54,31 +42,19 @@ public sealed class StallProbeArm : IDisposable
     public int Fires => Volatile.Read(ref _fires);
 
     /// <summary>
-    /// Arms a read. Returns an arm to dispose when the read ends — always non-null, so a caller cannot
-    /// accidentally skip disposal on the not-armed path, and <see cref="Delays"/> is what says whether a timer
-    /// was ever started.
+    /// Arms a read. Always returns a non-null arm to dispose; <see cref="Delays"/> says whether a timer started.
     /// </summary>
-    /// <param name="engine">The target's engine; only SQL Server is armed. See <see cref="StallWaitProbePolicy.Decide"/>.</param>
-    /// <param name="wallClockBudget">
-    /// The collector's <c>PerItemWallClockBudget</c>. Null leaves the arm inert — no timer, no allocation
-    /// beyond the arm itself — which is every collector but the four that declare one.
-    /// </param>
+    /// <param name="engine">The target's engine; only SQL Server is armed.</param>
+    /// <param name="wallClockBudget">The collector's <c>PerItemWallClockBudget</c>; null leaves the arm inert.</param>
     /// <param name="observe">
-    /// Reads the live client-side state at the trigger instant. Called at most once, from the arm's own task,
-    /// so it must be safe to call while the drain is reading.
+    /// Reads live client state at the trigger, once, from the arm's task, so it must be safe while the drain reads.
     /// </param>
     /// <param name="fire">
-    /// Dispatches the probe. Its task is deliberately NOT awaited (see the type comment), so it must handle
-    /// its own failures; anything it throws synchronously is swallowed here rather than reaching the sweep.
+    /// Dispatches the probe. Not awaited, so it handles its own failures; synchronous throws are swallowed.
     /// </param>
-    /// <param name="onDecision">
-    /// Optional: told every decision, fired or not, with the policy's reason. The logging seam, kept out of
-    /// this type so the arm has no logger dependency and stays in the dependency-free collector library.
-    /// </param>
+    /// <param name="onDecision">Optional: told every decision with the policy's reason, so the arm needs no logger.</param>
     /// <param name="delay">
-    /// Optional: how the arm waits. Defaults to <see cref="Task.Delay(TimeSpan, CancellationToken)"/>;
-    /// injectable so a pin can drive the trigger deterministically and COUNT the waits, which is how the
-    /// one-shot claim is asserted rather than asserted about.
+    /// Optional: how the arm waits, default <see cref="Task.Delay(TimeSpan, CancellationToken)"/>; injectable for tests.
     /// </param>
     public static StallProbeArm Start(
         CollectorTargetEngine engine,
@@ -153,13 +129,9 @@ public sealed class StallProbeArm : IDisposable
     }
 
     /// <summary>
-    /// Disarms a sample that has not fired. A fired probe is untouched — see the type comment.
-    ///
-    /// <para><b>Idempotent, and that is load-bearing rather than defensive.</b> The call site disarms
-    /// EXPLICITLY the moment the read it observes is over, and keeps a <c>using</c> for the paths that leave
-    /// by exception — so two disposals is the ordinary case, not a mistake. Without the guard the second one
-    /// would throw <see cref="ObjectDisposedException"/> out of a <c>using</c> during a collector's storage
-    /// phase.</para>
+    /// Disarms a sample that has not fired. A fired probe is untouched.
+    /// Idempotent by necessity: the call site disarms explicitly when the read ends and keeps a <c>using</c> for the exception
+    /// paths, so two disposals is the ordinary case and must not throw <see cref="ObjectDisposedException"/>.
     /// </summary>
     public void Dispose()
     {

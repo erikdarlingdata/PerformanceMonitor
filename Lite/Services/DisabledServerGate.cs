@@ -17,10 +17,9 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The rule behind #9084: turning collection off for a server is how a person tells Lite to leave it alone (a maintenance window,
-/// a load test, a timed demo), so no background loop sends it a query. The collectors and the periodic connection check already
-/// obey it. This is the same answer for the Overview alert sweep, which used to run its live msdb reads for every server in the list.
-/// A person's own Connect or Refresh on a server is not a background loop and does not go through here.
+/// #9084: turning collection off for a server tells Lite to leave it alone (a maintenance window, a load test, a timed
+/// demo), so no background loop queries it. The collectors, the periodic connection check and the Overview alert sweep
+/// obey it. A person's own Connect or Refresh is not a background loop and does not go through here.
 /// </summary>
 internal static class DisabledServerGate
 {

@@ -24,9 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>create_plan_guide</c> (#6569, slice 2a) and <c>drop_plan_guide</c> (slice 2b): the fifth and sixth Level 3 server action tools, in the shape of <c>recompile_module</c> (the gate for a dry run too, the executor's
-/// own checks, the journal) with an undo. Its definition is journaled whole, so a person's undo drops the guide by name (<see cref="UndoPlanChangeAsync"/>) and the drop
-/// journals the definition it read, so a person's undo re-creates the guide from it (slice 2b). Every value reaches the server as a parameter of <c>sys.sp_create_plan_guide</c>; none is spliced into batch text.
+/// <c>create_plan_guide</c> (#6569) and <c>drop_plan_guide</c>: Level 3 server action tools in the shape of <c>recompile_module</c> (the gate for a dry run too,
+/// the executor's checks, the journal) with an undo. The create journals its definition so an undo drops the guide by name (<see cref="UndoPlanChangeAsync"/>), and the
+/// drop journals the definition it read so an undo re-creates it. Every value reaches the server as a parameter of <c>sys.sp_create_plan_guide</c>, none spliced into batch text.
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -168,9 +168,9 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// A person's undo of a plan guide create (#6569, slice 2a), run by <see cref="UndoPlanChangeAsync"/> in the same show-then-confirm shape as a plan undo. It drops the guide by name
-    /// through the executor's drop, which drops only a guide that still holds the journaled statement and hints (<c>guide_changed</c> otherwise). A guide that is already gone is
-    /// <c>guide_not_found</c>: the answer says so and nothing changes. The gate is that server's <c>create_plan_guide</c> switch and remediation login.
+    /// A person's undo of a plan guide create (#6569), run by <see cref="UndoPlanChangeAsync"/> in the show-then-confirm shape of a plan undo. It drops the guide by
+    /// name through the executor's drop, which drops only a guide that still holds the journaled statement and hints (<c>guide_changed</c> otherwise). A guide already
+    /// gone is <c>guide_not_found</c> and nothing changes. The gate is that server's <c>create_plan_guide</c> switch and remediation login.
     /// </summary>
     private static async Task<PlanUndoAnswer> DecideAndRunGuideUndoAsync(AgentChangeUndo.PlanUndoSession session, NpgsqlDataSource owner, ILogger logger,
         bool confirm, string? shownStatement, CancellationToken ct)
@@ -280,9 +280,8 @@ public sealed partial class DarlingMcpPlanForceTools
         new { name = guide.Name, type = guide.Type, statement = guide.Statement, module = ObjectModule(guide), module_or_batch = guide.ModuleOrBatch, @params = guide.Params, hints = guide.Hints };
 
     /// <summary>
-    /// An OBJECT guide's module name (<c>[schema].[name]</c>), under its own key. <c>module_or_batch</c> holds batch text for a SQL guide, so the data-detail
-    /// masker withholds it; an object's name is kept at every level, as it is everywhere else in an answer, so the module needs a key of its own that is kept.
-    /// Null for a SQL or TEMPLATE guide.
+    /// An OBJECT guide's module name (<c>[schema].[name]</c>) under its own key. <c>module_or_batch</c> holds batch text for a SQL guide, so the data-detail
+    /// masker withholds it, while an object's name is kept at every level. Null for a SQL or TEMPLATE guide.
     /// </summary>
     private static string? ObjectModule(PlanGuideDefinition guide) =>
         string.Equals(guide.Type, "OBJECT", StringComparison.OrdinalIgnoreCase) ? guide.ModuleOrBatch : null;
@@ -412,10 +411,10 @@ public sealed partial class DarlingMcpPlanForceTools
     }
 
     /// <summary>
-    /// A person's undo of a plan guide drop (#6569, slice 2b), run by <see cref="UndoPlanChangeAsync"/> in the same show-then-confirm shape as a plan undo. It re-creates the guide
-    /// from the definition the drop journaled, through the create path (the name must be free, an OBJECT guide's module must still hold the statement, the new guide is validated and
-    /// dropped again when it is invalid), and disables it when it was disabled. A name that exists now is <c>guide_exists</c>: the answer says so and nothing changes. The gate is that
-    /// server's <c>drop_plan_guide</c> switch and remediation login, the switch of the action being undone.
+    /// A person's undo of a plan guide drop (#6569), run by <see cref="UndoPlanChangeAsync"/> in the show-then-confirm shape of a plan undo. It re-creates the guide
+    /// from the journaled definition through the create path (the name must be free, an OBJECT guide's module must still hold the statement, an invalid new guide is
+    /// dropped again) and disables it when it was disabled. A name that exists now is <c>guide_exists</c> and nothing changes. The gate is the <c>drop_plan_guide</c>
+    /// switch and remediation login of the action being undone.
     /// </summary>
     private static async Task<PlanUndoAnswer> DecideAndRunGuideRecreateUndoAsync(AgentChangeUndo.PlanUndoSession session, NpgsqlDataSource owner, ILogger logger,
         bool confirm, string? shownStatement, CancellationToken ct)

@@ -1,9 +1,8 @@
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// The time column and the dimension keys of the core tables, so the exporter can write
-/// `time_column`/`kind`/`key_columns` for every core manifest entry. A loader reads these from the manifest and needs
-/// no hard-coded map of its own. The same facts are in the file contract.
+/// The time column and dimension keys of the core tables, so the exporter writes `time_column`/`kind`/`key_columns` for every
+/// core manifest entry and a loader needs no hard-coded map. The file contract holds the same facts.
 /// </summary>
 public static class CoreTableMetadata
 {
@@ -44,9 +43,8 @@ public static class CoreTableMetadata
 
     /// <summary>
     /// Returns a copy of <paramref name="entry"/> with <see cref="ManifestTableEntry.TimeColumn"/>,
-    /// <see cref="ManifestTableEntry.Kind"/> and <see cref="ManifestTableEntry.KeyColumns"/> filled in from this
-    /// class's maps. <see cref="ManifestTableEntry"/> is not a record (it carries too many optional, per-exporter
-    /// fields for a `with` expression to stay readable), so every field is copied explicitly here.
+    /// <see cref="ManifestTableEntry.Kind"/> and <see cref="ManifestTableEntry.KeyColumns"/> filled in from this class's maps.
+    /// <see cref="ManifestTableEntry"/> is not a record (too many optional fields for a `with` expression), so every field is copied.
     /// </summary>
     public static ManifestTableEntry WithMetadata(ManifestTableEntry entry) => new()
     {

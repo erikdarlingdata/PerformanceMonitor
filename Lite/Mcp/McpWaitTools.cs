@@ -130,14 +130,15 @@ public sealed class McpWaitTools
                     return precondition;
                 }
 
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.WaitStats, resolved.ServerId, typesStart, windowEnd, "wait_stats");
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
-                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.WaitStats, resolved.ServerId, typesStart, windowEnd, "wait_stats", $"No wait types recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."))
+                        McpQueryTools.QuietWindowMessage(emptyNotice, $"No wait types recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No wait stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: nothing has been stored for this server at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled."),
-                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, typesStart, windowEnd, "wait_stats");
+                    dataService, emptyNotice, resolved.ServerId, typesStart, windowEnd);
             }
 
             return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
@@ -205,8 +206,10 @@ public sealed class McpWaitTools
 
                 /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
                    store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "wait_stats", trendStart, windowEnd);
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
-                    TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitTypes.Load(), collected),
+                    TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitTypes.Load(), collected,
+                        watched.Sentence, watched.Kind == WatchKind.NotHeld),
                     dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats");
             }
 
@@ -226,7 +229,7 @@ public sealed class McpWaitTools
         }
     }
 
-    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. Raise limit or narrow hours_back when truncated is true. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or narrow hours_back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetWaitingTasks(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -235,6 +238,7 @@ public sealed class McpWaitTools
         [Description("Maximum rows to return, newest capture first. Default 30. This is what bounds the page: read truncated to know whether the window held more.")] int limit = 30,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(McpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
@@ -245,7 +249,7 @@ public sealed class McpWaitTools
             var hoursError = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd);
             if (hoursError != null) return hoursError;
 
-            var limitError = McpHelpers.ValidateTop(limit);
+            var limitError = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
             if (limitError != null) return limitError;
 
             /* #5244: database_name appended LAST (H1). The reader already takes a database list, so the one name rides it
@@ -255,7 +259,7 @@ public sealed class McpWaitTools
 
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal. The read was UNBOUNDED with a Take(limit) on top, and the envelope stated no bound. */
-            var rows = await dataService.GetWaitingTasksAsync(resolved.ServerId, hours_back, databaseNames: database == null ? null : new[] { database }, asOfUtc: windowEnd, limit: limit + 1, includeMonitor: include_monitor);
+            var rows = await dataService.GetWaitingTasksAsync(resolved.ServerId, hours_back, databaseNames: database == null ? null : new[] { database }, asOfUtc: windowEnd, limit: offset + limit + 1, includeMonitor: include_monitor);
 
             /* #4966: where this server's waiting_tasks start for the window, beside the page cut below — truncated
                says the window held more than limit, this says the store did not hold the window's head. The page's
@@ -288,8 +292,11 @@ public sealed class McpWaitTools
                             notice.AsHints()), requestedStart, "waiting_tasks"));
             }
 
-            var truncated = rows.Count > limit;
-            var page = truncated ? rows.Take(limit).ToList() : rows;
+            if (rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No waiting tasks past offset {offset}: the window holds {rows.Count}.");
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var page = fromOffset.Take(limit).ToList();
 
             var result = page.Select(r => new
             {
@@ -306,10 +313,10 @@ public sealed class McpWaitTools
                 blocking_session_ids = r.BlockingSessionIds,
                 database_name = r.DatabaseName,
                 resource_description = r.ResourceDescription,
-                collection_time = r.CollectionTime.ToString("o")
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime)
             });
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 /* #3541 A3: the envelope was bare — server and rows, no window, no count, no bound. Now the
@@ -334,6 +341,8 @@ public sealed class McpWaitTools
                 order = "collection_time_desc",
                 tasks = result
             }, McpHelpers.JsonOptions);
+            return McpResponseBudget.CapWaitingTasksReply(reply, offset, windowEnd, truncated,
+                page.Select(r => McpHelpers.FormatEffectiveStart(r.CollectionTime)).ToList());
         }
         catch (Exception ex)
         {

@@ -10,13 +10,10 @@ using PerformanceMonitor.Exporter.Vendor.PerformanceMonitor;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the nine system_health window tables in one pass: one store query streams
-/// collect.system_health_events for the window, each row is parsed in C# (the vendored
-/// PerformanceMonitor.Common.SystemHealthParser for every event except scheduler_monitor,
-/// which never carries the fields that parser expects -- see SchedulerMonitorParser), and the
-/// shredded records are appended straight to one DuckDB appender per requested output table.
-/// Only tables actually requested via --tables are created and written; an event that maps to
-/// a table not requested is parsed (it's one pass) but simply not appended anywhere.
+/// Exports the nine system_health window tables in one pass: one store query streams collect.system_health_events,
+/// each row is parsed in C# (the vendored PerformanceMonitor.Common.SystemHealthParser, except scheduler_monitor,
+/// which lacks the fields that parser expects, see SchedulerMonitorParser) and appended to one DuckDB appender per
+/// table requested via --tables. An event mapping to an unrequested table is parsed but not appended.
 /// </summary>
 public static class SystemHealthExporter
 {
@@ -99,13 +96,10 @@ public static class SystemHealthExporter
     }
 
     /// <summary>
-    /// Dispatches one system_health row to whichever requested output table(s) its event_type
-    /// maps to, exactly the way PerformanceMonitor.Common.SystemHealthParser.ParseInto
-    /// dispatches: the four sp_server_diagnostics component shreds are all attempted per
-    /// event, each a no-op unless its own component node is present. A parser returning null
-    /// because the whole event XML failed to parse is counted as missing for every table that
-    /// event_type could have produced; a component parser returning null because its node is
-    /// simply absent (a different component's event) is normal routing, not a miss.
+    /// Dispatches one system_health row to the requested output tables its event_type maps to, as
+    /// PerformanceMonitor.Common.SystemHealthParser.ParseInto does: the four sp_server_diagnostics component shreds are all
+    /// attempted per event, each a no-op unless its component node is present. A null from a whole-event parse failure
+    /// counts as missing for every table that event_type could produce. A null for an absent component node is normal routing.
     /// </summary>
     private static void RouteEvent(
         string sourceStore, string serverName, DateTime collectionTime, DateTime? eventTime,

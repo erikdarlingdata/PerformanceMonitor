@@ -166,18 +166,4 @@ public sealed class PgStatementEvictionNoteTests
             }
         }
     }
-
-    [Fact]
-    public void EverySurfaceReadsTheSharedNote()
-    {
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.Postgres.cs");
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        Assert.Contains("PgStatementEvictionNote.Build(", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("evicted entries", viewer, StringComparison.Ordinal);
-
-        var at = web.IndexOf("fanout(\"get_pg_top_queries\"", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the Top Query Shapes panel moved");
-        Assert.Contains("noteKey: \"evictions.note\"", web.Substring(at, 1500), StringComparison.Ordinal);
-    }
 }

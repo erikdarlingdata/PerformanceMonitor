@@ -32,7 +32,6 @@ public sealed class CultureInvariantTimestampLiteralTests
         @"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}(\.\d{1,6})?)?$", RegexOptions.CultureInvariant);
 
     private const string Legacy = TimescaleSupport.QueryStatsHourlyView;
-    private const string Successor = TimescaleSupport.QueryStatsIntervalHourlyView;
 
     private static readonly DateTime Now = new(2026, 11, 11, 2, 0, 0, DateTimeKind.Utc);
 

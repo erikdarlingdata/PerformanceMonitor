@@ -12,11 +12,9 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #4999: one detached run as the hang watchdog sees it (<see cref="DarlingWorker.WatchDailyRuns"/>), a daily
-/// collector's run or one of the four that are detached by name: which server and collector it is, when it began
-/// executing, and whether the watchdog has warned about it yet. It is created once the run is executing (for a daily
-/// run, once it holds its permit), so the clock it carries is the run's own execution time and never the time it
-/// spent waiting for a permit, and it ends when the run does.
+/// #4999: one detached run as the hang watchdog sees it (<see cref="DarlingWorker.WatchDailyRuns"/>): which server and collector,
+/// when it began executing, and whether the watchdog has warned yet. It is created once the run executes (a daily run holds its
+/// permit by then), so the clock is execution time and never permit wait, and it ends when the run does.
 /// </summary>
 internal sealed class DailyRunWatch : IDisposable
 {
@@ -24,14 +22,11 @@ internal sealed class DailyRunWatch : IDisposable
     private int _warned;
     private int _ended;
 
-    /// <summary>A watch for the run of <paramref name="collectorName"/> on one server, which began at <paramref name="startedUtc"/>.</summary>
-    /// <param name="serverId">The store's id for the server, which keys the run's single-flight slot.</param>
-    /// <param name="serverName">The server's display name, which is what the warning names.</param>
+    /// <summary>A watch for <paramref name="collectorName"/>'s run on one server, begun at <paramref name="startedUtc"/>.</summary>
+    /// <param name="serverId">The store's server id, which keys the run's single-flight slot.</param>
+    /// <param name="serverName">The display name the warning uses.</param>
     /// <param name="collectorName">The collector the run is for.</param>
-    /// <param name="holdsPermit">
-    /// Whether the run holds one of the fleet's daily-run permits while it executes: true for a daily run, false for a
-    /// run detached by name, which takes none. The warning says which, so it never claims a permit the run does not hold.
-    /// </param>
+    /// <param name="holdsPermit">True for a daily run, false for one detached by name (no permit). The warning says which.</param>
     /// <param name="startedUtc">When the run began executing.</param>
     /// <param name="onEnded">Called once, when the run ends and the watch is disposed.</param>
     internal DailyRunWatch(

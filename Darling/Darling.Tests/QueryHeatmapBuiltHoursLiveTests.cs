@@ -621,6 +621,43 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     });
 
     /// <summary>
+    /// #11775: a day request at 5-minute bins and 2016 cells (the Web Queries page's 288 columns by 7 rows) is answered with more than 1000 cells,
+    /// reads its whole hours from the hourly cell table, and gives the whole-window reply. A 10-minute request over the same day reads none.
+    /// </summary>
+    [Fact]
+    public Task TheWebPagesDayRequest_FiveMinuteBinsAt2016Cells_IsAnsweredFromTheBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(40);
+        var start = end.AddHours(-24);
+        await SeedGridAsync(connection, a.AddHours(-24), a.AddMinutes(55), hashes: 7, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-24), a.AddHours(1), Hours(a.AddHours(-24), 25), ct);
+
+        var page = await ToolAsync(pg, end, 24, Bin, DarlingMcpQueryHeatmapTools.MaxCellLimit, DatabaseFilter.One(null), bound: true, ct);
+        using (var json = System.Text.Json.JsonDocument.Parse(page))
+        {
+            Assert.False(json.RootElement.TryGetProperty("message", out _), page.Length > 300 ? page[..300] : page);
+            Assert.True(json.RootElement.GetProperty("cell_count").GetInt32() > 1000, "a day of 5-minute bins holds more cells than the old cap of 1000");
+        }
+
+        Assert.Equal(await ToolAsync(pg, end, 24, Bin, DarlingMcpQueryHeatmapTools.MaxCellLimit, DatabaseFilter.One(null), bound: false, ct), page);
+
+        /* The /api/read/get_query_heatmap row clamps limit to 1..MaxCellLimit: limit=2016 reaches the tool as 2016 and the reply is the tool's own, not a 1000-cell cut. */
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString(
+            "?server_name=" + Uri.EscapeDataString(ServerName) + "&hours=24&bucket_minutes=5&limit=2016&as_of=" + Uri.EscapeDataString(AsOf(end)));
+        Assert.Equal(page, await DarlingWebEndpoints.BuildReadDispatch()["get_query_heatmap"](context, pg, null!));
+
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, DarlingMcpQueryHeatmapTools.MaxCellLimit + 1, 80, bound: true, ct);
+        Assert.Equal(1, read.Statements);
+        Assert.True(read.BuiltHours >= 22, $"built hours {read.BuiltHours}");
+        Assert.True(read.RawReads <= 2, $"raw statements {read.RawReads}");
+
+        /* A 10-minute width is not the table's, so the same day reads no built hour. */
+        var tenMinutes = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 10, 1001, 80, bound: true, ct);
+        Assert.Equal(0, tenMinutes.BuiltHours);
+    });
+
+    /// <summary>
     /// A slice whose floor sits on an hour starts one microsecond below that hour, which leaves no start edge: its first raw range would be (hour - 1 microsecond,
     /// hour - 1 microsecond], a statement over no instant. A cap of 169 reads 25 bins, back to two hours before the newest bin, over two built hours: the plan's raw
     /// ranges are the end edge alone and the slice runs one raw statement, where a window that starts inside an hour keeps both edges. The reply is the whole-window reply.

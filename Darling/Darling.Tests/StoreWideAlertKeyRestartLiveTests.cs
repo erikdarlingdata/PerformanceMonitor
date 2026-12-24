@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -280,6 +281,48 @@ public sealed class StoreWideAlertKeyRestartLiveTests
             Assert.Equal(new[] { JobA, JobA }, rearms);
             Assert.Equal(2, await CountAsync(connection, StuckRows));
             Assert.Equal(2, await CountAsync(connection, StuckRows + " AND context_json::jsonb ->> 'PolicyJobStep' = 'ReArmed'"));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(ConnectionString!, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task APlanContentAlert_AndAToastSlackAlert_AreReadBackAsOpen_AfterARestart()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the live open-alert read test (it mints its own scratch database).");
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var connection = await OpenAsync(scratch);
+        var bodySucceeded = false;
+        try
+        {
+            static DarlingStoreMetricsReader.StoreMetricRow Dimension(long liveBytes) => new(
+                StoreSelfMetrics.DimensionObjectKind, PayloadDimensions.QueryPlanDimTable,
+                new DateTime(2026, 9, 20, 12, 0, 0, DateTimeKind.Unspecified),
+                TotalBytes: 1, CompressedBeforeBytes: null, CompressedAfterBytes: null, ChunkCount: null, RowCount: null,
+                EnabledServerCount: null, ToastBytes: 100L << 30, ToastLiveBytes: liveBytes);
+
+            var start = DateTime.UtcNow;
+            await using (var first = new Process(scratch.ConnectionString, start))
+            {
+                await first.Evaluator.ApplyPlanContentDefaultRowsAsync(true, Ct);
+                await first.Evaluator.ApplyToastSlackAsync(new[] { Dimension(30L << 30) }, Ct);
+            }
+
+            Assert.Equal(1, await CountAsync(connection, "metric_name = 'Store Plan Content Default Rows'"));
+            Assert.Equal(1, await CountAsync(connection, "metric_name = 'Store TOAST Slack'"));
+
+            /* The restart finds both conditions gone. Each writes its Cleared row only if its alert is read back as open. */
+            await using (var second = new Process(scratch.ConnectionString, start.AddMinutes(1)))
+            {
+                await second.Evaluator.ApplyPlanContentDefaultRowsAsync(false, Ct);
+                await second.Evaluator.ApplyToastSlackAsync(new[] { Dimension(95L << 30) }, Ct);
+            }
+
+            Assert.Equal(1, await CountAsync(connection, "metric_name = 'Store Plan Content Default Rows Cleared'"));
+            Assert.Equal(1, await CountAsync(connection, "metric_name = 'Store TOAST Slack Cleared'"));
             bodySucceeded = true;
         }
         finally

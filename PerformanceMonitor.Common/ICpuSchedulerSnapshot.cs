@@ -9,18 +9,9 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The host-neutral read surface of a single <c>cpu_scheduler_stats</c> snapshot — EXACTLY the properties the
-/// shared <see cref="CpuSchedulerMetrics.BuildMetrics"/> metric projection and
-/// <see cref="CpuSchedulerMetrics.ClassifyCpuPressure"/> pressure banding read off the latest row. Both apps'
-/// snapshot types implement this so that (previously byte-identical) projection lives once in Common: Lite's
-/// <c>CpuSchedulerSnapshot</c> class (DuckDB reads) and the Darling viewer's <c>CpuSchedulerSnapshot</c>
-/// positional record (Postgres reads). <c>collection_time</c> is deliberately absent — the projection never
-/// reads it (the render method keeps its own per-app time handling).
-///
-/// The two averaged/percentage columns are surfaced here as <see cref="double"/> (the natural computational
-/// type): Lite already stores them as <c>double</c>, so it satisfies these implicitly; the Darling record
-/// stores them as Postgres-<c>NUMERIC</c> <c>decimal</c> and satisfies them with a tiny explicit-interface
-/// widening cast. Everything else matches by name and type across both snapshot declarations.
+/// The fields of one <c>cpu_scheduler_stats</c> row that <see cref="CpuSchedulerMetrics.BuildMetrics"/> and
+/// <see cref="CpuSchedulerMetrics.ClassifyCpuPressure"/> read. Lite's <c>CpuSchedulerSnapshot</c> and the Darling viewer's record
+/// both implement it. The averaged columns are <see cref="double"/>: Darling's record widens its PostgreSQL <c>decimal</c>.
 /// </summary>
 public interface ICpuSchedulerSnapshot
 {

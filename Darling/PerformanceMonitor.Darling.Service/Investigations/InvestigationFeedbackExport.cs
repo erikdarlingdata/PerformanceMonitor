@@ -27,20 +27,14 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 public sealed record InvestigationExportOutcome(int Cases, int HeldBack, bool Truncated, bool Refused);
 
 /// <summary>
-/// The export of the investigation cases that have feedback (#6236, part of #5632): the test set an operator replays their own
-/// agent on. One JSON object per case, one case per line: <c>request_id</c>, <c>alert</c> (the request: server, family, first metric,
-/// when and how often it fired), <c>brief</c> (the alert and the evidence the agent was given), <c>report</c> (what it wrote) and
-/// <c>feedback</c> (the verdict, corrected verdict, missed step and comment people recorded).
-///
-/// <para><b>One pipeline for the command line and the web download.</b> Both call <see cref="WriteAsync"/>, so the same rows at the
-/// same <c>mcp.dataDetail</c> give the same bytes. A case goes through <see cref="InvestigationToolCore.ReportsAnswer"/> at that
-/// level (free text, evidence, a stored brief weaker than the level, and a person's login are masked as
-/// <c>get_investigation_reports</c> masks them), then through the credential-statement check, then through the whole-answer masking
-/// pass the MCP host applies. A line the check cannot read refuses the whole export, so a partial file never reads as a smaller test
-/// set. Cases are read a page at a time and written one at a time.</para>
-///
-/// <para>A case a live practice request replays is left out, as the investigations arm's report read leaves out its answer, and it is
-/// left out of every other case's <c>earlier_reports</c> and <c>prior_links</c> (<see cref="InvestigationReplayFilter"/>).</para>
+/// Exports the investigation cases that have feedback (#6236, part of #5632) as one JSON line each (<c>request_id</c>,
+/// <c>alert</c>, <c>brief</c>, <c>report</c>, <c>feedback</c>), a test set for replaying an operator's own agent.
+/// <para>The command line and web download both call <see cref="WriteAsync"/>, so the same rows and <c>mcp.dataDetail</c> give
+/// the same bytes. A case goes through <see cref="InvestigationToolCore.ReportsAnswer"/> (masked like
+/// <c>get_investigation_reports</c>), then the credential-statement check, then the MCP host's whole-answer masking. An
+/// unreadable line refuses the whole export, so a partial file never looks like a smaller test set. Cases are paged.</para>
+/// <para>A case a live practice request replays is left out, also from other cases' <c>earlier_reports</c> and
+/// <c>prior_links</c> (<see cref="InvestigationReplayFilter"/>).</para>
 /// </summary>
 public static class InvestigationFeedbackExport
 {
@@ -65,10 +59,9 @@ public static class InvestigationFeedbackExport
     }
 
     /// <summary>
-    /// Finds the one registered server <paramref name="name"/> names, over every registry row (a server that was disabled still has
-    /// cases). The name is the storage name or the display name, ignoring case; a partial name matches nothing, because a file meant
-    /// for one server must never hold another's cases. Two registrations that carry the name are refused with their storage names.
-    /// A blank name is no server filter.
+    /// Finds the one registered server <paramref name="name"/> names, over every registry row (a disabled server still has cases). The name is the
+    /// storage name or the display name, ignoring case. A partial name matches nothing, because a file meant for one server must never hold
+    /// another's cases. Two registrations carrying the name are refused with their storage names. A blank name is no server filter.
     /// </summary>
     public static async Task<(int? ServerId, string? Label, string? Error)> ResolveServerAsync(
         NpgsqlDataSource dataSource, string? name, CancellationToken cancellationToken)
@@ -97,9 +90,8 @@ public static class InvestigationFeedbackExport
     }
 
     /// <summary>
-    /// Writes the cases of the filter to <paramref name="output"/> as UTF-8 JSON lines (no byte order mark, a line feed after each),
-    /// newest request first, one case at a time. Returns what it wrote; when <see cref="InvestigationExportOutcome.Refused"/> is set
-    /// the caller discards what the stream holds.
+    /// Writes the cases of the filter to <paramref name="output"/> as UTF-8 JSON lines (no byte order mark, a line feed after each), newest request
+    /// first. When <see cref="InvestigationExportOutcome.Refused"/> is set the caller discards what the stream holds.
     /// </summary>
     public static Task<InvestigationExportOutcome> WriteAsync(
         InvestigationRequestStore store, DateTime? sinceUtc, DateTime? untilUtc, int? serverId, string? verdict,

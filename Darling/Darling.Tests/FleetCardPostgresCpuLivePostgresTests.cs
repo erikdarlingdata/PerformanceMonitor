@@ -121,10 +121,11 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
 
             /* Every server collected 30 seconds ago, so freshness is Fresh for all four and the CPU row is
                the only thing that varies. Without this they would all band on collection state, which is
-               the reading the issue is about replacing. */
+               the reading the issue is about replacing. The self-hosted target takes its fresh row from pg_database_stats
+               below, because the CPU collector never runs on it (#12431). */
             foreach (var (id, name) in new[]
             {
-                (AuroraServerId, AuroraName), (SelfHostedServerId, SelfHostedName),
+                (AuroraServerId, AuroraName),
                 (AuroraSilentServerId, AuroraSilentName), (SqlServerServerId, SqlServerName),
                 (AuroraNoCapacityServerId, AuroraNoCapacityName),
             })
@@ -164,11 +165,20 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
 
             /* The SQL Server arm, so "additive only" is asserted against a live read rather than argued. */
             await InsertSqlServerCpuAsync(connection, SqlServerServerId, SqlServerName, now.AddMinutes(-1), 30, 4, ct);
+            /* A current grant snapshot without waiters: memory is measured only when one was taken in the card's window (#13018). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO memory_grant_stats (collection_id, collection_time, server_id, server_name, granted_memory_mb, waiter_count, timeout_error_count_delta, forced_grant_count_delta) VALUES ($1, $2, $3, $4, 100, 0, 0, 0)",
+                CollectionIdGenerator.Next(), DateTime.SpecifyKind(now.AddMinutes(-1), DateTimeKind.Unspecified), SqlServerServerId, SqlServerName);
 
             /* #3539: the PostgreSQL deadlock arm. The pg_database_stats collector's health row makes the
                two targets COVERED; the counter series below is what the count is differenced from. */
             await InsertCollectionLogAsync(connection, AuroraServerId, AuroraName, now.AddSeconds(-30), ct, PgDatabaseStatsCollector.Instance.Name);
-            await InsertCollectionLogAsync(connection, SelfHostedServerId, SelfHostedName, now.AddSeconds(-30), ct, PgDatabaseStatsCollector.Instance.Name);
+            /* A zero is measured only over a window watched from end to end (#12948), so this target's runs span the hour. */
+            foreach (var minutesAgo in new[] { 60, 50, 40, 30, 20, 10, 0.5 })
+            {
+                await InsertCollectionLogAsync(connection, SelfHostedServerId, SelfHostedName, now.AddMinutes(-minutesAgo), ct, PgDatabaseStatsCollector.Instance.Name);
+            }
+
             /* Database "orders": 40 -> 42 -> 42 -> 45 = 2 + 0 + 3 = 5 new deadlocks. */
             await InsertPgDatabaseStatsAsync(connection, AuroraServerId, AuroraName, "orders", now.AddMinutes(-40), 40, ct);
             await InsertPgDatabaseStatsAsync(connection, AuroraServerId, AuroraName, "orders", now.AddMinutes(-30), 42, ct);
@@ -303,12 +313,12 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
             Assert.Equal(FleetCpuSource.RingBuffer, sqlServer.CpuSource);
             Assert.Null(sqlServer.InstanceCpuPercent);
             /* #3272's other half, live: the same engine gate that made the Aurora card claim nothing must
-               leave a SQL Server card MEASURED. Healthy here is earned — the views exist for this engine
-               and hold no pressure, no blocking and no deadlock for this sentinel. The unit matrix covers
-               the Warning and Critical arms; what this adds is that the gate reads the real column. */
+               leave a SQL Server card's memory MEASURED. The unit matrix covers the Warning and Critical arms;
+               what this adds is that the gate reads the real column. No blocking or deadlock collector ran for
+               this sentinel, so those two zeros are not measured (#12948). */
             Assert.Equal(HealthSeverity.Healthy, sqlServer.MemorySeverity);
-            Assert.Equal(HealthSeverity.Healthy, sqlServer.BlockingSeverity);
-            Assert.Equal(HealthSeverity.Healthy, sqlServer.DeadlockSeverity);
+            Assert.Equal(HealthSeverity.Unknown, sqlServer.BlockingSeverity);
+            Assert.Equal(HealthSeverity.Unknown, sqlServer.DeadlockSeverity);
             Assert.Equal(FleetDeadlockSource.CollectorSilent, sqlServer.DeadlockSource);
 
             /* All four arms present in one call, which is what makes the read's per-server keying and the
@@ -423,7 +433,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)", connection);
     {
         var ids = string.Join(", ", SentinelIds.Select(i => i.ToString(CultureInfo.InvariantCulture)));
 
-        foreach (var table in new[] { "pg_database_stats", "pg_cpu_utilization", "cpu_utilization_stats", "collection_log", "servers" })
+        foreach (var table in new[] { "pg_database_stats", "pg_cpu_utilization", "cpu_utilization_stats", "memory_grant_stats", "collection_log", "servers" })
         {
             using var cleanup = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id IN ({ids});", connection);
             await cleanup.ExecuteNonQueryAsync(ct);

@@ -21,7 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class StandingIncidentRestartSeedTests
 {
-    private const string Key = "101";
     private static readonly DateTime T0 = new(2026, 10, 1, 10, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The alert history as the store answers it: every fire the deliverer got and every resolution the engine
@@ -279,6 +278,96 @@ public sealed class StandingIncidentRestartSeedTests
         engine = Restart(h, history, seeded: true);
         await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
         Assert.Equal(4, Fires(h, "Version Store (PVS)"));
+    }
+
+    [Fact]
+    public async Task ASecondLowVolume_IsAnnounced_AndOneThatRecoveredCanBeAnnouncedAgain()
+    {
+        var h = Armed();
+        var history = new History(h);
+        var engine = h.Build();
+        async Task Sweep(params (string, double)[] volumes)
+        {
+            h.Now += TimeSpan.FromHours(1);
+            await SweepAsync(h, engine, history, volumes);
+        }
+
+        await Sweep(("D:\\", 7168));
+        await Sweep(("D:\\", 7168), ("E:\\", 8192));   /* E is less full than D */
+        Assert.Equal(2, Fires(h, "Volume Free Space"));
+        var second = h.Deliverer.Outcomes.Last(o => o.MetricName == "Volume Free Space");
+        Assert.Contains(second.Context!.Details, d => d.Heading.StartsWith("E:", StringComparison.Ordinal));
+
+        await Sweep(("D:\\", 7168), ("E:\\", 8192));
+        await Sweep(("D:\\", 50000), ("E:\\", 8192));
+        Assert.Equal(2, Fires(h, "Volume Free Space"));
+
+        await Sweep(("D:\\", 7168), ("E:\\", 8192));
+        Assert.Equal(3, Fires(h, "Volume Free Space"));
+    }
+
+    [Fact]
+    public async Task ARestart_AnnouncesNoVolumeAlreadyAnnounced_AndStillAnnouncesANewOne()
+    {
+        var h = Armed();
+        var history = new History(h);
+        /* Six low volumes: one more than the card lists. */
+        var low = new (string, double)[]
+        {
+            ("D:\\", 6656), ("E:\\", 6860), ("F:\\", 7168), ("G:\\", 7475), ("H:\\", 7782), ("I:\\", 8192),
+        };
+        await SweepAsync(h, h.Build(), history, low);
+
+        var engine = Restart(h, history, seeded: true);
+        await SweepAsync(h, engine, history, low);
+        Assert.Equal(1, Fires(h, "Volume Free Space"));
+
+        h.Now += TimeSpan.FromHours(1);
+        await SweepAsync(h, engine, history, [.. low, ("J:\\", 9000)]);
+        Assert.Equal(2, Fires(h, "Volume Free Space"));
+    }
+
+    /// <summary>A card with three items also carries three incident items, and it is not full.</summary>
+    [Fact]
+    public async Task AVolumeOrDatabaseThatBreachedWhileTheServiceWasDown_IsAnnounced_WhenTheCardHadRoom()
+    {
+        var h = Armed();
+        var history = new History(h);
+        var low = new (string, double)[] { ("D:\\", 6656), ("E:\\", 6860), ("F:\\", 7168) };
+        foreach (var name in new[] { "shop", "ledger", "stock" })
+        {
+            h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = name, PvsSizeMb = 6144, DatabaseDataSizeMb = 10240 });
+        }
+
+        await SweepAsync(h, h.Build(), history, low);
+        Assert.Equal(1, Fires(h, "Volume Free Space"));
+        Assert.Equal(1, Fires(h, "Version Store (PVS)"));
+
+        h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = "audit", PvsSizeMb = 5632, DatabaseDataSizeMb = 10240 });
+        await SweepAsync(h, Restart(h, history, seeded: true), history, [.. low, ("G:\\", 7475)]);
+        Assert.Equal(2, Fires(h, "Volume Free Space"));
+        Assert.Equal(2, Fires(h, "Version Store (PVS)"));
+    }
+
+    [Fact]
+    public async Task ASecondDatabaseWithALargeVersionStore_IsAnnounced_AndARestartRepeatsNeither()
+    {
+        var h = Armed();
+        var history = new History(h);
+        h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = "shop", PvsSizeMb = 6144, DatabaseDataSizeMb = 10240 });
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        history.Sync();
+
+        h.Now += TimeSpan.FromHours(1);
+        h.Adapter.PvsDatabases.Add(new PvsPressureInfo { DatabaseName = "ledger", PvsSizeMb = 5632, DatabaseDataSizeMb = 10240 });
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        history.Sync();
+        Assert.Equal(2, Fires(h, "Version Store (PVS)"));
+
+        engine = Restart(h, history, seeded: true);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Equal(2, Fires(h, "Version Store (PVS)"));
     }
 }
 

@@ -176,7 +176,8 @@ public sealed class OutputContractTests
                 "--pg-host", "127.0.0.1", "--pg-port", "1", "--pg-database", "darling", "--pg-user", "reader");
             Assert.Equal(1, exit);
             Assert.Contains("   at ", output);
-            Assert.StartsWith("Export failed:", err.Trim());
+            // Every console line of `export` starts with its UTC time (TimestampedTextWriter).
+            Assert.Matches(@"^\d{2}:\d{2}:\d{2}\.\d{3} Export failed:", err.Trim());
             Assert.Single(err.Trim().Split('\n'));
         }
         finally

@@ -446,7 +446,7 @@ public sealed class StoreInstallIdRefusedClusterLiveTests : IClassFixture<Refuse
     {
         var ct = TestContext.Current.CancellationToken;
         await using var owner = await OwnerAsync(ct);
-        var log = await PgOwnErrorsNotInTargetLogLiveTests.ServerLog.OpenAsync(OwnerConnectionString, ct);
+        var log = await PgOwnErrorsNotInTargetLogLiveTests.ServerLog.OpenAsync(OwnerConnectionString, new NpgsqlConnectionStringBuilder(OwnerConnectionString).Database!, ct);
         await RefuseClusterIdAsync(owner, ct);
         await using var login = await OpenAsync(_store.LoginConnectionString!, ct);
 

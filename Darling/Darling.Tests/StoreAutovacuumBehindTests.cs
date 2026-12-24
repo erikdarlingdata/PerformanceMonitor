@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -245,6 +246,29 @@ public sealed class StoreAutovacuumBehindTests
         Assert.Equal("3", fired.CurrentValue);
     }
 
+    /// <summary>#11520: a Windows server sleeps a cost delay below the timer tick a whole tick, so the text names the tick and the pair
+    /// to set only for a store on Windows whose delay in force is throttled and below it. A delay at the pair's own value, an
+    /// unthrottled delay, an unknown delay and a store off Windows get no note.</summary>
+    [Theory]
+    [InlineData(true, 2.0, true)]
+    [InlineData(true, 20.0, false)]
+    [InlineData(true, 0.0, false)]
+    [InlineData(true, null, false)]
+    [InlineData(false, 2.0, false)]
+    public void TheTickNote_IsInTheText_OnlyForAWindowsStoreWithADelayBelowTheTick(bool onWindows, double? delayMs, bool noted)
+    {
+        var reading = Behind() with { OnWindows = onWindows, CostDelayMs = delayMs };
+
+        foreach (var managed in new[] { true, false })
+        {
+            var text = DarlingSelfAlertEvaluator.BuildAutovacuumDetail(reading, managed);
+
+            Assert.Equal(noted, text.Contains("sleeps about one tick, 12 to 16 ms", StringComparison.Ordinal));
+            Assert.Equal(noted, text.Contains("autovacuum_vacuum_cost_delay = 20ms and autovacuum_vacuum_cost_limit = 2000", StringComparison.Ordinal));
+            Assert.DoesNotContain(';', text);
+        }
+    }
+
     [Theory]
     [InlineData(170000, false)]
     [InlineData(180000, true)]
@@ -423,6 +447,23 @@ public sealed class StoreAutovacuumReadLiveTests
             Assert.True(reading.WorstRatio > 3);
             var autovacuumOn = await ScalarAsync(connection, "SELECT (current_setting('autovacuum') = 'on')::int", ct);
             Assert.Equal(autovacuumOn == 1, reading.AutovacuumOn);
+
+            /* The two columns of #11520, each against its own read on this connection. The delay is the one autovacuum runs with:
+               autovacuum_vacuum_cost_delay, or vacuum_cost_delay when that is -1. The platform is the server's own version() text
+               against the shared pattern, never OperatingSystem.IsWindows(): the server and the test host can be different systems. */
+            var autovacuumDelay = await ScalarAsync(connection,
+                "SELECT setting::float8 FROM pg_catalog.pg_settings WHERE name = 'autovacuum_vacuum_cost_delay'", ct);
+            var expectedDelay = autovacuumDelay >= 0
+                ? autovacuumDelay
+                : await ScalarAsync(connection, "SELECT setting::float8 FROM pg_catalog.pg_settings WHERE name = 'vacuum_cost_delay'", ct);
+            Assert.NotNull(reading.CostDelayMs);
+            Assert.Equal(expectedDelay, reading.CostDelayMs.Value, 3);
+
+            await using var versionCommand = new NpgsqlCommand("SELECT pg_catalog.version() ~* @pattern", connection);
+            versionCommand.Parameters.AddWithValue("pattern", WindowsVacuumTick.WindowsVersionPattern);
+            var expectedOnWindows = (bool)(await versionCommand.ExecuteScalarAsync(ct))!;
+            Assert.Equal(expectedOnWindows, reading.OnWindows);
+
             Assert.True(reading.MaxWorkers >= 1);
             Assert.True(reading.ServerVersionNum >= 140000);
 

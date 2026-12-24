@@ -14,39 +14,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which columns are filtered on, how selectively, and where the planner's estimate was wrong —
-/// <c>pg_qualstats</c> (#2603).
-///
-/// <para><b>What it answers that nothing else here does.</b> <c>pg_index_usage_stats</c> says which indexes
-/// were USED; this says which predicates were EVALUATED, including the ones with no index behind them. A
-/// column that filters two hundred thousand rows down to a handful, repeatedly, with no index, is the
-/// index-candidate signal — and it is invisible to every other collector, because nothing records a scan
-/// that had no index to record.</para>
-///
-/// <para><b><c>sample_count</c> is a SAMPLE, and the rate is stored beside it.</b>
-/// <c>pg_qualstats.sample_rate</c> defaults to <c>1/max_connections</c> — <b>0.01</b> on the rig. Measured:
-/// <c>pg_qualstats()</c> returned ZERO rows on a server that had just run the very queries it was meant to
-/// record, purely because of that default. A reader that treats these counts as complete will conclude a
-/// busy server has no interesting predicates, so the rate rides on every row and the panel says what it
-/// means.</para>
-///
-/// <para><b><c>worst_estimate_error_ratio</c> is the reason to look.</b> Measured on the rig: a predicate
-/// whose mean estimate error was <b>57.9x</b> sat beside one at 1.04x. The first is a plan built on a wrong
-/// row count; the second is the planner doing fine. Selectivity says an index might help, the error ratio
-/// says the planner does not understand the column at all — different problems, different fixes.</para>
-///
-/// <para><b>Per database, and that is load-bearing twice over.</b> The function returns CLUSTER-WIDE rows
-/// keyed by <c>dbid</c>, but <c>lrelid</c> and <c>lattnum</c> are OIDs that mean something only inside their
-/// own database, while <c>pg_class</c> and <c>pg_attribute</c> are per-database catalogs. Joining without
-/// scoping does one of two things depending on OID luck: silently DROPS the other databases' rows, or
-/// resolves them to whatever local object happens to share the OID and reports a confident wrong column
-/// name. Measured: two rows for other databases, neither colliding locally that day — so the failure would
-/// have been silent loss, and a different day would have produced the wrong name. Scoped to the connected
-/// database, which is the same fix <c>pg_buffer_usage</c> needed (#2544) and the same class as #2599.</para>
-///
-/// <para>The extension is per-database too — <c>CREATE EXTENSION</c> in one database does not create the
-/// function in another — so databases without it raise <c>42883</c> and degrade to a named non-fatal skip,
-/// exactly as <c>pg_index_bloat</c> does without pgstattuple.</para>
+/// Which columns are filtered, how selectively, and where the planner's estimate missed, from <c>pg_qualstats</c> (#2603), including
+/// predicates with no index behind them.
+/// <para><c>sample_count</c> is a sample: <c>pg_qualstats.sample_rate</c> defaults to <c>1/max_connections</c>, so the rate rides on every
+/// row. <c>worst_estimate_error_ratio</c> says the planner misreads the column, while selectivity says an index might help.</para>
+/// <para>Per database: rows are cluster-wide but <c>lrelid</c> and <c>lattnum</c> are OIDs local to their database, so an unscoped join
+/// drops rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to
+/// a named non-fatal skip.</para>
 /// </summary>
 public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<PgPredicateStatsCollector.Row>
 {
@@ -56,14 +30,10 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
     {
     }
 
-    /// <param name="SampleCount">Occurrences OBSERVED, which is a sample of the real number. Divide nothing
-    /// by this without reading <paramref name="SampleRate"/> first.</param>
-    /// <param name="RowsFiltered">Rows the predicate discarded. High against
-    /// <paramref name="RowsEvaluated"/> with no index is the index-candidate signal.</param>
-    /// <param name="WorstEstimateErrorRatio">How far the planner's row estimate was from reality, at its
-    /// worst. A large value means the plan was built on a wrong number.</param>
-    /// <param name="SampleRate">What fraction of executions the extension recorded. Defaults to
-    /// <c>1/max_connections</c>, so it is USUALLY not 1.</param>
+    /// <param name="SampleCount">A sample of the occurrences. Read <paramref name="SampleRate"/> before dividing.</param>
+    /// <param name="RowsFiltered">Rows discarded. High against <paramref name="RowsEvaluated"/> with no index suggests one.</param>
+    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss.</param>
+    /// <param name="SampleRate">Fraction of executions recorded, by default <c>1/max_connections</c>.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,
@@ -130,9 +100,8 @@ LIMIT 500";
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// Preloaded — it samples inside the planner, so it is inert until a restart loads it — and
-    /// created per database, which needs no second declaration because
-    /// <see cref="RunsPerDatabase"/> above already says so.
+    /// Preloaded, because it samples inside the planner and is inert until a restart loads it. Created per database, as
+    /// <see cref="RunsPerDatabase"/> already says.
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {

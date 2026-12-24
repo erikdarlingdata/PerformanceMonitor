@@ -13,11 +13,10 @@ using System.Text;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The SHA-256 digest of a statement's full text (#5639). The Darling viewer sends the digest of the text it
-/// showed in the consent prompt with an actual-plan request, and the service hashes the text it resolved from its
-/// store and compares the two, so the statement that runs is the statement the operator confirmed. A digest is
-/// not SQL, so the identifier-only command contract holds. Both ends call this one function so they cannot
-/// disagree on the encoding.
+/// The SHA-256 digest of a statement's full text (#5639). The Darling viewer sends the digest of the text
+/// shown in the consent prompt with an actual-plan request, and the service compares it with the hash of the
+/// text it resolved, so the statement that runs is the one confirmed. A digest is not SQL, so the
+/// identifier-only command contract holds. Both ends call this function so the encoding agrees.
 /// </summary>
 public static class QueryTextDigest
 {

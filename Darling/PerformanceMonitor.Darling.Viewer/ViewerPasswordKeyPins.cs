@@ -15,10 +15,9 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The password key this viewer has seen for each store it connects to (#5366): the full SHA-256 of the key's public
-/// part, saved once per store connection and compared at every save of a password. A file that cannot be read counts
-/// as no saved keys, is kept as <c>.bad</c> when the next key is saved, and <see cref="Find"/> says so, so the connect can tell the operator. Every read and write is
-/// guarded: a failure never stops the viewer.
+/// The password key fingerprint (full SHA-256 of the public part) seen for each store, saved once per connection and
+/// compared at every password save (#5366). An unreadable file counts as no saved keys and is kept as <c>.bad</c> when the
+/// next key is saved. <see cref="Find"/> reports that so connect can tell the operator. Every read and write is guarded.
 /// </summary>
 public sealed class ViewerPasswordKeyPins
 {
@@ -46,10 +45,8 @@ public sealed class ViewerPasswordKeyPins
     }
 
     /// <summary>
-    /// The saved fingerprint (64 lowercase hex characters) for <paramref name="store"/>, or null when there is none.
-    /// <paramref name="unreadable"/> is true when the answer is null because the file could not be read or holds no usable
-    /// list, because the entry for this store is not a 64-character hex fingerprint, or because an earlier unreadable file
-    /// was set aside as <c>.bad</c> and this store has no entry since.
+    /// The saved fingerprint for <paramref name="store"/>, or null. <paramref name="unreadable"/> is true when null
+    /// comes from an unreadable file or list, a malformed entry, or an earlier <c>.bad</c> set-aside with no entry since.
     /// </summary>
     public string? Find(string store, out bool unreadable)
     {

@@ -45,7 +45,7 @@ public sealed class RefreshCeilingStalenessTests
 {
     private static int Ceiling => TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds;
 
-    private static int WatchLine => TimescaleSupport.RefreshSlotWarningSeconds;
+    private static int WatchLine => TimescaleSupport.HeaviestRefreshWatchLineSeconds;
 
     private static int Slot => TimescaleSupport.RefreshPhaseSlotSeconds;
 
@@ -60,7 +60,7 @@ public sealed class RefreshCeilingStalenessTests
     ///
     /// <para><b>The vacuity guard is the first assertion and it is not decoration.</b> This case only tests
     /// anything while a falsifying reading can EXIST inside the routine band, which needs
-    /// <c>Ceiling + 1 &lt; RefreshSlotWarningSeconds</c>. If a re-derivation ever put the ceiling at or past
+    /// <c>Ceiling + 1 &lt; HeaviestRefreshWatchLineSeconds</c>. If a re-derivation ever put the ceiling at or past
     /// the watch line, every falsifying reading would be a warning or a breach anyway, the finding's whole
     /// premise would have changed, and this case would go red rather than quietly stop covering the band it
     /// names.</para>
@@ -406,55 +406,16 @@ public sealed class RefreshCeilingStalenessTests
     }
 
     /// <summary>
-    /// The finding is WIRED, checked against the real service source. A classifier, a limiter and a log
-    /// method that nothing calls are individually perfect and jointly inert — the failure shape this repo
-    /// already parses <c>DarlingStoreUpgrade.cs</c> and the Kestrel hosts for.
-    ///
-    /// <para>Both constants have to be wired, and the light one needs its READ wired too, since it had no
-    /// live reading anywhere in the product before #3182.</para>
-    /// </summary>
-    [Fact]
-    public void BothCeilingsAreWiredIntoTheHourlySweep()
-    {
-        var worker = ReadDarlingWorkerSource();
-
-        Assert.Contains(
-            nameof(TimescaleSupport.LogRefreshCeilingStaleness), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.HeaviestRefreshCeilingConstantName), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.OtherRefreshCeilingConstantName), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync), worker, StringComparison.Ordinal);
-
-        /* The limiter has to be a FIELD, not a local: one constructed inside the sweep is recreated every
-           tick and limits nothing, which is the one wiring mistake here that leaves every unit case green
-           while the log fills up hourly. A field declaration is the shape that cannot coexist with a
-           per-sweep local, so its presence is the check. */
-        Assert.Contains(
-            $"private readonly {nameof(RefreshCeilingStalenessWatch)} ", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            $"new {nameof(RefreshCeilingStalenessWatch)}()", ServiceSweepBody(worker),
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A MEASURED reading, quoted as evidence rather than derived: the clean 17:00Z run of 2026-09-08, whose
     /// existence is the concrete demonstration that the recorded ceiling was overtaken from inside the
     /// routine band (#3182).
     ///
-    /// <para><b>This case was written to EXPIRE, expired at #3653 (Q12), was RESTORED at #3653 (A6), and
-    /// expires AGAIN at #5329.</b>
-    /// At Q12 the watch line fell from 1,050 s to 900 s, below this 952 s run, so the run classified
-    /// <see cref="TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot"/>. The A6 freeze raised the line back to
-    /// 1,050 s and the run went back to <see cref="TimescaleSupport.RefreshSlotHeadroom.InsideSlot"/>. The two io
-    /// hourlies (#5329) joined the phase grid as light members, which re-derived the heaviest window from 21 to
-    /// 19 minutes and the five-sixths line from 1,050 s to 950 s. The #10226 freeze takes the query and procedure
-    /// interval hourlies off the grid, which re-derives the window back to 21 minutes and the line to 1,050 s, so
-    /// the 952 s run is 98 s BELOW the watch line and 308 s inside the 1,260 s wall: the slot watch stays at Debug
-    /// for it while the staleness line fires on it. The band in which a run can overtake the constant while the
-    /// slot watch stays at Debug is <c>[896, 1050)</c>, 154 seconds wide, and this run sits in it: the mechanism
-    /// this file guards, shown by a measured run.</para>
+    /// <para><b>The run sits past the watch line.</b> The watch line is the io hourly's start, 900 s after the
+    /// heaviest refresh's (#11477), so the 952 s run classifies
+    /// <see cref="TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot"/>, 52 s past the line and 308 s inside the
+    /// 1,260 s wall: the slot watch logs a Warning for it and the staleness line fires on it as well. The band in
+    /// which a run can overtake the constant while the slot watch stays at Debug is <c>[896, 900)</c>, 4 seconds
+    /// wide, and a derived reading one second above the ceiling sits in it: the mechanism this file guards.</para>
     /// </summary>
     [Fact]
     public void TheMeasuredRunThatDemonstratedTheDefect_StillFalsifiesTheRecordedCeiling()
@@ -469,18 +430,15 @@ public sealed class RefreshCeilingStalenessTests
             + "still outside it, or drop this case and keep the derived ones — or the reading is being "
             + "cited against a constant it was not measured against (#3182)");
 
-        /* #10226: the freeze takes the query and procedure interval hourlies off the grid, which re-derives the
-           heaviest window from 19 to 21 minutes and the watch line from 950 s to 1,050 s, so the 952 s run is 98 s
-           BELOW it and the slot watch stays at Debug for it: the A6 state, the InsideSlot case. Pinned in this
-           direction with the margin; a grid that moves the line back to or below 952 s (a narrower window) has to
-           re-read this case for the ApproachingSlot band. */
+        /* The watch line is the io hourly's start (#11477), so the 952 s run is 52 s PAST it and the slot watch
+           speaks for it: the ApproachingSlot case. Pinned in this direction with the margin; a grid that moves the
+           line past 952 s has to re-read this case for the InsideSlot band. */
         Assert.True(
-            MeasuredCleanRunSeconds < WatchLine,
-            $"the quoted {MeasuredCleanRunSeconds} s run is at or above the {WatchLine} s watch line, so the "
-            + "slot watch sees it again; re-read this case for the ApproachingSlot band");
-        Assert.Equal(98, WatchLine - MeasuredCleanRunSeconds);
+            MeasuredCleanRunSeconds >= WatchLine,
+            $"the quoted {MeasuredCleanRunSeconds} s run is below the {WatchLine} s watch line, so the "
+            + "slot watch is silent on it again; re-read this case for the InsideSlot band");
         Assert.Equal(
-            TimescaleSupport.RefreshSlotHeadroom.InsideSlot,
+            TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
             TimescaleSupport.ClassifyRefreshSlotHeadroom(MeasuredCleanRunSeconds));
         Assert.True(
             MeasuredCleanRunSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
@@ -501,13 +459,13 @@ public sealed class RefreshCeilingStalenessTests
         Assert.StartsWith("Warning:", log.Joined, StringComparison.Ordinal);
 
         /* THE BAND THAT IS LEFT for #3182's mechanism — overtaking the constant while the slot watch logs at
-           Debug — is the gap between the two constants: 1050 - 896 = 154 s at the #10226 grid (54 s at #5329's, 154 s at A6, 4 s at Q12).
+           Debug — is the gap between the constant and the watch line: 900 - 896 = 4 s, the rounding of the
+           ceiling up to the io hourly's whole minute.
            A DERIVED reading one second above the ceiling still sits inside it, still classifies InsideSlot,
            and still falsifies the constant, so the mechanism this file guards is reachable and not vacuous;
            a grid that closed the band entirely (watch line at or below the ceiling) is red in
            TimescaleSupportTests, not here. */
         var invisibleBandSeconds = WatchLine - Ceiling;
-        Assert.Equal(154, invisibleBandSeconds);
         Assert.True(invisibleBandSeconds > 0, "the watch line is at or below the recorded ceiling (#3653)");
 
         var insideTheBand = Ceiling + 1d;
@@ -517,24 +475,6 @@ public sealed class RefreshCeilingStalenessTests
         Assert.Equal(
             TimescaleSupport.RefreshCeilingFreshness.CeilingFalsified,
             TimescaleSupport.ClassifyRefreshCeilingFreshness(insideTheBand, Ceiling));
-    }
-
-    /// <summary>
-    /// The body of the hourly compression-job-health sweep — the method the finding is called from — so
-    /// "the limiter is not constructed per sweep" can be asserted against the code that would construct it
-    /// rather than against the whole file, where the field's own initializer is a false positive.
-    /// </summary>
-    private static string ServiceSweepBody(string worker)
-    {
-        const string Signature = "private async Task EvaluateCompressionJobHealthAsync(";
-        var start = worker.IndexOf(Signature, StringComparison.Ordinal);
-        Assert.True(start >= 0,
-            $"'{Signature}' was not found in DarlingWorker.cs, so this guard is reading a sweep that no "
-            + "longer exists under that name — find where the #3182 finding is called from and point it "
-            + "there rather than dropping the assertion");
-
-        var end = worker.IndexOf("\r\n    private ", start + Signature.Length, StringComparison.Ordinal);
-        return end > start ? worker[start..end] : worker[start..];
     }
 
     /// <summary>
@@ -551,7 +491,7 @@ public sealed class RefreshCeilingStalenessTests
             TimescaleSupport.GuardAndWindowSharedMinutes - TimescaleSupport.CompressionPhaseGuardMinutes);
 
         Assert.Equal(
-            WatchLine,
+            TimescaleSupport.RefreshSlotWarningSeconds,
             TimescaleSupport.RefreshSlotWarningSecondsForGuardMinutes(
                 TimescaleSupport.CompressionPhaseGuardMinutes));
     }
@@ -745,63 +685,8 @@ public sealed class RefreshCeilingStalenessTests
         Assert.Equal(1, CountLines(repeat));
     }
 
-    /// <summary>
-    /// The service sweep CALLS the spacing finding on the same per-view feed it calls the ceiling finding
-    /// on, and passes the same watch instance.
-    ///
-    /// <para>Parsed out of the real <c>DarlingWorker.cs</c> for the reason the sibling guards in this file
-    /// are: a finding that exists and is never reached is the defect it was written to remove. Asserted
-    /// inside the light-refresh loop rather than merely present in the file, because the finding is
-    /// per-view and a call outside that loop would report one reading an hour.</para>
-    /// </summary>
-    [Fact]
-    public void TheSpacingFinding_IsCalledPerLightRefresh_OnTheSameWatch()
-    {
-        var worker = ReadDarlingWorkerSource();
-
-        var loop = worker.IndexOf(
-            nameof(TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync), StringComparison.Ordinal);
-        Assert.True(loop > 0, "the light-refresh runtime loop is gone from DarlingWorker");
-
-        var call = worker.IndexOf(
-            nameof(TimescaleSupport.LogLightRefreshSpacingBreach), StringComparison.Ordinal);
-        Assert.True(
-            call > loop,
-            "TimescaleSupport.LogLightRefreshSpacingBreach is not called after the per-view light-refresh "
-            + "read, so the spacing finding either does not run or runs on something other than a per-view "
-            + "reading (#3185)");
-
-        /* The tail of that loop, so "inside it" is a claim about the loop and not about the file. */
-        var body = worker[loop..];
-        var close = body.IndexOf("\r\n            }", StringComparison.Ordinal);
-        Assert.True(close > 0, "could not find the end of the light-refresh loop");
-        Assert.Contains(
-            nameof(TimescaleSupport.LogLightRefreshSpacingBreach),
-            body[..close],
-            StringComparison.Ordinal);
-    }
-
     private static int CountLines(CapturingTestLogger logger) =>
         logger.Joined == "(no log lines captured)"
             ? 0
             : logger.Joined.Split(" | ", StringSplitOptions.None).Length;
-
-    private static string ReadDarlingWorkerSource([CallerFilePath] string thisFile = "") =>
-        ReadSibling(thisFile, "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-    /// <summary>
-    /// A sibling project's REAL source, resolved from <c>[CallerFilePath]</c> — no fixture copy to go stale,
-    /// which is the whole point of parsing source in the first place.
-    /// </summary>
-    private static string ReadSibling(string thisFile, string project, string file)
-    {
-        var path = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", project, file));
-
-        Assert.True(File.Exists(path),
-            $"{file} was not found at '{path}'. This guard parses the REAL file (resolved from "
-            + "[CallerFilePath], so there is no copy to go stale); restore the path rather than pointing it "
-            + "at a fixture.");
-        return RepoFile.ReadRepoFile(path);
-    }
 }

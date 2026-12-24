@@ -86,9 +86,9 @@ SELECT EXISTS (
       AND EXISTS (SELECT 1 FROM config.person_identity AS i WHERE i.person_id = p.person_id))";
 
     /// <summary>
-    /// True when no enabled mapped person holds any <c>approve</c> grant at all (#7109), so no proposal on any server can be approved by a
-    /// person. A route that needs a second person then has nobody to approve for it: the route page says so (<see cref="ActionApprovalRules.NobodyCanApproveMessage"/>).
-    /// A per-server, per-kind answer is <see cref="NobodyCanApproveAsync"/>.
+    /// True when no enabled mapped person holds any <c>approve</c> grant (#7109), so a route that needs a second person has
+    /// nobody to approve for it (<see cref="ActionApprovalRules.NobodyCanApproveMessage"/>). The per-server, per-kind answer
+    /// is <see cref="NobodyCanApproveAsync"/>.
     /// </summary>
     public async Task<bool> NobodyCanApproveAnywhereAsync(CancellationToken cancellationToken = default)
     {
@@ -98,9 +98,8 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// What the request's live routes say about approving its proposals: whether they need a person and whether a single person may approve
-    /// (<see cref="ActionApprovalRules.ForRequest"/> over the routes the request's metrics resolve to now). Null when the request is gone.
-    /// <paramref name="loadRoutes"/> is the service's route hook. Writes nothing.
+    /// What the request's live routes say about approving its proposals (<see cref="ActionApprovalRules.ForRequest"/>). Null
+    /// when the request is gone. <paramref name="loadRoutes"/> is the service's route hook.
     /// </summary>
     public async Task<ActionApprovalState?> RequestApprovalAsync(Guid requestId,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Func<string, int, AlertSeverityLevel?, NotificationRoute?>>> loadRoutes,

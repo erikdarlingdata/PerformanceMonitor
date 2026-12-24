@@ -21,27 +21,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 
 /// <summary>
-/// The store operations of Level 1 investigations (#5632 Phase A, plan v2 section 2 and ruling R4): open or join a request,
-/// claim it, submit its report, list requests, and the expiry sweep. Every time is bound as a UTC <c>timestamptz</c>
-/// parameter from the injected clock, never a bare <c>now()</c>, so the windows do not depend on the session's zone and a
-/// test can move the clock.
-///
-/// <para><b>Open or join is one transaction.</b> It takes a transaction-scoped advisory lock on the server and family, so two
-/// alerts of one incident cannot both open a request; joins an open or claimed request, or a reported request that takes a quiet re-fire (#6778), of that server and family only while
-/// the alert fires within 30 minutes of the request's latest alert and no later than 4 hours after its first (#5632: the
-/// window slides, see <see cref="InvestigationRules.GroupingWindow"/> and <see cref="InvestigationRules.GroupingWindowCap"/>); and otherwise takes
-/// <c>pg_advisory_xact_lock(5632, route_id)</c> over the count of the route's requests and the INSERT (ruling R6), so two
-/// families of one route cannot both pass the limit. At a limit it journals <c>limit_reached</c> once per route per hour
-/// (the journal's <c>once_key</c>) and opens nothing. Joins never count toward a limit.</para>
-///
-/// <para><b>Claim is one conditional UPDATE</b> (state open, or claimed with a lapsed lease; fewer than three claims; not
-/// expired) with <c>RETURNING</c>, so two agents claiming at once cannot both win. When no row returns, one SELECT says why,
-/// and the refusal is journaled once per request and reason. <b>Submit</b> accepts the current claim's report while the
-/// request is claimed (its lease live or lapsed) or expired under that claim, until a newer claim supersedes it.
-/// <b>List</b> writes nothing, so the SELECT-only web role can serve it. <b>The sweep</b> only expires: it journals each lapsed
-/// lease once per claim and moves a request past its expiry, or out of claims, to <c>expired</c> (journaled <c>expired</c> or
-/// <c>claims_exhausted</c>, once per request). A release keeps its claim counted. It never reopens a lease;
-/// the claim's own WHERE takes a lapsed lease over.</para>
+/// The store operations of Level 1 investigations (#5632). Times are UTC <c>timestamptz</c> parameters from the injected clock,
+/// never <c>now()</c>.
+/// <para>Open or join is one transaction under an advisory lock on server and family. An alert joins only inside
+/// <see cref="InvestigationRules.GroupingWindow"/> and <see cref="InvestigationRules.GroupingWindowCap"/> (reported ones
+/// quietly, #6778). <c>pg_advisory_xact_lock(5632, route_id)</c> covers the route count and INSERT, so two families cannot
+/// both pass the limit. Joins never count toward a limit.</para>
+/// <para>Claim is one conditional UPDATE with <c>RETURNING</c>, so two agents cannot both win. Submit accepts the current
+/// claim's report while claimed or expired under that claim. List writes nothing, so the SELECT-only web role can serve it.
+/// The sweep only expires. A release keeps its claim counted.</para>
 /// </summary>
 public sealed partial class InvestigationRequestStore : IInvestigationRequestStore, IInvestigationNoteStore
 {
@@ -284,11 +272,10 @@ UPDATE config.investigation_requests SET follow_up_at = $2 WHERE request_id = $1
 UPDATE config.investigation_requests SET follow_up_condition = $2 WHERE request_id = $1";
 
     /// <summary>
-    /// #6009: how far back the due read looks in <c>collect.procedure_stats</c> for a changed module: the rows of the last this-many
-    /// minutes. The read runs every sweep (60 s) for each request with a condition, and no index covers the module names, so it must stay
-    /// a short window of one collection day (the busiest server wrote about a million rows a day). The collector stamps a watched module's
-    /// <c>modify_date</c> on every collection while the follow-up is pending, so a window of at least two collection intervals misses
-    /// nothing, and a service that was down simply sees the change on the next pass.
+    /// #6009: how far back the due read looks in <c>collect.procedure_stats</c> for a changed module, in minutes. The read runs
+    /// every sweep (60 s) per request with a condition and no index covers the module names, so it stays a short window. The
+    /// collector stamps a watched module's <c>modify_date</c> on every collection while the follow-up is pending, so two
+    /// collection intervals miss nothing, and a service that was down sees the change on the next pass.
     /// </summary>
     internal const string DeployReadWindowMinutes = "30";
 
@@ -539,6 +526,7 @@ FROM (
     WHERE ($3::integer IS NULL OR r.server_id = $3)
       AND ($4::text IS NULL OR r.family = $4)
       AND ($6::integer[] IS NULL OR r.server_id = ANY($6))
+      AND ($8::uuid[] IS NULL OR r.request_id = ANY($8))
       AND ($7::text IS NULL
            OR ($7 = '{InvestigationChangeWindows.HeldOnly}' AND r.held_window_id IS NOT NULL AND r.hold_released_at IS NULL)
            OR ($7 = '{InvestigationChangeWindows.HeldExclude}' AND (r.held_window_id IS NULL OR r.hold_released_at IS NOT NULL)))
@@ -730,12 +718,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     private NpgsqlDataSource AgentActionSource => _agentActionSource ?? _dataSource;
 
     /// <summary>
-    /// <paramref name="dataSource"/> must connect as a role that may write the investigation tables: the store owner for
-    /// open, join and the sweep; the owner or the <c>mcp</c> role for claim and submit. <paramref name="commandTimeoutSeconds"/>
-    /// is applied to every command. <paramref name="utcNow"/> is the clock (tests move it); it defaults to the wall clock.
-    /// <paramref name="agentActionSource"/> is the store owner's data source for <see cref="RunAgentActionAsync"/>: the service's MCP tools
-    /// pass it, because their own <paramref name="dataSource"/> is the <c>mcp</c> login, which the journal's trigger keeps from writing the
-    /// agent action rows (#6569). Null runs the change on <paramref name="dataSource"/>.
+    /// <paramref name="dataSource"/> needs write access to the investigation tables: owner for open, join and sweep, owner or
+    /// <c>mcp</c> for claim and submit. <paramref name="agentActionSource"/> is the owner's source for
+    /// <see cref="RunAgentActionAsync"/>, because the journal's trigger keeps the <c>mcp</c> login from writing agent action rows
+    /// (#6569). Null uses <paramref name="dataSource"/>.
     /// </summary>
     public InvestigationRequestStore(NpgsqlDataSource dataSource, int commandTimeoutSeconds, Func<DateTime>? utcNow = null,
         NpgsqlDataSource? agentActionSource = null)
@@ -749,24 +735,15 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     private DateTime Now() => DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc);
 
     /// <summary>
-    /// Opens a request for <paramref name="alert"/>, joins it to an open or claimed request (or a reported one, #6778) of the same server and family,
-    /// or refuses at the route's limit, in one transaction. See the class remarks for the locks.
+    /// Opens a request for <paramref name="alert"/>, joins it to one of the same server and family, or refuses at the route's limit,
+    /// in one transaction. See the class remarks for the locks.
     /// </summary>
     /// <remarks>
-    /// <para><b>The join is bounded by the window</b> (#5632 review round 1, M2): an alert joins only a request whose state is
-    /// <c>open</c> or <c>claimed</c> and that opened at most <see cref="InvestigationRules.GroupingWindow"/> ago. A dedup key never decides a join:
-    /// the send path's key falls back to the constant <c>{server}:{metric}</c> for an alert with no incidents, so a key arm
-    /// would join every later alert of that metric for the request's whole life, after its brief was composed. The keys are
-    /// recorded as the request's alert rows only.</para>
-    /// <para><b>A closed request is final. A reported request takes a quiet re-fire (#6778).</b> An alert joins a reported
-    /// request only when its metric is already on the request, its severity is not above the request's <c>max_severity</c>, the
-    /// request has no <c>resolved</c> journal row (#6003, D7), and the alert is inside the grouping window and the 4-hour cap.
-    /// Such a join brings no new metric and no higher severity, so <see cref="InvestigationEvents.JoinIsEvent"/> is false and it
-    /// is journaled <c>joined_quiet</c> (<see cref="InvestigationEvents.QuietJoin"/>), which no reader delivers. The state and the report do not change, and a join never counts
-    /// against a limit. Anything else opens a NEW request, as before. The claim deadline (<c>expires_at</c>) applies to open and
-    /// claimed requests only, because a reported request is past its claim and the 4-hour cap bounds it. The send path's
-    /// cooldown cannot decide this: the request is opened or joined before the throttle runs, because the generic webhook's
-    /// <c>{{investigation_json}}</c> needs it (#5821), so the store cannot know whether the page will be throttled.</para>
+    /// <para>A join needs the alert inside the sliding <c>window_until</c> (see <c>FindJoinSql</c>). A dedup key never decides a
+    /// join: the send path's key falls back to <c>{server}:{metric}</c>, which would join every later alert of that metric.</para>
+    /// <para>A closed request is final. A reported one takes only a quiet join (<see cref="InvestigationEvents.QuietJoin"/>,
+    /// delivered by no reader, no state or report change): same metric, severity not above <c>max_severity</c>, no <c>resolved</c>
+    /// journal row (#6003). The send path's cooldown cannot decide this, because the join runs before the throttle (#5821).</para>
     /// </remarks>
     public async Task<InvestigationOpenResult> OpenOrJoinAsync(InvestigationAlert alert, CancellationToken cancellationToken = default)
     {
@@ -895,12 +872,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         "{\"new_metric\":" + (newMetric ? "true" : "false") + ",\"severity\":\"" + severity + "\"}";
 
     /// <summary>
-    /// Claims <paramref name="requestId"/> for <paramref name="agentId"/> under a new claim id with one conditional UPDATE.
-    /// When no row returns, one SELECT says why, and the refusal is journaled once per request and reason (an unknown id
-    /// once per hour). An agent id <see cref="InvestigationRules.IsValidAgentId"/> refuses (journaled once per request under
-    /// <see cref="InvestigationRules.InvalidAgentId"/>), or a request whose agent journal is full (<see cref="InvestigationRules.MaxAgentJournalRows"/>), is
-    /// refused first. The <c>claimed</c> row's reason is null (#5632 review round 2, L4): the claim id is a lease identity,
-    /// so it lives only in that row's <c>once_key</c>, which no reader returns.
+    /// Claims <paramref name="requestId"/> for <paramref name="agentId"/> with one conditional UPDATE. A refusal is journaled once
+    /// per request and reason (an unknown id once per hour). An invalid agent id or a full agent journal is refused first.
+    /// The <c>claimed</c> row's reason is null: the claim id is a lease identity and lives only in <c>once_key</c>, which no reader
+    /// returns (#5632).
     /// </summary>
     public Task<InvestigationClaimResult> ClaimAsync(Guid requestId, string agentId, CancellationToken cancellationToken = default) =>
         ClaimAsync(requestId, agentId, allowReclaim: false, cancellationToken);
@@ -1018,10 +993,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Returns a request whose claim could not be served (the brief failed to compose) to <c>open</c>. The claim stays
-    /// counted (#5632 review round 1, L4): a brief that keeps failing cannot claim and release forever; after the third
-    /// claim the claim UPDATE refuses and the sweep expires the request, journaling <c>claims_exhausted</c> once.
-    /// False when <paramref name="claimId"/> no longer holds the request.
+    /// Returns a request whose claim could not be served (the brief failed to compose) to <c>open</c>. The claim stays counted
+    /// (#5632), so a brief that keeps failing cannot claim and release forever: after the third claim the UPDATE refuses and the
+    /// sweep expires the request, journaling <c>claims_exhausted</c> once. False when <paramref name="claimId"/> does not hold
+    /// the request.
     /// </summary>
     public async Task<bool> ReleaseAsync(Guid requestId, Guid claimId, CancellationToken cancellationToken = default)
     {
@@ -1031,11 +1006,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Accepts the current claim's report while the request is claimed (lease live or lapsed) or expired under that claim,
-    /// until a newer claim supersedes it. A refusal is journaled once per request and reason, never per claim id, so guessed
-    /// claim ids cannot fill the request's agent journal (#5632 review round 2, L1; an unknown id once per hour). An agent id
-    /// <see cref="InvestigationRules.IsValidAgentId"/> refuses, or a request whose agent journal is full (<see cref="InvestigationRules.MaxAgentJournalRows"/>),
-    /// is refused first.
+    /// Accepts the current claim's report while the request is claimed (lease live or lapsed) or expired under that claim, until a
+    /// newer claim supersedes it. A refusal is journaled once per request and reason, never per claim id, so guessed claim ids
+    /// cannot fill the agent journal (#5632). An invalid agent id or a full agent journal is refused first.
     /// </summary>
     public async Task<InvestigationSubmitOutcome> SubmitAsync(InvestigationReportSubmission report, CancellationToken cancellationToken = default)
     {
@@ -1177,9 +1150,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Renews the lease of <paramref name="claimId"/> on <paramref name="requestId"/> (#5632 Phase A): only while that claim
-    /// holds the request with a live lease, by the route's lease length, never past the request's expiry. Not renewed (a
-    /// lapsed lease, a newer claim, a reported or expired request): the caller claims afresh.
+    /// Renews the lease of <paramref name="claimId"/> on <paramref name="requestId"/> (#5632): only while that claim holds the
+    /// request with a live lease, by the route's lease length, never past the request's expiry. Otherwise (lapsed lease, newer
+    /// claim, reported or expired request) the caller claims afresh.
     /// </summary>
     public async Task<InvestigationRenewResult> RenewAsync(Guid requestId, Guid claimId, CancellationToken cancellationToken = default)
     {
@@ -1218,8 +1191,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// #6596: journals an alert on an agent route that opened no request because its story is recurring at this hour
-    /// (<see cref="InvestigationEvents.RecurringSkipped"/>). The row has no request id; it names the route, the server, the metric
-    /// (as the reason) and the story path hash, once per route, server, metric and alert hour.
+    /// (<see cref="InvestigationEvents.RecurringSkipped"/>). The row has no request id and names the route, server, metric (as
+    /// the reason) and story path hash, once per route, server, metric and alert hour.
     /// </summary>
     public async Task RecordRecurringSkipAsync(InvestigationAlert alert, CancellationToken cancellationToken = default)
     {
@@ -1234,10 +1207,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Journals a refusal the tool layer decided (an invalid report, an action proposal at Level 1, an unsupported format)
-    /// once per request, operation and reason (#5632 review ruling). An unknown request id is journaled once per hour per
-    /// reason, as the store's own refusals are. An agent id <see cref="InvestigationRules.IsValidAgentId"/> refuses is journaled as
-    /// <see cref="InvestigationRules.InvalidAgentId"/>.
+    /// Journals a refusal the tool layer decided (an invalid report, an action proposal at Level 1, an unsupported format) once
+    /// per request, operation and reason (#5632). An unknown request id is journaled once per hour per reason. An agent id
+    /// <see cref="InvestigationRules.IsValidAgentId"/> refuses is journaled as <see cref="InvestigationRules.InvalidAgentId"/>.
     /// </summary>
     public async Task RecordRefusalAsync(Guid requestId, string agentId, string operation, string reason, string? detailJson,
         CancellationToken cancellationToken = default)
@@ -1270,9 +1242,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// One request by id with its stored brief (#5821, the generic webhook's <c>{{investigation_json}}</c>), the state
-    /// computed as <see cref="ListAsync"/> computes it; null when no request has that id. The request half of
-    /// <see cref="ReadReportsAsync"/>, without its reports and journal. Writes nothing.
+    /// One request by id with its stored brief (#5821, the generic webhook's <c>{{investigation_json}}</c>), the state computed
+    /// as <see cref="ListAsync"/> computes it. Null when no request has that id. The request half of
+    /// <see cref="ReadReportsAsync"/>, without its reports and journal.
     /// </summary>
     public async Task<(InvestigationRequestRow Row, string? Brief)?> ReadRequestAsync(Guid requestId,
         CancellationToken cancellationToken = default)
@@ -1314,11 +1286,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
                 reader.IsDBNull(firstOrdinal + 3) ? null : reader.GetFieldValue<DateTime>(firstOrdinal + 3));
 
     /// <summary>
-    /// Reads requests with their reports and journal (#5632 Phase A, <c>get_investigation_reports</c>): one request by id
-    /// (then its stored brief too), or the requests opened since <paramref name="sinceUtc"/>, optionally on one server. The
-    /// state is computed as <see cref="ListAsync"/> computes it. Writes nothing. Each page is read one row past its limit
-    /// and trimmed, so the read says when the window held more requests, or those requests more journal rows, than it
-    /// returns (#5834, the #3699 shape); the reports and the journal are read for the returned requests only.
+    /// Reads requests with reports and journal (<c>get_investigation_reports</c>): one by id with its brief, or those opened since
+    /// <paramref name="sinceUtc"/>. State is computed as in <see cref="ListAsync"/>. Each page reads one row past its limit, so
+    /// truncation is reported (#5834).
     /// </summary>
     public async Task<InvestigationReportsRead> ReadReportsAsync(Guid? requestId, int? serverId, DateTime sinceUtc, int limit,
         int journalLimit, CancellationToken cancellationToken = default)
@@ -1460,9 +1430,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// Lists requests newest first, with the state computed from the lease and the expiry (a lapsed lease reads
-    /// <c>open</c>, or <c>expired</c> after three claims; a request past its expiry reads <c>expired</c>). Writes nothing.
-    /// Every filter is optional.
+    /// Lists requests newest first, with the state computed from the lease and the expiry (a lapsed lease reads <c>open</c>, or
+    /// <c>expired</c> after three claims, and a request past its expiry reads <c>expired</c>). Every filter is optional.
     /// </summary>
     public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
         string? state, int? serverId, string? family, int limit, CancellationToken cancellationToken = default) =>
@@ -1474,14 +1443,33 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     /// <see cref="InvestigationChangeWindows.HeldExclude"/> (everything else, a released hold included) or null (both). Each row
     /// carries <see cref="InvestigationRequestRow.HeldBy"/>.
     /// </summary>
-    public async Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
-        string? state, int? serverId, string? family, int limit, string? held, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<InvestigationRequestRow>> ListAsync(
+        string? state, int? serverId, string? family, int limit, string? held, CancellationToken cancellationToken = default) =>
+        ListCoreAsync(state, serverId, family, limit, held, null, cancellationToken);
+
+    /// <summary>
+    /// #9259: the rows <see cref="ListAsync(string?, int?, string?, int, string?, CancellationToken)"/> would answer for these
+    /// <paramref name="requestIds"/>, in the list's own shape and state computation. An id the reader may not see, or one on
+    /// another server than <paramref name="serverId"/>, is left out. Newest first.
+    /// </summary>
+    public Task<IReadOnlyList<InvestigationRequestRow>> ListByIdsAsync(
+        IReadOnlyCollection<Guid> requestIds, int? serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requestIds);
+        return requestIds.Count == 0
+            ? Task.FromResult<IReadOnlyList<InvestigationRequestRow>>([])
+            : ListCoreAsync(null, serverId, null, requestIds.Count, null, requestIds, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<InvestigationRequestRow>> ListCoreAsync(
+        string? state, int? serverId, string? family, int limit, string? held, IReadOnlyCollection<Guid>? requestIds, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = Command(connection, null, ListSql,
             P(Now()), PNullable(state), new NpgsqlParameter<int?> { TypedValue = serverId, NpgsqlDbType = NpgsqlDbType.Integer },
-            PNullable(family), P(limit), ReadServerScopeParameter(), PNullable(held));
+            PNullable(family), P(limit), ReadServerScopeParameter(), PNullable(held),
+            new NpgsqlParameter<Guid[]?> { TypedValue = requestIds is { Count: > 0 } ? requestIds.ToArray() : null, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<InvestigationRequestRow>();
         while (await reader.ReadAsync(cancellationToken))
@@ -1589,8 +1577,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// #6003: writes <paramref name="row"/>'s delivery mark (once key <see cref="InvestigationEvents.DeliveredOnceKey"/>) and
-    /// answers whether THIS call wrote it. The caller sends only on true, so an event id is delivered at most once however
-    /// often it is read or replayed; <paramref name="outcome"/> is null for a send about to be made, else why none is.
+    /// answers whether THIS call wrote it. The caller sends only on true, so an event id is delivered at most once.
+    /// <paramref name="outcome"/> is null for a send about to be made, else why none is.
     /// </summary>
     public Task<bool> MarkDeliveredAsync(InvestigationEventRow row, string? outcome, CancellationToken cancellationToken = default)
     {
@@ -1644,11 +1632,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// The expiry sweep: journals each lapsed lease once per claim, then moves every request past its expiry, or out of
-    /// claims (its last claim's lease lapsed, or released), to <c>expired</c> and journals that once: <c>expired</c> past the
-    /// expiry, <c>claims_exhausted</c> before it. It never reopens a lease. Then, in a transaction of its own, it journals
-    /// each live request whose every metric has cleared (<see cref="ResolveCandidatesSql"/>), so a failure there cannot hold
-    /// back the expiry and its fallback (#6003 review). Last, the action proposals (#7109, <see cref="SweepProposalsAsync"/>).
+    /// The expiry sweep: journals lapsed leases and expires requests past expiry or out of claims. It never reopens a lease.
+    /// Then, in its own transaction so a failure cannot hold back the expiry (#6003), journals requests whose metrics have all
+    /// cleared. Last, action proposals (#7109).
     /// </summary>
     public async Task<InvestigationSweepResult> SweepAsync(CancellationToken cancellationToken = default)
     {
@@ -1685,10 +1671,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// The <c>deploy_follow_up</c> evidence section of a follow-up a deploy opened (#6009): the module, the change's date, and the
-    /// procedure-stats counts for the 24 hours before it and from it to now (collections, executions, average CPU and elapsed
-    /// milliseconds per execution), so the brief shows what the module did before and after the change. A ready section, frozen as every
-    /// evidence section is. Each side carries the newest <c>modify_date</c> its rows hold, null when none holds one.
+    /// The <c>deploy_follow_up</c> evidence section of a follow-up a deploy opened (#6009): the module, the change's date, and
+    /// the procedure-stats counts for the 24 hours before it and from it to now (collections, executions, average CPU and
+    /// elapsed milliseconds per execution). A ready section, frozen as every evidence section is. Each side carries the newest
+    /// <c>modify_date</c> its rows hold, null when none holds one.
     /// </summary>
     private async Task WriteDeployEvidenceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid followUpId, Guid earlier,
         DateTime changedAt, DateTime now, CancellationToken cancellationToken)
@@ -1738,11 +1724,10 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     public const string DeployEvidenceSection = "deploy_follow_up";
 
     /// <summary>
-    /// The follow-up sweep (#6008, D16): for each reported request whose <c>follow_up_at</c> has come and that has no follow-up
-    /// yet, opens a new request that names it in <c>follow_up_of</c> (the way a practice request names its case) and journals one
-    /// <c>follow_up</c> event for the new request, once per earlier request. It runs as the store owner: the journal's trigger
-    /// refuses event rows from every other role. The new request's brief reads the earlier report as it reads any earlier report
-    /// of the same server and family. Returns the follow-ups opened.
+    /// The follow-up sweep (#6008): for each reported request whose <c>follow_up_at</c> has come and that has no follow-up yet,
+    /// opens a new request that names it in <c>follow_up_of</c> and journals one <c>follow_up</c> event for the new request,
+    /// once per earlier request. It runs as the store owner because the journal's trigger refuses event rows from every other
+    /// role. Returns the follow-ups opened.
     /// </summary>
     private async Task<int> SweepFollowUpsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         CancellationToken cancellationToken)
@@ -1786,10 +1771,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// The resolved sweep (#6003, D7): reads each live request's linked metrics with the resolution rows logged since each
-    /// metric's last alert, parses their <c>context_json</c> here, and journals <c>resolved</c> for every request whose
-    /// metrics all have a row whose top-level <c>Resolves</c> names them. Returns the
-    /// journal rows written.
+    /// The resolved sweep (#6003): reads each live request's linked metrics with the resolution rows logged since each metric's
+    /// last alert, parses their <c>context_json</c> here, and journals <c>resolved</c> for every request whose metrics all have a
+    /// row whose top-level <c>Resolves</c> names them. Returns the journal rows written.
     /// </summary>
     private async Task<int> SweepResolvedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         CancellationToken cancellationToken)
@@ -1868,9 +1852,9 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// True when <paramref name="requestId"/> already holds <see cref="InvestigationRules.MaxAgentJournalRows"/> rows written by agents; then
-    /// journals <c>journal_capped</c> once per request. A count, not a lock: concurrent claims can pass it together, so the
-    /// cap is exceeded by at most the calls in flight, each still journaled once by its own key.
+    /// True when <paramref name="requestId"/> already holds <see cref="InvestigationRules.MaxAgentJournalRows"/> agent-written
+    /// rows, and then journals <c>journal_capped</c> once per request. A count, not a lock: concurrent claims can pass it
+    /// together, so the cap is exceeded by at most the calls in flight, each still journaled once by its own key.
     /// </summary>
     private async Task<bool> JournalCappedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         Guid requestId, string actor, string operation, CancellationToken cancellationToken)

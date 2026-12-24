@@ -38,8 +38,8 @@ internal static class RungRewindArtifacts
         "WHERE s.server_id IS NOT NULL AND f.server_id IS NULL AND lower(f.collector_name) = lower(s.collector_name) LIMIT 1), " +
         "lower(s.collector_name) <> 'long_query_completions') WHERE s.enabled IS NULL";
 
-    /// <summary>One rung of the ladder. <c>DropSql</c> is null for a rung no live test rewinds below through this helper.</summary>
-    internal sealed record LadderRung(int Version, string ProbeParameter, string? DropSql = null);
+    /// <summary>One rung of the ladder. <c>ProbeParameter</c> is null for a rung after V385, which adds no probe sentinel (#12180: the Viewer reads the applied ids through <c>collect.darling_store_versions()</c>). <c>DropSql</c> is null for a rung no live test rewinds below through this helper.</summary>
+    internal sealed record LadderRung(int Version, string? ProbeParameter, string? DropSql = null);
 
     /// <summary>
     /// Every rung from V140 up, oldest first. Each parameter sits later in the probe's signature than the previous entry's, which
@@ -1166,7 +1166,192 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // V352 (#10165): the alert settings' long_running_job_max_minutes column, the probe's sentinel. The rewind drops it, so a re-run of V352 adds it
         // again, 0 (off) on the settings row.
         new(352, "hasLongRunningJobMaxMinutes", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS long_running_job_max_minutes;"),
+        // V353 (#11206): the io hourly's and io daily's plan_risk covering indexes, the probe's sentinel. The rewind drops both by name, found by catalog (they live
+        // in the materialization's schema), and is a no-op without them, so a re-run of V353 builds them again. The hourly's V331 index stays.
+        new(353, "hasIoHashBucketCoveringIndexes",
+            @"DO $$ DECLARE v regclass; BEGIN FOR v IN SELECT c.oid::regclass FROM pg_class c WHERE c.relkind = 'i' AND c.relname IN ('ix_query_stats_io_hourly_hash_bucket_cov', 'ix_query_stats_io_daily_hash_bucket_cov') LOOP EXECUTE format('DROP INDEX %s', v); END LOOP; END $$;"),
+        // V354 (#11213): the grant-only hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V354 builds it again.
+        new(354, "hasGrantHourlyRollup",
+            DropContinuousAggregateIfPresent("query_stats_grant_hourly")),
+        // V355 (#11275): the per-collection summary's key index with INCLUDE columns, the probe's sentinel. The rewind puts back V286's index without them (a no-op on a store that
+        // has no summary or whose index has none), so a re-run of V355 builds the covering one again.
+        new(355, "hasQueryStatsCollectionCoveringIndex",
+            @"DO $$ BEGIN IF to_regclass('collect.query_stats_collection') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection') AND i.indnatts > i.indnkeyatts) THEN DROP INDEX collect.ux_query_stats_collection; CREATE UNIQUE INDEX ux_query_stats_collection ON collect.query_stats_collection (server_id, collection_time, database_name) NULLS NOT DISTINCT; END IF; END $$;"),
+        // V356 (#11334): the plan fetch's pending columns on collection_log, the probe's sentinel. The rewind drops them and refreshes the view, so a re-run of V356 adds them again, NULL on every row.
+        new(356, "hasPlanFetchPending", @"DROP VIEW IF EXISTS collect.v_collection_log;
+ALTER TABLE IF EXISTS collect.collection_log DROP COLUMN IF EXISTS plan_fetch_pending, DROP COLUMN IF EXISTS plan_fetch_pending_oldest_s, DROP COLUMN IF EXISTS plan_fetch_left_out;
+DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log; END IF; END $$;"),
+        // V357 (#11213): the pick hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V357 builds it again.
+        new(357, "hasPickHourlyRollup",
+            DropContinuousAggregateIfPresent("query_stats_pick_hourly")),
+        // V358 (#11247): the stored per-day count table, the probe's sentinel. The rewind drops it, so a re-run of V358 creates it empty again.
+        new(358, "hasQueryStatsIoDailyCount", "DROP TABLE IF EXISTS collect.query_stats_io_daily_cnt;"),
+        // V359 (#11247): the stored per-day collection log counts table, the probe's sentinel. The rewind drops it, so a re-run of V359 creates it empty again.
+        new(359, "hasCollectionLogDaily", "DROP TABLE IF EXISTS collect.collection_log_daily;"),
+        // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
+        // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
+        new(360, "hasPlanRegressionDailyPartitioned"),
+        // V361 (#11493): the comparison hourly table and the ledger's three comparison columns, the probe's sentinel (the table's index). The rewind drops the table (its index goes with it) and the columns, so a re-run of V361 creates them again, empty.
+        new(361, "hasQueryStoreComparisonHourly",
+            @"DROP TABLE IF EXISTS collect.query_store_comparison_hourly;
+ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS cmp_built_seq, DROP COLUMN IF EXISTS cmp_fe_min, DROP COLUMN IF EXISTS cmp_fe_max;"),
+        // V362 (#11516): the routed plan content, the probe's sentinel (collect.plan_content and query_plan_dim_seen.content_day). The rewind drops the view that reads them, the partitioned table with its partitions
+        // (CASCADE takes the DEFAULT one too), and the column, so a re-run of V362 creates them again: an empty parent, the day partitions, NULL on every stamp. The view is created again by that re-run.
+        new(362, "hasRoutedPlanContent",
+            "DROP VIEW IF EXISTS collect.v_query_stats;\n" +
+            "DROP TABLE IF EXISTS collect.plan_content CASCADE;\n" +
+            "ALTER TABLE IF EXISTS collect.query_plan_dim_seen DROP COLUMN IF EXISTS content_day;"),
+        // V363 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
+        // of V363 creates the table again, empty, and adds the settings again, off, at 60 minutes.
+        new(363, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
+        // V364 (#11583): the procedure name catalog and its coverage table, the probe's sentinel (the coverage table). The rewind drops both, so a re-run of V364 creates them again, empty.
+        new(364, "hasProcedureNameCatalog",
+            @"DROP TABLE IF EXISTS collect.procedure_name_catalog_coverage;
+DROP TABLE IF EXISTS collect.procedure_name_catalog;"),
+        // V365 (#11493): the comparison rollup's day table, its ledger and its failure record, the probe's sentinel (the (day, server_id) index). The rewind drops the three tables, so a re-run of V365 creates them again, empty.
+        new(365, "hasQueryStoreComparisonDaily",
+            @"DROP TABLE IF EXISTS collect.query_store_comparison_daily;
+DROP TABLE IF EXISTS collect.query_store_comparison_daily_built;
+DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
+        // V366 (#12021): the registry's probed PostgreSQL role, the probe's sentinel (the column in the catalog). The rewind drops the column, so a re-run of V366 adds it again, empty.
+        new(366, "hasServersIsInRecovery",
+            @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
+        // V367 (#12051, #12053): the counter columns on the two collector tables, the probe's sentinel (n_tup_hot_upd, in the catalog). The rewind drops them, so a re-run of V367 adds them again, empty.
+        new(367, "hasPgStatCounters",
+            @"ALTER TABLE collect.pg_table_bloat_stats
+    DROP COLUMN IF EXISTS seq_scan, DROP COLUMN IF EXISTS seq_tup_read, DROP COLUMN IF EXISTS idx_scan, DROP COLUMN IF EXISTS idx_tup_fetch,
+    DROP COLUMN IF EXISTS n_tup_ins, DROP COLUMN IF EXISTS n_tup_upd, DROP COLUMN IF EXISTS n_tup_del, DROP COLUMN IF EXISTS n_tup_hot_upd;
+ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS conflicts, DROP COLUMN IF EXISTS checksum_failures, DROP COLUMN IF EXISTS tup_returned, DROP COLUMN IF EXISTS tup_fetched,
+    DROP COLUMN IF EXISTS tup_inserted, DROP COLUMN IF EXISTS tup_updated, DROP COLUMN IF EXISTS tup_deleted, DROP COLUMN IF EXISTS session_time,
+    DROP COLUMN IF EXISTS active_time, DROP COLUMN IF EXISTS idle_in_transaction_time, DROP COLUMN IF EXISTS sessions, DROP COLUMN IF EXISTS sessions_abandoned,
+    DROP COLUMN IF EXISTS sessions_fatal, DROP COLUMN IF EXISTS sessions_killed;"),
+        // V368 (#12052): the sequence headroom table, the probe's sentinel (the table in the catalog). The rewind drops it, so a re-run of V368 creates it again, empty.
+        new(368, "hasPgSequenceCapacity",
+            @"DROP TABLE IF EXISTS collect.pg_sequence_capacity;"),
+        // V369 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the stddev_exec_time_ms column in the catalog). The rewind drops the three columns, so a re-run of V369 adds them again, empty. Safe on a store that never had them.
+        new(369, "hasStatementStatsJit",
+            @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms;"),
+        // V370 (#12056): the control-plane events table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V370 creates both again, empty.
+        new(370, "hasPgInstanceEvents",
+            @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics; DROP TABLE IF EXISTS collect.pg_instance_cluster;"),
+        // V371 (#12050): the statement text table's fingerprint column, the probe's sentinel (the column in the catalog). The rewind drops the column and its partial index, so a re-run of V371 adds them again, empty.
+        new(371, "hasPgStatementFingerprint",
+            @"DROP TABLE IF EXISTS collect.pg_statement_fingerprint_hourly_state, collect.pg_statement_fingerprint_hourly;
+DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
+ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprint;"),
+        // V372 (#12101): the logical replication subscriber table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V372 creates both again, empty.
+        new(372, "hasPgSubscriptionStats",
+            @"DROP TABLE IF EXISTS collect.pg_subscription_stats;"),
+        // V373 (#12096, #12097): the disk usage and WAL archiving table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V373 creates both again, empty.
+        new(373, "hasPgDiskUsage",
+            @"DROP TABLE IF EXISTS collect.pg_disk_usage;"),
+        // V374 (#12103): the pg_cron job runs table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V374 creates it again, empty.
+        new(374, "hasPgCronJobRuns",
+            @"DROP TABLE IF EXISTS collect.pg_cron_job_runs;"),
+        // V375 (#12099): the standby state table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V375 creates both again, empty.
+        new(375, "hasPgStandbyStats",
+            @"DROP TABLE IF EXISTS collect.pg_standby_stats;"),
+        // V376 (#12100): the host stats table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V376 creates both again, empty.
+        new(376, "hasPgHostStats",
+            @"DROP TABLE IF EXISTS collect.pg_host_stats;"),
+        // V377 (#12106): the write stats' timeline and recovery columns, the probe's sentinel (the last column in the catalog). The rewind drops both, so a re-run of V377 adds them again, empty.
+        new(377, "hasPgWriteStatsTimeline",
+            @"ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS timeline_id, DROP COLUMN IF EXISTS in_recovery;"),
+        // V378 (#12133): the relations that hold the wraparound floor, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V378 creates both again, empty.
+        new(378, "hasPgWraparoundTables",
+            @"DROP TABLE IF EXISTS collect.pg_wraparound_tables;"),
+        // V379 (#12132): the autovacuum workers table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V379 creates both again, empty.
+        new(379, "hasPgAutovacuumWorkers",
+            @"DROP TABLE IF EXISTS collect.pg_autovacuum_workers;"),
+        // V380 (#12137): the index gaps table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V380 creates both again, empty.
+        new(380, "hasPgIndexGaps",
+            @"DROP TABLE IF EXISTS collect.pg_index_gaps;"),
+        // V381 (#12135): the partitioned parent columns on the autovacuum stats, the probe's sentinel (partition_live_tuples, in the catalog). The rewind drops the three columns, so a re-run of V381 adds them again, empty.
+        new(381, "hasPgAutovacuumPartitionedParent",
+            @"ALTER TABLE collect.pg_autovacuum_stats
+    DROP COLUMN IF EXISTS is_partitioned_parent, DROP COLUMN IF EXISTS parent_reltuples, DROP COLUMN IF EXISTS partition_live_tuples;"),
+        // V382 (#12134): the four gauge columns on pg_database_stats, the probe's sentinel (oldest_prepared_xact_seconds, in the catalog). The rewind drops them, so a re-run of V382 adds them again, empty.
+        new(382, "hasPgCapacityGaugeColumns",
+            @"ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS lock_table_entries, DROP COLUMN IF EXISTS background_worker_count, DROP COLUMN IF EXISTS prepared_xact_count, DROP COLUMN IF EXISTS oldest_prepared_xact_seconds;"),
+        // V383 (#12136): the SLRU cache counters table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V383 creates both again, empty.
+        new(383, "hasPgSlruStats",
+            @"DROP TABLE IF EXISTS collect.pg_slru_stats;"),
+        // V384 (#12055): the Performance Insights waits table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V384 creates both again, empty.
+        new(384, "hasPgWaitInsights",
+            @"DROP TABLE IF EXISTS collect.pg_wait_insights;"),
+        // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
+        new(385, "hasStoreVersionsFunction",
+            @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
+        // V386 (#12134): the parallel worker counters on the database stats. No probe sentinel (a rung after V385 adds none). The rewind drops both columns, so a re-run of V386 adds them again, empty. Safe on a store that never had them.
+        new(386, null,
+            @"ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS parallel_workers_to_launch, DROP COLUMN IF EXISTS parallel_workers_launched;"),
+        // V387 (#12189): the monitored server's TLS certificate table, no probe sentinel (a rung after V385 adds none). The rewind drops it, so a re-run of V387 creates it again, empty.
+        new(387, null,
+            @"DROP TABLE IF EXISTS config.pg_server_certificate;"),
+        // V388 (#12055): Performance Insights' db_id on the waits table, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V388 adds it again, empty. IF EXISTS because DropSentinelsAboveAsync can run twice and the V384 rewind has already dropped the table by then (42P01 otherwise).
+        new(388, null,
+            @"ALTER TABLE IF EXISTS collect.pg_wait_insights DROP COLUMN IF EXISTS sql_db_id;"),
+        // V389 (#12284): the sequence synchronization error count on the subscription stats, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V389 adds it again, empty.
+        new(389, null,
+            @"ALTER TABLE IF EXISTS collect.pg_subscription_stats DROP COLUMN IF EXISTS sync_seq_error_count;"),
+        // V390 (#12299): the Azure resource id and the CPU memory percent, no probe sentinel (a rung after V385 adds none). The rewind drops both columns and the CHECK, so a re-run of V390 adds them again, empty.
+        new(390, null,
+            @"ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check, DROP COLUMN IF EXISTS azure_resource_id; ALTER TABLE IF EXISTS collect.pg_cpu_utilization DROP COLUMN IF EXISTS memory_percent;"),
+        // V391 (#12276): the lock the blocked backend waits for on the blocking edges, no probe sentinel (a rung after V385 adds none). The rewind drops the four columns, so a re-run of V391 adds them again, empty.
+        new(391, null,
+            @"ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_lock_type, DROP COLUMN IF EXISTS blocked_lock_mode, DROP COLUMN IF EXISTS blocked_lock_relation_oid, DROP COLUMN IF EXISTS blocked_lock_relation_name;"),
+        // V392 (#12342): the distributed availability group link tables, no probe sentinel (a rung after V385 adds none). The rewind drops both tables, so a re-run of V392 creates them again, empty.
+        new(392, null,
+            @"DROP TABLE IF EXISTS collect.dag_link_states; DROP TABLE IF EXISTS collect.dag_link_db_states;"),
+        // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column and puts the action CHECK back without estimated_plans, so a re-run of V393 adds it again with every row auto_explain.
+        new(393, null,
+            @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source; DELETE FROM config.config_server_actions WHERE action = 'estimated_plans'; ALTER TABLE config.config_server_actions DROP CONSTRAINT IF EXISTS ck_config_server_actions_action; ALTER TABLE config.config_server_actions ADD CONSTRAINT ck_config_server_actions_action CHECK (action IN ('force_plan', 'evict_plan', 'kill_session', 'recompile_module', 'create_plan_guide', 'drop_plan_guide'));"),
+        // V394 (#12363): the parsed comment tags on the session samples and the comment rule field, no probe sentinel (a rung after V385 adds none). The rewind drops both columns, deletes the comment rules and puts the field CHECK back without comment, so a re-run of V394 adds them again, empty.
+        new(394, null,
+            @"ALTER TABLE IF EXISTS collect.pg_session_states DROP COLUMN IF EXISTS comment_tags, DROP COLUMN IF EXISTS comment_maybe_cut; DELETE FROM config.query_tag_rules WHERE match_field = 'comment'; ALTER TABLE config.query_tag_rules DROP CONSTRAINT IF EXISTS ck_query_tag_rules_field; ALTER TABLE config.query_tag_rules ADD CONSTRAINT ck_query_tag_rules_field CHECK (match_field IN ('application', 'login', 'host', 'database', 'object', 'text', 'text_tag'));"),
+        // V395 (#12640): the partition-attached flag on index usage, no probe sentinel. The rewind drops the column.
+        new(395, null,
+            "ALTER TABLE IF EXISTS collect.pg_index_usage_stats DROP COLUMN IF EXISTS is_attached;"),
+        // V396 (#12692): the blocked session's lock wait on the blocking edges, no probe sentinel. The rewind drops the column.
+        new(396, null,
+            "ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_wait_ms;"),
+        // V397 (#12755): the decoding counters on the replication slot table, no probe sentinel. The rewind drops the columns.
+        new(397, null,
+            "ALTER TABLE IF EXISTS collect.pg_replication_slot_stats DROP COLUMN IF EXISTS spill_txns, DROP COLUMN IF EXISTS spill_count, DROP COLUMN IF EXISTS spill_bytes, "
+            + "DROP COLUMN IF EXISTS stream_txns, DROP COLUMN IF EXISTS stream_count, DROP COLUMN IF EXISTS stream_bytes, DROP COLUMN IF EXISTS total_txns, "
+            + "DROP COLUMN IF EXISTS total_bytes, DROP COLUMN IF EXISTS stats_reset;"),
+        // V398 (#12756): the live progress table, no probe sentinel. The rewind drops the table, so a re-run of V398 creates it again, empty.
+        new(398, null,
+            "DROP TABLE IF EXISTS collect.pg_progress;"),
+        // V399 (#12757): the function stats table, no probe sentinel. The rewind drops the table and its index, so a re-run of V399 creates both again, empty.
+        new(399, null,
+            "DROP TABLE IF EXISTS collect.pg_function_stats;"),
+        // V400 (#12769): the connection stats table, no probe sentinel. The rewind drops it.
+        new(400, null,
+            "DROP TABLE IF EXISTS collect.pg_connection_stats;"),
+        // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
+        new(401, null,
+            "DROP TABLE IF EXISTS collect.capacity_forecast;"),
     ];
+
+    /// <summary>
+    /// A DO block that drops the named continuous aggregate when it is one, and does nothing on a store without TimescaleDB. The check runs through EXECUTE, as the
+    /// rungs' own do (IntervalHourlySampleCounts), because PL/pgSQL plans an IF expression whole: a direct reference to the information view fails the block with 42P01
+    /// on a store without the extension, however the guard before it reads (#11213).
+    /// </summary>
+    private static string DropContinuousAggregateIfPresent(string view) => $@"DO $$
+DECLARE
+    v_cagg boolean := false;
+BEGIN
+    IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = ''collect'' AND view_name = ''{view}'')' INTO v_cagg;
+    END IF;
+    IF v_cagg THEN
+        DROP MATERIALIZED VIEW collect.{view};
+    END IF;
+END $$;";
 
     /// <summary>
     /// Removes every probe sentinel above <paramref name="rungVersion"/>, newest first, so a store rewound to that rung reads as

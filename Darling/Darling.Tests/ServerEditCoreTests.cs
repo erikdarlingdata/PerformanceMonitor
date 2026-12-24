@@ -182,6 +182,18 @@ public sealed class ServerEditCoreTests : IDisposable
 
     private static string Status(string answer) => JsonNode.Parse(answer)!["status"]!.GetValue<string>();
 
+    [Theory]
+    [InlineData("pg1", """{"host":"pg1,pg2"}""", false)]
+    [InlineData("pg1,pg2", """{"display_name":"renamed"}""", true)]
+    [InlineData("pg1,pg2", """{"host":"pg1,pg2","display_name":"renamed"}""", true)]
+    public void AnEdit_HoldsOnlyAChangedPostgresHostToTheCommaRule(string stored, string changes, bool accepted)
+    {
+        var (plan, error) = Plan(SqlRow(host: stored, engine: "postgres"), changes);
+
+        Assert.Equal(accepted, plan is not null);
+        Assert.Equal(accepted ? null : PerformanceMonitor.Darling.Storage.PostgresHostSetting.OneServerMessage, error);
+    }
+
     /* ---------------- parse ---------------- */
 
     [Theory]
@@ -423,7 +435,7 @@ public sealed class ServerEditCoreTests : IDisposable
         };
 
         Assert.Empty(Edit.EditColumnOfField.Values.Intersect(forbidden));
-        Assert.Equal(17, Edit.EditColumnOfField.Count);
+        Assert.Equal(18, Edit.EditColumnOfField.Count); // #12299: the Azure resource id is the 18th.
     }
 
     [Fact]
@@ -445,7 +457,7 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal(DBNull.Value, parameters[4].Value);
         Assert.DoesNotContain("encrypted_password", Edit.EditFunctionSql, StringComparison.Ordinal);
         Assert.Equal(
-            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override"]).Order(StringComparer.Ordinal).ToArray(),
+            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn]).Order(StringComparer.Ordinal).ToArray(),
             Edit.EditFunctionColumns.Select(c => c.Column).Order(StringComparer.Ordinal).ToArray());
     }
 
@@ -992,6 +1004,17 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal("invalid", answer["status"]!.GetValue<string>());
         Assert.Equal(Edit.EditReferenceRefusedText, answer["message"]!.GetValue<string>());
         Assert.NotEqual(ServerConnectionRule.ReferenceRefusedText, answer["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AStoreThatRefusesAnAzureResourceId_GivesTheAppsOwnRefusalText()
+    {
+        var store = new FakeStore { Row = SqlRow(), WriteResult = Edit.ServerEditWriteKind.AzureResourceRefused };
+
+        var answer = JsonNode.Parse(await Run(store, "{\"monthly_cost_usd\":5}"))!;
+
+        Assert.Equal("invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(AzureResourceSettings.InvalidResourceIdMessage, answer["message"]!.GetValue<string>());
     }
 
     [Fact]

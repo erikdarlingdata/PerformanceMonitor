@@ -17,20 +17,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Parses a query plan, runs the analyzer, and serializes a structured JSON result for the MCP
-/// plan-analysis tools. Shared by Lite and Dashboard — both apps' McpPlanTools call this so the
-/// (previously byte-identical) projection stays in one place. The per-app tool wrappers that fetch
-/// the plan XML (from SQL Server vs DuckDB) remain app-specific.
+/// Parses a query plan, runs the analyzer, and serializes a structured JSON result for the MCP plan-analysis tools.
+/// Shared by Lite and Dashboard. The per-app tool wrappers that fetch the plan XML stay app-specific.
 /// </summary>
 public static class McpPlanAnalysisFormatter
 {
     /// <summary>
-    /// How many operators <c>top_operators</c> carries per statement. A fixed cut rather than a caller knob
-    /// (the plan tools take no <c>limit</c>, and #3653 A15/A16 is about STATING the cut, not adding a knob):
-    /// ten operators is enough to hold the operators that own the time in any plan an LLM can reason about in
-    /// one payload, and the rest of the plan is still reachable through the warnings (every node's warnings are
-    /// in <c>warnings</c>, uncut) and the viewer. Published on every statement as <c>operators_cap</c> beside
-    /// <c>operators_returned</c> / <c>total_operators</c> / <c>truncated</c>, so the cut is never silent.
+    /// How many operators <c>top_operators</c> carries per statement (#3653 A15/A16). A fixed cut, published on every
+    /// statement as <c>operators_cap</c> beside <c>operators_returned</c> / <c>total_operators</c> / <c>truncated</c>
+    /// so it is never silent. Every node's warnings stay in <c>warnings</c>, uncut.
     /// </summary>
     public const int TopOperatorCap = 10;
 
@@ -47,20 +42,10 @@ public static class McpPlanAnalysisFormatter
     public const string StatisticsNotInPlanNote = "This plan has no record of the statistics it loaded (SQL Server before 2017 / 2016 SP2, or a plan that loaded none), so their state at compile is unknown.";
 
     /// <summary>
-    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c>
-    /// (#3653 A15/A16). A plan with runtime statistics ranks by each operator's OWN measured elapsed time
-    /// (#7887): a row-mode operator's <c>ActualElapsedMs</c> is cumulative over its subtree, so a parent is
-    /// never below its child and a rank on it lists the root path while the leaf that did the work falls
-    /// outside the cut. <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/> takes the children off (per
-    /// thread in a parallel plan, nothing in batch mode where showplan's value is already standalone), and
-    /// the result rides on every row as <c>self_elapsed_ms</c> beside the cumulative <c>actual_elapsed_ms</c>.
-    /// An exchange has no own time: its elapsed is time spent waiting on the operators that feed and drain
-    /// it (#4690, the reason rule 35 skips exchanges), so its row carries a null <c>self_elapsed_ms</c>, the
-    /// <see cref="ExchangeSelfElapsedNote"/>, and ranks after every operator that has an own time.
-    /// An estimated plan has no measurement and ranks by the optimizer's cost SHARE. The switch was silent
-    /// before: the same key carried a measurement in one payload and an estimate in the next, and only
-    /// <c>has_actual_stats</c> hinted at which — a caller comparing two payloads' top operators was comparing
-    /// a stopwatch to a guess without being told.
+    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c> (#3653). With runtime
+    /// statistics each operator ranks by its OWN elapsed time (#7887, <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/>), because
+    /// a row-mode <c>ActualElapsedMs</c> is cumulative over its subtree. An exchange has no own time (#4690): its row has a null
+    /// <c>self_elapsed_ms</c> and <see cref="ExchangeSelfElapsedNote"/>, and ranks last. An estimated plan ranks by cost share.
     /// </summary>
     public const string RankedBySelfElapsed = "self_elapsed_ms";
 
@@ -69,56 +54,41 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// What an exchange row's <c>self_elapsed_note</c> says in place of an own-time figure (#7887). A Gather,
-    /// Distribute or Repartition Streams operator's elapsed time is time spent waiting on the operators that
-    /// feed and drain it, not work of its own, so the figure that subtracting its children would leave is
-    /// wait, and ranking on it names the exchange beside a spilling sort as the expensive operator (#4690).
-    /// The row keeps its cumulative <c>actual_elapsed_ms</c>; every other row carries this key as null.
+    /// Distribute or Repartition Streams operator's elapsed time is spent waiting on the operators that feed and drain
+    /// it, so ranking on it (#4690) would name the exchange as the expensive operator. Every other row carries this key
+    /// as null.
     /// </summary>
     public const string ExchangeSelfElapsedNote = "exchange: its elapsed time is time spent waiting on the operators that feed and drain it, not work of its own, so it has no self_elapsed_ms and ranks after every operator that has one";
 
     /// <summary>
-    /// What <c>missing_indexes[].impact</c> IS, published as <c>impact_basis</c> beside it (#3653 A15/A16): the
-    /// showplan <c>MissingIndexGroup/@Impact</c>, the optimizer's estimate of the percent by which THIS
-    /// statement's cost would fall if the index existed. It is not a share of server load, not a share of
-    /// the batch, and not measured; two statements' impacts do not add. The payload used to carry the bare
-    /// number under <c>impact</c> as though it were self-explanatory.
+    /// What <c>missing_indexes[].impact</c> IS, published as <c>impact_basis</c> beside it (#3653 A15/A16): the showplan
+    /// <c>MissingIndexGroup/@Impact</c>, the optimizer's estimate of the percent by which THIS statement's cost would
+    /// fall. Not a share of server load or the batch, not measured, and two statements' impacts do not add.
     /// </summary>
     public const string MissingIndexImpactBasis = "estimated percent reduction of this statement's cost (showplan MissingIndexGroup/@Impact; optimizer estimate, statement-scoped, not additive)";
 
     /// <summary>
-    /// The ONE caveat sentence every <c>missing_indexes[]</c> row carries, as <c>caveat</c>, beside its restored
-    /// <c>create_statement</c> (#3805). Fixed text, verbatim from the maintainer, and the SAME string on every
-    /// emitter of a missing-index suggestion on either SKU — the shared analysis engine's MISSING_INDEX advice
-    /// (<c>FactAdvice.MissingIndexCaveat</c>, a duplicated literal because <c>PerformanceMonitor.Analysis</c>
-    /// references no project; <c>McpPlanAnalysisEnvelopeTests</c> pins the two byte-identical) and, when the
-    /// PostgreSQL-target lane adopts it, its collectors. Public so they can.
-    ///
-    /// <para>What it says and why each clause is there. A missing-index request is the optimizer noticing, while
-    /// costing ONE statement, that an index it could not find would have lowered THAT statement's estimated cost.
-    /// Its <c>uses</c>-class counters (where a DMV reader exists — none does in this tree today) are
-    /// plan-cache-bounded: they reset when the cache is cleared or the instance restarts, so they are not a
-    /// lifetime figure. Its <c>impact</c> is one operator's estimated cost share, statement-scoped
-    /// (<c>impact_basis</c> beside it says exactly that). So a request is corroboration for a statement already
-    /// measured slow — it never diagnoses one, and it never drives a finding on its own. And an index is a
-    /// per-table commitment where the request was per-statement: every write pays for it, and other statements'
-    /// plans can change for the worse. <c>create_statement</c> is the parser's rendering of the request as
-    /// DDL (<see cref="ShowPlanParser"/>: key columns equality-then-inequality, then the INCLUDE list, under a
-    /// generated name) — the statement the operator TESTS, delivered with this sentence, never without it.</para>
-    ///
-    /// <para>History. #3696 (#3653 A15/A16) dropped <c>create_statement</c> from this surface and put a
-    /// "a hint, not a design" note in its place, citing a "no-missing-index-recs rule". The maintainer, on the
-    /// checklist that carried the phrase: "i never made that rule? there are several things that recommend ddl,
-    /// e.g. enabling rcsi in the analysis engine." — and then, as the spec for the restore: a suggestion is
-    /// "legitimate as corroboration when traced FROM a measured-slow query ... never a defining characteristic
-    /// of the engine and never delivered without serious caveats — including the regression risk a new index
-    /// carries." DDL recommendations are product output where the evidence supports them (the engine's RCSI
-    /// remediation is the precedent; the engine's own MISSING_INDEX finding renders this very parser statement
-    /// as <c>remediation_command</c>, so for the life of #3696 the plan tools withheld what
-    /// <c>get_analysis_findings</c> handed out). The framing moves from suppression ("hint, not a design") to
-    /// honesty ("corroboration, with caveats"); <c>impact_basis</c> — the real A15/A16 item, an unlabelled
-    /// statement-scoped percent — stays.</para>
+    /// The caveat every <c>missing_indexes[]</c> row carries (#3805). <c>FactAdvice.MissingIndexCaveat</c> duplicates it because
+    /// <c>PerformanceMonitor.Analysis</c> references no project, and <c>McpPlanAnalysisEnvelopeTests</c> keeps them byte-identical.
+    /// A request only corroborates a statement already measured slow: its impact is statement-scoped, and an index costs every
+    /// write and can regress other plans. <c>create_statement</c> (<see cref="ShowPlanParser"/>) is delivered only with it.
     /// </summary>
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
+
+    /// <summary>
+    /// #11919: the <c>query_hash</c> a statement reports. A collected row's hash wins when the caller has one
+    /// (<paramref name="known"/>, null Value when the row has none). Otherwise the plan XML's hash, except that a hash
+    /// equal to the statement's <c>query_plan_hash</c> is the plan hash in the query hash's place, so it reads null.
+    /// </summary>
+    internal static string? StatementQueryHash(PlanStatement statement, KnownQueryHash? known)
+    {
+        if (known != null)
+            return string.IsNullOrWhiteSpace(known.Value) ? null : known.Value;
+        return !string.IsNullOrEmpty(statement.QueryHash)
+            && string.Equals(statement.QueryHash, statement.QueryPlanHash, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : statement.QueryHash;
+    }
 
     /// <summary>
     /// Parses plan XML, runs the analyzer, and builds a structured JSON result.
@@ -132,10 +102,8 @@ public static class McpPlanAnalysisFormatter
         BuildAnalysisResult(xml, serverName, source, identifier, config: null, serverMetadata: null, cancellationToken);
 
     /// <summary>
-    /// #4535: the config-aware form. A rule the host's <c>analyzer</c> section disables never attaches
-    /// its finding to <paramref name="xml"/>'s plan, so it drops out of the result's warnings/
-    /// critical_count; an overridden severity is already applied before this projects the result.
-    /// Null <paramref name="config"/> behaves exactly like the overload above.
+    /// #4535: the config-aware form. A rule the host's <c>analyzer</c> section disables never attaches its finding, so it
+    /// drops out of warnings/critical_count. Null <paramref name="config"/> behaves like the overload above.
     /// </summary>
     public static string BuildAnalysisResult(
         string xml,
@@ -147,10 +115,8 @@ public static class McpPlanAnalysisFormatter
         BuildAnalysisResult(xml, serverName, source, identifier, config, serverMetadata: null, cancellationToken);
 
     /// <summary>
-    /// #4530: the <see cref="ServerMetadata"/> overload. Passing the resolved server's metadata through
-    /// lets rule 38 (Standard Edition DOP 2 limitation) give its Warning instead of its uninformative Info
-    /// branch. The 6-argument overload forwards <c>null</c>, which <see cref="PlanAnalysisPipeline.Run"/>
-    /// treats the same as no metadata available.
+    /// #4530: the <see cref="ServerMetadata"/> overload, which lets rule 38 (Standard Edition DOP 2 limitation) give its
+    /// Warning instead of its uninformative Info branch. The 6-argument overload forwards <c>null</c>.
     /// </summary>
     public static string BuildAnalysisResult(
         string xml,
@@ -171,6 +137,39 @@ public static class McpPlanAnalysisFormatter
         string? identifier,
         AnalyzerConfig? config,
         ServerMetadata? serverMetadata,
+        CancellationToken cancellationToken = default) =>
+        BuildAnalysisResult(xml, serverName, source, identifier, config, serverMetadata, queryHash: null, cancellationToken);
+
+    /// <summary>
+    /// #11919: the form for a plan whose collected row names the statement's query hash (a Query Store query is one
+    /// statement). A non-null <paramref name="queryHash"/> replaces every statement's <c>query_hash</c> with its
+    /// <see cref="KnownQueryHash.Value"/> (null when the row has none), so every plan of one query_id reports one hash.
+    /// A null <paramref name="queryHash"/> reads the plan XML.
+    /// </summary>
+    public static string BuildAnalysisResult(
+        string xml,
+        string? serverName,
+        string source,
+        string? identifier,
+        AnalyzerConfig? config,
+        ServerMetadata? serverMetadata,
+        KnownQueryHash? queryHash,
+        CancellationToken cancellationToken = default) =>
+        BuildAnalysisResult(xml, serverName, source, identifier, config, serverMetadata, queryHash, statementOffset: 0, cancellationToken);
+
+    /// <summary>
+    /// #12847: the paged form. <paramref name="statementOffset"/> skips that many statements, the most important first
+    /// (see <see cref="FitWarningsToBudget"/>).
+    /// </summary>
+    public static string BuildAnalysisResult(
+        string xml,
+        string? serverName,
+        string source,
+        string? identifier,
+        AnalyzerConfig? config,
+        ServerMetadata? serverMetadata,
+        KnownQueryHash? queryHash,
+        int statementOffset,
         CancellationToken cancellationToken = default)
     {
         var plan = ShowPlanParser.Parse(xml, cancellationToken);
@@ -181,7 +180,7 @@ public static class McpPlanAnalysisFormatter
         // findings PlanAnalyzer.Analyze actually attached, instead of only the outer EXEC.
         var statements = PlanStatements.EnumerateAll(plan)
             .Where(s => s.RootNode != null)
-            .Select(s =>
+            .Select((s, planIndex) =>
             {
                 var allNodes = new List<PlanNode>();
                 CollectNodes(s.RootNode!, allNodes);
@@ -191,6 +190,13 @@ public static class McpPlanAnalysisFormatter
                     .ToList();
                 var stmtWarnings = s.PlanWarnings;
                 var allWarnings = stmtWarnings.Concat(nodeWarnings).ToList();
+
+                /* #4546: ordered by max_benefit_percent descending, nulls (unscored findings) last —
+                   same ordering PerformanceStudio's viewer and advice builder apply, so the highest-payoff
+                   finding for this statement is always first regardless of parse order. #11486: copies of one
+                   finding (same type, severity, message and origin nodes) are one group carrying a count, in
+                   the order of the group's first copy. */
+                var warningGroups = GroupWarnings(allWarnings.OrderByDescending(w => w.MaxBenefitPercent ?? -1).ToList());
 
                 var hasActuals = allNodes.Any(n => n.HasActualStats);
                 /* #3653 A15/A16: the cut and the basis are published, not silent — see TopOperatorCap and
@@ -250,6 +256,8 @@ public static class McpPlanAnalysisFormatter
                             self_elapsed_note = r.Exchange ? ExchangeSelfElapsedNote : null,
                             actual_cpu_ms = n.HasActualStats ? n.ActualCPUMs : (long?)null,
                             logical_reads = n.HasActualStats ? n.ActualLogicalReads : (long?)null,
+                            segment_reads = n.ActualSegmentReads + n.ActualSegmentSkips > 0 ? n.ActualSegmentReads : (long?)null,
+                            segment_skips = n.ActualSegmentReads + n.ActualSegmentSkips > 0 ? n.ActualSegmentSkips : (long?)null,
                             object_name = n.ObjectName,
                             index_name = n.IndexName,
                             predicate = McpHelpers.Truncate(n.Predicate, 500),
@@ -292,6 +300,7 @@ public static class McpPlanAnalysisFormatter
 
                 return new
                 {
+                    statement_ordinal = planIndex + 1,
                     statement_text = McpHelpers.Truncate(s.StatementText, 2000),
                     statement_type = s.StatementType,
                     estimated_cost = Math.Round(s.StatementSubTreeCost, 4),
@@ -304,28 +313,32 @@ public static class McpPlanAnalysisFormatter
                     compile_cpu_ms = s.CompileCPUMs,
                     compile_memory_kb = s.CompileMemoryKB,
                     cardinality_model = s.CardinalityEstimationModelVersion,
-                    query_hash = s.QueryHash,
+                    query_hash = StatementQueryHash(s, queryHash),
                     query_plan_hash = s.QueryPlanHash,
                     has_actual_stats = hasActuals,
-                    /* #4546: ordered by max_benefit_percent descending, nulls (unscored findings) last —
-                       same ordering PerformanceStudio's viewer and advice builder apply, so the highest-payoff
-                       finding for this statement is always first regardless of parse order. */
-                    warnings = allWarnings
-                        .OrderByDescending(w => w.MaxBenefitPercent ?? -1)
-                        .Select(w => new
+                    /* #11486: one entry per group of copies. count is the number of copies, always present (1 for a
+                       finding that occurs once), because this payload keeps its keys rather than omitting them.
+                       source, max_benefit_percent and is_legacy are the first copy's. warning_count is the number
+                       of groups and warning_occurrences the number of copies. critical_count is the number of
+                       Critical groups, counted like warning_count, so it never exceeds it. */
+                    warnings = warningGroups
+                        .Select(g => new
                         {
-                            severity = w.Severity.ToString(),
-                            type = w.WarningType,
-                            message = w.Message,
-                            source = w.Source.ToString(),
-                            origin_node_ids = w.OriginNodeIds,
-                            max_benefit_percent = w.MaxBenefitPercent,
+                            severity = g.First.Severity.ToString(),
+                            type = g.First.WarningType,
+                            message = g.First.Message,
+                            source = g.First.Source.ToString(),
+                            origin_node_ids = g.First.OriginNodeIds,
+                            max_benefit_percent = g.First.MaxBenefitPercent,
                             // #4566: PerformanceStudio dev (85492a1) src/PlanViewer.Core/Output/ResultMapper.cs:255,
                             // JSON name "is_legacy".
-                            is_legacy = w.IsLegacy
-                        }),
-                    warning_count = allWarnings.Count,
-                    critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
+                            is_legacy = g.First.IsLegacy,
+                            count = g.Count
+                        })
+                        .ToList(),
+                    warning_count = warningGroups.Count,
+                    warning_occurrences = allWarnings.Count,
+                    critical_count = warningGroups.Count(g => g.First.Severity == PlanWarningSeverity.Critical),
                     /* #3653 A15/A16: impact is labelled for what it is (MissingIndexImpactBasis). #3805: the
                        parser's CREATE INDEX rides along as create_statement again — #3696 dropped it here on a
                        rule that was never made (MissingIndexCaveat's history) — and every row carries the ONE
@@ -397,6 +410,7 @@ public static class McpPlanAnalysisFormatter
             .ToList();
 
         var totalWarnings = statements.Sum(s => s.warning_count);
+        var totalWarningOccurrences = statements.Sum(s => s.warning_occurrences);
         var totalCritical = statements.Sum(s => s.critical_count);
         var totalMissing = statements.Sum(s => s.missing_indexes.Count());
 
@@ -411,19 +425,247 @@ public static class McpPlanAnalysisFormatter
             parse_error = plan.ParseError,
             statement_count = statements.Count,
             total_warnings = totalWarnings,
+            total_warning_occurrences = totalWarningOccurrences,
             total_critical = totalCritical,
             total_missing_indexes = totalMissing,
+            /* #11486: the reply is held to the 32 KB response budget every list read uses. false and null
+               unless FitWarningsToBudget left warning groups or statements off. */
+            budget_truncated = false,
+            budget_note = (string?)null,
             statements
         };
 
-        return OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!)
-            .ToJsonString(McpHelpers.JsonOptions);
+        return FitWarningsToBudget((JsonObject)OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!), statementOffset: statementOffset);
+    }
+
+    /// <summary>
+    /// One group of copies of the same finding in a statement's warnings (#11486): the first copy, which supplies
+    /// the entry's fields, and how many copies there are.
+    /// </summary>
+    internal sealed record WarningGroup(PlanWarning First, int Count);
+
+    /// <summary>
+    /// Groups copies of one finding: the same source, type, severity, message and set of origin nodes (#11486). A finding
+    /// from other nodes or the other source (the engine's or the analyzer's) is its own group. Groups keep the order of
+    /// each group's first copy in <paramref name="ordered"/>.
+    /// </summary>
+    internal static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered, bool byOriginNodes = true)
+    {
+        var groups = new List<WarningGroup>();
+        var at = new Dictionary<(PlanWarningSource Source, PlanWarningSeverity Severity, string Type, string Message, string Nodes), int>();
+        foreach (var w in ordered)
+        {
+            /* #11912: a drill-down's list spans every statement of the plan, where a node id names a different node in
+               each statement, so it groups on type and text alone (byOriginNodes false). The plan tools keep the nodes. */
+            var key = (w.Source, w.Severity, w.WarningType, w.Message,
+                byOriginNodes ? string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)) : "");
+            if (at.TryGetValue(key, out var index))
+            {
+                groups[index] = groups[index] with { Count = groups[index].Count + 1 };
+            }
+            else
+            {
+                at[key] = groups.Count;
+                groups.Add(new WarningGroup(w, 1));
+            }
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// The warning fields of the plan analysis an <c>analyze_server</c> drill-down attaches to a bad actor finding
+    /// (#11912), built through <see cref="GroupWarnings"/> like the plan tools, most severe first. <c>warning_count</c>
+    /// counts groups and <c>total_warning_occurrences</c> every copy. The list holds at most <paramref name="cap"/> groups
+    /// and <c>warnings_left_off</c> is the rest, so <c>warning_count</c> equals the list length plus it.
+    /// </summary>
+    public static IReadOnlyDictionary<string, object?> DrillDownWarnings(IReadOnlyList<PlanWarning> warnings, int cap, int messageChars)
+    {
+        var groups = GroupWarnings(warnings.OrderByDescending(w => w.Severity).ToList(), byOriginNodes: false);
+        var kept = groups.Take(cap).ToList();
+        return new Dictionary<string, object?>
+        {
+            ["warning_count"] = groups.Count,
+            ["total_warning_occurrences"] = warnings.Count,
+            ["critical_count"] = groups.Count(g => g.First.Severity == PlanWarningSeverity.Critical),
+            ["warnings"] = kept.Select(g => (object)new
+            {
+                severity = g.First.Severity.ToString(),
+                type = g.First.WarningType,
+                message = McpHelpers.Truncate(g.First.Message, messageChars),
+                source = g.First.Source.ToString(),
+                count = g.Count
+            }).ToList(),
+            ["warnings_left_off"] = groups.Count - kept.Count
+        };
+    }
+
+    /// <summary>
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486) by paging the statements (#12847) in <see cref="StatementsByValue"/>
+    /// order, at least one a page, listed in plan order. A statement that does not fit alone with the paging note loses warning groups: lowest
+    /// severity, then lowest <c>max_benefit_percent</c> (none is lowest), then latest.
+    /// </summary>
+    internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes, int statementOffset = 0)
+    {
+        if (root["statements"] is not JsonArray statements)
+            return root.ToJsonString(McpHelpers.JsonOptions);
+        if (statementOffset == 0)
+        {
+            var whole = root.ToJsonString(McpHelpers.JsonOptions);
+            if (Bytes(whole) <= budgetBytes)
+                return whole;
+        }
+
+        var statementTotal = statements.Count;
+
+        /* Copies only the page's statements, so a page costs the same whatever the plan's size. */
+        string Render(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, int groupsOff, IReadOnlyList<int> page)
+        {
+            var clone = new JsonObject();
+            var onPage = new Dictionary<int, JsonNode>();
+            foreach (var (key, value) in root)
+            {
+                if (key != "statements")
+                {
+                    clone[key] = value?.DeepClone();
+                    continue;
+                }
+
+                var list = new JsonArray();
+                foreach (var s in page.OrderBy(i => i))
+                {
+                    var copy = statements[s]!.DeepClone();
+                    onPage[s] = copy;
+                    list.Add(copy);
+                }
+
+                clone[key] = list;
+            }
+
+            foreach (var byStatement in cutList.Take(groupsOff).GroupBy(c => c.Statement))
+            {
+                var warnings = (JsonArray)onPage[byStatement.Key]["warnings"]!;
+                foreach (var group in byStatement.Select(c => c.Group).OrderByDescending(g => g))
+                    warnings.RemoveAt(group);
+            }
+
+            var read = Math.Min(statementTotal, statementOffset + page.Count);
+            var left = statementTotal - read;
+            if (page.Count > 0 && left > 0)
+                clone["next_statement_offset"] = read;
+            clone["budget_truncated"] = groupsOff > 0 || (page.Count > 0 && left > 0);
+            clone["budget_note"] = page.Count == 0 && statementOffset > 0
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"statement_offset={statementOffset} is past the last statement: the plan has {statementTotal:#,0}.")
+                : WarningBudgetNote(groupsOff, cutList.Count, left, statementTotal, read);
+            return clone.ToJsonString(McpHelpers.JsonOptions);
+        }
+
+        /* The fewest groups of cutList that must be left off for the page to fit; cutList.Count when none does. */
+        int FewestGroupsOff(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, IReadOnlyList<int> page)
+        {
+            /* #12847: tried first, because a last page grows when its first group comes off (the note appears). */
+            if (Bytes(Render(cutList, 0, page)) <= budgetBytes)
+                return 0;
+
+            var lo = Math.Min(1, cutList.Count);
+            var hi = cutList.Count;
+            while (lo < hi)
+            {
+                var mid = lo + ((hi - lo) / 2);
+                if (Bytes(Render(cutList, mid, page)) <= budgetBytes)
+                    hi = mid;
+                else
+                    lo = mid + 1;
+            }
+
+            return lo;
+        }
+
+        var rest = StatementsByValue(statements).Skip(statementOffset).ToList();
+        int PageBytes(int n) => Bytes(Render(Array.Empty<(int, int, int, double)>(), 0, rest.Take(n).ToList()));
+
+        /* Doubles up to the first size that is over, so no render is much larger than the page it looks for. */
+        var most = Math.Min(1, rest.Count);
+        while (most < rest.Count && PageBytes(most) <= budgetBytes)
+            most = Math.Min(rest.Count, most * 2);
+        var kept = rest.Take(McpResponseBudget.RowsThatFit(most, PageBytes, budgetBytes)).ToList();
+
+        var cuts = new List<(int Statement, int Group, int Rank, double Benefit)>();
+        foreach (var s in kept)
+        {
+            if (statements[s]?["warnings"] is not JsonArray warnings)
+                continue;
+            for (var g = 0; g < warnings.Count; g++)
+                cuts.Add((s, g, SeverityRank(warnings[g]), Number(warnings[g]?["max_benefit_percent"]) ?? double.NegativeInfinity));
+        }
+
+        cuts = cuts.OrderBy(c => c.Rank).ThenBy(c => c.Benefit).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
+        return Render(cuts, FewestGroupsOff(cuts, kept), kept);
+    }
+
+    /// <summary>
+    /// #12847: statement positions, most important first: those with warnings or missing indexes (highest severity, then highest
+    /// benefit or index impact), then by <c>estimated_cost</c>, then plan order. Every page is cut from this one order.
+    /// </summary>
+    private static IEnumerable<int> StatementsByValue(JsonArray statements) =>
+        statements.Select((statement, index) =>
+        {
+            var warnings = (statement?["warnings"] as JsonArray)?.ToList() ?? new List<JsonNode?>();
+            var indexes = (statement?["missing_indexes"] as JsonArray)?.ToList() ?? new List<JsonNode?>();
+            var benefits = warnings.Select(w => Number(w?["max_benefit_percent"]))
+                .Concat(indexes.Select(i => Number(i?["impact"])));
+            return (
+                Index: index,
+                Flagged: warnings.Count + indexes.Count > 0,
+                Severity: warnings.Select(SeverityRank).DefaultIfEmpty(-1).Max(),
+                Benefit: benefits.Max() ?? double.NegativeInfinity,
+                Cost: Number(statement?["estimated_cost"]) ?? 0);
+        })
+        .OrderByDescending(s => s.Flagged)
+        .ThenByDescending(s => s.Severity)
+        .ThenByDescending(s => s.Benefit)
+        .ThenByDescending(s => s.Cost)
+        .ThenBy(s => s.Index)
+        .Select(s => s.Index);
+
+    private static int SeverityRank(JsonNode? warning) =>
+        Enum.TryParse<PlanWarningSeverity>(warning?["severity"]?.GetValue<string>(), out var severity) ? (int)severity : 0;
+
+    private static double? Number(JsonNode? value) => value?.GetValue<double>();
+
+    private static int Bytes(string json) => System.Text.Encoding.UTF8.GetByteCount(json);
+
+    /// <summary>
+    /// The note for a cut reply (#11486). When every warning group of the statements in the reply
+    /// (<paramref name="groupsAvailable"/>) is off, the note says so, so empty <c>warnings</c> arrays are not read as
+    /// statements with none.
+    /// </summary>
+    private static string? WarningBudgetNote(int groupsOff, int groupsAvailable, int statementsLeft, int statementTotal, int nextOffset)
+    {
+        if (groupsOff == 0 && statementsLeft == 0)
+            return null;
+
+        var parts = new List<string>();
+        if (groupsOff > 0 && groupsOff == groupsAvailable)
+            parts.Add("every warning group was left off");
+        else if (groupsOff > 0)
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first and then lowest max_benefit_percent"));
+        if (statementsLeft > 0)
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsLeft:#,0} of {statementTotal:#,0} statements were left off for later pages (statement_count and the total_ fields still count them)"));
+
+        var advice = new List<string>();
+        if (groupsOff > 0)
+            advice.Add("This statement is over the budget by itself, so no statement_offset returns its left-off warning groups.");
+        if (statementsLeft > 0)
+            advice.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Call again with statement_offset={nextOffset} for the next statements: they are taken warnings and missing indexes first, then by estimated_cost, and listed in plan order by statement_ordinal."));
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"TRUNCATED: to fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget, {string.Join(" and ", parts)}. warning_count and warning_occurrences still count every group and copy. top_operators and statement_text are not cut. {string.Join(" ", advice)}");
     }
 
     /// <summary>
     /// Removes the two keys that exist only when an operator's own cost is unknown (PerformanceStudio#741):
-    /// <c>cost_note</c> on a <c>top_operators</c> row and <c>not_ranked_cost_unknown</c> on a statement. Every
-    /// other key keeps its null, as before, so a payload for a plan without a capped cost is unchanged.
+    /// <c>cost_note</c> on a <c>top_operators</c> row and <c>not_ranked_cost_unknown</c> on a statement.
     /// </summary>
     private static JsonNode OmitUnsetCostKeys(JsonNode payload)
     {
@@ -484,11 +726,17 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// True for a parallelism exchange (Gather, Distribute or Repartition Streams): the same shape
-    /// <c>PlanAnalyzer.IsExchangeOperator</c> tests when rule 35 skips exchanges (#4690), whose timings are
-    /// time spent waiting on the operators around them rather than work of their own.
+    /// True for a parallelism exchange (Gather, Distribute or Repartition Streams), the shape
+    /// <c>PlanAnalyzer.IsExchangeOperator</c> tests when rule 35 skips exchanges (#4690).
     /// </summary>
     private static bool IsExchange(PlanNode node) =>
         node.PhysicalOp == "Parallelism"
         || node.LogicalOp is "Gather Streams" or "Distribute Streams" or "Repartition Streams";
 }
+
+/// <summary>
+/// #11919: the query hash a collected row holds for a plan's query, handed to
+/// <see cref="McpPlanAnalysisFormatter.BuildAnalysisResult(string, string?, string, string?, AnalyzerConfig?, ServerMetadata?, KnownQueryHash?, System.Threading.CancellationToken)"/>.
+/// <see cref="Value"/> is null when the row carries none, which the reply reports as null.
+/// </summary>
+public sealed record KnownQueryHash(string? Value);

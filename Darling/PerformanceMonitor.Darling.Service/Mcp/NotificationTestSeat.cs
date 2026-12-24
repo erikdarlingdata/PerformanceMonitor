@@ -9,11 +9,8 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service's live alert settings, handed to <c>send_test_notification</c> (#9636). The worker publishes the same
-/// <see cref="DarlingAlertSettings"/> its alert delivery reads, so a test send uses the channel values a real alert would use, opened
-/// with the service's password key. The <c>mcp</c> store role cannot read a secret column, so the tool cannot read them from the store
-/// itself. The object is the one the worker's reload hot-swaps, so a change saved in the store reaches it on the worker's next
-/// configuration check. No tool exposes it: it is a service parameter, so a client cannot supply one.
+/// The service's live alert settings for <c>send_test_notification</c> (#9636). The <c>mcp</c> store role cannot read a secret column,
+/// so the worker publishes the <see cref="DarlingAlertSettings"/> its alert delivery reads. No tool exposes it, so a client cannot supply one.
 /// </summary>
 public sealed class NotificationTestSeat
 {

@@ -23,9 +23,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The slow-read MCP surface (#5097): the reads the monitoring tool itself answered slowly or badly, with the
-/// arguments they were asked with, the source that answered, and each statement's time. Reads
-/// <c>collect.slow_reads</c>, which <see cref="SlowReadLog"/> fills. Store-scoped; <c>server_name</c> only filters.
+/// The slow-read MCP surface (#5097): the reads the monitoring tool itself answered slowly or badly, with their arguments, source
+/// and per-statement time, from <c>collect.slow_reads</c> (<see cref="SlowReadLog"/>). Store-scoped, <c>server_name</c> only filters.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpSlowReadTools
@@ -219,9 +218,8 @@ public sealed class DarlingMcpSlowReadTools
     }
 
     /// <summary>
-    /// Serializes the page: the first <paramref name="limit"/> rows, further cut to fit <paramref name="budgetBytes"/>
-    /// the way <see cref="DarlingMcpReadLatencyTools.BuildResponse"/> does it: rows are taken greedily, then the REAL
-    /// envelope is serialized and the last row dropped while it is over budget with more than one row left.
+    /// Serializes the page: the first <paramref name="limit"/> rows, cut to <paramref name="budgetBytes"/> the way
+    /// <see cref="DarlingMcpReadLatencyTools.BuildResponse"/> does it.
     /// </summary>
     internal static string BuildResponse(
         int hours, string? serverName, string? surface, string? route, DarlingSlowReadReader.Page page, int limit, bool fullDetail, int budgetBytes)

@@ -1,0 +1,146 @@
+name: Darling dashboard exploration
+
+# A nightly random exploration of the Darling web dashboard with Bombadil (https://antithesishq.github.io/bombadil/, MIT) on a
+# throwaway, seeded store (#11448). Bombadil clicks, types, scrolls and navigates for 30 minutes and checks the default
+# properties (uncaught exceptions, unhandled promise rejections, console errors, HTTP 4xx and 5xx) plus two page checks
+# (tools/ui-smoke/bombadil/spec.ts). A violated property fails the job, so the run shows red. It is not a required check and
+# runs only on a schedule or by hand, never on a push or a pull request.
+#
+# The 06:30 UTC cron sits before the nightly's 10:00 and 14:00 UTC crons (nightly.yml), so it never shares a runner window
+# with the heavy test shards. Like nightly.yml, a scheduled run executes the default branch's copy of this file, so on schedule
+# it only re-dispatches itself onto dev, and the dispatched run executes dev's copy.
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  redispatch:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-dispatch this workflow onto the dev ref
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run darling-explore.yml --repo "${GITHUB_REPOSITORY}" --ref dev
+
+  explore:
+    name: Bombadil on the Darling dashboard
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # One run at a time: two would share the runner's quota for nothing, and a hand dispatch during the nightly queues behind it.
+    concurrency:
+      group: darling-explore
+      cancel-in-progress: false
+    env:
+      WORK: ${{ github.workspace }}/explore-work
+      BASE: http://127.0.0.1:5153
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Publish the service (linux-x64)
+        run: dotnet publish Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj -c Release -r linux-x64 --self-contained false -o publish/DarlingService-linux
+
+      # The store image and flags the compose quickstart uses (Darling/compose/docker-compose.yml), with trust auth on loopback.
+      # The run writes to this store (views, notebooks, control-plane rows), so it is a container that is gone with the job.
+      - name: Start the throwaway PostgreSQL with TimescaleDB
+        run: |
+          mkdir -p "$WORK/out"
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh timescale/timescaledb:2.32.3-pg17)"
+          docker run -d --name darling-store -p 127.0.0.1:5541:5432 \
+            -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C" \
+            "$store_image" \
+            postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB \
+              -c timescaledb.telemetry_level=off -c fsync=off -c full_page_writes=off -c timezone=UTC -c log_timezone=UTC
+          for i in $(seq 1 60); do
+            if docker exec darling-store pg_isready -U darling -d darling -h 127.0.0.1 >/dev/null 2>&1; then echo "store up after $i tries"; break; fi
+            sleep 2
+          done
+          docker exec darling-store pg_isready -U darling -d darling -h 127.0.0.1
+
+      # The sign-in token and the session cookie are masked and never printed. The cookie reaches Bombadil only as --cookie.
+      - name: Start the service, seed the store, sign in
+        run: |
+          set -eu
+          token=$(openssl rand -hex 32)
+          echo "::add-mask::$token"
+          mkdir -p "$WORK/cfg"
+          sed -e 's/__PG_PORT__/5541/' -e 's/__WEB_PORT__/5153/' -e "s/__WEB_TOKEN__/$token/" tools/ui-smoke/darling.ui-smoke.json > "$WORK/cfg/darling.json"
+          DARLING_CONFIG="$WORK/cfg/darling.json" nohup dotnet publish/DarlingService-linux/PerformanceMonitor.Darling.Service.dll > "$WORK/out/service.log" 2>&1 &
+          echo $! > "$WORK/service.pid"
+          up=0
+          for _ in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/ping" || true)
+            if [ "$code" = 200 ] || [ "$code" = 401 ]; then up=1; break; fi
+            if ! kill -0 "$(cat "$WORK/service.pid")" 2>/dev/null; then echo "service exited early"; tail -n 30 "$WORK/out/service.log"; exit 1; fi
+            sleep 1
+          done
+          [ "$up" = 1 ] || { echo "service did not answer /api/ping in 90 s"; tail -n 30 "$WORK/out/service.log"; exit 1; }
+          reg=0
+          for _ in $(seq 1 120); do
+            n=$(docker exec darling-store psql -U darling -d darling -X -q -t -A -c "SELECT count(*) FROM config.config_monitored_servers WHERE name = 'ui-sql'" 2>/dev/null || true)
+            if [ "$n" = 1 ]; then reg=1; break; fi
+            if ! kill -0 "$(cat "$WORK/service.pid")" 2>/dev/null; then echo "service exited early"; tail -n 30 "$WORK/out/service.log"; exit 1; fi
+            sleep 1
+          done
+          [ "$reg" = 1 ] || { echo "ui-sql was not registered in 120 s"; tail -n 30 "$WORK/out/service.log"; exit 1; }
+          anchor=$(docker exec darling-store psql -U darling -d darling -X -q -t -A -c "SELECT to_char(date_trunc('minute', now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI:SS')")
+          docker exec -i darling-store psql -U darling -d darling -v ON_ERROR_STOP=1 -X -q -t -A -v "anchor=$anchor" -f - < tools/ui-smoke/seed.sql > /dev/null
+          curl -s -o /dev/null -c "$WORK/jar.txt" -X POST -H "Origin: $BASE" --data-urlencode "token=$token" "$BASE/auth/login"
+          cookie=$(awk -F'\t' '$6=="darling_web_session"{print $7}' "$WORK/jar.txt")
+          [ -n "$cookie" ] || { echo "sign-in returned no session cookie"; tail -n 30 "$WORK/out/service.log"; exit 1; }
+          echo "::add-mask::$cookie"
+          echo "SESSION_COOKIE=$cookie" >> "$GITHUB_ENV"
+          rm -f "$WORK/jar.txt"
+          echo "service up, store seeded, signed in"
+
+      - name: Install Bombadil 0.8.1
+        working-directory: tools/ui-smoke/bombadil
+        run: |
+          node -v
+          npm install --no-audit --no-fund
+          google-chrome --version
+
+      # Fails the job on any property violation (exit code 2) and on any other Bombadil error. The trace grows about 26 MB a
+      # minute (screenshots are embedded), so it is uploaded only when this job fails.
+      - name: Bombadil run (30 minutes, headless, dashboard origin only)
+        working-directory: tools/ui-smoke/bombadil
+        run: |
+          set -o pipefail
+          timeout 40m npx bombadil browser test --headless --no-sandbox --time-limit 30m \
+            --cookie "darling_web_session=$SESSION_COOKIE" \
+            --output-path "$WORK/out/trace.bin" \
+            "$BASE/" spec.ts 2>&1 | tee "$WORK/out/bombadil-run.log"
+
+      - name: Collect the store log and stop the service
+        if: always()
+        continue-on-error: true
+        run: |
+          docker logs darling-store > "$WORK/out/store.log" 2>&1 || true
+          if [ -f "$WORK/service.pid" ]; then kill "$(cat "$WORK/service.pid")" 2>/dev/null || true; fi
+          tail -n 25 "$WORK/out/service.log" || true
+
+      - name: Upload the trace and the logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-explore-trace
+          path: ${{ github.workspace }}/explore-work/out
+          retention-days: 3
+          if-no-files-found: warn

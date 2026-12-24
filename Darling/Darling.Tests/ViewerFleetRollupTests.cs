@@ -1178,16 +1178,4 @@ public sealed class ViewerFleetDeadlockCoverageTests
     // ── The two seams a pure reduction cannot reach ────────────────────────────────────────────────
 
 
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-        return count;
-    }
 }

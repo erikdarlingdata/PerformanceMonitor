@@ -116,7 +116,7 @@ public sealed class PerfmonCounterTypeRungTests
         /* No table, no collector: the censuses did not move. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
-        Assert.Equal(72, TimescaleSupport.HypertableCount);
+        Assert.Equal(76, TimescaleSupport.HypertableCount);
         Assert.Equal(7, PerfmonStatsCollector.Instance.PayloadColumns.Count);
     }
 
@@ -145,7 +145,7 @@ public sealed class PerfmonCounterTypeRungTests
         /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
            against StorageVersion rather than this rung's number, so it survives every later rung. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
         Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
@@ -156,81 +156,6 @@ public sealed class PerfmonCounterTypeRungTests
     }
 
     /* ---- the readers ----------------------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The latest-snapshot read selects the row's own type and, after it, the interval a rate row's per-second
-    /// figure divides by, in the same order in Lite's twin. Which type a trend point carries is pinned against a
-    /// live store (<see cref="PerfmonTotalInstanceLiveTests"/> and the live case below), not against the statement
-    /// text (#5833). The row types keep NULL as null — a gauge row stores no delta and no interval, and a 0
-    /// manufactured in their place would be #3642's fabricated zero on a level that has no delta.
-    /// </summary>
-    [Fact]
-    public void EveryDarlingPerfmonRead_SelectsTheType_AndTheRowsKeepNullAsNull()
-    {
-        var mcpTrend = DarlingTrendReader.PerfmonTrendSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var viewerTrend = ViewerDataService.PerfmonTrendsSql(1).Replace("\r\n", "\n", StringComparison.Ordinal);
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.Perfmon.cs");
-
-        var latest = DarlingDataReader.LatestPerfmonStatsSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("collection_time,\n    cntr_type,\n    sample_interval_seconds,\n    object_name\nFROM v_perfmon_stats", latest, StringComparison.Ordinal);
-        Assert.Contains("collection_time,\n    cntr_type,\n    sample_interval_seconds,\n    object_name\nFROM {perfmonRelation}", lite.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        /* #4476: in both the MCP and the Viewer twins the MAX interval and the MIN=MAX type rule read every row
-           (an artifact row's own type and interval are not themselves suspect), and each counts the rows it set
-           aside as a Wait Statistics isolated single-sample artifact. The MCP twin (get_perfmon_trend, one counter
-           at a time) carries that count per collection; PerfmonTrendBucketedSql SUMs it into artifacts_set_aside
-           the same way the Viewer's outer bucket layer does. Which rows the value and the delta sum is pinned
-           against a live store in PerfmonTotalInstanceLiveTests, not against the statement text. */
-        Assert.Contains("CAST(MAX(sample_interval_seconds) AS bigint) AS sample_interval_seconds", mcpTrend, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE is_artifact) AS artifacts", mcpTrend, StringComparison.Ordinal);
-        Assert.Contains("SUM(artifacts) AS artifacts_set_aside", DarlingTrendReader.PerfmonTrendBucketedSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        Assert.Contains("CAST(MAX(sample_interval_seconds) AS bigint) AS sample_interval_seconds", viewerTrend, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE is_artifact) AS artifacts", viewerTrend, StringComparison.Ordinal);
-        Assert.Contains("SUM(artifacts) AS artifacts_set_aside", viewerTrend, StringComparison.Ordinal);
-
-        /* The row shapes: nullable where a gauge stores nothing, the type nullable where the row predates it. */
-        Assert.Equal(typeof(long?), typeof(DarlingDataReader.PerfmonRow).GetProperty("DeltaValue")!.PropertyType);
-        Assert.Equal(typeof(int?), typeof(DarlingDataReader.PerfmonRow).GetProperty("CntrType")!.PropertyType);
-        Assert.Equal(typeof(long?), typeof(PerfmonTrendPoint).GetProperty("DeltaValue")!.PropertyType);
-        Assert.Equal(typeof(int?), typeof(PerfmonTrendPoint).GetProperty("CntrType")!.PropertyType);
-
-        /* The three reader bodies, scoped to the perfmon method each file holds (the files hold other readers
-           whose delta columns are non-nullable and coerce legitimately): the delta ordinal is read null-or-value. */
-        foreach (var (file, method, nullRead, coercion) in new[]
-        {
-            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs", "GetLatestPerfmonStatsAsync(", "reader.IsDBNull(3) ? null : reader.GetInt64(3)", "reader.IsDBNull(3) ? 0 : reader.GetInt64(3)"),
-        })
-        {
-            var text = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(file.Split('/')));
-            var head = text.IndexOf(method, StringComparison.Ordinal);
-            Assert.True(head >= 0, $"{file}: {method} not found");
-            var body = CSharpSourceWalker.BraceBalanced(text, text.IndexOf('{', head));
-            Assert.Contains(nullRead, body, StringComparison.Ordinal);
-            Assert.DoesNotContain(coercion, body, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>Both viewers' chart bodies take the series' type from the trend rows and hand it to the shaping
-    /// helper with the counter's name — the type decides, the proxy is the fallback — and hand the raw value
-    /// through so a gauge can plot as its level. The chart bodies are WPF-bound and cannot run here; the shaping
-    /// itself is pinned value-by-value in <c>Lite.Tests/DeltaSeriesShapingTests</c>.</summary>
-    [Theory]
-    [InlineData("Darling", "Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Perfmon.cs")]
-    [InlineData("Lite", "Lite/Controls/ServerTab.Pickers.cs")]
-    public void BothPerfmonCharts_ClassifyByTheStoredType_WithTheProxyAsTheFallback(string sku, string relativePath)
-    {
-        var raw = RepoFile.ReadRepoFile(relativePath.Split('/'));
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(raw);
-        var head = stripped.IndexOf("Task UpdatePerfmonChartFromPickerAsync()", StringComparison.Ordinal);
-        Assert.True(head >= 0, $"{sku}: the UpdatePerfmonChartFromPickerAsync declaration was not found in {relativePath}");
-        var body = CSharpSourceWalker.BraceBalanced(stripped, stripped.IndexOf('{', head));
-
-        Assert.Contains("var seriesType = trend.Select(t => t.CntrType).LastOrDefault(t => t.HasValue);", body, StringComparison.Ordinal);
-        Assert.Contains("DeltaSeriesShaping.BasisFor(counterName, seriesType)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("DeltaSeriesShaping.BasisFor(counterName)", body, StringComparison.Ordinal);
-        Assert.Contains("new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)", body, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

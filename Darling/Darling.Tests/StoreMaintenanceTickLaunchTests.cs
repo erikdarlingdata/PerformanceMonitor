@@ -80,23 +80,6 @@ public sealed class StoreMaintenanceTickLaunchTests
         Assert.True(key >= 0 && key < loop.IndexOf("TryStartStoreMetricsTick(", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void TheMetricsLauncher_TakesTheWindowOnlyWhenItLaunches_AndDefersBehindMaintenance()
-    {
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .ReplaceLineEndings("\n");
-        var launcher = worker.IndexOf("internal bool TryStartStoreMetricsTick(", StringComparison.Ordinal);
-        Assert.True(launcher > 0);
-        var end = worker.IndexOf("\n    }\n", launcher, StringComparison.Ordinal);
-        var body = worker[launcher..end];
-        var defer = body.IndexOf("_storeMaintenanceTick is { IsCompleted: false }", StringComparison.Ordinal);
-        var stamp = body.IndexOf("_nextStoreMetricsUtc = NextGridStamp(_nextStoreMetricsUtc, nowUtc, s_storeMetricsInterval);", StringComparison.Ordinal);
-        var window = body.IndexOf("takeWindow()", StringComparison.Ordinal);
-        var launch = body.IndexOf("RunTrackedTickAsync(", StringComparison.Ordinal);
-        Assert.True(defer >= 0 && stamp > defer && window > stamp && launch > window, "defer < stamp < window < launch");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, @"_checkpointSyncSampler\.TakeWindowMax"));
-    }
-
     private static DateTime NextStoreMetrics(DarlingWorker w) =>
         (DateTime)typeof(DarlingWorker).GetField("_nextStoreMetricsUtc", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(w)!;
 

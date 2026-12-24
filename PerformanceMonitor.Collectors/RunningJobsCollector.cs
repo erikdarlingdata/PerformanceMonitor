@@ -16,12 +16,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Currently running SQL Agent jobs with historical duration comparison (p95 over the last 30
-/// days of successful outcome rows; flags jobs past their p95). Extracted verbatim from Lite's
-/// RemoteCollectorService.RunningJobs.cs. Note: running_jobs is the one table without a
-/// collection_id — <see cref="IncludesCollectionId"/> is false. The failed-jobs alert query
-/// (GetRecentlyFailedJobsAsync) is alert-engine surface and lives in the alerting library
-/// (<c>PerformanceMonitor.Alerting.FailedJobsQuery</c>, Phase-5 slice E), not here.
+/// Currently running SQL Agent jobs with p95 duration comparison over the last 30 days of successful outcomes. Extracted
+/// verbatim from Lite's RemoteCollectorService.RunningJobs.cs. running_jobs is the one table without a collection_id
+/// (<see cref="IncludesCollectionId"/> is false).
 /// </summary>
 public sealed class RunningJobsCollector : CollectorDefinitionBase<RunningJobsCollector.Row>
 {
@@ -145,16 +142,9 @@ OPTION(RECOMPILE);";
     public override bool IncludesCollectionId => false;
 
     /// <summary>
-    /// Azure SQL Database has no SQL Agent — <c>msdb.dbo.sysjobactivity</c> is unreachable there
-    /// (the three-part msdb reference raises "not supported in this version of SQL Server"), so skip
-    /// the collector rather than log a per-cycle ERROR. Managed Instance (edition 8) DOES have Agent,
-    /// so it collects there; on-prem collects too. AWS RDS is skipped: this query joins
-    /// <c>msdb.dbo.syssessions</c>, which RDS blocks with "SELECT permission was denied" even for the
-    /// master login (the table requires sysadmin, which RDS never grants), so it would ERROR every cycle.
-    /// Those two gates (Azure SQL Database, AWS RDS) live here in the shared AppliesTo — the single
-    /// authoritative gate both SKUs consult. A login without msdb access is NOT skipped (#2559): the
-    /// collector attempts and the denial lands as PERMISSIONS (error 916), which bands NO_PERMISSIONS and
-    /// raises no alert; see <see cref="CollectorTargetInfo.HasMsdbAccess"/>.
+    /// Azure SQL Database has no SQL Agent (the msdb reference raises "not supported in this version of SQL Server"). AWS RDS
+    /// blocks <c>msdb.dbo.syssessions</c> even for the master login. Managed Instance has Agent. A login without msdb access is
+    /// NOT skipped (#2559): the denial lands as PERMISSIONS (error 916), see <see cref="CollectorTargetInfo.HasMsdbAccess"/>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         !target.IsAzureSqlDb && !target.IsAwsRds;

@@ -162,12 +162,9 @@ ORDER BY collection_time";
 
     /// <summary>
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
-    /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
-    /// <para>#10373 item 3: the 20,000-row cap cuts the quietest snapshots, not the newest. Snapshots come heaviest first
-    /// (sum of tempdb use across the snapshot's sessions, then sum of transaction log use, then newest), and sessions
-    /// inside a snapshot by tempdb use, so a peak late in a long window survives the cut and a snapshot that straddles the
-    /// cut loses its lightest sessions. The payload only groups and takes maxima, so row order does not change its
-    /// counts, and its own <c>Take(cap)</c> drops the same tail. Twin of <c>DarlingHotspotReader.CollapsedQuerySnapshotsSql</c>.</para>
+    /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Omits <c>tran_start_time</c> (ServerLocal).
+    /// <para>#10373 item 3: the 20,000-row cap cuts the quietest snapshots. Snapshots order by tempdb use, then log use,
+    /// then newest, so a late peak survives. Twin of <c>DarlingHotspotReader.CollapsedQuerySnapshotsSql</c>.</para>
     /// </summary>
     internal static readonly string HotspotCollapsedQuerySnapshotsSql = $@"
 WITH ranked AS (

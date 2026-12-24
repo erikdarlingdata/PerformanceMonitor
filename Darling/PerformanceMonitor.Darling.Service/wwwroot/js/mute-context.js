@@ -53,6 +53,9 @@ export function parseDetailContext(detailText, metricName) {
   if (typeof metricName === "string" && metricName.startsWith("External:")) return ctx;
 
   let query = null;
+  let heading = "";
+  let blankBefore = true;
+  const longJob = metricName == null || metricName === "Long-Running Job";
   const flush = () => {
     if (query !== null && ctx.queryText === null) ctx.queryText = query;
     query = null;
@@ -60,6 +63,11 @@ export function parseDetailContext(detailText, metricName) {
 
   for (const line of String(detailText).split("\n")) {
     const trimmed = line.trimStart();
+    if (trimmed.trim() === "") blankBefore = true;
+    else {
+      if (blankBefore && !line.startsWith("  ")) heading = trimmed.trim();
+      blankBefore = false;
+    }
     const prefix = QUERY_PREFIXES.find((p) => trimmed.startsWith(p));
     if (ctx.database === null && trimmed.startsWith("Database: ")) {
       flush();
@@ -67,9 +75,13 @@ export function parseDetailContext(detailText, metricName) {
     } else if (ctx.waitType === null && trimmed.startsWith("Wait Type: ")) {
       flush();
       ctx.waitType = trimmed.substring("Wait Type: ".length).trim();
-    } else if (ctx.jobName === null && trimmed.startsWith("Job Name: ")) {
+    } else if (ctx.jobName === null && (trimmed.startsWith("Job: ") || trimmed.startsWith("Job Name: "))) {
       flush();
-      ctx.jobName = trimmed.substring("Job Name: ".length).trim();
+      ctx.jobName = trimmed.substring(trimmed.indexOf(": ") + 2).trim();
+    } else if (ctx.jobName === null && longJob && trimmed.startsWith("Current Duration: ")) {
+      /* The Long-Running Job item names its job in the heading only. */
+      flush();
+      ctx.jobName = heading;
     } else if (ctx.clientApp === null && trimmed.startsWith("Client Application: ")) {
       flush();
       ctx.clientApp = trimmed.substring("Client Application: ".length).trim();
@@ -84,7 +96,56 @@ export function parseDetailContext(detailText, metricName) {
   return ctx;
 }
 
-/** The query-string parameters "Mute this alert" opens the create form with. Empty values are dropped by buildQuery. */
+/* #12952: the pattern fields each alert carries, as MuteRulePatternFields holds them on the server, which refuses a pattern the alert never
+ * carries. A metric in neither list (a custom, external or analysis alert) can use every field. */
+const DB = "database_pattern", QUERY = "query_text_pattern", WAIT = "wait_type_pattern", JOB = "job_name_pattern", APP = "client_app_pattern";
+const CARRIED = new Map([
+  ["Blocking Detected", [DB, QUERY]],
+  ["Blocking Wait Time", [DB, QUERY]],
+  ["Deadlocks Detected", [DB, QUERY]],
+  ["Poison Wait", [WAIT]],
+  ["Wait Pile-up", [WAIT]],
+  ["Client Timeouts", [DB, APP]],
+  ["Long-Running Query", [DB, QUERY, WAIT]],
+  ["Version Store (PVS)", [DB]],
+  ["Database File Growth", [DB]],
+  ["Database State", [DB]],
+  ["Forced Plan Failing", [DB]],
+  ["Severe Error", [DB]],
+  ["Report Failure", [DB, QUERY]],
+  ["PostgreSQL Wraparound Risk", [DB]],
+  ["PostgreSQL Vacuum Horizon Blocked", [DB]],
+  ["PostgreSQL Replication Slot Retention", [DB]],
+  ["PostgreSQL Sequence Exhaustion", [DB]],
+  ["PostgreSQL WAL Archiving Failing", [DB]],
+  ["PostgreSQL Idle In Transaction", [DB]],
+  ["PostgreSQL pg_cron Job Failed", [DB]],
+  ["Failed Agent Job", [JOB]],
+  ["Long-Running Job", [JOB]],
+]);
+const CARRIES_NONE = new Set([
+  "High CPU", "Capacity at ceiling", "Runnable Queue", "tempdb Space", "tempdb Log Space", "tempdb Growth Fit", "Volume Free Space",
+  "Backup Overdue", "Log Backup Overdue", "CHECKDB Overdue", "Identity Capacity", "Instance Restarted", "Memory Dumps",
+  "PostgreSQL Connection Saturation", "PostgreSQL Replication Lag", "PostgreSQL Low Storage", "AG Failover", "AG Replica Disconnected",
+  "AG Replica Reconnected", "AG Sync Fell Behind", "AG Database Suspended", "Distributed AG Link Disconnected",
+  "Distributed AG Link Not Healthy", "Distributed AG Lag", "Server Unreachable", "Server Restored", "Agent Not Running",
+  "Agent Alert Gaps", "Collection Stopped", "Capture Down", "Compression Job Stuck", "Store Disk Pressure", "Store Autovacuum Behind",
+  "Store Vacuum Stalled", "Store Growth", "Store Runtime Upgrade", "Collection Gap At Start", "Collection Gaps In History",
+  "Store Job Over Cadence", "Retention Held", "Custom Alert Rules Unhealthy", "External Alerts Undelivered", "Investigation Not Picked Up",
+  "Stale Mute Rules", "Web TLS Certificate Expiring", "MCP TLS Certificate Expiring", "Collection Falling Behind",
+  "Store Settings Need Attention", "Collector Cost Regression", "Raw Purge Over Horizon", "Compose Rollup Hours Stuck",
+  "Notification Channel Failing", "Store TOAST Slack", "Store Checkpointer Pressure", "Store Plan Content Default Rows",
+  "Store Plan Content Expiry Held", "Store Plan Content Dangling Stamps", "Refresh Job Stuck", "Retention Job Stuck", "Daily Rollup Stale",
+  "Store Job Failing", "Collector Cost Digest", "Fleet Sweep Rollup", "Analysis Singles Digest", "Daily Health Report",
+]);
+
+function carries(metricName, field) {
+  if (CARRIES_NONE.has(metricName)) return false;
+  const fields = CARRIED.get(metricName);
+  return !fields || fields.includes(field);
+}
+
+/** The query-string parameters "Mute this alert" opens the create form with: only patterns the metric can use. Empty values are dropped by buildQuery. */
 export function mutePrefillParams(a) {
   const stored = a.stored_server_name || a.server_name;
   const id = Number(a.server_id);
@@ -100,5 +161,8 @@ export function mutePrefillParams(a) {
     job_name_pattern: d.jobName,
     client_app_pattern: d.clientApp,
   };
+  for (const field of [DB, QUERY, WAIT, JOB, APP]) {
+    if (!carries(a.metric_name, field)) params[field] = null;
+  }
   return params;
 }

@@ -131,8 +131,8 @@ public sealed class DailySummaryNotCarriedTests
             var queriesAt = sql.IndexOf("queries AS (", StringComparison.Ordinal);
             Assert.Equal(2, sql[queriesAt..sql.IndexOf("SELECT b.d, NULL::bigint AS c", StringComparison.Ordinal)].Split("UNION ALL").Length - 1);
             var rollupAt = sql.IndexOf("SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash", StringComparison.Ordinal);
-            /* #8651: the raw tail reads collect.query_stats through the credited-pairs shape (DailySummarySql.CreditedPairs), no longer the view, so its pair select marks it. */
-            var rawAt = sql.IndexOf("SELECT p.d, p.query_hash", StringComparison.Ordinal);
+            /* #11482: the raw tail reads collect.query_stats in one grouped (day, hash) pass (DailySummarySql.CreditedPairsOnce), so its pair select marks it. */
+            var rawAt = sql.IndexOf("SELECT date_trunc('day', collection_time) AS d, query_hash", rollupAt, StringComparison.Ordinal);
             var notCarriedAt = sql.IndexOf("SELECT b.d, NULL::bigint AS c", StringComparison.Ordinal);
             Assert.True(rollupAt > 0 && rawAt > rollupAt && notCarriedAt > rawAt);
         }
@@ -369,7 +369,7 @@ public sealed class DailySummaryNotCarriedLiveTests
            admitted row is not named a hole. D2 (R(2)) is the daily rollup's skip carried up through the hourly
            successor's own hole: NULL, and named. D3 and D4 read their planted counts. */
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(postgres, await TimescaleSupport.DetectRollupsAsync(postgres, ct), ct);
-        Assert.Equal(hourly, coverage.HourlyRelationFor(hourly, R(0)));
+        Assert.Equal(hourly, coverage.HourlyRelationNameFor(hourly, R(0)));
         Assert.True(coverage.StitchFloor(hourly, RollupCoverage.StitchTier.Hourly, R(0)).HasValue, "the stitch must apply over this window (LA-3 decision 4) for the assertions below to hold");
         var recentRange = await DarlingHealthReader.GetDailySummaryRangeAsync(postgres, RecentServerId, R(0), R(5), cancellationToken: ct);
         Assert.Equal(new[] { R(0), R(2), R(3), R(4) }, recentRange.Rows.Select(r => r.SummaryDate).ToArray());
@@ -578,6 +578,7 @@ VALUES ($1, $2, $3, $4, 'CalendarDb', $5, $5, 1000, 1000, 10, $6)", connection);
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await DailySummaryRunBinder.BindAsync(connection, read, serverId, from, to, cancellationToken: ct);
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

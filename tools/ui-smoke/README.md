@@ -137,6 +137,17 @@ holds `<page>.baseline.png`, `<page>.actual.png` and `<page>.diff.png` (the chan
 the baselines as above. If a runner image update moved the pixels, refresh them the same way. A drift that nobody refreshes
 does not fail anything, so look at the NOTICE lines on a pull request that changes a page.
 
+## The nightly random exploration (#11448)
+
+`bombadil/spec.ts` drives the same dashboard with Bombadil 0.8.1 (random clicks, typing, scrolling and navigation) for 30
+minutes in `.github/workflows/darling-explore.yml`, nightly at 06:30 UTC and by manual dispatch. It runs on a throwaway
+seeded store (it writes views and notebooks to it), signed in once with a cookie. The checks are Bombadil's defaults
+(uncaught exceptions, unhandled promise rejections, console errors, HTTP 4xx and 5xx) plus text that shows `NaN`,
+`undefined`, `Infinity` or `[object Object]`, and a loading strip that stays up past 15 seconds. Clicks on the sign-out link
+and on any link into `#/admin` are dropped from the click generator, because the first ends the session and the second is
+where server registrations and web access change. A red run keeps the trace and the logs for 3 days. A race it finds does
+not always replay, so read the trace (`npx bombadil trace`) before you write the bug up.
+
 ## Add a page or a seeded table
 
 - A page: one entry in `pages.json` (`name`, `hash`, and `nav` for a shell route or `server` for a server tab). Add

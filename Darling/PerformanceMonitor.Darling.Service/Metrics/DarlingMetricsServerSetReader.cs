@@ -23,20 +23,10 @@ namespace PerformanceMonitor.Darling.Service.Metrics;
 internal sealed record ServerSetValue(int ServerId, string Metric, IReadOnlyList<KeyValuePair<string, string>> Labels, double Value);
 
 /// <summary>
-/// #9013: the metrics port's server set. Each statement reads the NEWEST collection per enabled SQL Server from one
-/// collect table, inside that table's freshness bound, so a stopped collector's family goes absent instead of
-/// repeating its last reading.
-///
-/// <para><b>One probe per server, never a correlated MAX</b> (#3895, #8013). Driven from the registry, each server
-/// gets its own <c>ORDER BY collection_time DESC LIMIT 1</c> on <c>idx_&lt;table&gt;_time</c>, bounded below by the
-/// freshness cutoff so a server with no fresh row costs one short descent, then the aggregate reads the rows AT that
-/// instant by equality. A PostgreSQL target never writes these tables and is skipped by
-/// <see cref="DarlingFleetReader.SqlServerCollectedTargetSql"/>.</para>
-///
-/// <para><b>Row shape.</b> Every statement returns <c>(server_id, metric, label1_key, label1_value, label2_key,
-/// label2_value, value)</c>, label columns NULL when unused (the disk family is the only one with two), so one row loop
-/// serves all ten. A NULL value is "no sample" and is dropped here, never written as 0. Label values are literals or
-/// CASE results over fixed strings: no text from a monitored server is ever selected out of a statement.</para>
+/// #9013: the newest collection per enabled SQL Server inside each table's freshness bound, so a stopped collector's family
+/// goes absent. One probe per server, never a correlated MAX (#3895, #8013). PostgreSQL targets are skipped
+/// (<see cref="DarlingFleetReader.SqlServerCollectedTargetSql"/>).
+/// <para>NULL is "no sample", dropped, never 0. Labels are literals or CASE results: no monitored-server text is selected.</para>
 /// </summary>
 internal static class DarlingMetricsServerSetReader
 {
@@ -102,14 +92,10 @@ CROSS JOIN LATERAL
 {Target}";
 
     /// <summary>
-    /// The perfmon counters of the newest collection. Per (counter, object), <c>_Total</c> alone when the object has
-    /// one, else the sum of its instances; the objects are then summed and the interval is the MAX over every row,
-    /// the rules of <see cref="DarlingTrendReader.PerfmonTrendSql"/> (a summed interval would divide by the instance
-    /// count). A rate whose interval is 0 or NULL is NULL, so it is absent. <c>Processes blocked</c> is a gauge and
-    /// reads <c>cntr_value</c>.
-    /// <para>No <c>is_artifact</c> filter: the trend read's artifact needs both a previous and a NEXT collection
-    /// (<see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/>), so on the newest collection it is never true, and
-    /// it only ever matches the Wait Statistics object, which carries none of these counters.</para>
+    /// Perfmon: <c>_Total</c> per (counter, object), else the sum of instances, summed over objects, with the MAX interval (a
+    /// sum would divide by instance count), as in <see cref="DarlingTrendReader.PerfmonTrendSql"/>. A 0 or NULL interval makes
+    /// a rate absent. <c>Processes blocked</c> is a gauge. No <c>is_artifact</c> filter:
+    /// <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> needs a next collection and only covers Wait Statistics.
     /// </summary>
     internal static readonly string PerfmonSql = $@"
 SELECT s.server_id, agg.metric, NULL::text AS label1_key, NULL::text AS label1_value, NULL::text AS label2_key, NULL::text AS label2_value, agg.value

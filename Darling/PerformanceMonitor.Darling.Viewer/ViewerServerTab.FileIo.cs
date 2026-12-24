@@ -16,16 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The File I/O inner tab — a COPY of Lite's File I/O tab (ServerTab.xaml:1373-1409 + the
-/// <c>UpdateFileIoCharts</c> / <c>UpdateFileIoThroughputCharts</c> bodies in ServerTab.Charts.cs),
-/// reads rewired to <see cref="ViewerDataService"/> Postgres. Two nested sub-tabs — "File I/O Latency"
-/// (stacked read + write latency charts, with the queued-I/O dashed overlay) and "File I/O Throughput"
-/// (stacked read + write MB/s charts) — each plotting the top 10 files as its own cycling-colored
-/// series. The only render-body change is the time axis: Lite shifts by its per-server
-/// <c>UtcOffsetMinutes</c>, the viewer plots every point at its naive-UTC instant and draws the labels in
-/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (the convention every Darling chart uses). Series colors ride the shared
-/// cycling <see cref="ChartPalette"/> and <see cref="ChartStyle.StyleScatter"/> line polish; hover
-/// tooltips carry the per-chart unit. Lite's per-chart context menu / save-image are NOT ported.
+/// The File I/O inner tab, copied from Lite with reads rewired to <see cref="ViewerDataService"/>. Two sub-tabs, Latency
+/// (read and write charts with the queued-I/O dashed overlay) and Throughput (read and write MB/s), each plotting the top
+/// 10 files. Points sit at their naive-UTC instant and labels use <see cref="ViewerTimeHelper.CurrentDisplayZone"/>, where
+/// Lite shifts by <c>UtcOffsetMinutes</c>. Lite's per-chart context menu and save-image are not ported.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -35,9 +29,8 @@ public partial class ViewerServerTab
     private ChartHoverHelper? _fileIoWriteThroughputHover;
 
     /// <summary>
-    /// Applies the shared chrome to the four File I/O charts and wires their hover tooltips (Lite's
-    /// per-chart units: "ms" for latency, "MB/s" for throughput). Called from the constructor after
-    /// <c>InitializeComponent</c> so the charts don't flash white before the tab's first load.
+    /// Applies the shared chrome and hover tooltips ("ms" for latency, "MB/s" for throughput) to the four File I/O charts.
+    /// Called from the constructor after <c>InitializeComponent</c> so the charts don't flash white before the first load.
     /// </summary>
     private void InitializeFileIoCharts()
     {
@@ -57,11 +50,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A File I/O sub-tab switch reloads through the shell's overlap-guarded
-    /// <see cref="RefreshActiveInnerTabAsync"/> (the File I/O tab is the active inner tab whenever its
-    /// sub-tabs are visible, so the loader dispatches to <see cref="LoadFileIoAsync"/> and loads only the
-    /// newly-visible sub-tab). Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> and the
-    /// sub-TabControl's own selection so the build-time selection and bubbled inner selections are ignored.
+    /// A File I/O sub-tab switch reloads through <see cref="RefreshActiveInnerTabAsync"/>, which loads only the newly-visible
+    /// sub-tab. Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection, so the
+    /// build-time selection and bubbled inner selections are ignored.
     /// </summary>
     private async void FileIoSubTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -74,9 +65,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the File I/O tab's ACTIVE sub-tab only (mirrors Lite's subTabOnly gating): the Latency
-    /// sub-tab reads the per-file latency trend, the Throughput sub-tab reads the per-file MB/s trend.
-    /// Both window on the toolbar's settable range like every other viewer surface.
+    /// Loads only the File I/O tab's ACTIVE sub-tab (Latency or Throughput) over the toolbar's settable range.
     /// </summary>
     private async Task LoadFileIoAsync(ViewerLoadTimer? timer = null)
     {

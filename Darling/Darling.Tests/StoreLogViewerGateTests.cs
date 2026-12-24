@@ -58,6 +58,6 @@ public class StoreLogViewerGateTests
            it); keeping a copy here that names 110 would assert this rung is still newest, which is how the
            NEXT rung's build goes red — the note V110's test already left for this one. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
     }
 }

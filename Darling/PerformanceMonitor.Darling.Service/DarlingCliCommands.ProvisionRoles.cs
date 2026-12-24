@@ -256,12 +256,9 @@ public static partial class DarlingCliCommands
         return error is null;
     }
 
-    /// <summary>
-    /// <c>--prepare-provision-roles</c> (#8779): the init step of the chart's store-roles Job. Reads the owner's login and the four role
-    /// passwords from files, waits for the store to reach this build's schema, checks the login owns every object in the <c>collect</c> and
-    /// <c>config</c> schemas, then writes <c>provision-roles.sql</c> (SCRAM verifiers in place of the passwords), <c>pgpass</c> and
-    /// <c>libpq.env</c> into <c>--out</c>. It needs no darling.json and prints no password or verifier.
-    /// </summary>
+    /// <summary><c>--prepare-provision-roles</c> (#8779): the init step of the chart's store-roles Job. Reads the owner login and role passwords from files,
+    /// waits for the store schema, checks the login owns every object in <c>collect</c> and <c>config</c>, then writes <c>provision-roles.sql</c> (SCRAM verifiers),
+    /// <c>pgpass</c> and <c>libpq.env</c> into <c>--out</c>. Needs no darling.json and prints no password or verifier.</summary>
     public static Task<int> PrepareProvisionRolesAsync(string[] rest, TextWriter stdout, TextWriter stderr, CancellationToken ct) =>
         PrepareProvisionRolesCoreAsync(rest, stdout, stderr, TimeSpan.FromSeconds(5), TimeProvider.System, null, ct);
 

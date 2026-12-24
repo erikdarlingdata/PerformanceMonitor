@@ -6,13 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-// Column-filter wiring copied from Lite/Controls/ServerTab.Filters.cs for the copy-parity program
-// (copy-don't-promote: the Darling viewer owns its own copy; Lite/Dashboard are untouched). Byte-
-// identical popup plumbing; the manager set covers the four Configuration sub-grids, the Running Jobs
-// grid (W1h), and the Collection Health + Collection Log grids (W1i) — the filterable viewer grids
-// ported so far — and grows as later waves add their own grids. Also holds LoadConfigurationAsync,
-// the Configuration tab's parallel latest-snapshot load
-// that feeds the config managers (the Running Jobs load lives in ViewerServerTab.RunningJobs.cs).
+// Column-filter wiring copied from Lite/Controls/ServerTab.Filters.cs (the Darling viewer owns its own copy), and
+// LoadConfigurationAsync, the Configuration tab's parallel latest-snapshot load that feeds the config managers.
 
 using System;
 using System.Collections.Generic;
@@ -71,10 +66,10 @@ public partial class ViewerServerTab : UserControl
         _deadlockFilterMgr = new DataGridFilterManager<DeadlockProcessDetail>(DeadlockGrid);
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
-        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in the selected time window.");
-        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in the selected time window.");
-        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in the selected time window.");
-        EmptyState.SetText(DeadlockGrid, "No deadlocks in the selected time window.");
+        EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText);
+        EmptyState.SetText(ProcedureStatsGrid, ProcedureStatsEmptyText);
+        EmptyState.SetText(BlockedProcessReportGrid, NoBlockedProcessReportsText);
+        EmptyState.SetText(DeadlockGrid, NoDeadlocksText);
         /* The two plan-correction grids are worded by the server's registered version. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         EmptyState.SetText(QueryStoreRegressionsGrid, QueryStoreRegressionsEmptyText);
@@ -115,10 +110,8 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Configuration tab load: fires all five latest-snapshot reads concurrently (NpgsqlDataSource
-    /// pools a connection for each), then hands each result to its filter manager's UpdateData so
-    /// active column filters survive the refresh. Mirrors Lite's RefreshConfigurationAsync
-    /// (Task.WhenAll of the five) — but the reads are genuinely async, so there is no Task.Run wrap.
+    /// Configuration tab load: fires the latest-snapshot reads concurrently, then hands each result to its filter
+    /// manager's UpdateData so active column filters survive the refresh.
     /// LoadInnerTabAsync owns the try/catch that surfaces failures on the status bar.
     /// </summary>
     private async Task LoadConfigurationAsync(ViewerLoadTimer? timer = null)
@@ -167,6 +160,12 @@ public partial class ViewerServerTab : UserControl
            unfiltered row count. */
         await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
+        /* #12948: "none enabled" needs a successful run that found none. An engine gap's note goes first. */
+        if (traceFlagsTask.Result.Count == 0 && TraceFlagsNoDataMessage.Text == _ownNoDataText[TraceFlagsNoDataMessage]
+            && await Timed(timer, "Trace Flags run read", _dataService.TraceFlagsEmptyClaimAsync(_server.ServerId)) is { } unread)
+        {
+            TraceFlagsNoDataMessage.Text = unread;
+        }
     }
 
     /* Host/apply plumbing lives in the shared Ui controller. Lazy (a field initializer can't reference the

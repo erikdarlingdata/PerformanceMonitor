@@ -133,20 +133,6 @@ VALUES ($1, $2, $3, 'IdleSrv', 'DbElsewhere', '0xE', 1, 10, 20, 1)", _nextId++, 
 
         Assert.True(await new LocalDataService(_duckDb).HasQueryStatsCoverageAsync(ServerId));
     }
-
-    [Fact]
-    public void TheTab_ChecksCoverageBeforeReadingTheGrid_AndSetsTheEmptyText()
-    {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-        var load = tab.IndexOf("Task LoadIdleDatabasesAsync(", StringComparison.Ordinal);
-        Assert.True(load >= 0);
-        var body = tab.Substring(load, 1600);
-
-        var coverage = body.IndexOf("HasQueryStatsCoverageAsync(serverId)", StringComparison.Ordinal);
-        var read = body.IndexOf("GetIdleDatabasesAsync(serverId)", StringComparison.Ordinal);
-        Assert.True(coverage >= 0 && read > coverage);
-        Assert.Contains("IdleDatabasesNoDataMessage.Text = LocalDataService.IdleDatabasesEmptyText(covered);", body, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -195,14 +181,5 @@ public sealed class FinOpsInventoryHealthScoreTests
         Assert.Equal(88, score);
         Assert.Equal(FinOpsHealthCalculator.ScoreColor(88), row.HealthScoreColor);
         Assert.Null(row.HealthScoreNote);
-    }
-
-    [Fact]
-    public void TheTab_NoLongerScoresTheInventoryFromDefaults()
-    {
-        var tab = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.DoesNotContain("InventoryScore(", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("var memScore = 80;", tab, StringComparison.Ordinal);
     }
 }

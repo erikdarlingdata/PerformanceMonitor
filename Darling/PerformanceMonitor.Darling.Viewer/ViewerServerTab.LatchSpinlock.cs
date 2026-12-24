@@ -14,20 +14,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Latches &amp; Spinlocks inner tab — the Dashboard-parity port of ResourceMetricsContent's Latch
-/// Stats / Spinlock Stats into the Darling viewer, consolidated into ONE tab: the latch and spinlock
-/// per-second trend charts for the TOP 5 contenders (latch classes by delta wait time, spinlocks by delta
-/// collisions) stack vertically, each above a collapsed Expander holding its latest-snapshot grid of the
-/// most recent collection in the settable window. Both tables carry a stored <c>sample_interval_seconds</c>
-/// since V127 (#3595; the per-contender <c>LAG</c> interval is the fallback for pre-V127 rows only), so the
-/// ms/sec and collisions/sec rates are computed in SQL from the row's own interval — the same idiom the Wait
-/// Stats trend uses — and the snapshot grids render a restart's (0, 0) as "—" with an Interval (sec) column
-/// saying why, never as a delta of 0 (#3653 A7; the rule is <c>DeltaSeriesShaping.ReadableDelta</c>, shared
-/// with Lite). Both charts and grids (re)load together on the parent tab's activation (mirroring the Memory tab's
-/// full-refresh branch), so the tab needs no SelectionChanged handler. Chart chrome / legend / line polish
-/// flow through the shared <see cref="ChartStyle"/> / <see cref="ChartPalette"/> and the
-/// <c>ViewerServerTab.ChartHelpers.cs</c> bridge, so the Y-floor-at-0 fix applies; series ride the cycling
-/// <c>SeriesColors</c> (declared in ViewerServerTab.Charts.cs).
+/// The Latches &amp; Spinlocks inner tab: per-second trend charts for the top 5 latch classes (by delta wait time) and
+/// spinlocks (by delta collisions), each above a collapsed Expander with its latest-snapshot grid. Rates are computed in
+/// SQL from the row's stored <c>sample_interval_seconds</c> (V127, #3595, the <c>LAG</c> interval is the fallback for older rows).
+/// The snapshot grids show a restart's (0, 0) as "—" with an Interval (sec) column, never a delta of 0
+/// (#3653 A7, <c>DeltaSeriesShaping.ReadableDelta</c>, shared with Lite).
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -54,9 +45,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the consolidated tab (latch trend + snapshot, spinlock trend + snapshot) over the toolbar's
-    /// settable window: the four reads (two trends, two snapshots) fire concurrently — NpgsqlDataSource
-    /// pools a connection each — then the two charts and their two Expander grids render.
+    /// Loads the consolidated tab (latch and spinlock trends and snapshots) over the toolbar's window, with the four reads
+    /// concurrent, then renders the two charts and their Expander grids.
     /// </summary>
     private async Task LoadLatchSpinlockAsync(ViewerLoadTimer? timer = null)
     {
@@ -81,10 +71,39 @@ public partial class ViewerServerTab
         /* The join is over: free its width before the probes read again, so they are priced against two reads, not four finished ones. */
         readFanOut.Release();
 
-        ClientStep(timer, "latch chart draw", () => RenderLatchStatsChart(latchTrendTask.Result));
-        ClientStep(timer, "latch grid bind", () => LatchStatsGrid.ItemsSource = latchSnapshotTask.Result);
-        ClientStep(timer, "spinlock chart draw", () => RenderSpinlockStatsChart(spinlockTrendTask.Result));
-        ClientStep(timer, "spinlock grid bind", () => SpinlockStatsGrid.ItemsSource = spinlockSnapshotTask.Result);
+        var latchTrend = latchTrendTask.Result;
+        var latchSnapshot = latchSnapshotTask.Result;
+        var spinlockTrend = spinlockTrendTask.Result;
+        var spinlockSnapshot = spinlockSnapshotTask.Result;
+
+        /* #13021: read before the draw, because an empty chart's flat zero line is a claim that the range was watched. */
+        string? latchUnwatched;
+        string? spinlockUnwatched;
+        using (ViewerReadFanOut.Of(2))
+        {
+            var latchWatchedTask = latchTrend.Count > 0 && latchSnapshot.Count > 0 ? Task.FromResult<string?>(null)
+                : Timed(timer, "Latch watched range read", UnwatchedSentenceAsync("latch_stats", startUtc, endUtc));
+            var spinlockWatchedTask = spinlockTrend.Count > 0 && spinlockSnapshot.Count > 0 ? Task.FromResult<string?>(null)
+                : Timed(timer, "Spinlock watched range read", UnwatchedSentenceAsync("spinlock_stats", startUtc, endUtc));
+            await Task.WhenAll(latchWatchedTask, spinlockWatchedTask);
+            latchUnwatched = latchWatchedTask.Result;
+            spinlockUnwatched = spinlockWatchedTask.Result;
+        }
+
+        var latchChartUnwatched = latchTrend.Count > 0 ? null : latchUnwatched;
+        var spinlockChartUnwatched = spinlockTrend.Count > 0 ? null : spinlockUnwatched;
+        ClientStep(timer, "latch chart draw", () =>
+        {
+            RenderLatchStatsChart(latchTrend);
+            ChartPanel.ShowUnwatched(LatchStatsChart, latchChartUnwatched);
+        });
+        ClientStep(timer, "latch grid bind", () => BindSnapshotGrid(LatchStatsGrid, latchSnapshot, latchUnwatched));
+        ClientStep(timer, "spinlock chart draw", () =>
+        {
+            RenderSpinlockStatsChart(spinlockTrend);
+            ChartPanel.ShowUnwatched(SpinlockStatsChart, spinlockChartUnwatched);
+        });
+        ClientStep(timer, "spinlock grid bind", () => BindSnapshotGrid(SpinlockStatsGrid, spinlockSnapshot, spinlockUnwatched));
 
         /* #4966: each chart draws a flat zero over an empty stretch, so each says where its collector's coverage starts. The probes stay OUT
            of the join above: a probe that throws costs the chart's note (DataStartOrNullAsync catches it), never the rows. */
@@ -93,8 +112,19 @@ public partial class ViewerServerTab
         var spinlockDataStartTask = _dataService.GetSpinlockStatsDataStartAsync(_server.ServerId, startUtc, endUtc);
         _ = timer?.Track("latch data start read", latchDataStartTask);
         _ = timer?.Track("spinlock data start read", spinlockDataStartTask);
-        UpdateTruncationBanner(LatchStatsTruncationBanner, await DataStartOrNullAsync(latchDataStartTask, "Latch Stats"), startUtc);
-        UpdateTruncationBanner(SpinlockStatsTruncationBanner, await DataStartOrNullAsync(spinlockDataStartTask, "Spinlock Stats"), startUtc);
+        /* #13021: a chart that carries the watched-range sentence needs no second note over it. */
+        var latchDataStart = await DataStartOrNullAsync(latchDataStartTask, "Latch Stats");
+        UpdateTruncationBanner(LatchStatsTruncationBanner, latchChartUnwatched is null ? latchDataStart : null, startUtc);
+        var spinlockDataStart = await DataStartOrNullAsync(spinlockDataStartTask, "Spinlock Stats");
+        UpdateTruncationBanner(SpinlockStatsTruncationBanner, spinlockChartUnwatched is null ? spinlockDataStart : null, startUtc);
+    }
+
+    /// <summary>Binds a snapshot grid; an empty one gives <paramref name="unwatched"/>, or the default text for a watched range (#13021).</summary>
+    private static void BindSnapshotGrid<T>(System.Windows.Controls.DataGrid grid, List<T> rows, string? unwatched)
+    {
+        EmptyState.SetText(grid, unwatched);
+        grid.ItemsSource = rows;
+        EmptyState.Show(grid, rows.Count == 0);
     }
 
     private void RenderLatchStatsChart(List<LatchStatsTrendPoint> data)
@@ -126,9 +156,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A snapshot grid inside an expander on the page that scrolls as one: a wheel over a grid that cannot scroll further in the wheel's
-    /// direction moves the page instead (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its plots for their zoom, so
-    /// the forwarding is wired on the grids alone.
+    /// A snapshot grid inside an expander on the page that scrolls as one: a wheel over a grid that cannot scroll further
+    /// in the wheel's direction moves the page instead (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its
+    /// plots for their zoom, so the forwarding is wired on the grids alone.
     /// </summary>
     private void SnapshotGrid_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {

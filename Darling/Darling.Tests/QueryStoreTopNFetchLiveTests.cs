@@ -318,6 +318,44 @@ INSERT dbo.t (pad) SELECT TOP (20000) 'x' FROM sys.all_columns AS a CROSS JOIN s
         });
     }
 
+    /// <summary>#11334: earlier intervals of a plan, as the service would have counted them over earlier runs (a live Query Store cannot make six intervals in a test).</summary>
+    private static void SeedEarlierIntervals(Rig rig, string tag, int intervals)
+    {
+        var (queryId, planId) = rig.Ids[tag];
+        var tracker = rig.Runner.PersistentPlansFor(rig.Server.ServerId, rig.Database);
+        for (var i = 1; i <= intervals; i++)
+        {
+            tracker.Observe(new[]
+            {
+                new QueryStoreCollector.Row
+                {
+                    DatabaseName = rig.Database, PlanId = planId, QueryId = queryId, RuntimeStatsIntervalId = -i,
+                    IntervalStartTimeUtc = DateTime.UtcNow.AddHours(-i),
+                },
+            }, DateTime.UtcNow);
+        }
+    }
+
+    [Fact]
+    public async Task ASteadyPlan_ThatNeverRanks_IsFetchedOnceItHasBeenSeenInSixIntervals_AndOneSeenInFiveIsNot()
+    {
+        await RunAsync(SmallN, async (rig, ct) =>
+        {
+            /* The run's own interval is the sixth for cold4 and cold5 (five earlier ones are counted) and the fifth for cold1. Every cold plan
+               ranks on nothing at N = 3, so before #11334 none of them was fetched. */
+            SeedEarlierIntervals(rig, "cold4", 5);
+            SeedEarlierIntervals(rig, "cold5", 5);
+            SeedEarlierIntervals(rig, "cold1", 4);
+
+            await CollectAsync(rig, ct);
+            var (plans, queries) = await StoredAsync(rig, ct);
+
+            AssertFetched(rig, plans, queries, new[] { "cold4", "cold5" }, expected: true);
+            AssertFetched(rig, plans, queries, new[] { "cold1", "cold2", "cold3", "cold6" }, expected: false);
+            AssertFetched(rig, plans, queries, Hot.Select(h => h.Tag), expected: true);
+        });
+    }
+
     [Fact]
     public async Task ChangingTheSetting_TakesEffectOnTheNextRun_WithNoRestart()
     {

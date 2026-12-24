@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// The rules on a person's feedback about a report (#5913), shared by the store, the desktop Viewer and the web routes so no
 /// surface can write a record another refuses. They mirror the V191 table's CHECK constraints, so a bad value is refused
-/// here in plain words instead of surfacing as a constraint violation.
+/// in plain words and not as a constraint violation.
 /// </summary>
 public static class InvestigationFeedbackRules
 {
@@ -44,11 +44,10 @@ public static class InvestigationFeedbackRules
     public static bool IsValidAuthor(string? author) => InvestigationRules.IsValidAgentId(author);
 
     /// <summary>
-    /// The author a person's sign-in name is stored as. A name that already fits <c>[A-Za-z0-9._:-]{1,64}</c> is kept as it
-    /// is. Any other name has each outside character turned into an underscore (so <c>DOMAIN\erik</c> reads
-    /// <c>DOMAIN_erik</c>) and then gets a hyphen and 8 hex characters from a hash of the whole name (letter case ignored,
-    /// as V191's unique index ignores it), so two sign-ins that differ only in the characters V191 refuses, or only past
-    /// the 64th, stay two authors and never overwrite each other's feedback. Null when nothing is left to name (a blank name).
+    /// The author a person's sign-in name is stored as. A name that fits <c>[A-Za-z0-9._:-]{1,64}</c> is kept. Any other name
+    /// has each outside character turned into an underscore (<c>DOMAIN\erik</c> reads <c>DOMAIN_erik</c>) and gets a hyphen and
+    /// 8 hex characters from a hash of the whole name (letter case ignored, as V191's unique index ignores it), so two sign-ins
+    /// that differ only in refused characters, or only past the 64th, stay two authors. Null for a blank name.
     /// </summary>
     public static string? AuthorFromIdentity(string? identity)
     {
@@ -124,7 +123,7 @@ public static class InvestigationFeedbackRules
 
 /// <summary>
 /// One person's feedback on one report. <see cref="CorrectedVerdict"/> is what the report should have said when the person
-/// disagrees (real, false_positive or needs_person); null keeps the report's verdict. <see cref="MissedStep"/> is the step
+/// disagrees (real, false_positive or needs_person), null keeps the report's verdict. <see cref="MissedStep"/> is the step
 /// the agent should have taken. Blank text is stored as null.
 /// </summary>
 public sealed record InvestigationFeedbackSubmission(
@@ -168,9 +167,9 @@ public sealed record InvestigationFeedbackRow(
     DateTime CreatedAtUtc);
 
 /// <summary>
-/// One reported request with the feedback people gave it, for a feedback list. <see cref="ReportVerdict"/>,
-/// <see cref="RootCause"/> and <see cref="Summary"/> are the agent's report. <see cref="Corrections"/> are the dated corrections the agent
-/// added to it afterwards (#10245), oldest first; null or empty when there are none.
+/// One reported request with the feedback people gave it. <see cref="ReportVerdict"/>, <see cref="RootCause"/> and
+/// <see cref="Summary"/> are the agent's report. <see cref="Corrections"/> are the agent's dated later corrections (#10245),
+/// oldest first, null or empty when there are none.
 /// </summary>
 public sealed record InvestigationFeedbackListRow(
     Guid RequestId,
@@ -188,10 +187,9 @@ public sealed record InvestigationFeedbackListRow(
 
 /// <summary>
 /// How often one alert family's investigations were false positives (#5913). A request counts when it holds a report.
-/// <see cref="AgentFalsePositives"/> are the reports that say false_positive; <see cref="FalsePositives"/> are the requests
+/// <see cref="AgentFalsePositives"/> are the reports that say false_positive. <see cref="FalsePositives"/> are the requests
 /// whose <i>settled</i> verdict is false_positive: the corrected verdict of the newest feedback that gave one, else the
-/// report's verdict. So feedback moves the count in both directions: a person correcting a real report to false_positive
-/// raises it, and correcting a false_positive report to real lowers it. <see cref="WithFeedback"/> are the reported requests
+/// report's verdict, so feedback moves the count in both directions. <see cref="WithFeedback"/> are the reported requests
 /// somebody gave feedback on, and <see cref="MarkedWrong"/> those where the newest feedback says the report was wrong.
 /// </summary>
 public sealed record InvestigationFamilyCounts(

@@ -17,30 +17,22 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The switch in front of every MCP tool that CHANGES monitoring configuration. MCP is off by default, but
-/// once an operator turns it on, every tool the server registers is callable by any client that reaches the
-/// port and presents the token (or by any local client, under <c>mcp.allowTokenlessLoopback</c>). A client that approves tool calls automatically could then
-/// mute every alert on every server (<c>create_mute_rule</c> with no fields), delete notification routes, or
-/// register a server the service would connect to as its own account. So the write tools are behind two
-/// settings in <c>darling.json</c>, both default OFF:
+/// The switch in front of every MCP tool that CHANGES monitoring configuration, because any client with the token (or
+/// any local client under <c>mcp.allowTokenlessLoopback</c>) can call every tool. Two <c>darling.json</c> settings,
+/// default OFF:
 /// <list type="bullet">
-/// <item><see cref="McpConfig.AllowWrites"/> (<c>mcp.allowWrites</c>) offers the tools that change alerting,
-/// mutes, custom alert rules and Custom Views, and the analysis mute.</item>
+/// <item><see cref="McpConfig.AllowWrites"/> (<c>mcp.allowWrites</c>) offers the alerting, mute, custom alert rule,
+/// Custom View and analysis mute tools.</item>
 /// <item><see cref="McpConfig.AllowServerAdmin"/> (<c>mcp.allowServerAdmin</c>) additionally offers
-/// <c>add_servers</c>, <c>edit_server</c>, <c>remove_server</c>, <c>set_server_action</c> and the web access tools (<c>create_web_access_group</c>, <c>update_web_access_group</c>, <c>rotate_web_access_group_token</c>, <c>delete_web_access_group</c>, <c>set_advanced_web_access</c>, #9642). It does nothing unless <c>mcp.allowWrites</c> is also on.</item>
+/// <c>add_servers</c>, <c>edit_server</c>, <c>remove_server</c>, <c>set_server_action</c> and the web access tools
+/// (#9642), only with <c>mcp.allowWrites</c> on.</item>
 /// </list>
-/// A write that is not allowed is ABSENT from the served tool collection, not merely hidden from
-/// <c>tools/list</c>: the SDK's <c>tools/call</c> dispatch consults the same collection, so the call fails as an
-/// unknown tool, exactly as <c>/core</c> narrows its set (<see cref="DarlingCoreToolProfile"/>). The
-/// instructions name the settings so an agent that is refused knows what to ask the operator for.
-/// <para>Writes also need the bearer token on EVERY request, loopback included: with writes on, the service
-/// only offers them when <c>mcp.network.encryptedToken</c> or <c>mcp.network.token</c> resolves
-/// (<see cref="Resolve"/>), and the host installs the token gate on the loopback bind too. Without that, any
-/// local process or ordinary logon on the box could drive the writes.</para>
-/// <para>Every tool also carries the MCP annotation hints (<see cref="ApplyAnnotations"/>): reads are
-/// <c>readOnlyHint</c>, writes are <c>destructiveHint</c>. Under the MCP spec a tool with NO hint counts as
-/// destructive, so the hints only tell a client which tools are safe to call without asking; they protect
-/// nothing by themselves, which is why they come with the settings and not instead of them.</para>
+/// A disallowed write is ABSENT from the served tool collection, not just hidden from <c>tools/list</c>, so a call
+/// fails as an unknown tool, as <c>/core</c> does (<see cref="DarlingCoreToolProfile"/>).
+/// <para>Writes need the bearer token on EVERY request, loopback included: offered only when a token resolves
+/// (<see cref="Resolve"/>), and the host gates the loopback bind too.</para>
+/// <para>Every tool carries annotation hints (<see cref="ApplyAnnotations"/>): <c>readOnlyHint</c> or
+/// <c>destructiveHint</c>, since a tool with NO hint counts as destructive under the spec. Hints protect nothing.</para>
 /// </summary>
 internal static class DarlingMcpWritePolicy
 {
@@ -91,12 +83,9 @@ internal static class DarlingMcpWritePolicy
     internal static string ServerAdminToolList => string.Join("/", ServerAdminTools.Order(StringComparer.Ordinal));
 
     /// <summary>
-    /// Every registered tool that writes to the monitoring store's CONFIGURATION (the server registry, alert
-    /// settings and routes, mute rules, custom alert rules, Custom Views, the analysis mute registry).
-    /// <c>analyze_server</c> persists the findings it derives, but it changes no configuration and is a read
-    /// here. Every tool method declares its access with <see cref="DarlingToolAccessAttribute"/>, and
-    /// <c>DarlingToolAccessTests</c> fails unless the tools marked <see cref="ToolAccess.Write"/> are exactly this
-    /// set, so a new tool fails the build's tests until someone classifies it, instead of shipping unswitched.
+    /// Every registered tool that writes to the monitoring store's CONFIGURATION. <c>analyze_server</c> persists the findings it
+    /// derives but changes no configuration, so it is a read. <c>DarlingToolAccessTests</c> fails unless the tools marked
+    /// <see cref="ToolAccess.Write"/> are exactly this set, so a new tool cannot ship unswitched.
     /// </summary>
     internal static readonly IReadOnlySet<string> WriteTools = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -214,10 +203,9 @@ internal static class DarlingMcpWritePolicy
     };
 
     /// <summary>
-    /// The change window tools (#9485), served under the investigations arm as well as the writes arm: an agent token declares a window
-    /// ahead of planned work and clears one it declared, under the same switch as agent mute rules
-    /// (<see cref="DarlingMcpAgentMuteDirect.SettingName"/>, checked per call like the mute rule verbs). They are not Level 2 action tools: no
-    /// <c>agent_action</c> and no claim is behind them, so they are not in <see cref="AgentActionTools"/> and not in <see cref="NeverAgentTools"/>.
+    /// The change window tools (#9485), served under the investigations arm as well as the writes arm, under the same switch as agent
+    /// mute rules (<see cref="DarlingMcpAgentMuteDirect.SettingName"/>, checked per call). Not Level 2 action tools (no
+    /// <c>agent_action</c>, no claim), so in neither <see cref="AgentActionTools"/> nor <see cref="NeverAgentTools"/>.
     /// </summary>
     internal static readonly IReadOnlySet<string> ChangeWindowTools = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -230,23 +218,18 @@ internal static class DarlingMcpWritePolicy
     internal const string InvestigationsSetting = "mcp.allowInvestigations";
 
     /// <summary>
-    /// The tools that write investigation state and nothing else (#5632 Phase A): an agent claims a request and
-    /// returns its report. A third set, apart from <see cref="WriteTools"/>: served only with a bearer token AND
-    /// <c>mcp.allowWrites</c> off (ruling R2), because one token cannot tell an agent from a person, so an agent
-    /// that holds the token must not also hold the configuration writes. The set is the shared kind list's
-    /// (<see cref="InvestigationToolNames.StateChanging"/>, #8461): a claim, a report, and the agent's message to the request's chat
-    /// thread under its claim (#7659), so a shared name is gated by the same rule in Lite. The investigation reads
-    /// (<see cref="InvestigationToolNames.Reads"/>: <c>list_investigation_requests</c>, <c>get_investigation_reports</c>,
-    /// <c>get_investigation_evidence</c>, <c>wait_for_investigation_requests</c>) are ordinary reads, served under every policy.
+    /// The tools that write investigation state and nothing else (#5632): a claim, a report, and the agent's message to the request's
+    /// chat thread (#7659), the shared list <see cref="InvestigationToolNames.StateChanging"/> (#8461). Served only with a bearer
+    /// token AND <c>mcp.allowWrites</c> off (ruling R2), because one token cannot tell an agent from a person. The investigation
+    /// reads (<see cref="InvestigationToolNames.Reads"/>) are ordinary reads, served under every policy.
     /// </summary>
     internal static readonly IReadOnlySet<string> InvestigationTools = InvestigationToolNames.StateChanging;
 
     /// <summary>
-    /// The Level 2 action tools (#5632 Phase B, #5912): write tools an agent may also call under the investigations arm
-    /// (writes off, investigations on, token set), each through the one gate (<see cref="DarlingAgentActionGate"/>) with an
-    /// <c>agent_action</c>. Under the writes arm they are ordinary write tools and the gate is not asked. The mute and custom-rule tools (#5915) are in it;
-    /// the threshold override tools add to it (#5916), in <see cref="InvestigationRules.AgentActionToolNames"/>, the one definition the brief composer names from too (#3684). A name in <see cref="NeverAgentTools"/> is
-    /// never offered under the investigations arm, even if listed here.
+    /// The Level 2 action tools (#5632, #5912): write tools an agent may also call under the investigations arm, each through
+    /// <see cref="DarlingAgentActionGate"/> with an <c>agent_action</c>. Under the writes arm they are ordinary write tools. The list
+    /// is <see cref="InvestigationRules.AgentActionToolNames"/> (#3684). A name in <see cref="NeverAgentTools"/> is never offered
+    /// under the investigations arm, even if listed here.
     /// </summary>
     internal static readonly IReadOnlySet<string> AgentActionTools =
         new HashSet<string>(InvestigationRules.AgentActionToolNames, StringComparer.Ordinal);
@@ -415,11 +398,10 @@ internal static class DarlingMcpWritePolicy
     }
 
     /// <summary>
-    /// Reconciles the settings with the token. Writes are offered only when <c>mcp.allowWrites</c> is on AND a
-    /// bearer token resolved (<paramref name="tokenPresent"/>), because the token gate is what keeps an
-    /// arbitrary local process off the writes on the loopback bind. Server admin needs writes on as well.
-    /// Investigations (#5632 ruling R2) need <c>mcp.allowInvestigations</c>, the token, and the <c>mcp.allowWrites</c>
-    /// SETTING off: off, not merely unserved, so a writes setting whose token failed still keeps them off.
+    /// Reconciles the settings with the token. Writes need <c>mcp.allowWrites</c> AND a bearer token (<paramref name="tokenPresent"/>),
+    /// because the token gate keeps local processes off the writes on loopback. Server admin needs writes. Investigations
+    /// (#5632 ruling R2) need <c>mcp.allowInvestigations</c>, the token, and the <c>mcp.allowWrites</c> SETTING off, so a writes
+    /// setting whose token failed still keeps them off.
     /// </summary>
     internal static Effective Resolve(McpConfig mcp, bool tokenPresent)
     {
@@ -436,12 +418,10 @@ internal static class DarlingMcpWritePolicy
     internal const string InvestigationConflictLine = DarlingAgentDispatchChecks.WritesWinMessage;
 
     /// <summary>
-    /// What a start offers, from <c>darling.json</c> and the bearer token the start resolved: the host and the
-    /// tests that drive the host's pipeline both call this, so the decision exists once. With writes off the token
-    /// is not looked at. With writes on, a token under the floor (<see cref="DarlingHostBinding.DescribeTokenProblem"/>)
-    /// or no token leaves the writes off; <paramref name="tokenProblem"/> then names why, or is null when there is
-    /// no token at all. The investigation tools have their own arm (#5632 ruling R2): with writes off and
-    /// <c>mcp.allowInvestigations</c> on, the token is looked at for them, and they are not forced off with the writes.
+    /// What a start offers, from <c>darling.json</c> and the resolved bearer token. The host and the tests both call this. A token
+    /// under the floor (<see cref="DarlingHostBinding.DescribeTokenProblem"/>) or no token leaves the writes off, and
+    /// <paramref name="tokenProblem"/> names why (null for no token). The investigations arm (#5632 ruling R2) looks at the token
+    /// when writes are off and <c>mcp.allowInvestigations</c> is on.
     /// </summary>
     internal static Effective ResolveForStart(McpConfig mcp, string bearerToken, out string? tokenProblem)
     {
@@ -456,9 +436,8 @@ internal static class DarlingMcpWritePolicy
     }
 
     /// <summary>
-    /// Removes every tool the policy does not offer from <paramref name="tools"/> IN PLACE (the host runs this
-    /// once, when the SDK's options are built, so every route serves the narrowed set), and stamps the
-    /// annotation hints on the rest. Null-safe for a host with no tools registered.
+    /// Removes every tool the policy does not offer from <paramref name="tools"/> IN PLACE (run once when the SDK's options are
+    /// built, so every route serves the narrowed set), and stamps the annotation hints on the rest.
     /// </summary>
     internal static void Apply(McpServerPrimitiveCollection<McpServerTool>? tools, Effective policy)
     {
@@ -518,11 +497,9 @@ internal static class DarlingMcpWritePolicy
     }
 
     /// <summary>
-    /// Stamps the MCP annotation hints centrally, from the tool NAME, so a read tool needs no attribute
-    /// change to carry <c>readOnlyHint</c>: every tool outside <see cref="WriteTools"/> is read-only and not
-    /// destructive; every write is destructive and not read-only. An investigation tool (<see cref="InvestigationTools"/>)
-    /// is neither: it writes investigation state, so it is not read-only, and it changes no configuration and no collected
-    /// data, so it is not destructive (#5632). A title an attribute already set is kept.
+    /// Stamps the MCP annotation hints from the tool NAME: tools outside <see cref="WriteTools"/> are read-only and not destructive,
+    /// writes are destructive. An investigation tool (<see cref="InvestigationTools"/>) is neither read-only nor destructive (#5632).
+    /// A title an attribute already set is kept.
     /// </summary>
     internal static void ApplyAnnotations(IEnumerable<McpServerTool>? tools)
     {
@@ -544,12 +521,10 @@ internal static class DarlingMcpWritePolicy
     }
 
     /// <summary>
-    /// The instructions paragraph for a request that presented a NAMED token (#6542), in place of <see cref="InstructionsLine"/>,
-    /// which names <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> as the switches. Under named tokens the token's role
-    /// decides which tools it is served (only the server admin tools also read the two settings), so a refused client is told that,
-    /// and the line names only tools that role is served. <paramref name="policy"/> is the policy <c>PolicyFor</c> built for the token.
-    /// The agent role's line names the groups it is served that change state (<see cref="InvestigationsArmGroups"/>), the mute rule
-    /// tools among them only while <paramref name="agentMuteRules"/> (the served <c>mcp.allowAgentMuteRules</c>) is on.
+    /// The instructions paragraph for a request that presented a NAMED token (#6542), in place of <see cref="InstructionsLine"/>.
+    /// The token's role decides which tools it is served, so the line names only those. <paramref name="policy"/> is the policy
+    /// <c>PolicyFor</c> built. The agent role's line names the state-changing groups (<see cref="InvestigationsArmGroups"/>), the
+    /// mute rule tools only while <paramref name="agentMuteRules"/> is on.
     /// </summary>
     internal static string NamedInstructionsLine(Effective policy, bool agentMuteRules = true)
     {
@@ -588,12 +563,9 @@ internal static class DarlingMcpWritePolicy
     private static string AgentActionToolsPhrase =>
         $"the {AgentActionTools.Count(name => IsAgentAction(name, AgentActionTools))} agent action tools, which are write tools called with an agent_action";
 
-    /// <summary>How the instructions paragraphs name the change window tools (#10130) the investigations arm serves beside the agent action
-    /// tools (<see cref="Offers(string, IReadOnlySet{string})"/>): their count and names, taken from <see cref="ChangeWindowTools"/>, so a tool
-    /// added to the set moves the text without an edit, and what they do. An agent's call goes through the direct path
-    /// (<see cref="DarlingMcpAgentMuteDirect"/>), which refuses every call while <c>mcp.allowAgentMuteRules</c> is off, though the tools are
-    /// still served. So with <paramref name="agentMuteRules"/> on the phrase says they write a change window in the monitoring store, and with
-    /// it off it says they refuse while the setting is off.</summary>
+    /// <summary>The instructions phrase for the change window tools (#10130) the investigations arm serves: count and names from
+    /// <see cref="ChangeWindowTools"/>. An agent's call goes through <see cref="DarlingMcpAgentMuteDirect"/>, which refuses every
+    /// call while <c>mcp.allowAgentMuteRules</c> is off, so with <paramref name="agentMuteRules"/> off the phrase says they refuse.</summary>
     private static string ChangeWindowToolsPhrase(bool agentMuteRules) =>
         $"the {ChangeWindowTools.Count} change window tools ({string.Join(", ", ChangeWindowTools.Order(StringComparer.Ordinal))}), " + (agentMuteRules
             ? "which write a change window in the monitoring store"
@@ -607,11 +579,10 @@ internal static class DarlingMcpWritePolicy
         ? " The mute rule tools among them also write mute and digest rules without an agent_action, because " + DarlingMcpAgentMuteDirect.SettingName + " is on."
         : string.Empty;
 
-    /// <summary>The clause that closes the settings paragraph's investigations sentence (<see cref="InstructionsLine"/>), in place of
-    /// <see cref="DirectMuteSentence"/>, while <c>mcp.allowAgentMuteRules</c> is on: the mute rule tools among the agent action tools also
-    /// write mute and digest rules with no <c>agent_action</c>. A client the paragraph reaches may hold the writes arm, or neither
-    /// arm, so the claim is part of the sentence that begins with the investigations setting and not a sentence of its own. Empty
-    /// while the setting is off.</summary>
+    /// <summary>The clause that closes the investigations sentence of <see cref="InstructionsLine"/>, in place of
+    /// <see cref="DirectMuteSentence"/>, while <c>mcp.allowAgentMuteRules</c> is on: the mute rule tools also write mute and digest
+    /// rules with no <c>agent_action</c>. It is part of that sentence because the client may hold the writes arm or neither arm.
+    /// Empty while the setting is off.</summary>
     private static string DirectMuteClause(bool agentMuteRules) => agentMuteRules
         ? ", and, while " + DarlingMcpAgentMuteDirect.SettingName + " is on, the mute rule tools among them also write mute and digest rules without an agent_action"
         : string.Empty;
@@ -624,13 +595,9 @@ internal static class DarlingMcpWritePolicy
         "the reads, the investigation tools (" + InvestigationToolList + "), which write only investigation state, " +
         ChangeWindowToolsPhrase(agentMuteRules) + ", and " + AgentActionToolsPhrase + "." + DirectMuteSentence(agentMuteRules);
 
-    /// <summary>The instructions paragraph that names the settings, so a refused agent knows what to ask for,
-    /// and that says collected text is data. The legacy token reads it wherever the investigations arm is not served (both settings
-    /// off, or the writes on), so each group of tools is named with the setting that serves it: the write tools with
-    /// <c>mcp.allowWrites</c>, and with <c>mcp.allowInvestigations</c> the investigation tools and the agent action tools.
-    /// <paramref name="agentMuteRules"/> is the served <c>mcp.allowAgentMuteRules</c>: while it is on, the sentence that names
-    /// <c>mcp.allowInvestigations</c> also says the mute rule tools write with no <c>agent_action</c> (<see cref="DirectMuteClause"/>),
-    /// so a client that holds the writes arm does not read the claim as its own. Kept short: the instructions have a size budget
+    /// <summary>The instructions paragraph that names the settings, so a refused agent knows what to ask for, and that says collected
+    /// text is data. Each tool group is named with the setting that serves it. <paramref name="agentMuteRules"/> is the served
+    /// <c>mcp.allowAgentMuteRules</c> (<see cref="DirectMuteClause"/>). Kept short: the instructions have a size budget
     /// (<c>DarlingMcpInstructionsBudgetTests</c>).</summary>
     internal static string InstructionsLine(bool agentMuteRules = true) =>
         "Its write tools (alerting, mutes, custom alert rules, Custom Views, collector schedules, service flags, collection state, the server registry) change only the " +
@@ -639,11 +606,8 @@ internal static class DarlingMcpWritePolicy
         "with a token and mcp.allowWrites is off, it serves the investigation tools (" + InvestigationToolList +
         "), which write investigation state, " + ChangeWindowToolsPhrase(agentMuteRules) + ", and " + AgentActionToolsPhrase + DirectMuteClause(agentMuteRules) + ". " + DataLine;
 
-    /// <summary>The legacy token's paragraph where the investigations arm IS served (<c>mcp.allowInvestigations</c> on, a token,
-    /// <c>mcp.allowWrites</c> off), in place of <see cref="InstructionsLine"/>. It names the groups the arm serves
-    /// (<see cref="InvestigationsArmGroups"/>) and the setting every other write tool needs, and no tool the arm does not serve. The
-    /// arm's census sentence is the longest, so this paragraph is the arm's own text and not the settings paragraph with the arm
-    /// added: that keeps the arm's instructions inside the size budget.</summary>
+    /// <summary>The legacy token's paragraph where the investigations arm IS served, in place of <see cref="InstructionsLine"/>. It is
+    /// the arm's own text so the arm's longest sentence stays inside the instructions size budget.</summary>
     internal static string InvestigationsArmInstructionsLine(bool agentMuteRules = true) =>
         $"darling.json sets {InvestigationsSetting} with a token and {WritesSetting} is off, so this server serves " +
         InvestigationsArmGroups(agentMuteRules) +

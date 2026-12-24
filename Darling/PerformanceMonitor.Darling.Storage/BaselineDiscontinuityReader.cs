@@ -16,23 +16,18 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The PostgreSQL-store execution of <see cref="BaselineDiscontinuities"/> (#3653 A5): runs the two shared SQL
-/// texts over Npgsql and hands the rows to <see cref="BaselineDiscontinuities.Compose"/>, which holds the whole
-/// read-side rule. Here in Storage rather than in the MCP reader because two Darling surfaces read it — the
-/// service's trend tools through <c>DarlingTrendReader</c> and the desktop viewer's Performance Trends charts
-/// through <c>ViewerDataService</c> — and the viewer does not reference the service. Same placement as
-/// <see cref="QueryStoreTrendRouting.ResolveAsync"/>, for the same reason. Lite's twin is
-/// <c>LocalDataService.GetBaselineDiscontinuitiesAsync</c> over DuckDB, executing the same two texts.
+/// The PostgreSQL-store execution of <see cref="BaselineDiscontinuities"/> (#3653): runs the two shared SQL texts over Npgsql and hands the
+/// rows to <see cref="BaselineDiscontinuities.Compose"/>. It is in Storage because the service's trend tools (<c>DarlingTrendReader</c>) and
+/// the viewer (<c>ViewerDataService</c>) both read it and the viewer does not reference the service. Lite's twin is
+/// <c>LocalDataService.GetBaselineDiscontinuitiesAsync</c> over DuckDB.
 /// </summary>
 public static class BaselineDiscontinuityReader
 {
     /// <summary>
-    /// The discontinuities for <paramref name="serverId"/> inside [<paramref name="startUtc"/>, <paramref name="endUtc"/>],
-    /// oldest first; empty when the window holds none. The pair read runs only when at least one marker row came
-    /// back, so the steady-state cost of attaching this to every trend payload is one indexed range scan over
-    /// the rows that carry a note.
+    /// The discontinuities for <paramref name="serverId"/> inside [<paramref name="startUtc"/>, <paramref name="endUtc"/>], oldest first.
+    /// The pair read runs only when a marker row came back, so attaching this to every trend payload costs one indexed range scan.
     /// </summary>
-    /// <param name="commandTimeoutSeconds">The caller's deadline class — the MCP read deadline by default; the viewer passes its interactive one.</param>
+    /// <param name="commandTimeoutSeconds">The caller's deadline class: the MCP read deadline by default, the viewer's interactive one.</param>
     public static async Task<IReadOnlyList<BaselineDiscontinuity>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,

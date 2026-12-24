@@ -42,7 +42,7 @@ public sealed class SlackRequestThreadProbeTests
 
         /* Every sentinel present maps to the build's version; the sentinels above V254 off, the chat requests' message table is the newest one present. */
         var allTrue = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)map.Invoke(null, allTrue)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
 
         var upToChat = (object[])allTrue.Clone();
         for (var i = chat + 1; i < upToChat.Length; i++)
@@ -448,7 +448,7 @@ public sealed class SlackRequestThreadGrantLiveTests
     {
         await RungRewindArtifacts.DropSentinelsAboveAsync(owner, RungBelow, ct);
         await ActionProposalStoreLiveTests.ExecAsync(owner, "DELETE FROM darling_schema_version WHERE version > " + RungBelow, ct);
-        Assert.Equal(StorageVersion.SchemaVersion - RungBelow, await PgMigrations.MigrateAsync(owner, ct));
+        Assert.Equal(LadderCounts.Above(RungBelow), await PgMigrations.MigrateAsync(owner, ct));
         Assert.Equal("True", await ActionProposalStoreLiveTests.ScalarAsync(owner, $"SELECT to_regclass('{Table}') IS NOT NULL", ct));
     }
 
@@ -502,7 +502,7 @@ public sealed class SlackRequestThreadGrantLiveTests
             await ActionProposalStoreLiveTests.ExecAsync(owner, script, ct);
             Assert.Equal("4", await ActionProposalStoreLiveTests.ScalarAsync(owner, "SELECT count(*) FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp')", ct));
 
-            Assert.Equal(StorageVersion.SchemaVersion - RungBelow, await PgMigrations.MigrateAsync(owner, ct));
+            Assert.Equal(LadderCounts.Above(RungBelow), await PgMigrations.MigrateAsync(owner, ct));
             await ActionProposalStoreLiveTests.ExecAsync(owner, script, ct);
             await AssertOwnerOnlyAsync(owner, scratch, logins, ct);
             bodySucceeded = true;

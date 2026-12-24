@@ -13,24 +13,17 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Projects the structured <see cref="AlertContext.Incidents"/> (#1140) into renderable
-/// <see cref="AlertDetailItem"/>s so the dedup fingerprint + involved objects appear on every
-/// surface (Teams facts, Slack fields, email HTML/plaintext, in-app dialog) WITHOUT touching any
-/// renderer — they all iterate <see cref="AlertContext.Details"/>.
-/// <para>
-/// Items are appended (not prepended) so the existing detail order — e.g. the finding path's
-/// Diagnosis → Advice → T-SQL → drill-down — is preserved. Downstream automation keys on the fact
-/// <b>name</b> ("Dedup Key"), and incidents are the only producer of that fact, so the first
-/// "Dedup Key" fact is always the primary incident regardless of absolute position.
-/// </para>
+/// Projects the structured <see cref="AlertContext.Incidents"/> (#1140) into <see cref="AlertDetailItem"/>s so
+/// the dedup fingerprint and involved objects appear on every surface without touching any renderer, which all
+/// iterate <see cref="AlertContext.Details"/>. Items are appended so the existing detail order is preserved.
+/// Downstream automation keys on the "Dedup Key" fact name and incidents are its only producer, so the first
+/// one is always the primary incident.
 /// </summary>
 public static class AlertIncidentRenderer
 {
     /// <summary>
-    /// The fact name carrying an incident's fingerprint. Named here because it is the only thing tying a
-    /// rendered <see cref="AlertDetailItem"/> back to the incident it came from: #3313's delivery filter
-    /// drops a stale incident's item by matching on it, and a second copy of the string would be free to
-    /// drift from the one <see cref="BuildItem"/> actually emits.
+    /// The fact name carrying an incident's fingerprint. #3313's delivery filter drops a stale incident's item by
+    /// matching on it, so it must not drift from the one <see cref="BuildItem"/> emits.
     /// </summary>
     public const string DedupKeyFactName = "Dedup Key";
 
@@ -55,10 +48,9 @@ public static class AlertIncidentRenderer
     }
 
     /// <summary>
-    /// Builds one detail item for an incident. When <paramref name="includeDetailFields"/> is true the
-    /// incident's forensic <see cref="AlertIncident.DetailFields"/> are emitted first — used by #1141
-    /// Per-event delivery, where each card carries a single incident and has room for its full detail
-    /// (Victim SQL / Processes / queries) rather than only the dedup metadata.
+    /// Builds one detail item for an incident. With <paramref name="includeDetailFields"/> the incident's
+    /// <see cref="AlertIncident.DetailFields"/> come first, for #1141 per-event delivery where each card carries
+    /// a single incident and has room for its full detail.
     /// </summary>
     public static AlertDetailItem BuildItem(AlertIncident incident, string heading, bool includeDetailFields)
     {

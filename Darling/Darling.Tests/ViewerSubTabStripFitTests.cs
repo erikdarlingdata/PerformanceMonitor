@@ -31,8 +31,6 @@ public sealed class ViewerSubTabStripFitTests
 {
     /* The sidebar's open width and the rail it collapses to (MainWindow.xaml's SidebarColumn). */
     private const double OpenWidth = 280;
-    private const double RailWidth = 40;
-
     private const string OverflowButtonName = "PART_TabOverflowButton";
 
     public static TheoryData<string> Themes => new() { "Dark", "Light", "CoolBreeze" };

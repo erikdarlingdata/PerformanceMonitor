@@ -19,38 +19,12 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The settings the <c>CONFIG_PG_*</c> facts are cut from, read out of the LATEST <c>pg_server_config</c>
-    /// snapshot at or before the window's end. One read yields every key in the family: the two knobs
-    /// (<c>shared_buffers</c>, <c>max_wal_size</c>), the convention and meta checks the same snapshot gives for
-    /// free (<c>effective_cache_size</c>, <c>random_page_cost</c>, <c>track_io_timing</c>), the write-chain
-    /// context (<c>checkpoint_timeout</c>, <c>checkpoint_completion_target</c>, <c>min_wal_size</c>,
-    /// <c>wal_compression</c>), the bgwriter knobs the buffer composite reads beside <c>shared_buffers</c>
-    /// (<c>bgwriter_delay</c>, <c>bgwriter_lru_maxpages</c>), and the keys other lanes score from a fact this
-    /// read emits (<c>max_connections</c> / <c>superuser_reserved_connections</c> / <c>reserved_connections</c>
-    /// for lane 3's ceiling — the last a PostgreSQL 16+ name, absent from the snapshot before 16 and then simply
-    /// not emitted, so the ceiling subtracts 0; <c>work_mem</c> for lane 6, <c>maintenance_work_mem</c> and
-    /// <c>autovacuum</c> for lane 4). <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> the lower bound
-    /// <see cref="ConfigSnapshotLowerBounds"/> hands it (#3928).
-    ///
-    /// <para><b>The shape is <c>DarlingPgServerConfigReader.CurrentConfigSql</c>'s</b>, with two deliberate
-    /// differences. The snapshot is anchored on <c>MAX(collection_time)</c> AT OR BEFORE <c>$2</c> rather than
-    /// the newest row the server has, because an analysis window can be historical (<c>compare_analysis</c>,
-    /// an anchored <c>analyze_server</c>) and the setting that applied THEN is the one the facts should state;
-    /// for the ordinary trailing window the two are the same row. And the name list is closed, so the read
-    /// returns a dozen rows rather than the ~400 the tool returns — an hourly snapshot of the whole of
-    /// <c>pg_settings</c> is the collector's job, not this pass's.</para>
-    ///
-    /// <para><b>The three-value <c>source</c> exclusion is copied, not narrowed.</b> The reader excludes
-    /// <c>client</c>, <c>session</c> and <c>override</c> because those rows describe the collector's OWN
-    /// session, not the server (the argument is on <c>SessionScopedSources</c>); none of the names here can
-    /// carry a session scope, but a filter that differs from the shipped reader's is a filter someone will one
-    /// day have to explain, and the parse-analysis pin over the reader family rests on the list being spelled
-    /// inline. <c>is_default</c> here is PostgreSQL's own verdict (<c>source = 'default'</c>), which is NOT the
-    /// reader's <c>is_default</c> since #7409: the reader also treats a file value equal to the default as no
-    /// difference, and this one calls it a choice. So <c>max_connections = 100</c> in the file reads
-    /// <c>is_default: true</c> from <c>get_pg_server_config</c> and <c>0</c> in this fact's metadata. Nothing
-    /// reads this metadata today. The two settle different questions: the tool asks what differs from the
-    /// default, and a fact asks whether somebody set this.</para>
+    /// The settings the <c>CONFIG_PG_*</c> facts are cut from. <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> lower bound
+    /// from <see cref="ConfigSnapshotLowerBounds"/> (#3928). <c>reserved_connections</c> is PostgreSQL 16+, so the ceiling
+    /// subtracts 0 without it.
+    /// <para>Shaped like <c>DarlingPgServerConfigReader.CurrentConfigSql</c>, but anchored at or before <c>$2</c> for historical
+    /// windows, with a closed name list. The <c>source</c> exclusions describe the collector's own session, and a parse pin
+    /// needs them inline. <c>is_default</c> here is <c>source = 'default'</c>, unlike the reader's since #7409.</para>
     /// </summary>
     public const string PgTargetConfigSnapshotSql = @"
 SELECT
@@ -86,26 +60,15 @@ AND   c.name IN (
           'track_io_timing', 'checkpoint_timeout', 'checkpoint_completion_target', 'wal_compression',
           'bgwriter_delay', 'bgwriter_lru_maxpages',
           'max_connections', 'superuser_reserved_connections', 'reserved_connections',
-          'work_mem', 'maintenance_work_mem', 'autovacuum')";
+          'work_mem', 'maintenance_work_mem', 'autovacuum',
+          'huge_pages_status', 'shared_memory_size_in_huge_pages')";
 
     /// <summary>
-    /// #3928: the lower bounds every <c>pg_server_config</c> snapshot read runs with, in order — this family's
-    /// four and <c>PgTargetBaselineProvider.PgTargetClockSql</c>. The first is
-    /// <see cref="AnalysisContext.LatestValueLookback"/> before the window's end. Bound on both the anchor's
-    /// <c>MAX(collection_time)</c> and the outer row scan, it lets TimescaleDB plan the day's chunks instead of
-    /// every retained one. The table keeps a year of hourly snapshots in one-day chunks, and a year in, planning
-    /// them all cost each read seconds before it touched a row. Bounding only the <c>MAX</c> is not enough: the
-    /// outer <c>collection_time = (…)</c> can exclude chunks only at run time.
-    ///
-    /// <para>The second is no bound at all (<see cref="DateTime.MinValue"/>, which Npgsql sends as
-    /// <c>-infinity</c>), run only when the first found nothing. A target whose config collector has been dark
-    /// for more than a day therefore still states the newest snapshot it has, the rule these reads had before, at
-    /// the cost they had before. The newest snapshot in the day IS the newest snapshot the unbounded anchor
-    /// finds, so the two runs cannot disagree; the bound decides only how much the planner has to look at. That
-    /// is why these reads take a flat day and a fallback rather than their collector's cadence
-    /// (<see cref="AnalysisContext.LatestValueStartFor"/>): they anchor on one snapshot per server, so there is
-    /// no stale series for a bound to drop, and a cadence slower than the day costs the fallback, never a
-    /// fact.</para>
+    /// #3928: the lower bounds for every <c>pg_server_config</c> snapshot read: this family's four and
+    /// <c>PgTargetBaselineProvider.PgTargetClockSql</c>. First one <see cref="AnalysisContext.LatestValueLookback"/> before the
+    /// window end, bound on both the <c>MAX</c> anchor and the outer scan so TimescaleDB plans only those chunks.
+    /// <para>Then <see cref="DateTime.MinValue"/> (<c>-infinity</c>), only when the first finds nothing, for a config collector
+    /// dark over a day. A flat day, not the cadence: one snapshot per server has no stale series to drop.</para>
     /// </summary>
     internal static DateTime[] ConfigSnapshotLowerBounds(DateTime windowEnd) =>
         [AsNaive(windowEnd - AnalysisContext.LatestValueLookback), DateTime.MinValue];
@@ -114,38 +77,11 @@ AND   c.name IN (
     private readonly record struct PgConfigSetting(string? Setting, string? Unit, string? BootVal, bool IsDefault, bool PendingRestart);
 
     /// <summary>
-    /// The latest <c>pg_server_config</c> snapshot → the <c>CONFIG_PG_*</c> facts (filled by lane 2 — #3542
-    /// step 2). Every fact's <see cref="Fact.Value"/> is the setting in a DISPLAY unit — megabytes for the
-    /// memory knobs, seconds for <c>checkpoint_timeout</c>, the bare number for <c>random_page_cost</c> and
-    /// the connection counts, 0/1 for the booleans — and its metadata carries the exact normalised figure
-    /// (<c>bytes</c>, <c>ms</c>) beside PostgreSQL's <c>is_default</c> verdict and <c>pending_restart</c>, so a
-    /// scorer never re-parses text and an advice block never rounds twice. The normalisation is
-    /// <see cref="PgSettingValue"/>'s, the one piece of arithmetic in this family nobody had written before.
-    ///
-    /// <para><b>What scores and what is context.</b> The two knobs and the three convention checks score
-    /// 0.4-when-bad in <c>PgTargetScorer.Config.cs</c> and root advisory cards (D5). <c>checkpoint_timeout</c>,
-    /// <c>wal_compression</c>, <c>max_connections</c>, <c>superuser_reserved_connections</c> and
-    /// <c>reserved_connections</c> are CONTEXT (base 0): the write chain's advice reads the first two from the
-    /// full fact set to say "checkpoint_timeout is 5 min, the default" beside a checkpoint-pressure finding — the
-    /// design's "defaults noted alongside checkpoint-pressure findings only" — and lane 3's ceiling reads the
-    /// last three at collect time.
-    /// <c>work_mem</c>, <c>maintenance_work_mem</c> and <c>autovacuum</c> are emitted here and scored by lanes
-    /// 6 and 4; until those land they score 0 through the stub and are context.</para>
-    ///
-    /// <para><b>What rides which fact.</b> The bgwriter knobs (<c>bgwriter_delay</c>,
-    /// <c>bgwriter_lru_maxpages</c>) are metadata on the <c>shared_buffers</c> fact, and
-    /// <c>min_wal_size</c> / <c>checkpoint_timeout</c> / <c>checkpoint_completion_target</c> on the
-    /// <c>max_wal_size</c> fact: the buffer and write collectors that run after this one read them off the
-    /// in-memory fact list rather than re-reading the snapshot, and a knob that only ever qualifies another
-    /// knob's advice does not need a key of its own. <c>snapshot_age_s</c> on every fact says how old the
-    /// snapshot is relative to the window's end — the config collector runs hourly, and a reader deciding
-    /// whether "at the default" is still true deserves to know the stamp is up to an hour behind.</para>
-    ///
-    /// <para>A setting whose text does not normalise (an unknown unit, a value that is not a number) emits
-    /// no fact rather than a zero: an absent knob makes no claim, a fabricated 0 MB claims a misconfiguration
-    /// that does not exist. A server with no snapshot at or before the window's end emits nothing — the
-    /// config collector has not run for it yet, which the coverage witness and the span gate already
-    /// describe.</para>
+    /// The latest snapshot to <c>CONFIG_PG_*</c> facts. <see cref="Fact.Value"/> is in a display unit and the metadata carries the
+    /// normalised figure (<see cref="PgSettingValue"/>), <c>is_default</c> and <c>pending_restart</c>.
+    /// <para>Some facts score 0.4 when bad, others are context (base 0) that advice and the connection ceiling read. The
+    /// buffer and write collectors that run later read bgwriter and WAL knobs off the fact list, so this runs first.</para>
+    /// <para>A setting that does not normalise emits no fact, never a zero. No snapshot emits nothing.</para>
     /// </summary>
     private async partial Task CollectConfigFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -211,6 +147,27 @@ AND   c.name IN (
                     fact.Metadata["not_applicable"] = 1;
                     fact.Metadata["not_applicable_on_aurora"] = 1;
                 }
+                facts.Add(fact);
+            }
+
+            /* ── #12191: huge pages off beside a large shared_buffers. huge_pages_status is a PostgreSQL 17 setting, so a
+               snapshot from an older server has no row and the fact is not emitted. An Aurora target is skipped by the
+               registry flag (the parameter group owns the setting there, the same flag the knobs above read), and
+               'unknown' is the server's own word for "not reported yet", which is no claim either way. #12205: no stored value names the
+               target's operating system (shared_memory_size_in_huge_pages reads -1 on every non-Linux host, Windows included), so a macOS or
+               BSD target still emits the fact and the advice says huge pages need Linux or Windows. ── */
+            if (settings.TryGetValue("huge_pages_status", out var hugePagesStatus)
+                && string.Equals(hugePagesStatus.Setting?.Trim(), "off", StringComparison.OrdinalIgnoreCase)
+                && TryBytes(settings, "shared_buffers", out var hugePagesBuffers, out _)
+                && ToMb(hugePagesBuffers) >= PgTargetScorer.HugePagesMinSharedBuffersMb
+                && !(facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } hugePagesRegistry
+                     && hugePagesRegistry.Metadata.GetValueOrDefault("is_aurora") > 0))
+            {
+                var fact = ConfigFact(context, PgTargetFactKeys.ConfigHugePages, ToMb(hugePagesBuffers), hugePagesStatus, snapshotAgeSeconds);
+                fact.Metadata["bytes"] = hugePagesBuffers;
+                /* PostgreSQL 15 and later: the huge pages the server's shared memory needs, the figure vm.nr_hugepages is sized from. */
+                if (TryNumber(settings, "shared_memory_size_in_huge_pages", out var hugePagesNeeded) && hugePagesNeeded > 0)
+                    fact.Metadata["huge_pages_needed"] = hugePagesNeeded;
                 facts.Add(fact);
             }
 
@@ -394,30 +351,10 @@ AND   c.name IN (
 }
 
 /// <summary>
-/// Normalises a <c>pg_settings</c> row's <c>setting</c> text by its <c>unit</c> (#3542 step 2) — the one piece
-/// of arithmetic in the PostgreSQL-target analysis nobody had written before, because every shipped read
-/// returns the raw pair and lets the reader do it by eye. PostgreSQL reports each setting in ITS OWN unit:
-/// <c>shared_buffers</c> and <c>effective_cache_size</c> in blocks (<c>8kB</c>), <c>work_mem</c> in
-/// <c>kB</c>, <c>max_wal_size</c> in <c>MB</c>, <c>checkpoint_timeout</c> in <c>s</c>, <c>bgwriter_delay</c>
-/// in <c>ms</c>, <c>autovacuum_naptime</c> in <c>s</c>; a comparison between two of them, or against a bar,
-/// is meaningless until both are in one unit.
-///
-/// <para><b>Units.</b> Memory: <c>B</c>, <c>kB</c>, <c>MB</c>, <c>GB</c>, <c>TB</c>, and the block-multiple
-/// form <c>NkB</c> (<c>8kB</c> is the shipped block size; <c>16kB</c> / <c>32kB</c> are legal builds and
-/// <c>wal_segment_size</c>-class settings have reported multiples). Time: <c>us</c>, <c>ms</c>, <c>s</c>,
-/// <c>min</c>, <c>h</c>, <c>d</c>. Case-insensitive on the letters, because <c>pg_settings</c> spells
-/// <c>kB</c> and humans spell <c>KB</c>. An unknown unit normalises to <c>null</c>, never to the bare
-/// number — "unknown" and "bytes" are different claims.</para>
-///
-/// <para><b>Sentinels survive.</b> <c>-1</c> means "unlimited" or "inherit" on <c>max_slot_wal_keep_size</c>,
-/// <c>autovacuum_work_mem</c>, <c>log_min_duration_statement</c>, <c>temp_file_limit</c> and others; a
-/// normaliser that multiplied it by 1024 would turn "no limit" into "minus one kilobyte". Any negative
-/// value is returned AS THE NUMBER, in no unit, so the caller can test for the sentinel it knows.</para>
-///
-/// <para><b>An embedded unit is honoured when the row has none.</b> <c>pg_settings.setting</c> is a bare
-/// number with the unit in its own column, but <c>SHOW</c> and <c>current_setting()</c> render
-/// <c>128MB</c> as one token, and a caller normalising either shape should get the same answer. The unit
-/// COLUMN wins when both are present, because it is the catalog's statement and the suffix is a rendering.</para>
+/// Normalises a <c>pg_settings</c> value by its <c>unit</c> (#3542), so two settings compare in one unit. Memory units include
+/// the block form <c>NkB</c>, time units run <c>us</c> to <c>d</c>, case-insensitive. An unknown unit gives <c>null</c>,
+/// never the bare number. A negative value (<c>-1</c> = unlimited or inherit) passes through in no unit. An embedded unit
+/// (<c>128MB</c> from <c>SHOW</c>) is honoured only when the unit column is empty.
 /// </summary>
 public static class PgSettingValue
 {
@@ -443,9 +380,9 @@ public static class PgSettingValue
     }
 
     /// <summary>
-    /// The setting in MILLISECONDS, or <c>null</c> when the text is not a number or the unit is not a time
-    /// unit. A negative value (the <c>-1</c> sentinel) is returned unchanged. Fractional results are real:
-    /// <c>autovacuum_vacuum_cost_delay</c> is a real number of milliseconds and <c>us</c> divides.
+    /// The setting in milliseconds, or <c>null</c> when the text is not a number or the unit is not a time unit. A negative value (the
+    /// <c>-1</c> sentinel) is returned unchanged. Fractional results are real: <c>autovacuum_vacuum_cost_delay</c> is a real number of
+    /// milliseconds and <c>us</c> divides.
     /// </summary>
     public static double? ToMs(string? setting, string? unit)
     {
@@ -491,10 +428,8 @@ public static class PgSettingValue
     }
 
     /// <summary>
-    /// A byte count in the unit an operator would write in <c>postgresql.conf</c>: whole gigabytes as
-    /// <c>GB</c>, whole megabytes as <c>MB</c>, whole kilobytes as <c>kB</c>, else bytes; one decimal where
-    /// the value is not whole in its unit (<c>1.5 GB</c>). Invariant culture — this text lands in advice
-    /// prose and persisted story text.
+    /// A byte count in the unit an operator would write in <c>postgresql.conf</c> (whole GB, MB or kB, else bytes), one decimal where the
+    /// value is not whole in its unit. Invariant culture, because this text lands in advice prose and persisted story text.
     /// </summary>
     public static string FormatBytes(long bytes)
     {

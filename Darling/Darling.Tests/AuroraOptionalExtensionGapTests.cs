@@ -55,28 +55,9 @@ public sealed class AuroraOptionalExtensionGapTests
     [Theory]
     [InlineData("pg_kernel_stats")]
     [InlineData("pg_predicate_stats")]
-    public void Aurora_that_offers_the_extension_keeps_the_setup_wording(string collector)
-    {
-        /* Available but not created: the census says "available", so nothing is absent and the read keeps its precondition. */
-        Assert.Null(Message(MonitoredEngineKind.AuroraPostgres, collector, Array.Empty<string>()));
-        Assert.Null(Message(MonitoredEngineKind.AuroraPostgres, collector, null));
-    }
-
-    [Theory]
-    [InlineData("pg_kernel_stats")]
-    [InlineData("pg_predicate_stats")]
     public void Vanilla_postgres_with_the_extension_absent_keeps_the_setup_wording(string collector)
     {
         Assert.Null(Message(MonitoredEngineKind.Postgres, collector, Absent));
-    }
-
-    [Fact]
-    public void Aurora_with_only_the_other_extension_absent_gates_only_the_other_collector()
-    {
-        var onlyKcache = new[] { "pg_stat_kcache" };
-
-        Assert.NotNull(Message(MonitoredEngineKind.AuroraPostgres, "pg_kernel_stats", onlyKcache));
-        Assert.Null(Message(MonitoredEngineKind.AuroraPostgres, "pg_predicate_stats", onlyKcache));
     }
 
     [Fact]
@@ -91,14 +72,15 @@ public sealed class AuroraOptionalExtensionGapTests
         var gated = FleetEngineGatedCollectors.For(
             CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None, Absent);
         var offered = FleetEngineGatedCollectors.For(
-            CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None, Array.Empty<string>());
+            CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.AuroraPostgres, AwsRdsKind.None, null);
         var vanilla = FleetEngineGatedCollectors.For(
             CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.Postgres, AwsRdsKind.None, Absent);
 
         foreach (var collector in Collectors)
         {
             Assert.Contains(collector, gated);
-            Assert.DoesNotContain(collector, offered);
+            /* #12551: Aurora never offers these, so the engine kind gates them with or without a census. */
+            Assert.Contains(collector, offered);
             Assert.DoesNotContain(collector, vanilla);
         }
 
@@ -108,7 +90,7 @@ public sealed class AuroraOptionalExtensionGapTests
         foreach (var collector in Collectors)
         {
             tally = tally.Add(collector, CollectorHealthClassifier.ExtensionMissing, alwaysOnOff: false, engineGated: gated.Contains(collector));
-            ungated = ungated.Add(collector, CollectorHealthClassifier.ExtensionMissing, alwaysOnOff: false, engineGated: offered.Contains(collector));
+            ungated = ungated.Add(collector, CollectorHealthClassifier.ExtensionMissing, alwaysOnOff: false, engineGated: vanilla.Contains(collector));
         }
 
         Assert.Equal(0, tally.NoPermission);
@@ -225,25 +207,26 @@ public sealed class AuroraOptionalExtensionGapTests
             Assert.Equal(new[] { 1, 2, 3 }, all.Keys.Order());
             Assert.Single(await ExtensionsNotOffered.ReadAsync(source, 2, 30, ct));
 
-            /* The reads: not_collected on the absent Aurora server, and no claim where the census says available, the server is vanilla or never censused. */
+            /* The reads: not_collected on every Aurora server whatever the census says (#12551), and no claim on a vanilla one. */
             Assert.Equal("not_collected", Status(await DarlingEngineCapability.NotCollectedStatusAsync(source, 1, "srv1", "pg_kernel_stats", ct)));
             Assert.Equal("not_collected", Status(await DarlingEngineCapability.NotCollectedStatusAsync(source, 1, "srv1", "pg_predicate_stats", ct)));
-            Assert.Null(await DarlingEngineCapability.NotCollectedStatusAsync(source, 2, "srv2", "pg_kernel_stats", ct));
+            Assert.Equal("not_collected", Status(await DarlingEngineCapability.NotCollectedStatusAsync(source, 2, "srv2", "pg_kernel_stats", ct)));
             Assert.Equal("not_collected", Status(await DarlingEngineCapability.NotCollectedStatusAsync(source, 2, "srv2", "pg_predicate_stats", ct)));
             Assert.Null(await DarlingEngineCapability.NotCollectedStatusAsync(source, 3, "srv3", "pg_kernel_stats", ct));
-            Assert.Null(await DarlingEngineCapability.NotCollectedStatusAsync(source, 4, "srv4", "pg_kernel_stats", ct));
+            Assert.Equal("not_collected", Status(await DarlingEngineCapability.NotCollectedStatusAsync(source, 4, "srv4", "pg_kernel_stats", ct)));
 
             /* The fleet count and the per-server gate rows. */
             var fleet = await FleetEngineGatedCollectors.ReadAsync(source, 30, ct);
             Assert.Contains("pg_kernel_stats", fleet[1]);
             Assert.Contains("pg_predicate_stats", fleet[1]);
-            Assert.DoesNotContain("pg_kernel_stats", fleet[2]);
-            Assert.Contains("pg_predicate_stats", fleet[2]);
-            foreach (var unclaimed in new[] { 3, 4 })
+            foreach (var aurora in new[] { 2, 4 })
             {
-                Assert.DoesNotContain("pg_kernel_stats", fleet[unclaimed]);
-                Assert.DoesNotContain("pg_predicate_stats", fleet[unclaimed]);
+                Assert.Contains("pg_kernel_stats", fleet[aurora]);
+                Assert.Contains("pg_predicate_stats", fleet[aurora]);
             }
+
+            Assert.DoesNotContain("pg_kernel_stats", fleet[3]);
+            Assert.DoesNotContain("pg_predicate_stats", fleet[3]);
 
             var gate = await DarlingGatedCollectorRows.ReadEngineGateAsync(source, 1, "srv1", ct);
             Assert.NotNull(gate);

@@ -20,8 +20,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class McpToolGuideHeadsLatchTests
 {
-    private static readonly string[] ConvertedTools = ["get_latch_stats"];
-
     /// <summary>The per-tool guardrail phrases the shared head must state.</summary>
     private static readonly string[] HeadFacts =
     [

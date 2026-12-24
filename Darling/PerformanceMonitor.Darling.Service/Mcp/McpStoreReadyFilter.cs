@@ -16,23 +16,17 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The call-tool filter that holds every MCP tool call until the store's migrations are done (#9577). The first start after an upgrade
-/// serves MCP requests while the worker is still applying the ladder, and a tool whose read names a column a rung has not added yet
-/// failed with the store's own error. While the store is not ready the filter answers a refusal in the shape the collector schedule tools
-/// use (<c>status</c> refused, <c>reason</c> store_not_ready) and never calls the tool, so no read reaches the store.
+/// Holds every MCP tool call until the store's migrations are done (#9577): a read naming a column not yet added would
+/// fail. It refuses (<c>status</c> refused, <c>reason</c> store_not_ready) without calling the tool.
 ///
-/// <para><b>One filter, every tool.</b> It is registered once, right after the <c>/lean</c> filter, so a <c>call_tool</c> call has already
-/// been rewritten to its inner tool and is held by the inner tool's name. It sits outside the argument guard, the latency record and the
-/// database-name filter, the last of which reads the store's database lists.</para>
+/// <para>Registered right after the <c>/lean</c> filter, so <c>call_tool</c> is held by its inner name, and outside the
+/// argument guard, latency record and database-name filter (which reads the store).</para>
 ///
-/// <para><b>The signal.</b> <see cref="StoreHealthWarmGate"/>, the moment the worker's migrations are done, which is the same moment the
-/// store table health passes wait on. <see cref="StoreReadyFor"/> says which processes never wait: a front door (it holds no store and
-/// forwards each call to one), a host built without the process services (no worker runs beside it, so nothing would ever mark the gate),
-/// and a process whose worker stood down for good (it publishes <see cref="CollectorRuntimeState.CollectorPhase.Stopped"/> and never
-/// migrates, so waiting changes nothing and a call gets the store's own answer, as it did before the gate).</para>
+/// <para>The signal is <see cref="StoreHealthWarmGate"/>. <see cref="StoreReadyFor"/> names the processes that never wait:
+/// a front door, a host without the process services, and one whose worker stood down
+/// (<see cref="CollectorRuntimeState.CollectorPhase.Stopped"/>).</para>
 ///
-/// <para><b>Tools that read no store.</b> <c>find_tools</c> searches the served tool set and <c>get_tool_guide</c> serves the reading
-/// guides. Neither opens a connection, so they answer during an upgrade.</para>
+/// <para><c>find_tools</c> and <c>get_tool_guide</c> read no store and answer during an upgrade.</para>
 /// </summary>
 internal static class McpStoreReadyFilter
 {
@@ -40,9 +34,9 @@ internal static class McpStoreReadyFilter
     internal const string Reason = "store_not_ready";
 
     /// <summary>
-    /// The two discovery tools, which never open a store connection. The list is deliberately limited to them: another tool that
-    /// could run without the store (<c>analyze_plan_xml</c> reads only the caller's XML) waits out the migration like the rest, so a
-    /// tool that later gains a store read cannot pass the hold unnoticed.
+    /// The two discovery tools, which never open a store connection. The list is limited to them: another tool that could
+    /// run without the store (<c>analyze_plan_xml</c> reads only the caller's XML) waits out the migration, so a tool that
+    /// later gains a store read cannot pass the hold unnoticed.
     /// </summary>
     internal static readonly IReadOnlySet<string> StorelessTools = new HashSet<string>(StringComparer.Ordinal) { "find_tools", "get_tool_guide" };
 

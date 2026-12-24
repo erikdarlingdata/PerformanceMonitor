@@ -4,16 +4,12 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Streams a raw window read (<see cref="NpgsqlDataReader"/>) into a DuckDB table through the appender.
-/// Shared by the procedure_stats, query_stats and Query Store windows. The store spends its time on these
-/// reads waiting for the client to drain rows, so the per-cell work is kept minimal: the reader runs
-/// with SequentialAccess and async reads, and the getter for each column is chosen once before the row
-/// loop (from the DuckDB column type and the reader's actual field type), so no cell is boxed and no
-/// type name is compared per cell. Values are identical to the old boxed path.
+/// Streams a raw window read into a DuckDB table through the appender. The store waits on the client draining rows, so the
+/// reader uses SequentialAccess and async reads, and each column's getter is chosen once so no cell is boxed.
 /// </summary>
 internal static class RawWindowAppender
 {
-    private enum Kind
+    internal enum Kind
     {
         Int32, Int64, Text, Timestamp, Blob, Bool,
         BoxedInt32, BoxedInt64, BoxedText, BoxedBool,
@@ -24,7 +20,7 @@ internal static class RawWindowAppender
     /// <summary>The reader behaviour every raw window read uses.</summary>
     internal const System.Data.CommandBehavior Behavior = System.Data.CommandBehavior.SequentialAccess;
 
-    private static Kind Resolve(string duckDbType, Type fieldType) => duckDbType switch
+    internal static Kind Resolve(string duckDbType, Type fieldType) => duckDbType switch
     {
         "INTEGER" => fieldType == typeof(int) ? Kind.Int32 : Kind.BoxedInt32,
         "BIGINT" => fieldType == typeof(long) ? Kind.Int64 : Kind.BoxedInt64,
@@ -52,7 +48,7 @@ internal static class RawWindowAppender
     /// <summary>Batches that may sit between the drain task and the append task (bounds memory at ~64 x 8192 rows).</summary>
     internal const int QueuedBatches = 64;
 
-    private sealed class Batch
+    internal sealed class Batch
     {
         public int Rows;
         public readonly long[]?[] Longs;
@@ -97,12 +93,10 @@ internal static class RawWindowAppender
     }
 
     /// <summary>
-    /// Reads every remaining row of <paramref name="reader"/> (opened with <see cref="Behavior"/>) into
-    /// <paramref name="tableName"/>. The socket is drained on this task into typed column batches while a second task
-    /// appends finished batches to DuckDB, so the store never waits on the appender: it only waits on the drain.
-    /// <paramref name="duckDbTypes"/> describes the reader's columns; when <paramref name="leadingText"/> is not null
-    /// it is appended as an extra first VARCHAR column on every row (the generic export's source_store).
-    /// Returns the number of rows appended.
+    /// Reads all remaining rows of <paramref name="reader"/> (opened with <see cref="Behavior"/>) into <paramref name="tableName"/>.
+    /// This task drains the socket while a second appends, so the store waits only on the drain.
+    /// <paramref name="duckDbTypes"/> describes the columns. A non-null <paramref name="leadingText"/> is appended as a first
+    /// VARCHAR column on every row (the generic export's source_store). Returns the rows appended.
     /// </summary>
     internal static async Task<long> AppendAllAsync(
         NpgsqlDataReader reader, DuckDBConnection duckConnection, string tableName,
@@ -214,7 +208,7 @@ internal static class RawWindowAppender
         return totalRows;
     }
 
-    private static void AppendBatch(DuckDBAppender appender, Batch b, Kind[] kinds, string? leadingText)
+    internal static void AppendBatch(DuckDBAppender appender, Batch b, Kind[] kinds, string? leadingText)
     {
         for (var r = 0; r < b.Rows; r++)
         {

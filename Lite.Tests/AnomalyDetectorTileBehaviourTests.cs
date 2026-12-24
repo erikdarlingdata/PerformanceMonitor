@@ -206,22 +206,6 @@ CROSS JOIN generate_series(0, 11) AS t2(i)");
         _nextId -= (long)hours * 12 + 1000;
     }
 
-    private async Task SeedCpuAsync(DateTime time, int cpuValue)
-    {
-        var conn = await SeedConnectionAsync();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"INSERT INTO cpu_utilization_stats
-            (collection_id, collection_time, server_id, server_name, sample_time,
-             sqlserver_cpu_utilization, other_process_cpu_utilization)
-            VALUES ($1, $2, $3, 'TestServer', $4, $5, 2)";
-        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
-        cmd.Parameters.Add(new DuckDBParameter { Value = time });
-        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = time });
-        cmd.Parameters.Add(new DuckDBParameter { Value = cpuValue });
-        await cmd.ExecuteNonQueryAsync();
-    }
-
     /// <summary>21 days of wait-stats history for the window's hours of week, ~12 samples/hour at a stored
     /// 900-second interval (15-minute cadence): a all-types wait rate of μ + σ·sin(i) ms/sec, so
     /// deltaWaitMs = rate * intervalSeconds.</summary>

@@ -30,6 +30,7 @@ namespace Darling.Tests;
 public sealed class DarlingMcpRingBufferLossTests
 {
     private const string LossNote = "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
+    private const string UncountedNote = "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
     private static readonly string[] Tables = ["deadlocks", "blocked_process_reports", "long_query_completions"];
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -204,15 +205,18 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
             var message = Parse(await DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, 24, AsOf(end))).GetProperty("message").GetString()!;
 
             Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
-            Assert.Contains("hints.ring_buffer_loss", message, StringComparison.Ordinal);
+            Assert.Contains("lost", message, StringComparison.Ordinal);
         });
 
     [Fact]
     public async Task GetDeadlockTrend_EmptyCleanWindow_KeepsTheAllClear_AgainstDevPostgres() =>
         await RunAsync("trend-empty-clean", async (c, ds, name, end) =>
         {
-            await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-3), null, c, name);
-            await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddMinutes(-2), null, c, name);
+            /* #12948: runs over the whole range, so it was watched to its end. */
+            for (var hours = 0; hours <= 24; hours++)
+            {
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), null, c, name);
+            }
 
             var message = Parse(await DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, 24, AsOf(end))).GetProperty("message").GetString()!;
 
@@ -230,7 +234,73 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
 
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
             Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
-            Assert.Contains("hints.ring_buffer_loss", message, StringComparison.Ordinal);
+            Assert.Contains("lost", message, StringComparison.Ordinal);
+        });
+
+    /* #13034: a run that met another capture session counted no loss, so nothing says "lost" or claims a restart, and its span still bars the all-clear. */
+    [Fact]
+    public async Task EmptyWindow_WithOnlyAnUncountedRun_SaysNeitherLostNorAllClear_AgainstDevPostgres() =>
+        await RunAsync("restart-only", async (c, ds, name, end) =>
+        {
+            for (var hours = 0; hours <= 24; hours++)
+            {
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), hours == 3 ? UncountedNote : null, c, name);
+                await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), null, c, name);
+            }
+
+            var trend = Parse(await DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, 24, AsOf(end)));
+            var stats = Parse(await DarlingMcpDataTools.GetBlockingStats(ds, name, 24, as_of: AsOf(end)));
+
+            foreach (var text in new[]
+            {
+                trend.GetProperty("message").GetString()!,
+                trend.GetProperty("hints").GetProperty("truncation_note").GetString()!,
+                stats.GetProperty("message").GetString()!,
+            })
+            {
+                Assert.DoesNotContain("lost", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("hints.ring_buffer_loss", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("all-clear", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("there was no blocking or deadlock", text, StringComparison.Ordinal);
+                Assert.Contains("different capture session", text, StringComparison.Ordinal);
+            }
+        });
+
+    /* #13034: the event reads say the same clause in their message, and a watched window that lost nothing keeps its plain sentence. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyEventReads_SayAnUncountedSpanInTheirMessage_AgainstDevPostgres(bool uncounted) =>
+        await RunAsync("events-restart-" + uncounted, async (c, ds, name, end) =>
+        {
+            for (var hours = 0; hours <= 24; hours++)
+            {
+                var note = uncounted && hours == 3 ? UncountedNote : null;
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), note, c, name);
+                await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), note, c, name);
+            }
+
+            foreach (var (answer, quiet) in new[]
+            {
+                (await DarlingMcpBlockingTools.GetBlocking(ds, name, 24, 15, as_of: AsOf(end)), "No blocking events found in this window"),
+                (await DarlingMcpBlockingTools.GetDeadlocks(ds, name, 24, 15, as_of: AsOf(end)), "No deadlocks found in this window"),
+                (await DarlingMcpBlockingTools.GetDeadlockDetail(ds, name, 24, 5, as_of: AsOf(end)), "No deadlock XML available in this window"),
+                (await DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, 24, 5, as_of: AsOf(end)), "No blocked process report XML available in this window"),
+            })
+            {
+                var root = Parse(answer);
+                var message = root.GetProperty("message").GetString()!;
+                Assert.Equal(uncounted, root.GetProperty("hints").TryGetProperty("ring_buffer_loss", out _));
+                if (uncounted)
+                {
+                    Assert.StartsWith(quiet + ", but the collector run at ", message, StringComparison.Ordinal);
+                    Assert.Contains("different capture session", message, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.Equal(quiet + ".", message);
+                }
+            }
         });
 
     [Fact]

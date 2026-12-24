@@ -14,27 +14,23 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Identifies individual queries that are consistently terrible ("bad actors").
-    /// These queries don't necessarily cause server-level symptoms but waste resources
-    /// on every execution. Detection uses execution count tiers x per-execution impact.
-    /// Top 5 worst offenders become individual BAD_ACTOR facts.
+    /// Identifies queries that waste resources on every execution ("bad actors") by execution count tier x per-execution impact.
+    /// The top 5 become BAD_ACTOR facts.
     /// </summary>
     private async Task CollectBadActorFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {
-            /* #7256: reads the hot table alone when the query_stats archive holds nothing at or after the window start. The read can run twice when
-               an archive rebuild lands mid-read, so it fills a local list and the facts are added once, after a read has succeeded. */
-            var badActors = await new LocalDataService(_duckDb).ReadWindowSkippingEmptyArchiveAsync(
-                "query_stats", "collection_time", context.TimeRangeStart, ReadAsync, context.CancellationToken);
-            facts.AddRange(badActors);
-
-            async Task<List<Fact>> ReadAsync(string relation)
-            {
+            /* #7256: reads the hot table alone when the query_stats archive holds nothing at or after the window start. #11634: otherwise it reads
+               the hot table and only the archive files that can hold the window, because the read filters collection_time at or after that start.
+               An archive rebuild that lands before the read lock is taken moves the generation, and the plan then leaves the view in place. The
+               facts fill a local list and are added once, after the read has succeeded. */
+            var plan = await PlanQueryStatsReadAsync(context, RawDataClips.BadActorFamily);
             var found = new List<Fact>();
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.BadActorFamily, "v_query_stats", context.TimeRangeStart); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             /* #8403: every row of the window counts, including a row whose execution delta is 0 while its CPU and reads
@@ -66,12 +62,13 @@ FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY database_name, query_hash
 HAVING SUM(delta_execution_count) >= 100
 ORDER BY SUM(delta_worker_time)::DOUBLE PRECISION / GREATEST(SUM(delta_execution_count), 1) *
          LN(GREATEST(SUM(delta_execution_count), 1)) DESC
 LIMIT 5";
-            cmd.CommandText = cmd.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);
+            cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -120,8 +117,12 @@ LIMIT 5";
                 });
             }
 
-            return found;
-            }
+            facts.AddRange(found);
+
+            /* #11246: the pass's hashes are known here, seconds before the drill-down asks for them. The read is bounded by this collector's own
+               LIMIT 5 and its one fact per hash, so it names at most five hashes. */
+            if (found.Count > 0 && context.FamilyParallelism > 1)
+                context.BadActorFactsFound?.Invoke(found.Select(f => (Hash: f.Key[BadActorFactKeyPrefix.Length..], Database: f.DatabaseName ?? "")).ToList());
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -131,6 +132,8 @@ LIMIT 5";
             ReportCollectionFailure(ex, context);
         }
     }
+
+    private const string BadActorFactKeyPrefix = "BAD_ACTOR_";
 
     /// <summary>
     /// Collects active query snapshot facts: long-running queries, blocked sessions, high DOP.
@@ -225,7 +228,7 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
         try
         {
             /* #7256: Reads the hot table alone when the running_jobs archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("running_jobs", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.RunningJobs, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -318,7 +321,7 @@ AND   collection_time <= $3";
         try
         {
             /* #7256: Reads the hot table alone when the session_stats archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("session_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.SessionStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);

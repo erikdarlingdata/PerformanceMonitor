@@ -35,6 +35,21 @@ on:
         type: boolean
         required: false
         default: false
+      firstcall_job_only:
+        description: 'Run only check and the three first-call budget jobs (#11715), Darling, Darling Viewer and Lite (the Viewer job and Lite also run their build jobs): every other job skips, publish included, the way map_only skips them. For a diagnostic run of the first-call pass. Never set by the scheduled re-dispatch.'
+        type: boolean
+        required: false
+        default: false
+      firstcall_tools:
+        description: 'The Darling first-call budget job (#11715): a comma list of tool names to time (PM_FIRSTCALL_ONLY). Empty times every served read tool.'
+        type: string
+        required: false
+        default: ''
+      firstcall_scale:
+        description: 'The Darling first-call budget job (#11715): the seed volume multiplier (PM_FIRSTCALL_SCALE). 1.0 is the full seed the nightly runs, 0.01 is a quick check of the job itself.'
+        type: string
+        required: false
+        default: '1.0'
 
 # Read-only by default; the release-publishing steps (gh release, the ghcr push, cosign, the
 # provenance attestation) run only in the publish job below, which declares its own write
@@ -172,7 +187,7 @@ jobs:
     # Manual dispatches always build (from_schedule defaults false); the scheduled
     # re-dispatch sets from_schedule=true and builds only when dev changed in the last
     # 24h — the same policy the schedule applied when it ran these jobs directly.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # Full pipeline (restore, four publishes, cold pg-runtime fetch, vpk pack, release upload) is
     # well under an hour; 90 minutes means hung-not-slow. Nightly ships unsigned, so unlike build.yml's
@@ -406,6 +421,7 @@ jobs:
   build-darling:
     name: Build Darling.Tests
     needs: check
+    # #11715: firstcall_job_only also runs this build, for the Viewer first-call budget job (the Viewer is a WPF project, so only a Windows build has it).
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: windows-latest
     timeout-minutes: 25
@@ -577,14 +593,14 @@ jobs:
     needs: [check, build-darling]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
     # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
     # measured when each leg restored and built Darling.Tests itself, so they are an upper bound for a leg that fetches the
-    # build from build-darling (#10404). 62 minutes is the 41-minute step plus that setup with 13 minutes to spare, and
+    # build from build-darling (#10404). 65 minutes is the 44-minute step plus that setup with 13 minutes to spare, and
     # still bounds a cluster that never comes up (pg_ctl -w).
-    timeout-minutes: 62
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -696,10 +712,10 @@ jobs:
       # max_worker_processes = 8 cannot launch TimescaleDB's per-hypertable compression, retention
       # and continuous-aggregate policy jobs, so without them this job tested a configuration no
       # customer runs and made scheduler-racing failures luck-of-the-slot instead of reproducible.
-      # Values are the product's own derivation from the live hypertable count
-      # (TimescaleSupport.HypertableCount = the 62-collector catalog + collection_log = 63):
-      #   timescaledb.max_background_workers = HypertableCount + 2  = 74
-      #   max_worker_processes = 3 + (HypertableCount + 2) + 8      = 85
+      # Values are at least the product's own derivation from the live hypertable count, with room for new
+      # hypertables, so a new collector changes nothing here:
+      #   timescaledb.max_background_workers >= TimescaleSupport.HypertableCount + 2
+      #   max_worker_processes >= 3 + (HypertableCount + 2) + 8
       # Kept honest by CiClusterWorkerSizingTests (parses this file against the formula) and
       # CiClusterWorkerSizingLiveTests (asserts the running cluster serves them). Must configure
       # the cluster identically to build.yml's darling-pg job: that guard parses the appended
@@ -720,8 +736,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 74"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 96"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 107"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -745,14 +761,16 @@ jobs:
       # #5587: the hang report build.yml's shards carry: `-longRunning 300` names a test that has run for 5 minutes,
       # and the runner output is teed to TestResults/darling-runner-<shard>.log and uploaded by the always() step
       # further down. The script's chunk loop fails the step when any chunk's runner fails.
-      # The step timeout is from numbers (#9015, #10394): on run 47227216511 (12-03, all green) the six legs ran this
-      # step for 18.5, 21.7, 24.5, 25.1, 26.1 and 28.2 minutes, and on run 47234508032 one leg passed every test and
-      # still hit the old 30-minute timeout. The suite has grown since the weights table was rebuilt (11-01). 28.2 is
-      # 69% of 41, under the 70% bar. #10394 rebuilds the weights to even the legs out again. The job's timeout is 62:
-      # the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would cancel the job and leave the uploads
-      # pending; a step timeout fails only this step.
+      # The step timeout is from numbers (#9015, #10394, #11715): on run 50706885058 (12-21) the step ran 34.0, 28.3, 28.0,
+      # 24.6 and 23.2 minutes on five legs and shard 4 hit the old 41-minute timeout after its first chunk (32 minutes), and
+      # on run 50682234826 (12-20, all green) the six legs ran it 35.0, 33.0, 30.9, 27.4, 24.4 and 16.0 minutes. The suite had
+      # outgrown the weights table last rebuilt in #11715, which left the slowest leg 17 to 18% over the mean by the fitted model. The table
+      # is now the mean of those two runs: replayed on each run it leaves the six legs within 2% of each other, and packing one
+      # run with the table built from the other leaves the slowest leg 6 to 11% over the mean, about 30.7 minutes. 30.7 is 70%
+      # of 44, the bar. The job's timeout is 65: the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would
+      # cancel the job and leave the uploads pending; a step timeout fails only this step.
       - name: Run Darling PG tests
-        timeout-minutes: 41
+        timeout-minutes: 44
         shell: pwsh
         env:
           DARLING_TEST_PG: "Host=127.0.0.1;Port=5541;Username=darling;Database=darling"
@@ -859,6 +877,19 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # #11647: the per-test timings the shard script writes, so `darling-shard-pack.py refresh` can rebuild the weights from
+      # the nightly's own shard runs. Without them a refresh has only full dev push runs to read.
+      - name: Upload Darling timing
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-timing-nightly-${{ matrix.shard }}
+          path: TestResults/darling-timing-*.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Upload PG log and test results on failure
         if: failure() || cancelled() || steps.stop_pg.outcome == 'failure'
         continue-on-error: true
@@ -919,7 +950,7 @@ jobs:
   pg-old-targets:
     name: PostgreSQL collectors on old targets
     needs: [check, build-darling]
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -1043,7 +1074,7 @@ jobs:
     needs: [check, build-lite]
     # Same gating as the build job: manual dispatches always run, the scheduled
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # From numbers (#5616): the unsharded step ran 32.4 to 44.2 minutes over the last 5 completed nightlies, so a
     # quarter is 8 to 11 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
@@ -1136,6 +1167,104 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # ── Lite first-call budget (#11715, part 1) ─────────────────────────────────────────────────
+  # Every served Lite MCP read tool, called once with only its required arguments, in a fresh process, against the seeded
+  # 7-day store, held to 2 seconds (Lite.Tests LiteFirstCallBudgetHarness). It REPORTS: a miss is a row in the job summary and
+  # never fails the job. It builds nothing (it fetches build-lite's artifact, as the lite-tests legs do) and publish does not list it
+  # in `needs`, so it never delays a nightly. It can still fail (a crashed child, a cancel at the step timeout), and a failed job
+  # turns the whole run red even when nothing waits on it (run 49485505163, which ci-fetch-map.sh then skipped as a source of the
+  # test map), so continue-on-error keeps the run green, as for the Darling first-call job. The red job and its partial report are
+  # still there to read.
+  # Timeouts (#11715), from a measured pass: on the build machine the pass is 134 s of seed, then 106 tools at 3.1 s a child (process
+  # start 1.6 s, host start 0.9 s, store copy 0.5 s, the call 0.4 s), 510 s in all. This runner took 286 s for the seed, 2.1 times
+  # that, and ran the earlier 9.1 s child (which re-initialized the store) past 50 minutes, so at least 2.8 times as slow. 2.8 times
+  # 510 s is 24 minutes; with 1.5 times headroom, 35 minutes for the step and 45 for the job (checkout, the fetch and the SDK setup).
+  lite-first-call-budget:
+    name: Lite first-call budget
+    needs: [check, build-lite]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-test-build-lite
+          path: .
+
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-lite.txt) {
+            foreach ($line in Get-Content guard-build-origin-lite.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll', 'Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe', 'Lite.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # The pass starts one child process of this same executable per tool, so a crashed child or a tool with no recipe fails the
+      # step. A miss does not: the table says MISS and the step stays green.
+      - name: Run the first-call pass
+        timeout-minutes: 35
+        shell: pwsh
+        env:
+          PM_TIMING_HARNESS: '1'
+          PM_TIMING_OUT: ${{ github.workspace }}\first-call-budget
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project Lite.Tests/Lite.Tests.csproj -c Release --no-build -- -class PerformanceMonitorLite.Tests.LiteFirstCallBudgetHarness
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/firstcall-known-misses.py --job lite-first-call-budget --report "$env:GITHUB_WORKSPACE\first-call-budget\first-call-budget.json"
+          exit $LASTEXITCODE
+
+      - name: Job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $md = Join-Path $env:GITHUB_WORKSPACE 'first-call-budget\first-call-budget.md'
+          if (Test-Path $md) { Get-Content $md | Add-Content -Path $env:GITHUB_STEP_SUMMARY }
+          else { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'The first-call pass wrote no table.' }
+
+      - name: Upload the first-call budget
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: lite-first-call-budget
+          path: first-call-budget/
+          retention-days: 14
+          if-no-files-found: ignore
+
   # ── AltCover per-test coverage probe (#5459, change 4 slice 2) ───────────────────────────────────
   # Dispatch-only and off by default: the scheduled re-dispatch never sets `altcover_probe`, so the
   # nightly never runs this. It answers one question for the class-to-file map the PR test selection
@@ -1151,7 +1280,7 @@ jobs:
     name: AltCover per-test coverage probe
     # Waits for build, darling-pg and lite-tests so it does not take their runners (#5459); always() keeps it running after a failed one.
     needs: [check, build, darling-pg, lite-tests]
-    if: always() && needs.check.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.altcover_probe == true
+    if: always() && needs.check.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.altcover_probe == true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     timeout-minutes: 150
     env:
@@ -1221,8 +1350,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 74"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 96"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 107"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -1536,8 +1665,8 @@ jobs:
 
   # ── Test map: which test classes run which source files (#5459, change 4 slice 3) ────────────────
   # The producer for the class-to-file map that ci-select.py's map_select() reads. It runs the WHOLE
-  # Darling.Tests suite (6 shards, with a live PostgreSQL store and the runtime variable) and the WHOLE
-  # Lite.Tests suite (4 shards) under AltCover (--callContext on [Fact]/[Theory], the version the probe
+  # Darling.Tests suite (26 shards, with a live PostgreSQL store and the runtime variable) and the WHOLE
+  # Lite.Tests suite (6 shards) under AltCover (--callContext on [Fact]/[Theory], the version the probe
   # job pins), cut by class-name hash exactly as build.yml's Darling PostgreSQL shards are, then joins the
   # shards in `test-map` with what the test sources say (path and tool-name literals, the type-name rule,
   # whole-tree readers) and uploads `test-map.json.gz` for 14 days.
@@ -1551,7 +1680,7 @@ jobs:
     # Waits for build, darling-pg and lite-tests so the 10 windows legs do not take their runners (#5459); always() keeps
     # the map running after a failed one.
     needs: [check, build, darling-pg, lite-tests]
-    if: always() && needs.check.result == 'success' && (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.test_map != false
+    if: always() && needs.check.result == 'success' && (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.test_map != false && inputs.firstcall_job_only != true
     continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 120
@@ -1559,16 +1688,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: darling, shard: 0, shards: 6 }
-          - { suite: darling, shard: 1, shards: 6 }
-          - { suite: darling, shard: 2, shards: 6 }
-          - { suite: darling, shard: 3, shards: 6 }
-          - { suite: darling, shard: 4, shards: 6 }
-          - { suite: darling, shard: 5, shards: 6 }
-          - { suite: lite, shard: 0, shards: 4 }
-          - { suite: lite, shard: 1, shards: 4 }
-          - { suite: lite, shard: 2, shards: 4 }
-          - { suite: lite, shard: 3, shards: 4 }
+          - { suite: darling, shard: 0, shards: 26 }
+          - { suite: darling, shard: 1, shards: 26 }
+          - { suite: darling, shard: 2, shards: 26 }
+          - { suite: darling, shard: 3, shards: 26 }
+          - { suite: darling, shard: 4, shards: 26 }
+          - { suite: darling, shard: 5, shards: 26 }
+          - { suite: darling, shard: 6, shards: 26 }
+          - { suite: darling, shard: 7, shards: 26 }
+          - { suite: darling, shard: 8, shards: 26 }
+          - { suite: darling, shard: 9, shards: 26 }
+          - { suite: darling, shard: 10, shards: 26 }
+          - { suite: darling, shard: 11, shards: 26 }
+          - { suite: darling, shard: 12, shards: 26 }
+          - { suite: darling, shard: 13, shards: 26 }
+          - { suite: darling, shard: 14, shards: 26 }
+          - { suite: darling, shard: 15, shards: 26 }
+          - { suite: darling, shard: 16, shards: 26 }
+          - { suite: darling, shard: 17, shards: 26 }
+          - { suite: darling, shard: 18, shards: 26 }
+          - { suite: darling, shard: 19, shards: 26 }
+          - { suite: darling, shard: 20, shards: 26 }
+          - { suite: darling, shard: 21, shards: 26 }
+          - { suite: darling, shard: 22, shards: 26 }
+          - { suite: darling, shard: 23, shards: 26 }
+          - { suite: darling, shard: 24, shards: 26 }
+          - { suite: darling, shard: 25, shards: 26 }
+          - { suite: lite, shard: 0, shards: 6 }
+          - { suite: lite, shard: 1, shards: 6 }
+          - { suite: lite, shard: 2, shards: 6 }
+          - { suite: lite, shard: 3, shards: 6 }
+          - { suite: lite, shard: 4, shards: 6 }
+          - { suite: lite, shard: 5, shards: 6 }
     env:
       # The version the probe job pins: a map whose tool floats cannot be compared run to run.
       ALTCOVER_VERSION: '9.0.145'
@@ -1643,8 +1794,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 74"
-          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 96"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 107"
           Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
           # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
           Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
@@ -1710,9 +1861,16 @@ jobs:
       # such a variable (GATE_ENV_LITERAL), so the map needs no coverage edge for them. CiSelectMapSelectGuardTests pins
       # this block to ci-select.py's MAP_SHARD_ENV.
       # #11055: a hung test held this step for the whole 120-minute job and the log said nothing, because the last
-      # lines were printed only when the runner exited. The step now stops at 60 minutes (the longest normal shard
-      # run is about 30), and the runner's own long-running detection (-longRunning, in seconds) prints a
-      # "[Long Running Test]" line naming each test still running after 5 minutes, live, into the step log.
+      # lines were printed only when the runner exited. The step now stops at 60 minutes, and the runner's own
+      # long-running detection (-longRunning, in seconds) prints a "[Long Running Test]" line naming each test still
+      # running after 5 minutes, live, into the step log.
+      # #11440: the runner takes -parallel none. AltCover keeps its per-test call stack in one AsyncLocal<Stack<int>>, a
+      # reference type that every concurrently running test inherits, so under xunit's parallel run a visit made by one test
+      # is credited to whichever test is on top of that shared stack: a class got files it never ran (about 750 no-store
+      # classes listed the migrations file) and lost files it did run. One test in flight at a time keeps the stack honest.
+      # The serial run costs time, so the cut is wider: 26 Darling shards and 6 Lite shards (the cut is by class-name
+      # hash, and the worst shard's summed class seconds in the 12-12 map are 42.0 and 37.6 minutes, which at no speed-up
+      # at all stays under 45 of run). Changing a count means changing the --expect values in the `test-map` job below.
       - name: Run this shard's classes (instrumented, AltCover runner)
         shell: pwsh
         timeout-minutes: 60
@@ -1729,7 +1887,7 @@ jobs:
               $number++
               $classes = @(Get-Content $chunk.FullName | Where-Object { $_ })
               $classArgs = foreach ($class in $classes) { '-class'; $class }
-              & "$env:RUNNER_TEMP\altcover-tool\altcover.exe" Runner --recorderDirectory $env:MAP_BIN --workingDirectory $env:MAP_BIN --executable "$env:MAP_BIN\$env:MAP_EXE" -- @classArgs -longRunning 300 -xml "$env:MAP_OUT\chunk-$number.xml" 2>&1 | Tee-Object -FilePath "$env:MAP_OUT\altcover-run-$number.log" | ForEach-Object { if ($_ -match 'Long Running Test') { Write-Host $_ } }
+              & "$env:RUNNER_TEMP\altcover-tool\altcover.exe" Runner --recorderDirectory $env:MAP_BIN --workingDirectory $env:MAP_BIN --executable "$env:MAP_BIN\$env:MAP_EXE" -- @classArgs -parallel none -longRunning 300 -xml "$env:MAP_OUT\chunk-$number.xml" 2>&1 | Tee-Object -FilePath "$env:MAP_OUT\altcover-run-$number.log" | ForEach-Object { if ($_ -match 'Long Running Test') { Write-Host $_ } }
               $code = $LASTEXITCODE
               Get-Content "$env:MAP_OUT\altcover-run-$number.log" -Tail 8
               if ($code -gt $worst) { $worst = $code }
@@ -1817,7 +1975,7 @@ jobs:
       - name: Build test-map.json.gz
         run: |
           python .github/scripts/test-map.py build --root . --shards shards --sha "${{ github.sha }}" \
-            --expect darling=6 --expect lite=4 --out test-map.json.gz --summary test-map-summary.md
+            --expect darling=26 --expect lite=6 --out test-map.json.gz --summary test-map-summary.md
           cat test-map-summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the map
@@ -1838,8 +1996,19 @@ jobs:
   darling-upgrade-shapes:
     name: Darling upgrade shapes
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-upgrade-shapes.yml
+
+  # #12000: the Darling zip installed on a runner against a live SQL Server Express (darling-installed-package.yml, the same
+  # workflow a pull request touching it runs): collection, settings that survive a restart and a kill, the command line, secrets
+  # in files, the Exporter against the store, and uninstall with and without the purge. Gated like the other jobs here. It is NOT
+  # in publish's needs: a SQL Server download or a hosted-image change must not stop a nightly from publishing, and the job's own
+  # red status is the signal.
+  darling-installed-package:
+    name: Darling installed package
+    needs: check
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
+    uses: ./.github/workflows/darling-installed-package.yml
 
   # #5701: the Darling web UI smoke check (darling-ui-smoke.yml, the same workflow a pull request touching the web
   # files runs): the service on a throwaway seeded store, every page loaded in Chrome. Gated like the other jobs
@@ -1848,7 +2017,7 @@ jobs:
   darling-ui-smoke:
     name: Darling web UI smoke
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-ui-smoke.yml
 
   # #6995: the Darling image on Linux against a store in its own container whose owner is not a superuser
@@ -1858,7 +2027,7 @@ jobs:
   darling-linux-store:
     name: Darling Linux store
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-linux-store.yml
 
   # #9686: the Darling suite on Linux against a Linux TimescaleDB, and the linux-x64 tarball under systemd
@@ -1867,7 +2036,7 @@ jobs:
   darling-linux-tests:
     name: Darling Linux tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-linux-tests.yml
 
   # #10276: the Darling live SQL Server classes against one SQL Server 2022 container, on Linux. Every other Darling test job leaves
@@ -1899,17 +2068,17 @@ jobs:
   darling-live-sql:
     name: Darling live SQL Server tests
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 70
     continue-on-error: true
     # Both images are pinned by digest, the way pr.yml pins ACTIONLINT_IMAGE. Each reference keeps the tag its digest came from: the SQL
-    # Server digest is 2022-latest as the registry gave it on 2026-12-05 (#10479), the TimescaleDB digest is 2.32.1-pg17
-    # (image created 2026-11-19). To move one, pull the new tag, read its repo digest with `docker image inspect`, and replace the digest.
+    # Server digest is 2022-latest as the registry gave it on 2026-12-05 (#10479), the TimescaleDB digest is 2.32.3-pg17
+    # (image created 2026-12-10). To move one, pull the new tag, read its repo digest with `docker image inspect`, and replace the digest.
     # The registry drops a superseded SQL Server digest, so a Start SQL Server step that fails with "not found" means this pin has to move (#10479).
     # check-runtime-currency.ps1 reads the four store pins it names and not this file, so the store pin here moves with them by hand.
     env:
-      STORE_IMAGE: timescale/timescaledb:2.32.1-pg17@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c
+      STORE_IMAGE: timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
       SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
 
     steps:
@@ -1929,11 +2098,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh "${STORE_IMAGE}")"
           docker run -d --name darling-test-store --shm-size=1g -p 127.0.0.1:5541:5432 \
             -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
-            "${STORE_IMAGE}" \
+            "${store_image}" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements \
-              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 \
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 \
               -c fsync=off -c full_page_writes=off -c timezone=UTC -c log_timezone=UTC \
               -c "log_line_prefix=%m [%p] %c "
           # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one: wait for the init line, then for TCP.
@@ -2091,13 +2262,289 @@ jobs:
         shell: bash
         run: docker rm -f darling-live-sql darling-test-store || true
 
+  # #11715: the Darling first-call budget. Seeds the product's store with the plan's volumes, then times ONE first call of every served
+  # read tool on a cold store (a fresh container and a dropped page cache before each call) against the 2 second budget, and writes
+  # the table to the job summary. A Linux job: the page cache can be dropped here. Gated like the other jobs and NOT in publish's needs:
+  # a night over budget is a finding to read, not a failed build, so continue-on-error keeps the run green. firstcall_job_only runs
+  # this job and the Lite first-call budget job (with its build-lite) alone (check is its only need).
+  darling-first-call-budget:
+    name: Darling first-call budget
+    needs: [check]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: ubuntu-latest
+    # #11715: the scale 1.0 seed alone took 3,981 to 5,046 s on runs of 12-16, and the reads took about 55 minutes after it.
+    timeout-minutes: 220
+    continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
+    # The store image is the one darling-live-sql pins, by digest (2.32.3-pg17), and the server settings are the ones
+    # Darling/compose/docker-compose.yml passes. Move this pin with that job's.
+    env:
+      STORE_IMAGE: timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
+      STORE_CONTAINER: darling-firstcall-store
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+          persist-credentials: false
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
+      - name: Build the suite without the Viewer
+        timeout-minutes: 15
+        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
+
+      # The data directory is bind-mounted under /mnt, the runner's larger disk: the full seed is several GB. The image's entrypoint
+      # makes the directory the postgres user's. --shm-size=1g because Docker's 64 MB default starves parallel queries. The command is
+      # the compose file's, with trust authentication on loopback and the compose store's initdb arguments (UTF8, C collation).
+      - name: Start the store (a TimescaleDB container)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/darling-firstcall-store
+          # The pulled reference: Docker Hub, or its mirror when Hub refuses the pull (#11895).
+          store_image="$(bash .github/scripts/pull-hub-image.sh "${STORE_IMAGE}")"
+          docker run -d --name "${STORE_CONTAINER}" --shm-size=1g -p 127.0.0.1:5541:5432 \
+            -v /mnt/darling-firstcall-store:/var/lib/postgresql/data \
+            -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e "POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C" \
+            "${store_image}" \
+            postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
+              -c timescaledb.max_background_workers=96 -c max_worker_processes=107 -c work_mem=16MB \
+              -c timescaledb.telemetry_level=off -c logging_collector=on -c log_directory=log -c log_filename=postgresql-%a.log \
+              -c log_rotation_age=1d -c log_rotation_size=0 -c log_truncate_on_rotation=on -c log_lock_waits=on
+          # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one: wait for the init line, then for TCP.
+          ready=0
+          for _ in $(seq 1 60); do
+            if docker logs "${STORE_CONTAINER}" 2>&1 | grep 'PostgreSQL init process complete' >/dev/null \
+              && docker exec "${STORE_CONTAINER}" pg_isready -h 127.0.0.1 -U darling >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != 1 ]; then
+            echo "::error::The store did not become ready in 120 seconds."
+            docker logs "${STORE_CONTAINER}" 2>&1 | tail -n 40
+            exit 1
+          fi
+
+      # The seed creates and drops its own database on this cluster, so the cluster needs no database made here beyond `darling`.
+      # The step fails when the harness fails (a tool over budget, a tool that errors): the summary and the artifact below still go up.
+      # The harness runs the cold command from a directory of its own, so the script path is absolute.
+      - name: Run the first-call pass
+        id: pass
+        timeout-minutes: 200
+        shell: bash
+        env:
+          PM_TIMING_HARNESS: '1'
+          PM_TIMING_OUT: ${{ runner.temp }}/darling-first-call-budget
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darling
+          PM_FIRSTCALL_SCALE: ${{ inputs.firstcall_scale || '1.0' }}
+          PM_FIRSTCALL_ONLY: ${{ inputs.firstcall_tools }}
+          PM_FIRSTCALL_PG_RESTART: bash ${{ github.workspace }}/.github/scripts/darling-firstcall-cold.sh darling-firstcall-store
+        run: |
+          mkdir -p "${PM_TIMING_OUT}"
+          dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -class "*DarlingFirstCallBudgetHarness*"
+
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/firstcall-known-misses.py --job darling-first-call-budget --report "${RUNNER_TEMP}/darling-first-call-budget/darling-first-call-budget.json"
+
+      - name: Add the table to the job summary
+        if: always()
+        shell: bash
+        run: |
+          md="${RUNNER_TEMP}/darling-first-call-budget/darling-first-call-budget.md"
+          if [ -f "${md}" ]; then
+            cat "${md}" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "The first-call pass wrote no report." >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-first-call-budget
+          path: |
+            ${{ runner.temp }}/darling-first-call-budget/darling-first-call-budget.json
+            ${{ runner.temp }}/darling-first-call-budget/darling-first-call-budget.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove the container
+        if: always()
+        shell: bash
+        run: docker rm -f "${STORE_CONTAINER}" || true
+
+  # #11715 phase 3, part V: the Viewer's first-open budget. The reads behind the first open of the Viewer tabs Overview, Wait Stats, Queries
+  # and Daily Summary (ViewerDataService, a WPF project that only a Windows build has), each timed as the first call of a fresh process after a
+  # cold store start, against the same 2 second budget. Windows: the cold step stops and starts the job's own PostgreSQL (the bundled runtime,
+  # set up as darling-pg sets it up) and purges the operating system's standby list with the test project's own code (the runner is an
+  # administrator), and the report says COLD only when the purge worked. Gated like the Linux job and NOT in publish's needs: a night over
+  # budget is a finding to read, not a failed build. firstcall_job_only runs it with build-darling.
+  darling-first-call-budget-viewer:
+    name: Darling Viewer first-call budget
+    needs: [check, build-darling]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    runs-on: windows-latest
+    # #11715: the same seed as the Darling pass, so the same room.
+    timeout-minutes: 220
+    continue-on-error: true
+    # #11715: the known-misses check below reads each listed issue's state (issues: read).
+    permissions:
+      contents: read
+      issues: read
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-test-build-darling
+          path: .
+
+      - name: Check the fetched build is for this workspace and commit
+        shell: pwsh
+        env:
+          THIS_WORKSPACE: ${{ github.workspace }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = @{}
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          }
+          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+            exit 1
+          }
+          foreach ($file in @('Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll', 'Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe', 'Darling/Darling.Tests/obj/project.assets.json')) {
+            if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
+          }
+
+      - name: Cache Darling pg-runtime.zip
+        id: cache-pg-runtime
+        uses: actions/cache@v6
+        with:
+          path: Darling/artifacts/pg-runtime.zip
+          key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
+
+      - name: Build Darling pg-runtime.zip (cache miss only)
+        if: steps.cache-pg-runtime.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./Darling/tools/fetch-pg-runtime.ps1
+
+      - name: Extract pg-runtime
+        shell: pwsh
+        run: |
+          $zip  = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime.zip"
+          $dest = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+          if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
+
+      # The same cluster darling-pg stands up (TimescaleDB preloaded, the worker sizing the product derives, trust authentication on an
+      # ephemeral loopback runner), on port 5541. The first-call pass stops and starts it with its own pg_ctl before every call.
+      - name: Initialize and start the PostgreSQL store
+        shell: pwsh
+        run: |
+          $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
+          $dataDir = "$env:RUNNER_TEMP\darling-pgdata"
+          $logFile = "$env:RUNNER_TEMP\darling-pg.log"
+          & "$bin\initdb.exe" -D $dataDir -U darling -A trust --encoding=UTF8
+          if ($LASTEXITCODE -ne 0) { throw "initdb failed ($LASTEXITCODE)" }
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "port = 5541"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 96"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 107"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
+          Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
+          & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
+          if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
+          & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
+          if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
+
+      # The step fails when the harness fails (a read that crashed): the summary and the artifact below still go up.
+      - name: Run the Viewer first-call pass
+        timeout-minutes: 200
+        shell: pwsh
+        env:
+          PM_TIMING_HARNESS: '1'
+          PM_TIMING_OUT: ${{ runner.temp }}\darling-first-call-budget-viewer
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darling
+          PM_FIRSTCALL_SCALE: ${{ inputs.firstcall_scale || '1.0' }}
+          PM_FIRSTCALL_ONLY: ${{ inputs.firstcall_tools }}
+          PM_FIRSTCALL_PG_BIN: ${{ github.workspace }}\Darling\artifacts\pg-runtime\pgsql\bin
+          PM_FIRSTCALL_PG_DATA: ${{ runner.temp }}\darling-pgdata
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:PM_TIMING_OUT | Out-Null
+          & "Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe" -noColor -class "*DarlingFirstCallBudgetHarnessViewer*"
+          if ($LASTEXITCODE -ne 0) { throw "the Viewer first-call pass exited $LASTEXITCODE" }
+
+      # #11715: the job fails on any miss over the 6 s fail line (or broken) that the known-misses list (.github/firstcall-known-misses.json) does not cover with an OPEN issue. The job
+      # is red, so the miss shows in the run's job list, and `continue-on-error` above keeps the run green: publish does not list this job, nothing
+      # re-runs a nightly, and a re-dispatch never reads a job's conclusion.
+      - name: Check the misses against the known list
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/firstcall-known-misses.py --job darling-first-call-budget-viewer --report "$env:RUNNER_TEMP\darling-first-call-budget-viewer\darling-first-call-budget-viewer.json"
+          exit $LASTEXITCODE
+
+      - name: Add the table to the job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $md = "$env:RUNNER_TEMP\darling-first-call-budget-viewer\darling-first-call-budget-viewer.md"
+          if (Test-Path $md) { Get-Content $md | Add-Content -Path $env:GITHUB_STEP_SUMMARY }
+          else { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "The Viewer first-call pass wrote no report." }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: darling-first-call-budget-viewer
+          path: |
+            ${{ runner.temp }}/darling-first-call-budget-viewer/darling-first-call-budget-viewer.json
+            ${{ runner.temp }}/darling-first-call-budget-viewer/darling-first-call-budget-viewer.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop the PostgreSQL store
+        if: always()
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin\pg_ctl.exe" -D "$env:RUNNER_TEMP\darling-pgdata" -m immediate stop
+          exit 0
+
   # #8017: the Darling Helm chart (darling-helm.yml, the same workflow a pull request touching the chart runs): lint, render
   # and schema checks, then installs of both store modes on a kind cluster. Gated like the other jobs here and NOT in
   # publish's needs, for the same reason as the web UI smoke above.
   darling-helm:
     name: Darling Helm chart
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/darling-helm.yml
 
   # #5745: the WPF smoke check (wpf-smoke.yml, the same workflow a pull request touching Lite runs): the real Lite exe on a
@@ -2106,8 +2553,19 @@ jobs:
   wpf-smoke:
     name: WPF smoke (Lite)
     needs: check
-    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     uses: ./.github/workflows/wpf-smoke.yml
+
+  # #12003: the desktop upgrade test (desktop-upgrade.yml, release-checklist step 8): the latest release's Lite and Viewer
+  # Setup.exe installed silently, then this nightly's build over the running apps (the handoff prompt, the repeat starts, the new
+  # Setup.exe over the old version). It waits on build because it takes the build's `windows-release-assets` artifact. Gated like
+  # the other jobs here and NOT in publish's needs, for the same reason as the web UI smoke above: a red reports, it does not stop
+  # the nightly. Its screenshots and logs are the run's `desktop-upgrade` artifact.
+  desktop-upgrade:
+    name: Desktop upgrade (Lite and Viewer)
+    needs: [check, build]
+    if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
+    uses: ./.github/workflows/desktop-upgrade.yml
 
   # ── Linux artifact + container image (#1804) ─────────────────────────────────────────────────────
   # Runs in parallel with the windows build job — it shares only the check job's nightly stamp,
@@ -2122,7 +2580,7 @@ jobs:
     # nothing here consumes a windows artifact, so it runs in parallel with build rather than
     # waiting on it.
     needs: check
-    if: inputs.map_only != true
+    if: inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -2412,7 +2870,7 @@ jobs:
       # The v4 action installs cosign v3, which stores the signature as a Sigstore bundle referrer (#7037).
       # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the nightly image with the command above.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
         shell: bash

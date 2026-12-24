@@ -375,7 +375,7 @@ public sealed class FleetSweepStoreLivePostgresTests
             sentinels[i] = reader.GetBoolean(i);
         }
 
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, sentinels)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, sentinels)!);
     }
 
     /// <summary>

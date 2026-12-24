@@ -20,19 +20,9 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Blocking inner tab — upgraded to Lite's sub-tab structure (ServerTab.xaml:1435-1469): "Trends"
-/// (lock-wait rate, blocking incidents, deadlocks) and "Current Waits" (waiting-task duration by wait
-/// type, blocked sessions by database) precede the existing "Blocked Process Reports" grid, which is
-/// re-hosted unchanged as the third sub-tab. The five trend-chart bodies are COPIES of Lite's
-/// <c>ServerTab.Charts.cs</c> Update* methods, reads rewired to <see cref="ViewerDataService"/> Postgres.
-/// Two render-body deviations from Lite: (1) the time axis plots the naive-UTC instant and labels it in
-/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> instead of Lite's per-server <c>UtcOffsetMinutes</c> shift;
-/// (2) the per-server toolbar's settable window supplies the X-axis range. The spike-plot /
-/// zero-line-when-empty shapes, the fixed
-/// <see cref="ChartPalette.SeriesColor"/> identities for the single-series charts, and the cycling
-/// <see cref="ChartPalette"/> colors for the multi-series charts are preserved. W1e adds Lite's full
-/// Blocked Process Reports grid (widened + slicer + block-chain viewer) and the Deadlocks sub-tab
-/// (deadlock-graph viewer); chart drill-downs remain deferred (no Active Queries surface yet).
+/// The Blocking inner tab, on Lite's sub-tab structure. Chart bodies copy Lite's <c>ServerTab.Charts.cs</c>. Deviations:
+/// the time axis plots the naive-UTC instant labelled in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> rather than
+/// Lite's per-server <c>UtcOffsetMinutes</c> shift, and the toolbar window supplies the X range. No chart drill-downs.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -78,9 +68,8 @@ public partial class ViewerServerTab
     private const int DeadlocksSubTabIndex = 4;
 
     /// <summary>
-    /// Applies the shared chrome to the five Blocking trend charts and wires their hover tooltips
-    /// (Lite's per-chart units). Called from the constructor after <c>InitializeComponent</c> so the
-    /// charts don't flash white before the tab's first load.
+    /// Applies the shared chrome to the Blocking trend charts and wires hover tooltips. Called from the constructor after
+    /// <c>InitializeComponent</c> so the charts do not flash white before the first load.
     /// </summary>
     private void InitializeBlockingCharts()
     {
@@ -120,11 +109,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A Blocking sub-tab switch reloads through the shell's overlap-guarded
-    /// <see cref="RefreshActiveInnerTabAsync"/> (the Blocking tab is the active inner tab whenever its
-    /// sub-tabs are visible, so the loader dispatches to <see cref="LoadBlockingAsync"/> and loads only
-    /// the newly-visible sub-tab). Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> and
-    /// the sub-TabControl's own selection so build-time and bubbled selections are ignored.
+    /// A Blocking sub-tab switch reloads through the overlap-guarded <see cref="RefreshActiveInnerTabAsync"/>, which
+    /// dispatches to <see cref="LoadBlockingAsync"/> and loads only the newly visible sub-tab. Gated on
+    /// <see cref="System.Windows.FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection so build-time and
+    /// bubbled selections are ignored.
     /// </summary>
     private async void BlockingSubTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -144,10 +132,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the Blocking tab's ACTIVE sub-tab only (mirrors Lite's subTabOnly gating): Trends reads the
-    /// three trend series concurrently, Current Waits reads the two current-waits series concurrently,
-    /// and Blocked Process Reports reads the XE-with-DMV-fallback grid. All window on the toolbar's
-    /// settable range.
+    /// Loads only the active sub-tab (Lite's subTabOnly gating): Trends and Current Waits read their series concurrently,
+    /// Blocked Process Reports reads the XE-with-DMV-fallback grid. All window on the toolbar range.
     /// </summary>
     private async Task LoadBlockingAsync(ViewerLoadTimer? timer = null)
     {
@@ -184,9 +170,28 @@ public partial class ViewerServerTab
                 var lockWaits = lockWaitTask.Result;
                 var blocking = blockingTask.Result;
                 var deadlocks = deadlockTask.Result;
-                ClientStep(timer, "Lock Wait trend chart draw", () => RenderLockWaitTrendChart(lockWaits));
-                ClientStep(timer, "Blocking trend chart draw", () => RenderBlockingTrendChart(blocking));
-                ClientStep(timer, "Deadlock trend chart draw", () => RenderDeadlockTrendChart(deadlocks));
+                /* #12948: read before the draw, because an empty chart's flat zero line is a claim that the range was watched. */
+                var lockWaitsUnwatched = lockWaits.Count > 0 ? null
+                    : await Timed(timer, "Lock Wait trend watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
+                var blockingUnwatched = blocking.Count > 0 ? null
+                    : await Timed(timer, "Blocking trend watched range read", UnwatchedSentenceAsync("blocked_process_report", startUtc, endUtc, "dmv_blocking_snapshot"));
+                var deadlocksUnwatched = deadlocks.Count > 0 ? null
+                    : await Timed(timer, "Deadlock trend watched range read", UnwatchedSentenceAsync("deadlocks", startUtc, endUtc));
+                ClientStep(timer, "Lock Wait trend chart draw", () =>
+                {
+                    RenderLockWaitTrendChart(lockWaits);
+                    ChartPanel.ShowUnwatched(LockWaitTrendChart, lockWaitsUnwatched);
+                });
+                ClientStep(timer, "Blocking trend chart draw", () =>
+                {
+                    RenderBlockingTrendChart(blocking);
+                    ChartPanel.ShowUnwatched(BlockingTrendChart, blockingUnwatched);
+                });
+                ClientStep(timer, "Deadlock trend chart draw", () =>
+                {
+                    RenderDeadlockTrendChart(deadlocks);
+                    ChartPanel.ShowUnwatched(DeadlockTrendChart, deadlocksUnwatched);
+                });
                 /* Lock Wait is a rate series: its points are date_bin bucket starts clamped to the window start, not events, so a point
                    can sit before the real first collection. Its note names the coverage start alone (the Current Waits pattern). */
                 UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
@@ -224,13 +229,20 @@ public partial class ViewerServerTab
                 var durationStats = durationStatsTask.Result;
                 var deadlockCounts = deadlockCountTask.Result;
                 var deadlockSeverity = deadlockSeverityTask.Result;
+                /* #12948: read before the draw, because a flat zero line and a 0 in the strip claim that the range was watched. */
+                var statsUnwatched = await Timed(timer, "Blocking stats watched range read", _dataService.BlockingStatsUnwatchedAsync(
+                    _server.ServerId, durationStats.Count > 0, deadlockCounts.Count > 0 || deadlockSeverity.Count > 0, startUtc, endUtc, BannerTime));
                 ClientStep(timer, "Blocking stats chart draw", () =>
                 {
                     RenderBlockingDurationChart(durationStats);
                     RenderBlockingTotalDurationChart(durationStats);
                     RenderDeadlockWaitChart(deadlockSeverity);
                     RenderDeadlockTotalWaitChart(deadlockSeverity);
-                    UpdateBlockingStatsSummary(durationStats, deadlockCounts, deadlockSeverity);
+                    ChartPanel.ShowUnwatched(BlockingDurationChart, statsUnwatched.Blocking);
+                    ChartPanel.ShowUnwatched(BlockingTotalDurationChart, statsUnwatched.Blocking);
+                    ChartPanel.ShowUnwatched(DeadlockWaitChart, statsUnwatched.Deadlocks);
+                    ChartPanel.ShowUnwatched(DeadlockTotalWaitChart, statsUnwatched.Deadlocks);
+                    UpdateBlockingStatsSummary(durationStats, deadlockCounts, deadlockSeverity, statsUnwatched);
                 });
                 await ShowEventDataStartAsync(
                     BlockingStatsBlockingTruncationBanner, blockingStartTask, "Blocking Stats (blocking)", startUtc,
@@ -258,10 +270,14 @@ public partial class ViewerServerTab
 
                 var duration = await durationTask;
                 var blocked = await blockedTask;
+                var waitsUnwatched = await Timed(timer, "Current Waits watched range read", _dataService.CurrentWaitsUnwatchedAsync(
+                    _server.ServerId, duration.Count > 0, blocked.Count > 0, startUtc, endUtc, BannerTime));
                 ClientStep(timer, "Current Waits chart draw", () =>
                 {
                     RenderCurrentWaitsDurationChart(duration);
                     RenderCurrentWaitsBlockedChart(blocked);
+                    ChartPanel.ShowUnwatched(CurrentWaitsDurationChart, waitsUnwatched.Duration);
+                    ChartPanel.ShowUnwatched(CurrentWaitsBlockedChart, waitsUnwatched.Blocked);
                 });
                 UpdateTruncationBanner(CurrentWaitsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Current Waits"), startUtc);
                 break;
@@ -276,15 +292,39 @@ public partial class ViewerServerTab
         }
     }
 
+    private const string NoBlockedProcessReportsText = "No blocked process reports in the selected time window.";
+    private const string NoDeadlocksText = "No deadlocks in the selected time window.";
+
     /// <summary>
-    /// Loads the Blocked Process Reports sub-tab (W1e Lite parity): the widened XE-preferred / DMV-fallback
-    /// grid bound through the filter manager (so active column filters survive the refresh) plus the UTC
-    /// slicer over the same window. The grid reads the full window; dragging the slicer re-reads it
-    /// over the selection (<see cref="OnBlockingSlicerChanged"/>). The Npgsql reads are genuinely async, so
-    /// unlike Lite's DuckDB path there is no Task.Run wrap.
+    /// The Blocked Process Reports range's <see cref="EmptyRangeNoteAsync"/>, read at most once: the grid and its slicer share it.
+    /// The grid also lists DMV snapshot rows, so either collector watches it.
+    /// </summary>
+    private Lazy<Task<string?>> BlockedProcessReportsNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        new(() => Timed(timer, "Blocked Process Reports watched range read", EmptyRangeNoteAsync("blocked_process_report", startUtc, endUtc, "dmv_blocking_snapshot")));
+
+    /// <summary><see cref="BlockedProcessReportsNote"/> for the Deadlocks grid and its slicer.</summary>
+    private Lazy<Task<string?>> DeadlocksNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        new(() => Timed(timer, "Deadlocks watched range read", EmptyRangeNoteAsync("deadlocks", startUtc, endUtc)));
+
+    /// <summary>
+    /// Words an empty grid before its rows are bound, so it never shows an all-clear for a range that was not watched (#12948).
+    /// </summary>
+    private static async Task SetGridEmptyTextAsync(DataGrid grid, int rowCount, Lazy<Task<string?>> note, string ownText)
+    {
+        if (rowCount == 0)
+        {
+            EmptyState.SetText(grid, await note.Value ?? ownText);
+        }
+    }
+
+    /// <summary>
+    /// Loads the Blocked Process Reports sub-tab: the XE-preferred, DMV-fallback grid bound through the filter manager (so
+    /// column filters survive a refresh) plus the UTC slicer over the same window. Dragging the slicer re-reads the grid
+    /// (<see cref="OnBlockingSlicerChanged"/>). The Npgsql reads are async, so there is no Task.Run wrap.
     /// </summary>
     private async Task LoadBlockedProcessReportsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        _blockedProcessGridLoad++;
         /* #4966: say where the reports start (the Queries tab's "Showing since" banner), the earlier of the collector's
            coverage and the earliest report shown (an event time can reach before the server was added). */
         var dataStartTask = Timed(timer, "Blocked Process Reports data start read", _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, startUtc, endUtc));
@@ -292,10 +332,12 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Blocked Process Reports");
         var read = dataReadTask.Result;
         var rows = read.Rows;
+        var note = BlockedProcessReportsNote(startUtc, endUtc, timer);
+        await SetGridEmptyTextAsync(BlockedProcessReportGrid, rows.Count, note, NoBlockedProcessReportsText);
         ClientStep(timer, "Blocked Process Reports grid build", () => _blockedProcessFilterMgr!.UpdateData(rows));
         await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", startUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc);
         await ShowSeparatelyMonitoredNotesAsync(timer);
-        await LoadBlockingSlicerAsync(startUtc, endUtc, timer);
+        await LoadBlockingSlicerAsync(startUtc, endUtc, note, timer);
     }
 
     /// <summary>
@@ -313,29 +355,30 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the Deadlocks sub-tab (W1e Lite parity): reads the recent deadlock events, parses each graph
-    /// into per-process detail rows OFF the UI thread (Lite's #1193 fix — the graph walk is CPU-bound XML
-    /// work), binds them through the filter manager, and loads the UTC slicer.
+    /// Loads the Deadlocks sub-tab: reads recent deadlock events, parses each graph into per-process rows off the UI thread
+    /// (CPU-bound XML work, Lite #1193), binds them through the filter manager, and loads the UTC slicer.
     /// </summary>
     private async Task LoadDeadlocksAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        _deadlockGridLoad++;
         /* #4966: the same banner as Blocked Process Reports, over the deadlocks' own time. */
         var dataStartTask = Timed(timer, "Deadlocks data start read", _dataService.GetDeadlocksDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "Deadlocks read", _dataService.GetRecentDeadlocksAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
         var rows = dataReadTask.Result;
         var details = await ParseDeadlocksOffUiThreadAsync(rows);
+        var note = DeadlocksNote(startUtc, endUtc, timer);
+        await SetGridEmptyTextAsync(DeadlockGrid, details.Count, note, NoDeadlocksText);
         ClientStep(timer, "Deadlocks grid build", () => _deadlockFilterMgr!.UpdateData(details));
         await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", startUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap);
         await ShowSeparatelyMonitoredNotesAsync(timer);
-        await LoadDeadlockSlicerAsync(startUtc, endUtc, timer);
+        await LoadDeadlockSlicerAsync(startUtc, endUtc, note, timer);
     }
 
     /// <summary>
-    /// #5847: the Alert Details window's "open the full chain" link: show the Blocked Process Reports or Deadlocks grid over a
-    /// window around the alert's time, where the full statements and the reports are. The day drill's mechanism: hold the
-    /// window on the toolbar and switch the tabs before the first await, under <see cref="_suppressDrillDownAutoRefresh"/>,
-    /// so any refresh that sees the Blocking tab also reads this window; then load the grid over it.
+    /// #5847: the Alert Details "open the full chain" link: shows the Blocked Process Reports or Deadlocks grid over a window
+    /// around the alert's time. Holds the window on the toolbar and switches tabs before the first await, under
+    /// <see cref="_suppressDrillDownAutoRefresh"/>, so any refresh that sees the Blocking tab reads this window, then loads the grid.
     /// </summary>
     internal async Task DeepLinkToIncidentAsync(AlertChainView view, DateTime fromUtc, DateTime toUtc)
     {
@@ -390,9 +433,9 @@ public partial class ViewerServerTab
     };
 
     /// <summary>
-    /// #6390 S6, the viewer's Triage link: show the tab an alert's metric belongs on over a window around the alert's time. The same
-    /// steps <see cref="DeepLinkToIncidentAsync"/> takes: hold the window on the toolbar, switch the inner tab under
-    /// <see cref="_suppressDrillDownAutoRefresh"/>, then load the tab that is showing over the window the toolbar holds.
+    /// #6390: the Triage link, which shows the tab an alert's metric belongs on over a window around the alert's time. Same
+    /// steps as <see cref="DeepLinkToIncidentAsync"/>: hold the window on the toolbar, switch the inner tab under
+    /// <see cref="_suppressDrillDownAutoRefresh"/>, then load the showing tab.
     /// </summary>
     internal async Task DeepLinkToTabAsync(AlertServerTab tab, DateTime fromUtc, DateTime toUtc)
     {
@@ -423,25 +466,27 @@ public partial class ViewerServerTab
 
     private string _blockingSlicerMetric = "Events";
     private List<TimeSliceBucket>? _blockingSlicerData;
-    private List<TimeSliceBucket>? _deadlockSlicerData;
 
-    private async Task LoadBlockingSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    /// <summary>The newest load or drag of each grid: an older one that finishes late writes nothing (#12948).</summary>
+    private int _blockedProcessGridLoad;
+    private int _deadlockGridLoad;
+
+    private async Task LoadBlockingSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         _blockingSlicerData = data;
         _blockingSlicerMetric = "Events";
         if (data.Count == 0)
-            BlockingSlicer.ShowEmpty("No blocked process reports in the selected time window.");
+            BlockingSlicer.ShowEmpty(await note.Value ?? NoBlockedProcessReportsText);
         else
             BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
 
-    private async Task LoadDeadlockSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    private async Task LoadDeadlockSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
-        _deadlockSlicerData = data;
         if (data.Count == 0)
-            DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");
+            DeadlockSlicer.ShowEmpty(await note.Value ?? NoDeadlocksText);
         else
             DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -450,39 +495,78 @@ public partial class ViewerServerTab
     private async void OnBlockingSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var timer = new ViewerLoadTimer();
+        var load = ++_blockedProcessGridLoad;
         try
         {
             var dataStartTask = _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.BlockedProcessPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Blocked Process Reports");
             var read = dataReadTask.Result;
             var rows = read.Rows;
+            var note = BlockedProcessReportsNote(e.StartUtc, e.EndUtc, timer);
+            if (rows.Count == 0)
+            {
+                await note.Value;
+            }
+
+            /* #12948: a newer drag or load owns the grid, so this one's rows and words are dropped. */
+            if (load != _blockedProcessGridLoad)
+            {
+                return;
+            }
+
+            await SetGridEmptyTextAsync(BlockedProcessReportGrid, rows.Count, note, NoBlockedProcessReportsText);
             _blockedProcessFilterMgr!.UpdateData(rows);
             await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", e.StartUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc);
         }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Blocked Process Reports", timer, ex, hasRange: true));
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Blocked Process Reports", timer, ex, hasRange: true);
+            /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
+            if (load == _blockedProcessGridLoad)
+            {
+                StatusChanged?.Invoke(failure);
+            }
         }
     }
 
     private async void OnDeadlockSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var timer = new ViewerLoadTimer();
+        var load = ++_deadlockGridLoad;
         try
         {
             var dataStartTask = _dataService.GetDeadlocksDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", _dataService.GetRecentDeadlocksAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.DeadlockPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetRecentDeadlocksAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
             var rows = dataReadTask.Result;
-            _deadlockFilterMgr!.UpdateData(await ParseDeadlocksOffUiThreadAsync(rows));
+            var details = await ParseDeadlocksOffUiThreadAsync(rows);
+            var note = DeadlocksNote(e.StartUtc, e.EndUtc, timer);
+            if (details.Count == 0)
+            {
+                await note.Value;
+            }
+
+            /* #12948: a newer drag or load owns the grid, so this one's rows and words are dropped. */
+            if (load != _deadlockGridLoad)
+            {
+                return;
+            }
+
+            await SetGridEmptyTextAsync(DeadlockGrid, details.Count, note, NoDeadlocksText);
+            _deadlockFilterMgr!.UpdateData(details);
             await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", e.StartUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap);
         }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Deadlocks", timer, ex, hasRange: true));
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Deadlocks", timer, ex, hasRange: true);
+            /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
+            if (load == _deadlockGridLoad)
+            {
+                StatusChanged?.Invoke(failure);
+            }
         }
     }
 
@@ -547,14 +631,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "View Blocked Query Plan" / "View Blocking Query Plan" for a blocked-process report row: opens the
-    /// BEST-EFFORT plan the row already carries (blocked_process_reports.blocked_query_plan_xml /
-    /// blocking_query_plan_xml, #1368 / V7) in the shared Plan Viewer host — NO live SQL, the same
-    /// stored-plan surface Top Queries uses. The context items are gated per row on Has*QueryPlan (a NULL
-    /// plan shows them disabled), so these only fire with a captured plan; the guard here is belt-and-braces
-    /// (and covers the DMV-snapshot fallback rows, which never carry a plan). Lite recovered these plans
-    /// live from the monitored server's cache — the headless viewer can't, so only the stored plan shows,
-    /// and Lite's "Get Actual Plan" has no viewer equivalent (omitted everywhere).
+    /// "View Blocked Query Plan" and "View Blocking Query Plan" for a blocked-process report row: opens the best-effort plan the
+    /// row carries (blocked_process_reports.blocked_query_plan_xml and blocking_query_plan_xml, #1368) in the shared Plan
+    /// Viewer, with no live SQL. The menu items are gated per row on Has*QueryPlan, and the guard here covers the DMV-snapshot
+    /// fallback rows, which never carry a plan. The headless viewer cannot recover plans from the cache as Lite does.
     /// </summary>
     private void ViewBlockedQueryPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -711,7 +791,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in the selected time window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */
@@ -775,10 +855,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Max + Avg block duration (ms) per minute — the per-incident severity signal (how long an individual
-    /// block lasts). Two connected-scatter series on one shared ms axis (Max ≥ Avg, comparable magnitudes),
-    /// mirroring the Current Waits duration chart's render idiom. Total duration lands on its own chart
-    /// (<see cref="RenderBlockingTotalDurationChart"/>) because its aggregate magnitude dwarfs these.
+    /// Max and Avg block duration (ms) per minute, the per-incident severity signal. Two series on one ms axis. Total duration
+    /// is on its own chart (<see cref="RenderBlockingTotalDurationChart"/>) because its magnitude dwarfs these.
     /// </summary>
     internal void RenderBlockingDurationChart(List<BlockingDurationStatsPoint> data)
     {
@@ -839,10 +917,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Total block duration (ms) per minute — the aggregate volume×severity signal (the sum of every block's
-    /// wait time in the bucket). Single connected-scatter series on its own chart/axis so its magnitude
-    /// doesn't swamp the per-incident Max/Avg chart; colored with the blocking identity so it reads as a
-    /// sibling of the Trends tab's blocking-incident chart.
+    /// Total block duration (ms) per minute, the sum of every block's wait in the bucket. Its own chart and axis so it does
+    /// not swamp the Max/Avg chart, colored with the blocking identity like the Trends blocking-incident chart.
     /// </summary>
     private void RenderBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data)
     {
@@ -896,11 +972,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Max + Avg deadlock wait (ms) per minute — the per-process deadlock severity signal (how long the
-    /// deadlocked processes had waited before the monitor broke the cycle). Two connected-scatter series on one
-    /// shared ms axis (Max ≥ Avg, comparable magnitudes), the deadlock analog of
-    /// <see cref="RenderBlockingDurationChart"/>. Total deadlock wait lands on its own chart
-    /// (<see cref="RenderDeadlockTotalWaitChart"/>) because its aggregate magnitude dwarfs these.
+    /// Max and Avg deadlock wait (ms) per minute, how long the deadlocked processes waited before the monitor broke the cycle.
+    /// The deadlock analog of <see cref="RenderBlockingDurationChart"/>. Total wait is on its own chart
+    /// (<see cref="RenderDeadlockTotalWaitChart"/>) because its magnitude dwarfs these.
     /// </summary>
     private void RenderDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data)
     {
@@ -959,10 +1033,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Total deadlock wait (ms) per minute — the aggregate signal (the sum of every deadlocked process's wait
-    /// time in the bucket). Single connected-scatter series on its own chart/axis so its magnitude doesn't
-    /// swamp the per-process Max/Avg chart; colored with the Deadlocks identity so it reads as a sibling of the
-    /// Trends tab's deadlock-count chart. The deadlock analog of <see cref="RenderBlockingTotalDurationChart"/>.
+    /// Total deadlock wait (ms) per minute, the sum over every deadlocked process in the bucket. Its own chart and axis so it
+    /// does not swamp the Max/Avg chart, colored with the Deadlocks identity. The analog of
+    /// <see cref="RenderBlockingTotalDurationChart"/>.
     /// </summary>
     private void RenderDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data)
     {
@@ -1014,11 +1087,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse connected-scatter
-    /// series spans the whole selected window instead of ending at its last event. Pass the window's
-    /// rangeStart/rangeEnd for the times array and 0/0 for value arrays (no activity = zero duration). The
-    /// window-pinned analog of the Trends charts' zero-baseline expansion — keeps all four Blocking-Stats
-    /// charts aligned to the shared window rather than each ending at its own last data point.
+    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse series spans the whole window instead
+    /// of ending at its last event. Pass rangeStart and rangeEnd for times and 0 and 0 for values (no activity is zero
+    /// duration), which keeps the four Blocking Stats charts aligned to the shared window.
     /// </summary>
     private static double[] PadEnds(double[] values, double lead, double trail)
     {
@@ -1030,18 +1101,16 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Window-rollup summary strip for the Blocking Stats sub-tab: total blocking events, total / max / avg
-    /// block duration (the avg is EVENT-weighted — total ÷ events — not a mean of the per-minute averages),
-    /// the deadlock COUNT, and the deadlock SEVERITY rollup (total victim processes + total deadlock wait) over
-    /// the window. The deadlock count is the cheap incident signal; the victim_count / total-deadlock-wait are
-    /// parsed on-the-fly from <c>deadlock_graph_xml</c> over the SAME v_deadlocks window (so they reconcile in
-    /// period), the Darling equivalent of the Dashboard's <c>victim_count</c> / <c>total_deadlock_wait_time_ms</c>.
-    /// Durations render with the viewer's blocking wait-time format (ms under a second, else sec).
+    /// Window rollup strip for the Blocking Stats sub-tab: blocking events, total, max and avg block duration (the avg is
+    /// event-weighted, total / events, not a mean of per-minute averages), the deadlock count, and the severity rollup
+    /// (victim processes and total deadlock wait). The severity values are parsed from <c>deadlock_graph_xml</c> over the same
+    /// v_deadlocks window so they reconcile with the count. Durations use the viewer's blocking wait-time format.
     /// </summary>
     private void UpdateBlockingStatsSummary(
         List<BlockingDurationStatsPoint> stats,
         List<BlockingTrendPoint> deadlocks,
-        List<DeadlockSeverityStatsPoint> deadlockSeverity)
+        List<DeadlockSeverityStatsPoint> deadlockSeverity,
+        (string? Blocking, string? Deadlocks) unwatched)
     {
         long totalEvents = stats.Sum(s => (long)s.EventCount);
         long totalDuration = stats.Sum(s => s.TotalDurationMs);
@@ -1051,19 +1120,23 @@ public partial class ViewerServerTab
         long totalVictims = deadlockSeverity.Sum(d => (long)d.VictimCount);
         long totalDeadlockWait = deadlockSeverity.Sum(d => d.TotalWaitMs);
 
-        BlockingStatsEventCountText.Text = totalEvents.ToString("N0");
+        BlockingStatsEventCountText.Text = CountOrUnwatched(totalEvents, unwatched.Blocking);
         BlockingStatsTotalDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(totalDuration) : "--";
         BlockingStatsMaxDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(maxDuration) : "--";
         BlockingStatsAvgDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(avgDuration) : "--";
-        BlockingStatsDeadlockCountText.Text = totalDeadlocks.ToString("N0");
-        BlockingStatsDeadlockVictimsText.Text = totalVictims.ToString("N0");
+        BlockingStatsDeadlockCountText.Text = CountOrUnwatched(totalDeadlocks, unwatched.Deadlocks);
+        BlockingStatsDeadlockVictimsText.Text = CountOrUnwatched(totalVictims, unwatched.Deadlocks);
         BlockingStatsDeadlockWaitText.Text = totalDeadlocks > 0 ? ViewerDataService.FormatWaitTime(totalDeadlockWait) : "--";
     }
 
+    /// <summary>A strip count, or "--" when the range behind a count of none was not watched to its end (#12948).</summary>
+    internal static string CountOrUnwatched(long count, string? unwatched) =>
+        count == 0 && unwatched is not null ? "--" : count.ToString("N0");
+
     /// <summary>
-    /// #7571: the Waiting Tasks chart's bars. The read returns one row per collection time and wait type, so each time
-    /// gets one bar position with the wait types stacked on it; a line per wait type joined moments hours apart into a
-    /// ramp. Returns the tallest stack for the Y limit. Static so a test can draw it without the control.
+    /// #7571: the Waiting Tasks chart's bars. The read returns one row per collection time and wait type, so each time gets
+    /// one bar position with the wait types stacked, since a line per wait type joined points hours apart into a ramp. Returns
+    /// the tallest stack for the Y limit. Static so a test can draw it without the control.
     /// </summary>
     internal static double AddWaitingTaskBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<WaitingTaskTrendPoint> data, double windowStartOa, double windowEndOa)
         => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.WaitType, d => d.TotalWaitMs, windowStartOa, windowEndOa);

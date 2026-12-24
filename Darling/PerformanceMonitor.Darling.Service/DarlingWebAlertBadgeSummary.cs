@@ -22,18 +22,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8551: the web sidebar's alert badge read, <c>get_alert_badge_summary</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>): the badge used to count the newest 1,000 rows of
-/// <c>get_alert_history</c> on every page load and every minute (about 1.8 MB, mostly detail text the badge never reads) and
-/// undercounted whenever the cap cut the 24 hours short. This answers one entry per server that has something to show: how many
-/// actionable alerts the last 24 hours hold, whether any fired Critical, and the newest alert's time. The grouping runs in the
-/// store (<see cref="DarlingAlertReader.AlertBadgeGroupsSql"/>), so there is no row cap to hit and the reply is a few dozen bytes
-/// per server.
-///
-/// <para>"Actionable" is the badge's own rule, moved here from <c>summarizeAlerts</c> in <c>viewer-local.js</c>: not muted, not
-/// dismissed, and not a resolution (severity decided by <see cref="AlertHistoryRowSeverity.DescribeFired"/>, the rule
-/// <c>get_alert_history</c> reports). The server grant is the same one <c>get_alert_history</c> reads, the ambient
-/// <see cref="DarlingServerResolver.WebAllowedServerIds"/>, so a scoped reader gets no entry for a server outside the grant.</para>
+/// The web sidebar's alert badge read, <c>get_alert_badge_summary</c> (#8551), web only with no MCP tool. Grouped in the
+/// store (<see cref="DarlingAlertReader.AlertBadgeGroupsSql"/>) so no row cap undercounts. "Actionable" means not muted,
+/// dismissed or a resolution. The server grant is <see cref="DarlingServerResolver.WebAllowedServerIds"/>.
 /// </summary>
 internal static class DarlingWebAlertBadgeSummary
 {

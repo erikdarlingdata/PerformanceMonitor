@@ -20,6 +20,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.FrontDoor;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -570,6 +571,9 @@ public sealed class DarlingMcpWritePolicyTests
            JSON parse threw. These cases read the answer as JSON, so the host says so. */
         builder.Services.AddSingleton<IGcfOutputFormat>(new FixedGcfOutputFormat(false));
 
+        // #12724: the filter withholds what it cannot judge in time, so on a busy machine a clean answer can come back withheld.
+        builder.Services.AddSingleton(new StatementSweepBudget(StatementFilterProseJudge.PatientBudget));
+
         var writes = DarlingMcpWritePolicy.ResolveForStart(mcp, bearerToken, out _);
         /* #6542: with named tokens (the tokens: argument, built the way the start builds it) the start serves the union of every token's
            set, and each request is narrowed again to its own token's. Without them nothing here changes. */
@@ -578,7 +582,7 @@ public sealed class DarlingMcpWritePolicyTests
         DarlingMcpHostService.ConfigureMcpServices(
             builder.Services, DarlingPeerDirectory.Snapshot.Empty, writes: writes,
             addServers: new DarlingMcpAddServersPolicy(mcp.AllowWindowsAuthOverUnverifiedTls), tokens: tokens,
-            agentMuteRules: mcp.AllowAgentMuteRules, frontDoor: frontDoor);
+            agentMuteRules: mcp.AllowAgentMuteRules, frontDoor: frontDoor, investigationEvents: mcp.AllowEvents);
 
         /* #11112: a case adds its own registrations (a skill of its own) beside the host's. */
         configure?.Invoke(builder.Services);

@@ -17,10 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's access to <c>config.config_threshold_overrides</c> (#5916 part 4), over the statements the
-/// <c>set_alert_threshold_override</c> tool and the web route use (<see cref="ThresholdOverrideStore"/>). A write on the read-only
-/// <c>viewer</c> role degrades to <see cref="ViewerReadOnlyException"/> as every viewer write does. The table is on the
-/// <c>config_version</c> beacon, so the running service re-reads it on its next reload.
+/// The viewer's access to <c>config.config_threshold_overrides</c> (#5916), over the statements <see cref="ThresholdOverrideStore"/> holds.
+/// A write on the read-only <c>viewer</c> role degrades to <see cref="ViewerReadOnlyException"/>.
+/// The table is on the <c>config_version</c> beacon, so the running service re-reads it on its next reload.
 /// </summary>
 public sealed partial class ViewerDataService : IThresholdOverrideGateway
 {

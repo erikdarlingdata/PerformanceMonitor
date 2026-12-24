@@ -12,10 +12,9 @@ using System.Net.Sockets;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// The host part of a URL the service logs or prints for one of its listeners (#6609). An IPv6 literal in a URL
-/// must be bracketed (<c>http://[fd00::5]:5150/</c>); the bare form (<c>http://fd00::5:5150/</c>) is not an address
-/// a browser can open, and the installer's ready message passes the logged address on as it reads it. IPv4, host
-/// names and an already-bracketed literal come out unchanged. Text only: no listener decision moves here.
+/// The host part of a URL the service logs or prints for one of its listeners (#6609). An IPv6 literal must be bracketed
+/// (<c>http://[fd00::5]:5150/</c>) for a browser to open it, and the installer's ready message passes the logged address on as
+/// read. IPv4, host names and a bracketed literal come out unchanged.
 /// </summary>
 internal static class DarlingListenUrl
 {

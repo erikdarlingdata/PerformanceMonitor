@@ -73,6 +73,8 @@ public sealed class PgPlanViewerBehaviourTests
         var r = Run("open");
         Assert.True(r.GetProperty("buttonBefore").GetBoolean());
         Assert.False(r.GetProperty("preBefore").GetBoolean());
+        // #12275: the panel opens on the tree, so the JSON text is behind the toggle.
+        Assert.False(r.GetProperty("preOnOpen").GetBoolean());
         Assert.Contains("\n  \"Plan\": {\n    \"Node Type\": \"Seq Scan\"", Str(r, "text"));
         Assert.True(r.GetProperty("hasCopy").GetBoolean());
         Assert.True(r.GetProperty("hasDownload").GetBoolean());
@@ -159,6 +161,9 @@ public sealed class PgPlanViewerBehaviourTests
         Assert.True(r.GetProperty("sameOpen").GetBoolean());
         Assert.False(r.GetProperty("otherOpen").GetBoolean());
         Assert.False(r.GetProperty("otherHashOpen").GetBoolean());
+        // The JSON choice is kept across a rebuild for that plan only.
+        Assert.True(r.GetProperty("jsonKept").GetBoolean());
+        Assert.True(r.GetProperty("jsonNotOnOther").GetBoolean());
         Assert.Equal(new[] { "srv-a|-8126435036642491494|ABC123" }, r.GetProperty("keys").EnumerateArray().Select(k => k.GetString()).ToArray());
     }
 
@@ -173,5 +178,53 @@ public sealed class PgPlanViewerBehaviourTests
         Assert.False(r.GetProperty("copy").GetBoolean());
         Assert.True(r.GetProperty("hideWhenEmpty").GetBoolean());
         Assert.True(r.GetProperty("rendered").GetBoolean());
+    }
+
+    [Fact]
+    public void ThePanel_OpensOnTheTree_WithTheHottestNodeNamedAndMarked_AndTheToggleShowsTheJson()
+    {
+        // #12275 part 2: Gather(100 ms) over a Seq Scan that ran 3 loops of 60 ms with 2 workers launched: 60 ms inclusive, so it is the hottest at 60.
+        var r = Run("tree");
+        Assert.False(r.GetProperty("preOnOpen").GetBoolean());
+        Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Single(r.GetProperty("hotRows").EnumerateArray());
+        Assert.Contains("Seq Scan on <b>big</b> b", r.GetProperty("hotRows")[0].GetString());
+        Assert.Contains("hottest", r.GetProperty("hotRows")[0].GetString());
+        Assert.StartsWith("Most expensive node: Seq Scan on <b>big</b> b, 60 ms of its own (60% of the time spent in the plan's nodes)", Str(r, "hotLine"));
+        Assert.Equal(new[] { "Node", "Est. rows", "Actual rows", "Loops", "Off by", "Own ms", "% of plan", "Shared hit", "Shared read", "Temp blocks" },
+            r.GetProperty("headers").EnumerateArray().Select(h => h.GetString()).ToArray());
+        Assert.Equal("true", Str(r, "treePressed"));
+        Assert.True(r.GetProperty("hasCopy").GetBoolean());
+        Assert.True(r.GetProperty("hasDownload").GetBoolean());
+        // The plan is untrusted: a relation name that looks like markup is text, and a child sits one indent step in.
+        Assert.Equal(0, r.GetProperty("markup").GetInt32());
+        Assert.Equal(new[] { "padding-left:0.6rem", "padding-left:1.8rem" }, r.GetProperty("indent").EnumerateArray().Select(h => h.GetString()).ToArray());
+        Assert.True(r.GetProperty("preAfterToggle").GetBoolean());
+        Assert.Equal(0, r.GetProperty("rowsAfterToggle").GetInt32());
+        Assert.Equal("true", Str(r, "jsonPressed"));
+        Assert.Equal(2, r.GetProperty("rowsBack").GetInt32());
+        Assert.False(r.GetProperty("preBack").GetBoolean());
+    }
+
+    [Fact]
+    public void AnEstimateOnlyPlan_DrawsTheTreeWithCost_AndSaysWhatTheActualFiguresNeed()
+    {
+        var r = Run("estimateOnly");
+        Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Equal(new[] { "Node", "Est. rows", "Cost" }, r.GetProperty("headers").EnumerateArray().Select(h => h.GetString()).ToArray());
+        Assert.Equal(0, r.GetProperty("hot").GetInt32());
+        var notice = r.GetProperty("notices")[0].GetString()!;
+        Assert.Contains("auto_explain.log_analyze", notice);
+        Assert.Contains("auto_explain.log_buffers", notice);
+    }
+
+    [Fact]
+    public void WhatIsNotAPlan_KeepsTheTextView_WithoutATreeToggle()
+    {
+        var r = Run("notATree");
+        Assert.False(r.GetProperty("hasTreeButton").GetBoolean());
+        Assert.True(r.GetProperty("preOnOpen").GetBoolean());
+        Assert.False(r.GetProperty("badHasTreeButton").GetBoolean());
+        Assert.Equal(0, r.GetProperty("badRows").GetInt32());
     }
 }

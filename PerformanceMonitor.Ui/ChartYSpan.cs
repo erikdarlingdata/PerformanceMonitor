@@ -12,10 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The least a size chart's Y axis spans. An autoscaled axis fits the series exactly, so a series that moves 0.01 MB around 8,190 MB
-/// gets an axis 0.01 MB tall: every tick prints the same number and the noise fills the plot as a field of bars. A floor on the span
-/// keeps a near-flat series reading as the flat line it is, with tick labels that differ. A series that moves more than the floor keeps
-/// the axis the autoscale gave it.
+/// The least a size chart's Y axis spans. An autoscaled axis fits the series exactly, so a series moving 0.01 MB around 8,190 MB
+/// gets an axis 0.01 MB tall, every tick prints the same number and the noise fills the plot. A floor on the span keeps a
+/// near-flat series reading as flat. A series that moves more than the floor keeps the autoscaled axis.
 /// </summary>
 public static class ChartYSpan
 {
@@ -26,9 +25,8 @@ public static class ChartYSpan
     public const double MinimumAbsoluteSpan = 1.0;
 
     /// <summary>
-    /// The axis range for a series spanning <paramref name="low"/>..<paramref name="high"/>: the range itself when it is at least the
-    /// floor, otherwise the floor centred on the series. A series at or above zero is never given a negative axis: the range slides up
-    /// to start at zero instead.
+    /// The axis range for a series spanning <paramref name="low"/>..<paramref name="high"/>: the range itself when at least the
+    /// floor, else the floor centred on the series. A series at or above zero never gets a negative axis, the range slides up.
     /// </summary>
     public static (double Min, double Max) Widen(double low, double high)
     {

@@ -28,8 +28,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Pins <c>get_store_metrics</c>' summary-first contract (#3903). Until #3903 every call returned the latest row
 /// AND the daily series for every store object — about 250 objects, a schema-fixed count that does not shrink
-/// with the fleet — so the default answer was 1.9 MB on every production store (1,744 KB of it the per-object
-/// series) and 1.25 MB on DARLING01, larger than any MCP client's context. The default is now the store-level
+/// with the fleet — so the default answer was larger than any MCP client's context (#3903 holds the sizes). The default is now the store-level
 /// blocks plus three lists bounded by <c>limit</c>; <c>object_kind</c> lists a kind, and an exact
 /// <c>object_name</c> returns one object's series.
 ///

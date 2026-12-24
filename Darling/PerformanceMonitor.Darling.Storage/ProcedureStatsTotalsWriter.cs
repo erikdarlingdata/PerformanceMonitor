@@ -20,36 +20,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The write half of the per-collection procedure totals (#5638): the one statement that brings
-/// <see cref="ProcedureStatsTotals.Table"/> up to date after a <c>collect.procedure_stats</c> batch. The caller is
-/// <c>DarlingCollectorRunner.CopyBatchOnceAsync</c>, the only code that writes <c>collect.procedure_stats</c>.
-///
-/// <para><b>Atomic with the COPY, and fatal to it.</b> <see cref="UpsertBatchAsync"/> runs the batch's own upsert on the COPY's own
-/// transaction, after the COPY and the dimension flush and before the commit, with no savepoint and no catch (the hour ledger's shape,
-/// #4605): a fault throws out of the batch, the transaction rolls back and the batch's raw rows are not stored. Rows and totals
-/// therefore commit together or not at all, and the read can trust a totals row to equal its collection's rows. The cost of a fault is
-/// the batch's sample, which <c>StoreWriteReattempt</c> declines to re-run because the delta baselines have moved.</para>
-///
-/// <para><b>The gap fill is the exception: it can never fail the batch (seat review of #5706).</b> It totals every collection a
-/// pre-V176 binary wrote after the server's newest totals row, which after a rollback that ran for days can be millions of rows. If it
-/// failed the batch, the next batch would see the same anchor and the same gap and fail again, and procedure_stats collection would
-/// stop for that server for good. So it runs behind a savepoint (the #3953 shape), under a server-side <c>statement_timeout</c> (half
-/// the command timeout, so the server cancels first and Npgsql's client-side cancel, which can break the connection, never fires). A
-/// fault rolls back to the savepoint, logs a warning naming the server and the gap range, and lets the batch's own upsert run. The
-/// batch commits and its own totals row becomes the new anchor, and the anchor takes rows AT the batch's time too
-/// (<see cref="ProcedureStatsTotals.GapProbeSql"/>), so no later batch of the same cycle (Azure writes one per database at one
-/// <c>collection_time</c>) and no later cycle tries that gap again: a gap is attempted once per committed batch, never once per
-/// batch of a cycle. A batch that rolls back leaves no anchor and so retries. Those collections stay out of the trend, as before
-/// the fix.</para>
-///
-/// <para><b>The normal batch pays one extra statement (round 2, L1).</b> <see cref="ProcedureStatsTotals.GapProbeSql"/> reads the
-/// anchor and probes for a gap in one round trip; the savepoint, the timeout change and the gap statement run only when a gap
-/// exists. The probe is bounded by the index, so it can fail the batch only as the batch's own upsert can.</para>
-///
-/// <para><b>Exact when a collection spans batches.</b> The statement recomputes from the rows the store holds for the collection
-/// (those of earlier committed batches and this batch's, visible on this transaction), so it never adds, and a second batch at the
-/// same <c>collection_time</c> or a re-attempt writes the same totals. A batch that wrote no rows writes no totals: the read keeps
-/// its <c>collection_log</c> axis for a run that stored nothing.</para>
+/// The write half of the per-collection procedure totals (#5638): brings <see cref="ProcedureStatsTotals.Table"/> up to date
+/// after a <c>collect.procedure_stats</c> batch. <c>DarlingCollectorRunner.CopyBatchOnceAsync</c> is the only writer of
+/// <c>collect.procedure_stats</c> and the caller.
+/// <para><see cref="UpsertBatchAsync"/> runs on the COPY's transaction with no savepoint and no catch (#4605), so rows and
+/// totals commit together or not at all.</para>
+/// <para>The gap fill (collections a pre-V176 binary wrote) must never fail the batch (#5706): a failure would repeat and
+/// stop that server's collection. It runs behind a savepoint (#3953) with a server-side <c>statement_timeout</c> of half the
+/// command timeout, because Npgsql's client cancel can break the connection. A fault rolls back to it and only warns.</para>
+/// <para>The anchor takes rows AT the batch's time (<see cref="ProcedureStatsTotals.GapProbeSql"/>), so a gap is tried once
+/// per committed batch. The upsert recomputes from stored rows, so a repeat writes the same totals.</para>
 /// </summary>
 public static class ProcedureStatsTotalsWriter
 {
@@ -57,11 +37,9 @@ public static class ProcedureStatsTotalsWriter
     internal const string GapSavepointName = "pst_gap";
 
     /// <summary>
-    /// The databases a procedure_stats batch holds, for the read-back limit (<see cref="UpsertBatchAsync"/>'s
-    /// <c>databaseNames</c>): one entry per distinct database, null for the NULL database. Matches any
-    /// <see cref="IEnumerable{T}"/> of <see cref="ProcedureStatsCollector.Row"/>, so the runner's <c>List&lt;TRow&gt;</c> with
-    /// <c>TRow</c> = Row qualifies on the server, Azure per-database and import paths alike. Anything else returns null, and a null
-    /// collection reads the whole collection (correct, but unbounded).
+    /// The databases a procedure_stats batch holds, for the read-back limit: one entry per distinct database, null for the NULL
+    /// database. Matches any <see cref="IEnumerable{T}"/> of <see cref="ProcedureStatsCollector.Row"/>. Anything else returns null,
+    /// which reads the whole collection (correct, but unbounded).
     /// </summary>
     public static IReadOnlyCollection<string?>? DatabaseNamesOf(object? rows) =>
         rows is IEnumerable<ProcedureStatsCollector.Row> typed
@@ -69,15 +47,13 @@ public static class ProcedureStatsTotalsWriter
             : null;
 
     /// <summary>
-    /// Upserts the totals of the collection stamped <paramref name="collectionTime"/> for <paramref name="serverId"/> on the COPY's
-    /// transaction (<see cref="ProcedureStatsTotals.UpsertSql"/>), after trying to total any collection a pre-V176 binary left above the
-    /// server's floor (<see cref="ProcedureStatsTotals.GapFillSql"/>, behind a savepoint: its failure is logged to
-    /// <paramref name="logger"/> and never fails the batch). A <paramref name="rowsWritten"/> of 0 or less writes nothing and
-    /// costs no round trip. <paramref name="databaseNames"/> are the databases the batch wrote (null entries are the NULL database); the
-    /// read-back is limited to them, and a null collection reads the whole collection.
-    /// <paramref name="gapStatementTimeoutMilliseconds"/> is the gap fill's server-side bound (default: half of
-    /// <paramref name="commandTimeoutSeconds"/>, at least a second); tests shrink it. Returns the totals rows the upsert wrote (one per
-    /// database in the batch whose stored row differs, so a re-attempt returns 0), not counting gap rows.
+    /// Upserts the totals of the collection stamped <paramref name="collectionTime"/> for <paramref name="serverId"/> on the
+    /// COPY's transaction (<see cref="ProcedureStatsTotals.UpsertSql"/>), after trying any gap fill
+    /// (<see cref="ProcedureStatsTotals.GapFillSql"/>, whose failure is logged to <paramref name="logger"/> and never fails the
+    /// batch). A <paramref name="rowsWritten"/> of 0 or less writes nothing. <paramref name="databaseNames"/> limits the
+    /// read-back (a null entry is the NULL database, a null collection reads the whole collection).
+    /// <paramref name="gapStatementTimeoutMilliseconds"/> bounds the gap fill (default half of
+    /// <paramref name="commandTimeoutSeconds"/>, at least a second). Returns the upsert's rows, not gap rows.
     /// </summary>
     public static async Task<int> UpsertBatchAsync(
         NpgsqlConnection connection,
@@ -120,12 +96,10 @@ public static class ProcedureStatsTotalsWriter
     }
 
     /// <summary>
-    /// The gap first: a collection an older binary wrote between the server's newest totals row (at or before this batch's time)
-    /// and this batch. One probe statement reads the anchor and whether a gap exists (<see cref="ProcedureStatsTotals.GapProbeSql"/>);
-    /// normally there is none and nothing else runs. Not limited to the batch's databases: those collections belong to nobody's batch.
-    /// A gap runs behind <see cref="GapSavepointName"/> and a server-side <c>statement_timeout</c> that is restored on success (a
-    /// <c>SET LOCAL</c> would otherwise outlive the savepoint and bound the batch's own upsert). A fault, a timeout included, rolls
-    /// back to the savepoint (which also undoes the <c>SET LOCAL</c>) and is logged; only the caller's cancellation escapes.
+    /// Fills a gap an older binary left before this batch, found by one probe (<see cref="ProcedureStatsTotals.GapProbeSql"/>)
+    /// across all databases. It runs behind <see cref="GapSavepointName"/> with a server-side <c>statement_timeout</c> restored
+    /// on success, since a <c>SET LOCAL</c> outlives the savepoint and would bound the batch's upsert. A fault rolls back and is
+    /// logged. Only the caller's cancellation escapes.
     /// </summary>
     private static async Task TryGapFillAsync(
         NpgsqlConnection connection,

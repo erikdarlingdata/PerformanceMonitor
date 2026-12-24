@@ -12,13 +12,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8549: the shell's overlap guard for "refresh the tab on screen", in two lanes: the fleet tabs (Overview, Alerts, FinOps and the rest)
-/// and the per-server tabs. The shell used to have one slot for all of them. A server tab opened while a fleet tab's load was running
-/// (the Overview's first read at startup, or its own timer's refresh) found the slot taken, left a request and returned, and its reads
-/// started only when the fleet load finished: 7.9 s of one first open in the field, 0.8 to 1.7 s of three later ones. A per-server tab
-/// has its own overlap guard, so it needs the shell's slot only to keep two server tabs from loading at once, as before. The lanes
-/// keep the old rule inside each lane: a trigger that arrives mid-load sets a request, and the running loop loads once more. A
-/// trigger for one lane never waits on the other.
+/// #8549: the shell's overlap guard for "refresh the tab on screen", in two lanes: the fleet tabs and the per-server tabs.
+/// A server tab opened during a fleet tab's load must not wait for it. A per-server tab has its own overlap guard, so it
+/// needs the shell's slot only to keep two server tabs from loading at once. Within a lane, a trigger that arrives
+/// mid-load sets a request and the running loop loads once more. A trigger for one lane never waits on the other.
 /// </summary>
 internal sealed class ViewerRefreshLanes
 {
@@ -34,10 +31,9 @@ internal sealed class ViewerRefreshLanes
     private readonly Lane _server = new();
 
     /// <summary>
-    /// Runs <paramref name="load"/> for the tab on screen unless a load is already running in the same lane, in which case the running
-    /// loop is asked to go round again and this returns at once. <paramref name="serverTabSelected"/> is read at the start of every pass:
-    /// a pass that finds the other lane's tab on screen does nothing, because that tab's own trigger already started or queued its load
-    /// in its own lane.
+    /// Runs <paramref name="load"/> for the tab on screen unless a load is already running in the same lane, in which case
+    /// the running loop goes round again and this returns at once. <paramref name="serverTabSelected"/> is read at the start
+    /// of every pass: a pass that finds the other lane's tab on screen does nothing, since that tab's trigger already queued its load.
     /// </summary>
     public Task RunLaneAsync(Func<bool> serverTabSelected, Func<Task> load) => RunLaneWithReplayAsync(serverTabSelected, _ => load());
 

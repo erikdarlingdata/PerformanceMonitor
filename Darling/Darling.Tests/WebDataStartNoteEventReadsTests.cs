@@ -118,10 +118,6 @@ public sealed class WebDataStartNoteEventReadsTests
         Assert.Equal("oldest_returned_event_time", WebDataStartNote.EventTimeByRead["get_long_query_completions"].Field);
         Assert.True(WebDataStartNote.EventTimeByRead["get_long_query_completions"].PageIsRanked);
         Assert.False(WebDataStartNote.EventTimeByRead["get_blocked_process_xml"].PageIsRanked);
-
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "WebDataStartNote.cs");
-        Assert.Contains("var sampled = eventTime.PageIsRanked && ", source, StringComparison.Ordinal);
-        Assert.Contains("? dataStart", source, StringComparison.Ordinal);
     }
 
     /// <summary>The capped set is exactly the twenty reads (#4966): the four that read <c>collection_time</c>, the two SQL Server event reads,

@@ -15,12 +15,10 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// A page that scrolls as one (#8226: the FinOps Utilization and Optimization pages; #6133: the PostgreSQL Vacuum and Overview
-/// pages) and holds grids of its own. A grid's own scroll viewer marks the mouse wheel handled even when it has nothing left to
-/// scroll, so over a grid the page would not move: <see cref="ForwardWheel"/>, on the page's <c>PreviewMouseWheel</c>, passes the
-/// wheel to the page unless the grid under the pointer can still scroll that way itself. <see cref="GridMaxHeight"/> is the most
-/// height a grid takes on such a page: a short grid still sizes to its rows, and a long one scrolls inside, keeping its row
-/// virtualization instead of stretching the page by its whole length.
+/// A page that scrolls as one (#8226, #6133) and holds grids of its own. A grid's scroll viewer marks the mouse wheel
+/// handled even with nothing left to scroll, so <see cref="ForwardWheel"/> on the page's <c>PreviewMouseWheel</c> passes
+/// the wheel to the page unless the grid can still scroll that way. <see cref="GridMaxHeight"/> keeps a long grid scrolling
+/// inside, with its row virtualization, instead of stretching the page.
 /// </summary>
 public static class PageScroll
 {
@@ -31,18 +29,16 @@ public static class PageScroll
     public const double ChartOverGridGap = 8;
 
     /// <summary>
-    /// #8307: the least height of a page that stacks one chart over one grid: the chart keeps <see cref="ChartLayout.MinPlotHeight"/>
-    /// over the grid at the height its rows take (<paramref name="gridHeight"/>, at most <see cref="GridMaxHeight"/>) and the gap
-    /// between them. Below this the page scrolls, instead of the grid shrinking to a few rows with a scroll bar of its own beside the
-    /// page's; at or above it the page fits with no scroll bar. The page sets it again whenever the grid's size changes.
+    /// #8307: the least height of a page that stacks one chart over one grid: <see cref="ChartLayout.MinPlotHeight"/>, the grid
+    /// at its row height (<paramref name="gridHeight"/>, at most <see cref="GridMaxHeight"/>) and the gap. Below this the page
+    /// scrolls. The page sets it again whenever the grid's size changes.
     /// </summary>
     public static double ChartOverGridMinHeight(double gridHeight) =>
         ChartLayout.MinPlotHeight + Math.Clamp(gridHeight, 0, GridMaxHeight) + ChartOverGridGap;
 
     /// <summary>
-    /// For a page <see cref="ScrollViewer"/>'s <c>PreviewMouseWheel</c>: scrolls the page by the wheel and marks the event handled,
-    /// unless the scroll viewer under the pointer (a grid's own) can still move in the wheel's direction, in which case the wheel is
-    /// left to it.
+    /// For a page <see cref="ScrollViewer"/>'s <c>PreviewMouseWheel</c>: scrolls the page and marks the event handled, unless
+    /// the scroll viewer under the pointer (a grid's own) can still move in the wheel's direction.
     /// </summary>
     public static void ForwardWheel(object sender, MouseWheelEventArgs e)
     {

@@ -10,10 +10,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using ScottPlot.WPF;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -21,9 +29,11 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #5312: the saved per-server database filter narrows the desktop reads the web filter narrows. Per read: the filter
 /// returns only the chosen databases, no filter (null or empty) leaves every row, and a parity check against the reader
-/// the MCP tool uses for the same seed. The statement-shape pins at the bottom read the source text so a tab that stops
-/// passing the filter into its read fails here.
+/// the MCP tool uses for the same seed. The last two tests run the tabs' own loads, unshown, so a tab that stops passing
+/// the filter into a read shows another database and fails here.
 /// </summary>
+[Collection("application-theme")]
+[InMemoryCredentials]
 public sealed class DesktopDatabaseFilterReadsTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const int ServerId = 531200;
@@ -282,12 +292,12 @@ WITH file_totals AS (
 
     /* ───────────────────────── Persistent version store ───────────────────────── */
 
-    private Task SeedPvsAsync(string db, int minutesAgo, double pvsMb) =>
+    private Task SeedPvsAsync(string db, int minutesAgo, double? pvsMb) =>
         ExecAsync(@"INSERT INTO pvs_stats
             (collection_id, collection_time, server_id, server_name, database_name, database_id,
              is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
             VALUES ($1, $2, $3, 'Srv', $4, 5, true, $5, 1000)",
-            _nextId++, Minute(minutesAgo), ServerId, db, pvsMb);
+            _nextId++, Minute(minutesAgo), ServerId, db, (object?)pvsMb ?? DBNull.Value);
 
     [Fact]
     public async Task PvsStats_FilterReturnsOnlyTheChosenDatabases()
@@ -329,6 +339,21 @@ WITH file_totals AS (
 
         var empty = await _service.GetPvsTrendAsync(ServerId, since, new List<string>());
         Assert.Equal(all.Count, empty.Count);
+    }
+
+    /// <summary>
+    /// #3653: a collection that could not read the version store has no size. The read carries it as null, so the chart leaves
+    /// it out and the tool says it was not measured, where 0 MB would draw a cliff into a series that has none.
+    /// </summary>
+    [Fact]
+    public async Task PvsTrend_CarriesAnUnmeasuredCollectionAsNull_NotZero()
+    {
+        await SeedPvsAsync("DbA", 30, 10);
+        await SeedPvsAsync("DbA", 5, null);
+
+        var trend = await _service.GetPvsTrendAsync(ServerId, DateTime.UtcNow.AddHours(-2));
+
+        Assert.Equal(new double?[] { 10, null }, trend.Select(p => p.PvsSizeMb).ToArray());
     }
 
     /* ───────────────────────── Object locking ───────────────────────── */
@@ -410,63 +435,182 @@ WITH file_totals AS (
         Assert.NotNull(await _service.GetOptimizedLockingNoteAsync(ServerId, null, new List<string>()));
     }
 
-    /* ───────────────────────── Source pins: each tab passes the filter into its read ───────────────────────── */
+    /* ───────────────────────── The tabs: each read takes the server's saved filter ───────────────────────── */
 
-    private static string Source(params string[] parts)
+    private static ServerConnection TabServer(params string[] filter) => new()
     {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "Lite", "PerformanceMonitorLite.csproj")))
+        Id = Guid.NewGuid().ToString(), ServerName = "filter-tab-test", DisplayName = "filter-tab-test", IsEnabled = true,
+        ViewFilterDatabases = filter.ToList(),
+    };
+
+    /* DbA's one data file is full and DbB's is nearly empty, so the server's free-space score differs from DbA's own. */
+    private async Task<int> SeedForTheTabsAsync()
+    {
+        foreach (var (db, used, on) in new[] { ("DbA", 100m, false), ("DbB", 10m, true) })
         {
-            dir = Path.GetDirectoryName(dir);
+            await SeedFileIoAsync(db, db + ".mdf", 20, 5, 5);
+            await SeedFileIoAsync(db, db + ".mdf", 10, 5, 5);
+            await ExecAsync(@"INSERT INTO database_size_stats
+                (collection_id, collection_time, server_id, server_name, database_name, database_id, file_id, file_type_desc,
+                 file_name, physical_name, total_size_mb, used_size_mb)
+                VALUES ($1, $2, $3, 'Srv', $4, 5, 1, 'ROWS', $5, '', 100, $6)",
+                _nextId++, Minute(5), ServerId, db, db + ".mdf", used);
+            await SeedPvsAsync(db, 5, 10);
+            await SeedLockingAsync(db, "t", 5, 100);
+            await ExecAsync(@"INSERT INTO database_config
+                (config_id, capture_time, server_id, server_name, database_name, is_optimized_locking_on)
+                VALUES ($1, $2, $3, 'Srv', $4, $5)",
+                _nextId++, Minute(5), ServerId, db, on);
         }
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
+
+        await ExecAsync(@"INSERT INTO cpu_utilization_stats
+            (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+            VALUES ($1, $2, $3, 'Srv', $2, 40, 0)",
+            _nextId++, Minute(5), ServerId);
+        /* The utilization read returns no row without a memory sample. */
+        await ExecAsync(@"INSERT INTO memory_stats
+            (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb,
+             target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+            VALUES ($1, $2, $3, 'Srv', 16000, 8000, 12000, 12000, 8000)",
+            _nextId++, Minute(5), ServerId);
+
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(TabServer()));
+        foreach (var table in new[] { "file_io_stats", "database_size_stats", "pvs_stats", "index_object_stats", "database_config", "cpu_utilization_stats", "memory_stats" })
+        {
+            await ExecAsync($"UPDATE {table} SET server_id = $1 WHERE server_id = $2", serverId, ServerId);
+        }
+
+        return serverId;
     }
 
-    [Fact]
-    public void ServerTab_PassesTheSavedFilterIntoBothFileIoReads()
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static Task Call(object tab, string method, params object?[] args) =>
+        (Task)tab.GetType().GetMethod(method, Private)!.Invoke(tab, args)!;
+
+    private static void Set(object tab, string field, object value) => tab.GetType().GetField(field, Private)!.SetValue(tab, value);
+
+    private static T Named<T>(FrameworkElement tab, string name) => (T)tab.FindName(name);
+
+    private static List<string> Legends(FrameworkElement tab, string chart) =>
+        Named<WpfPlot>(tab, chart).Plot.PlottableList.SelectMany(p => p.LegendItems).Select(i => i.LabelText)
+            .Where(t => t.StartsWith("Db", StringComparison.Ordinal)).ToList();
+
+    private static void OnTheUiThread(Func<Task> body) => StaTestThread.Run(async () =>
     {
-        var src = Source("Lite", "Controls", "ServerTab.Refresh.cs");
-        Assert.Contains("GetFileIoLatencyTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)", src, StringComparison.Ordinal);
-        Assert.Contains("GetFileIoThroughputTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)", src, StringComparison.Ordinal);
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
+
+    /// <summary>The server tab's two File I/O trend reads, run by the tab itself (never shown).</summary>
+    [Fact]
+    public async Task TheServerTabsFileIoCharts_DrawOnlyTheSavedFilterDatabases()
+    {
+        await SeedForTheTabsAsync();
+
+        OnTheUiThread(async () =>
+        {
+            var tab = new ServerTab(TabServer("DbA"), _duckDb, new CredentialResolver(new CredentialService(), null));
+            try
+            {
+                await Call(tab, "RefreshFileIoAsync", 24, null, null);
+                foreach (var chart in new[] { "FileIoReadChart", "FileIoWriteChart", "FileIoReadThroughputChart", "FileIoWriteThroughputChart" })
+                {
+                    var drawn = Legends(tab, chart);
+                    Assert.NotEmpty(drawn);
+                    Assert.All(drawn, legend => Assert.StartsWith("DbA", legend, StringComparison.Ordinal));
+                }
+            }
+            finally
+            {
+                tab.StopRefresh();
+            }
+        });
     }
 
+    /// <summary>
+    /// The FinOps tab's filtered reads, run by the tab itself: sizes, size chart, PVS grid and trend, storage growth and
+    /// the three locking reads show DbA alone. The health score's free-space read stays server wide, so the filter does
+    /// not move the score.
+    /// </summary>
     [Fact]
-    public void FinOpsTab_PassesTheSavedFilterIntoSizesPvsAndLockingReads()
+    public async Task TheFinOpsTabsReads_TakeTheSavedFilter_AndTheHealthScoreStaysServerWide()
     {
-        var tab = Source("Lite", "Controls", "FinOpsTab.xaml.cs");
-        Assert.Contains("GetDatabaseSizeLatestWithCostShareAsync(serverId, sizesFilter, monthlyCost)", tab, StringComparison.Ordinal);
-        Assert.Contains("GetDatabaseSizeSummaryAsync(serverId, 10, sizeChartFilter)", tab, StringComparison.Ordinal);
-        Assert.Contains("GetPvsStatsLatestWithNoteAsync(serverId, serverManager, pvsFilter)", tab, StringComparison.Ordinal);
-        Assert.Contains("GetPvsTrendAsync(serverId, DateTime.UtcNow.AddDays(-7), pvsFilter)", tab, StringComparison.Ordinal);
+        var serverId = await SeedForTheTabsAsync();
+        var serversDir = Path.Combine(Path.GetTempPath(), "FilterTab_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(serversDir);
+        try
+        {
+            var serverManager = new ServerManager(serversDir);
+            OnTheUiThread(async () =>
+            {
+                async Task<(FinOpsTab Tab, string Score)> Utilization(ServerConnection server)
+                {
+                    var tab = new FinOpsTab();
+                    Set(tab, "_dataService", _service);
+                    Set(tab, "_serverManager", serverManager);
+                    Set(tab, "_openTabClock", (Func<int, ServerClock?>)(_ => null));
+                    Set(tab, "_populatingServers", true);   // picking the server starts no whole-tab load
+                    var selector = Named<ComboBox>(tab, "ServerSelector");
+                    selector.ItemsSource = new[] { server };
+                    selector.SelectedItem = server;
+                    await Call(tab, "LoadUtilizationAsync", serverId, CancellationToken.None);
+                    return (tab, Named<TextBlock>(tab, "HealthScoreText").Text);
+                }
 
-        var locking = Source("Lite", "Controls", "FinOpsTab.Locking.cs");
-        Assert.Contains("GetIndexLockingDatabasesAsync(serverId, lockingFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetIndexLockingAsync(serverId, 200, db, lockingFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetOptimizedLockingNoteAsync(serverId, db, lockingFilter)", locking, StringComparison.Ordinal);
-    }
+                var unfiltered = await Utilization(TabServer());
+                var (finOps, score) = await Utilization(TabServer("DbA"));
+                Assert.StartsWith("Health: ", score, StringComparison.Ordinal);
+                Assert.Equal(unfiltered.Score, score);
+                Assert.Equal(new[] { "DbA" }, Named<ItemsControl>(finOps, "DbSizeChart").Items.OfType<DatabaseSizeSummaryRow>().Select(r => r.DatabaseName));
 
-    [Fact]
-    public void FinOpsTab_PassesTheSavedFilterIntoTheStorageGrowthRead()
-    {
-        var tab = Source("Lite", "Controls", "FinOpsTab.xaml.cs");
-        Assert.Contains("var storageGrowthFilter = SelectedDatabaseFilter();", tab, StringComparison.Ordinal);
-        Assert.Contains("GetStorageGrowthAsync(serverId, storageGrowthFilter)", tab, StringComparison.Ordinal);
-    }
+                await Call(finOps, "LoadDatabaseSizesAsync", serverId);
+                Assert.Equal(new[] { "DbA" }, Named<DataGrid>(finOps, "DatabaseSizesDataGrid").Items.OfType<DatabaseSizeRow>().Select(r => r.DatabaseName));
 
-    [Fact]
-    public void FinOpsTab_TheHealthScoreFreeSpaceReadStaysServerWide()
-    {
-        var tab = Source("Lite", "Controls", "FinOpsTab.xaml.cs");
-        Assert.Contains("dbSizes = await Task.Run(() => _dataService.GetDatabaseSizeLatestAsync(serverId));", tab, StringComparison.Ordinal);
+                await Call(finOps, "LoadPvsStatsAsync", serverId);
+                Assert.Equal(new[] { "DbA" }, Named<DataGrid>(finOps, "PvsStatsDataGrid").Items.OfType<PvsStatsRow>().Select(r => r.DatabaseName));
+                var trend = Legends(finOps, "PvsTrendChart");
+                Assert.NotEmpty(trend);
+                Assert.All(trend, legend => Assert.StartsWith("DbA", legend, StringComparison.Ordinal));
+
+                await Call(finOps, "LoadStorageGrowthAsync", serverId);
+                Assert.Equal(new[] { "DbA" }, Named<DataGrid>(finOps, "StorageGrowthDataGrid").Items.OfType<StorageGrowthRow>().Select(r => r.DatabaseName));
+
+                await Call(finOps, "LoadIndexLockingAsync", serverId);
+                Assert.Equal(new[] { "All databases", "DbA" }, Named<ComboBox>(finOps, "LockingDbSelector").Items.OfType<string>());
+                Assert.Equal(new[] { "DbA" }, Named<DataGrid>(finOps, "IndexLockingDataGrid").Items.OfType<IndexLockingRow>().Select(r => r.DatabaseName));
+                Assert.Equal("", Named<TextBlock>(finOps, "OptimizedLockingNoteText").Text);   // only DbB has optimized locking
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(serversDir, recursive: true); } catch { /* best-effort cleanup */ }
+        }
     }
 
     [Fact]
     public void DatabaseFilterOf_IsNullWhenTheServerHasNoSavedFilter()
     {
-        Assert.Null(PerformanceMonitorLite.Controls.FinOpsTab.DatabaseFilterOf(null));
-        Assert.Null(PerformanceMonitorLite.Controls.FinOpsTab.DatabaseFilterOf(new PerformanceMonitorLite.Models.ServerConnection()));
-        var withFilter = new PerformanceMonitorLite.Models.ServerConnection { ViewFilterDatabases = new List<string> { "DbA" } };
-        Assert.Equal(new[] { "DbA" }, PerformanceMonitorLite.Controls.FinOpsTab.DatabaseFilterOf(withFilter));
+        Assert.Null(FinOpsTab.DatabaseFilterOf(null));
+        Assert.Null(FinOpsTab.DatabaseFilterOf(new ServerConnection()));
+        var withFilter = new ServerConnection { ViewFilterDatabases = new List<string> { "DbA" } };
+        Assert.Equal(new[] { "DbA" }, FinOpsTab.DatabaseFilterOf(withFilter));
     }
 }

@@ -244,22 +244,17 @@ FROM
                 Assert.True(answer.Split.SequenceEqual(answer.Rows), $"{label}: the rows differ from the split statement's");
             }
 
-            /* Under QueryStoreTopMinWindow a read over every database never asks the gate (UseTable's clause 5) and reads the raw tier, so the
-               tier is never tried for it. The same window naming its database has no minimum and takes the summary, with the split statement's rows. */
+            /* A window under QueryStoreTopMinWindow that starts before raw's retention has no minimum on this store, which has no raw chunk floor
+               (#12998). It takes the summary with the split statement's rows, over every database and naming one. */
             var shortStart = H(14, 2).AddMinutes(40);
             var shortEnd = H(14, 5).AddMinutes(40);
-            using (var rawScope = ReadScope.Open(null))
+            foreach (var database in new[] { null, "db1" })
             {
-                var refused = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, shortStart, shortEnd, Top, (string?)null, null, null, ct);
-                Assert.Null(refused.Table);
-                Assert.Equal(ReadScope.SourceRaw, rawScope.Scope.Source);
-                Assert.Null(rawScope.Scope.Fallback);
+                var answer = await ReadAsync(connection, source, shortStart, shortEnd, database, null, null, ct);
+                Assert.True(ReadScope.SourceHourlySummary == answer.Source, $"{At(shortStart)} to {At(shortEnd)} db={database}: source {answer.Source} ({answer.Reason})");
+                Assert.NotEmpty(answer.Split);
+                Assert.Equal(answer.Split, answer.Rows);
             }
-
-            var named = await ReadAsync(connection, source, shortStart, shortEnd, "db1", null, null, ct);
-            Assert.True(ReadScope.SourceHourlySummary == named.Source, $"{At(shortStart)} to {At(shortEnd)} db=db1: source {named.Source} ({named.Reason})");
-            Assert.NotEmpty(named.Split);
-            Assert.Equal(named.Split, named.Rows);
         });
     }
 
@@ -735,8 +730,8 @@ VALUES (TIMESTAMP '2026-01-13 10:20:00', 3, 'db1', 777, 777, 'Regular', TIMESTAM
     }
 
     /// <summary>
-    /// #10959: the raw table's rows of the skewed server, the same intervals the wide table holds. A window under the grid's and the MCP read's
-    /// minimum reads this table, and its collection-time floor is an hour below the window.
+    /// #10959: the raw table's rows of the skewed server, the same intervals the wide table holds, and a pending batch, which sends every read of
+    /// the server to the raw table. That read's collection-time floor is an hour below the window.
     /// </summary>
     private const string SkewedServerRawSql = @"
 INSERT INTO query_store_stats
@@ -747,7 +742,12 @@ SELECT 5000000 + row_number() OVER (ORDER BY collection_time, query_id), collect
        execution_type_desc, runtime_stats_interval_id, first_execution_time, last_execution_time, query_hash, query_plan_hash, execution_count,
        avg_cpu_time_us, avg_duration_us, false, 0, interval_start_time_utc
 FROM collect.query_store_interval_wide
-WHERE server_id = 3;";
+WHERE server_id = 3;
+INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at)
+SELECT server_id, collection_time, database_name, collection_time
+FROM collect.query_store_interval_wide
+WHERE server_id = 3
+LIMIT 1;";
 
     private static async Task<JsonDocument> RawToolAsync(NpgsqlDataSource source, string server, string asOf, CancellationToken ct) =>
         JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, server, hours_back: 1, top: Top, database_name: null, as_of: asOf,
@@ -833,8 +833,38 @@ WHERE server_id = 3;";
         {
             Assert.Null(await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
             await ExecAsync(connection, SkewedServerRawSql, ct);
-            Assert.Equal(TimeSpan.FromMinutes(100), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            Assert.Equal(TimeSpan.FromMinutes(110), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
         }, SkewedServerSql);
+    }
+
+    /// <summary>
+    /// #12690: a clock 90 minutes ahead with 60 minute intervals. Query 778 is in the interval starting 14:00 and was collected 50 minutes into
+    /// it (13:20 on the store's clock), so its interval starts only 40 minutes after its collection, though it last ran 89 minutes after it.
+    /// </summary>
+    private const string LateInIntervalSkewSql = @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+ avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+VALUES
+(TIMESTAMP '2026-01-13 10:35:00', 3, 'db1', 777, 777, 'Regular', TIMESTAMP '2026-01-13 12:01:00', TIMESTAMP '2026-01-13 12:04:00',
+ NULL, 'h777', 50, 90000000, 10, 100, 1, 1, 1, 'ph0', NULL, 777100000, TIMESTAMP '2026-01-13 12:00:00'),
+(TIMESTAMP '2026-01-13 13:20:00', 3, 'db1', 778, 778, 'Regular', TIMESTAMP '2026-01-13 14:01:00', TIMESTAMP '2026-01-13 14:49:00',
+ NULL, 'h778', 50, 90000000, 10, 100, 1, 1, 1, 'ph0', NULL, 778100000, TIMESTAMP '2026-01-13 14:00:00');";
+
+    [Fact]
+    public async Task AClock90MinutesAhead_ProbedLateInA60MinuteInterval_KeepsTheWindowsFirstRows()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            using var document = await RawToolAsync(source, "srv3", "2026-01-13T13:00:00Z", ct);
+            var root = document.RootElement;
+            Assert.Contains(777L, QueryIds(root));
+            Assert.True(root.TryGetProperty("clock_ahead_note", out _), "the answer names the server whose clock runs ahead");
+            Assert.Equal(TimeSpan.FromMinutes(89), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            Assert.Equal(TimeSpan.FromMinutes(89), await QueryStoreClockAhead.ReadAsync(connection, null!, 3, QueryStoreIntervalWide.PurgeEdgeMargin, 30, ct));
+        }, LateInIntervalSkewSql);
     }
 
     /// <summary>#10959: the Viewer's grid read of the same window takes the raw table too, and moves its floor by the same skew.</summary>

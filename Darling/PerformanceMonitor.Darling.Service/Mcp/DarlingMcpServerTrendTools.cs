@@ -25,17 +25,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_server_trend</c> (#4843): the per-server instance trends the desktop viewer charts on its CPU, Memory and
-/// Overview, Activity, Latch / Spinlock and Collection Health, tempdb and File I/O tabs, behind one tool with a <c>metric</c> switch: <c>total_waits</c>,
-/// <c>cpu_scheduler</c>, <c>memory_clerks</c>, <c>plan_cache</c>, <c>latch</c>, <c>spinlock</c>, <c>session_stats</c> and
-/// <c>collector_duration</c>, <c>tempdb_file_io</c>, <c>tempdb_size</c> and <c>file_io_throughput</c>. Every metric reads the same SQL the viewer's chart reads
-/// (<see cref="ServerTrendSql"/>), windowed on both sides, bucketed to the same width ladder as the other trend tools
-/// (<see cref="TrendBuckets"/>), and ends with the shared <c>discontinuities[]</c> block.
-///
-/// <para>Points are stamped at the bucket's start. A field with no value is omitted rather than written as null,
-/// except a cpu_scheduler count, which the shared SQL averages as 0 when a collection did not report it.
-/// An empty window is a status envelope that tells a quiet window from a collector that never ran, and a
-/// gated engine from both.</para>
+/// <c>get_server_trend</c> (#4843): the desktop viewer's per-server instance trends behind one tool with a <c>metric</c> switch.
+/// Reads the viewer's SQL (<see cref="ServerTrendSql"/>), windowed both sides, bucketed by <see cref="TrendBuckets"/>.
+/// <para>Points are stamped at bucket start. A field with no value is omitted, not null, except a cpu_scheduler count, which the
+/// shared SQL averages as 0 when a collection did not report it.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerTrendTools
@@ -326,7 +319,9 @@ public sealed class DarlingMcpServerTrendTools
                 postgres,
                 collector == "collection_log" ? DataWindowFloor.Source.ForCollectionLog() : DataWindowFloor.Source.ForCollectorTable(collector),
                 serverName, start, end, cancellationToken),
-            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            /* #12948: the collection log is not a collector's own table, so it has no run of its own to judge. */
+            watched: collector == "collection_log" ? null : DarlingMcpWindowNotice.WatchedByTable(postgres, collector, serverName, start, end, null, cancellationToken));
 
     /// <summary>Series were named and none has a sample in the window: say so, and list what the window did record.</summary>
     private static async Task<string> NoNamedSeriesAsync(
@@ -418,8 +413,7 @@ public sealed class DarlingMcpServerTrendTools
         var answer = everCollected
             ? DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {what} recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}",
                     coveredClaim: ". This server HAS collected them before, so this window is genuinely quiet rather than broken - widen hours_back to find the most recent samples."),
                 notice.AsHints()), notice)
@@ -561,6 +555,6 @@ public sealed class DarlingMcpServerTrendTools
         return Math.Round(value, places);
     }
 
-    private static string Stamp(DateTime value) =>
-        DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+    /* #11922: the store's collection_time is UTC, so a point's time carries the Z like every other instant in the reply. */
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
 }

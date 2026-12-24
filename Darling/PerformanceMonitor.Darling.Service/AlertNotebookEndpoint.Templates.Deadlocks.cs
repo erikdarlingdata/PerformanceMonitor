@@ -25,15 +25,11 @@ internal static partial class AlertNotebookEndpoint
     /// resolves through <see cref="ResolvedMetricOf"/> to this firing metric.</summary>
     private const string DeadlocksFiringMetric = "Deadlocks Detected";
 
-    /// <summary>Deadlocks Detected (spec §3), then the resolved server's own engine's cells (#8553,
-    /// <see cref="AuthoredContext.EngineKind"/>, the #8323 High CPU pattern). SQL Server: header, status,
-    /// <c>get_deadlock_detail</c> (limit 3), a deadlocks timeline with a blocking annotation, deadlocks by database (the
-    /// <c>deadlock-postmortem</c> panel specs, ported), then <c>get_deadlock_trend</c> over 24h. PostgreSQL (Aurora included):
-    /// <see cref="PgDeadlockCells"/>, the PostgreSQL deadlock list and graphs, and no SQL Server cell. With no engine (a
-    /// fleet-level store with no server, or a registry row no connect has stamped) the SQL Server cells and then the
-    /// PostgreSQL ones are emitted, and the wrong engine's cells answer empty or not collected. A cell for a read the engine
-    /// cannot answer is never drawn for a known engine: it would say "does not apply" or "No data in this window" about a
-    /// deadlock the service itself stored.</summary>
+    /// <summary>Deadlocks Detected, then the server's engine's cells (#8553, <see cref="AuthoredContext.EngineKind"/>). SQL Server:
+    /// header, status, <c>get_deadlock_detail</c> (limit 3), a deadlocks timeline with a blocking annotation, deadlocks by database
+    /// (the <c>deadlock-postmortem</c> panel specs), then <c>get_deadlock_trend</c> over 24h. PostgreSQL (Aurora included):
+    /// <see cref="PgDeadlockCells"/>, no SQL Server cell. With no engine both sets are emitted. A cell for a read the known engine
+    /// cannot answer is never drawn: it would say "does not apply" or "No data in this window" about a deadlock the service stored.</summary>
     private static JsonArray BuildDeadlockCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)

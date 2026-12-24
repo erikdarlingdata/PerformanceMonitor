@@ -4,9 +4,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4677: the one place the pg_stat_statements eviction caveat is worded, so the MCP tool, the web dashboard (which
-/// renders the MCP's <c>evictions.note</c>) and the Darling Viewer cannot drift apart. Null passes means unknown,
-/// never 0: 0 means the counter was read and no pass happened.
+/// #4677: the one place the pg_stat_statements eviction caveat is worded, so the MCP tool, the web dashboard and the Viewer agree.
+/// Null passes means unknown, never 0: 0 means the counter was read and no pass happened.
 /// </summary>
 public static class PgStatementEvictionNote
 {

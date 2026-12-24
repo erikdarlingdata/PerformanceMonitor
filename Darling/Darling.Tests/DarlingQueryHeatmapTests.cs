@@ -429,6 +429,7 @@ public sealed class DarlingQueryHeatmapLiveTests
                 caller to widen the window here would point them at the wrong problem.
             */
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-25), baseNow, ct);
 
             var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", idle.GetProperty("status").GetString());
@@ -478,6 +479,10 @@ public sealed class DarlingQueryHeatmapLiveTests
                 System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.RoundtripKind)).ToArray();
             Assert.Equal(times.OrderBy(t => t).ToArray(), times);
+            /* #11922: a bin is a UTC instant, so time_bucket and the first and last bin end in Z. */
+            Assert.All(cells, c => Assert.EndsWith("Z", c.GetProperty("time_bucket").GetString(), StringComparison.Ordinal));
+            Assert.EndsWith("Z", grid.GetProperty("first_time_bin").GetString(), StringComparison.Ordinal);
+            Assert.EndsWith("Z", grid.GetProperty("last_time_bin").GetString(), StringComparison.Ordinal);
 
             /*
                 The reported window has to be the window the read USED. Here it is by construction — the
@@ -544,7 +549,7 @@ public sealed class DarlingQueryHeatmapLiveTests
 
             /* ── the caps and the bounds REFUSE out of range rather than quietly rewriting them ── */
             var refusedRows = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, null, null, 5, 5000);
-            Assert.Contains("exceeds maximum of 1000", refusedRows, StringComparison.Ordinal);
+            Assert.Contains("exceeds maximum of 2016", refusedRows, StringComparison.Ordinal);
 
             /* #3897: both are the shared refusal envelope — `invalid`, naming the parameter — not bare sentences. */
             var refusedBucket = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, null, null, 0);
@@ -843,6 +848,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
             Assert.Contains("no collection of query_stats", outsideHints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
 
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-25), baseNow, ct);
 
             var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", idle.GetProperty("status").GetString());
@@ -866,6 +872,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
         {
             await SeedAsync(connection, ct, baseNow.AddHours(-3), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", baseNow.AddHours(-3), baseNow, ct);
 
             var cut = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
             Assert.Equal("empty", cut.GetProperty("status").GetString());
@@ -873,13 +880,13 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
             Assert.NotEqual(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
             var cutText = cut.GetProperty("message").GetString()!;
             Assert.StartsWith($"Query stats WERE collected for {ServerName} in the last 24 hours, but no capture recorded an execution", cutText, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage + " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.", cutText, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it. Delta-based collection also needs a SECOND cycle before the first non-zero row exists.", cutText, StringComparison.Ordinal);
             Assert.DoesNotContain("up and idle", cutText, StringComparison.Ordinal);
 
             var filtered = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24, database_name: Db));
             Assert.True(filtered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("a database_name filter matching nothing collected", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
-            Assert.DoesNotContain("Nothing in the part of the window", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains(" was watched, and nothing was found in it.", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
         });
     }
 

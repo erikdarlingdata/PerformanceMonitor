@@ -13,14 +13,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The investigation family of an alert (#5632, ruling Q9): the grain an agent investigation is grouped on, one open
-/// request per server, investigation family and 30-minute window. Finer than the notification families of
-/// <see cref="AlertFamily"/> (which split the monitor's own health and the daily reports from everything else): blocking
-/// and a slow query on one server are two incidents and start two agents.
-/// <para>Six families from the issue's draft (blocking, query performance, resources, availability, jobs, self-monitor)
-/// plus <see cref="Other"/> for custom and external alerts and for anything the map does not name. Reports and the
-/// recoveries the product delivers as alerts never start an investigation: <see cref="Of"/> answers null for them.
-/// Analysis findings take their family from their category (<see cref="AnalysisCategoryFamilies"/>).</para>
+/// The grain agent investigations group on (#5632): one open request per server, family and 30-minute window.
+/// Finer than <see cref="AlertFamily"/>, so blocking and a slow query start two agents.
+/// <para><see cref="Other"/> covers custom, external and unmapped alerts. Reports and delivered recoveries never
+/// start one (<see cref="Of"/> is null). Analysis findings map by category (<see cref="AnalysisCategoryFamilies"/>).</para>
 /// <para>The spellings are the store's: <c>investigation_requests.family</c> has a CHECK on exactly <see cref="All"/>.</para>
 /// </summary>
 public static class InvestigationFamily
@@ -50,11 +46,9 @@ public static class InvestigationFamily
     public static readonly IReadOnlyList<string> All = new[] { Blocking, QueryPerformance, Resources, Availability, Jobs, SelfMonitor, Other };
 
     /// <summary>
-    /// The investigation family of every metric in the <see cref="AlertFamily.Performance"/> family of
-    /// <see cref="AlertFamily.MetricFamilies"/>, by name. A null value is a recovery the product delivers as an alert:
-    /// it never starts an investigation. The family test fails when a performance metric is added to
-    /// <see cref="AlertFamily.MetricFamilies"/> without an entry here, so a new alert gets a deliberate family.
-    /// The other notification families map whole (<see cref="Of"/>).
+    /// The investigation family of each <see cref="AlertFamily.Performance"/> metric in
+    /// <see cref="AlertFamily.MetricFamilies"/>. Null is a recovery delivered as an alert: it never starts one. The family
+    /// test fails on a performance metric with no entry. Other notification families map whole (<see cref="Of"/>).
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string?> PerformanceMetricFamilies = new Dictionary<string, string?>(StringComparer.Ordinal)
     {
@@ -91,6 +85,8 @@ public static class InvestigationFamily
         ["Memory Dumps"] = Availability,
         /* #8890: a corruption or fatal error is an availability question first. */
         ["Severe Error"] = Availability,
+        /* #1119: a failed execution is mostly a report dataset query or a data source that failed, so it is read as a query performance question; it is never Other, which the census test reserves for custom and external alerts. */
+        ["Report Failure"] = QueryPerformance,
         /* Not in the draft: a missing backup or CHECKDB is a restorability gap, which sits beside Database State. */
         ["Backup Overdue"] = Availability,
         ["Log Backup Overdue"] = Availability,
@@ -99,9 +95,24 @@ public static class InvestigationFamily
         ["AG Replica Disconnected"] = Availability,
         ["AG Sync Fell Behind"] = Availability,
         ["AG Database Suspended"] = Availability,
+        ["Distributed AG Link Disconnected"] = Availability,
+        ["Distributed AG Link Not Healthy"] = Availability,
+        ["Distributed AG Lag"] = Availability,
         ["PostgreSQL Wraparound Risk"] = Availability,
         /* Not in the draft: a slot that holds WAL is a replication health problem before it is a disk one. */
         ["PostgreSQL Replication Slot Retention"] = Availability,
+        /* #12052: a key that runs out stops every insert into its table, an outage on a date. */
+        ["PostgreSQL Sequence Exhaustion"] = Availability,
+        /* #12096: an archiver that cannot ship WAL fills pg_wal until the server stops. */
+        ["PostgreSQL WAL Archiving Failing"] = Availability,
+        /* #12274: at the ceiling the server refuses new connections, an outage for the next client. */
+        ["PostgreSQL Connection Saturation"] = Availability,
+        /* #12274: a transaction left open holds the vacuum horizon back, the same family as the horizon alert it feeds. */
+        ["PostgreSQL Idle In Transaction"] = Blocking,
+        /* #12274: a standby that falls behind holds WAL on its primary and stops being a failover target, the family of the slot alert. */
+        ["PostgreSQL Replication Lag"] = Availability,
+        /* #12274: the PostgreSQL twin of "Volume Free Space". */
+        ["PostgreSQL Low Storage"] = Resources,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

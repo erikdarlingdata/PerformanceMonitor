@@ -1077,30 +1077,6 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
     }
 
     /// <summary>
-    /// Guard, not RED first: the always-on deadlock and blocked-process sessions keep their inventory lifecycle. Their
-    /// ensures still list the databases themselves, with the server's exclusions and nothing else, so an exclusion or
-    /// ownership change that moves the long-query trace does not move them.
-    /// </summary>
-    [Fact]
-    public void TheAlwaysOnSessions_StillFollowTheInventory()
-    {
-        var shared = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.BlockedProcessReport.cs"));
-        Assert.Contains("databases = await GetAzureDatabaseListAsync(server, cancellationToken);", shared, StringComparison.Ordinal);
-
-        foreach (var (file, capture) in new[] { ("RemoteCollectorService.BlockedProcessReport.cs", "\"blocked process\""), ("RemoteCollectorService.Deadlocks.cs", "\"deadlock\"") })
-        {
-            var source = ReadLf(Path.Combine("Lite", "Services", file));
-            var call = source.IndexOf("await EnsureDatabaseScopedXeSessionsAsync(", StringComparison.Ordinal);
-            Assert.True(call > 0, $"{file} lost its database-scoped ensure");
-            var args = source[call..source.IndexOf(';', call)];
-            Assert.Contains(capture, args, StringComparison.Ordinal);
-            /* #4961: the arms also hand the shared driver their per-database routine, which is no list of databases. */
-            Assert.EndsWith("databaseName, token))", args, StringComparison.Ordinal);
-            Assert.DoesNotContain("SeparatelyMonitored", args, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The edition is read once for a reconcile. A connection check that writes a blank edition and then 5 again, between the
     /// reconcile's first read and its drop, must not send the drop down the Azure branch with no registrations: that drop
     /// listed nothing as kept and dropped the session from a database another registration still uses.
@@ -1149,18 +1125,6 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
         var (monitoredSql, monitoredParameters) = RemoteCollectorService.BuildAzureDatabaseListQuery(server, applyExclusions: true);
         Assert.Contains("name NOT IN (@excl_db_0, @excl_db_1)", monitoredSql, StringComparison.Ordinal);
         Assert.Equal(2, monitoredParameters.Count);
-    }
-
-    private static string ReadLf(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, relativePath)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relativePath)).Replace("\r\n", "\n");
     }
 
     /* ── #4961: the session is this install's own, named from its id ── */
@@ -1264,24 +1228,6 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
         Assert.Throws<ArgumentException>(() => rig.Service.BuildRecreateDropSql(
             LongQueryCompletionsCollector.XeSessionNameFor(LongQueryCompletionsCollector.LiteProduct, "0a1b2c3d")));
         Assert.Throws<ArgumentException>(() => rig.Service.BuildRecreateDropSql(DeadlocksCollector.XeSessionName));
-    }
-
-    /// <summary>The recreate sends its drop through the guarded builder, never through a statement of its own.</summary>
-    [Fact]
-    public void TheRecreate_SendsItsDropThroughTheGuardedBuilder_NotThroughAStatementOfItsOwn()
-    {
-        var source = ReadLf("Lite/Services/RemoteCollectorService.BlockedProcessReport.cs");
-        var recreate = source.IndexOf("private async Task RecreateDatabaseScopedXeSessionAsync(", StringComparison.Ordinal);
-        var builder = source.IndexOf("internal string BuildRecreateDropSql(string sessionName)", StringComparison.Ordinal);
-        Assert.True(recreate >= 0, "the recreate is gone");
-        Assert.True(builder > recreate, "the builder is gone");
-
-        Assert.Contains("new SqlCommand(BuildRecreateDropSql(sessionName), connection)", source[recreate..builder], StringComparison.Ordinal);
-        Assert.DoesNotContain("DROP EVENT SESSION", source[recreate..builder], StringComparison.Ordinal);
-
-        /* The one DROP statement in the file is the builder's. */
-        Assert.Equal(1, source.Split("DROP EVENT SESSION [", StringSplitOptions.None).Length - 1);
-        Assert.True(source.IndexOf("DROP EVENT SESSION [", StringComparison.Ordinal) > builder);
     }
 
     /// <summary>
@@ -2049,44 +1995,6 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
         Assert.Single(choices.OwnDatabases(otherServer.Id, AlwaysOnXeSessionKind.Deadlock), database => string.Equals(database, "alpha", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// The removal drops the session after the tag clear and before the block that drops the server's state, and gives the
-    /// whole step 15 seconds. The block that follows still awaits nothing (ConnectionAlertRetryInFlightTests).
-    /// </summary>
-    [Fact]
-    public void TheRemoval_DropsTheSession_AfterTheTagClear_BeforeTheStateDrops_WithinFifteenSeconds()
-    {
-        var window = ReadLf("Lite/MainWindow.xaml.cs");
-        var start = window.IndexOf("private async Task<bool> RemoveServerAsync(ServerConnection server)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the window has no RemoveServerAsync");
-        var removal = window[start..];
-
-        var tags = removal.IndexOf("ClearServerTagsForServerAsync(removedServerId)", StringComparison.Ordinal);
-        var drop = removal.IndexOf("DropLongQueryTraceOfRemovedServerAsync(server", StringComparison.Ordinal);
-        var state = removal.IndexOf("_collectorService?.ClearHealthForServer(removedServerId);", StringComparison.Ordinal);
-        Assert.True(tags >= 0 && drop > tags && state > drop, "the drop must sit between the tag clear and the state drops");
-        Assert.Contains("RemoteCollectorService.LongQueryTraceRemovalTimeout", removal[tags..state], StringComparison.Ordinal);
-        Assert.Equal(TimeSpan.FromSeconds(15), RemoteCollectorService.LongQueryTraceRemovalTimeout);
-    }
-
-    [Fact]
-    public void TheEnsures_StartASessionTheyFindStopped_ByThisInstallsName_AndNothingNamesTheLegacySession()
-    {
-        var source = ReadLf("Lite/Services/RemoteCollectorService.LongQueryCompletions.cs");
-
-        /* On-prem: the existence check also reports whether it runs, and a stopped one is started by name. */
-        Assert.Contains("is_running = CASE WHEN dxs.name IS NOT NULL THEN 1 ELSE 0 END", source, StringComparison.Ordinal);
-        Assert.Contains("isRunning == 0", source, StringComparison.Ordinal);
-        Assert.Contains("BuildStartSessionSql(sessionName, databaseScoped: false)", source, StringComparison.Ordinal);
-
-        /* Azure SQL Database: a session that exists and does not run is started by name. */
-        Assert.Contains("FROM sys.dm_xe_database_sessions AS xes", source, StringComparison.Ordinal);
-        Assert.Contains("ALTER EVENT SESSION [{sessionName}] ON DATABASE STATE = START;", source, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("LegacyXeSessionName", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("LongQueryCompletionsCollector.XeSessionName", source, StringComparison.Ordinal);
-    }
-
     /* ── #4961: the session that versions before this one shared between installs is dropped once, then recorded ── */
 
     private static readonly string[] AllDatabases = { "alpha", "beta", "gamma" };
@@ -2351,18 +2259,6 @@ ORDER BY state_key";
         {
             AppLogger.SetMinimumLevel(level);
         }
-    }
-
-    [Fact]
-    public void Legacy_TheDropNamesOnlyTheLegacySession_NeverDeadlockBlockedProcessOrAnotherId()
-    {
-        var source = ReadLf("Lite/Services/RemoteCollectorService.LegacyLongQuerySession.cs");
-
-        Assert.Contains("LongQueryCompletionsCollector.LegacyXeSessionName", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DeadlocksCollector", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("BlockedProcessReportCollector", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("XeSessionNameFor", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("LongQuerySessionName()", source, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -16,10 +16,7 @@
 // silently, so a stray trailing comma costs you all of your settings at once, not one.
 //
 // If your settings.json carries "theme", delete it. An older copy of this file listed it
-// and Lite has never read it; the key is "color_theme", below. That is the drift this
-// reference now exists to stop: SettingsSampleTests derives the key list straight out of
-// App.xaml.cs and Mcp\McpSettings.cs and fails the build if this file and the loaders
-// disagree in either direction.
+// and Lite has never read it; the key is "color_theme", below.
 //
 // Values shown are the built-in defaults. Ranges marked "clamped" are enforced on READ:
 // an out-of-range number is pulled to the nearest legal value rather than rejected, so a

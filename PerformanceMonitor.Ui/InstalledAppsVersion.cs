@@ -14,11 +14,10 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The version Windows shows for a Setup.exe install under Settings &gt; Apps &gt; Installed apps: the
-/// <c>DisplayVersion</c> value of the install's entry beneath the current user's Uninstall key, named after the
-/// package id. The Setup.exe and the updater write major.minor.patch there (#8430), so every nightly of one release
-/// reads the same as the release itself. The app writes its full installed version over that value each time it
-/// starts, prerelease tag included, which is the version the About window shows.
+/// The version Windows shows for a Setup.exe install under Settings &gt; Apps &gt; Installed apps: the <c>DisplayVersion</c>
+/// of the install's entry beneath the current user's Uninstall key, named after the package id. The Setup.exe and the
+/// updater write major.minor.patch there (#8430). The app overwrites it with its full installed version (prerelease tag
+/// included, as the About window shows) each time it starts.
 /// </summary>
 public static class InstalledAppsVersion
 {
@@ -48,11 +47,9 @@ public static class InstalledAppsVersion
 
     /// <summary>
     /// Sets <c>DisplayVersion</c> of <paramref name="packageId"/>'s entry under <paramref name="uninstallRoot"/> to
-    /// <paramref name="installedVersion"/>, and returns whether it wrote. It writes nothing when the entry already
-    /// shows that version, which is every stable release. It writes nothing for a copy that was not installed (the
-    /// zip and the viewer folder beside the service have no package id and no installed version), for a portable
-    /// copy (it shares its package id with a Setup.exe install, and the entry describes that install), or when the
-    /// entry does not exist. It never creates an entry.
+    /// <paramref name="installedVersion"/>, and returns whether it wrote. It writes nothing when the entry already shows
+    /// that version, for a copy that was not installed (no package id), for a portable copy (it shares its package id with
+    /// a Setup.exe install) or when the entry does not exist. It never creates an entry.
     /// </summary>
     public static bool Stamp(RegistryKey uninstallRoot, string? packageId, string? installedVersion, bool isPortable)
     {

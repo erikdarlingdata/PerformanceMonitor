@@ -12,17 +12,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The resource-use-by-tag roll-up SQL (#5983, wave 2 of #5971), one statement per source. It lives in the storage layer so the
-/// MCP read <c>get_resource_use_by_tag</c> and the Darling viewer's by-tag view (#5988) run the same text. Every statement joins
-/// the materialised map <c>config.query_tag_map</c> (the map holds one tag per key, so a fact lands on at most one tag) and
-/// returns <c>server_id</c>, <c>tag_id</c> (NULL = no map row, the "untagged" bucket) and then the section's measures in the
-/// order <see cref="QueryTagRollupSection"/> lists them. Nothing evaluates a rule here: the map is the only thing joined.
-///
-/// <para>Parameters: $1 server ids (<c>integer[]</c>), $2 window start and $3 window end (naive UTC <c>timestamp</c>), except <see cref="QueryStoreSql"/>, which binds a start per server. The hourly
-/// statements also take $4, the rollup's materialisation ceiling, through <see cref="CeilingPlaceholder"/>.</para>
-/// <para>The sections are never added together: the plan cache and Query Store count the same executions, and procedures overlap
-/// both. A caller key (blocking and deadlock rows) is <c>application, login, host, database</c> joined by <c>U+001F</c>, the key
-/// the collectors' sighting hook builds (#5980); an object key is <c>database.schema.name</c>.</para>
+/// Resource use by query tag (#5983), one statement per source, shared by <c>get_resource_use_by_tag</c> and the
+/// Viewer's by-tag view (#5988). Every statement returns <c>server_id</c>, <c>tag_id</c> (NULL = untagged) and the
+/// <see cref="QueryTagRollupSection"/> measures, one tag per key.
+/// <para>$1 server ids, $2/$3 window (naive UTC), except <see cref="QueryStoreSql"/>. Hourly statements bind the rollup
+/// ceiling as $4 (<see cref="CeilingPlaceholder"/>).</para>
+/// <para>Sections are never added together, since they count the same executions. A caller key is
+/// <c>application, login, host, database</c> joined by <c>U+001F</c> (#5980), an object key <c>database.schema.name</c>.</para>
 /// </summary>
 public static class QueryTagRollupSql
 {
@@ -80,23 +76,12 @@ public static class QueryTagRollupSql
         """;
 
     /// <summary>
-    /// Query Store: <c>collect.query_store_interval_wide</c> (the latest snapshot per interval), averages weighted by executions. ONE
-    /// statement for every server the gate allowed (#6794): it took one statement per server before, run in sequence, 42 of them on a
-    /// 42-server store. Each server keeps its own lower bound, the gate's <c>ReadStart</c>, so a server's rows are exactly the rows the
-    /// per-server statement returned. Parameters differ from the other statements: $1 the allowed server ids (<c>integer[]</c>), $2 each
-    /// server's read start in the same order (<c>timestamp[]</c>), $3 window end, $4 the earliest read start, which repeats the
-    /// <c>first_execution_time</c> floor as a constant so the day partitions below it are pruned (the table is partitioned on that column).
-    /// <para>The per-server start on <c>collection_time</c> is written <c>collection_time - read_start &gt;= interval '0'</c> on purpose, and
-    /// there is no constant <c>collection_time</c> floor: either one lets the planner AND the partition's <c>collection_time</c> index into
-    /// every server's scan, and that index is not keyed by server, so each of the 42 loops walked the whole day's entries (about 10 million
-    /// per loop). Measured on one production store with 42 servers over 24 hours, warm: 13.0 s with the index, 6.0 s without; each server's
-    /// scan is the <c>(server_id, first_execution_time)</c> range instead. The upper bound is written the same way,
-    /// <c>$3 - collection_time &gt;= interval '0'</c> (#6800 part 2, step 3a). It was a plain <c>collection_time &lt;= $3</c> once, on the
-    /// belief that $3 is at or near now and keeps almost every row, so the planner has no reason to use the index for it. Step 2b measured
-    /// otherwise: with the window end 6 hours back the planner chose the <c>collection_time</c> index for that bound alone, the bitmap went
-    /// lossy, and the run took 367 ms against 330 ms at now on a 30-server seed. That index inside the per-server loop is the 13.0 s case
-    /// above, and this statement serves every one-server read and every fleet read the route falls back from (a store before the backfill,
-    /// an <c>as_of</c> older than the built hours). The two forms keep the same rows.</para>
+    /// Query Store from <c>query_store_interval_wide</c>, one statement for all gated servers with per-server lower bounds
+    /// (#6794). $1 server ids, $2 read starts, $3 window end, $4 the earliest start, a constant floor that prunes day
+    /// partitions.
+    /// <para>The <c>collection_time</c> bounds are written as interval differences on purpose: plain bounds let the planner
+    /// use the partition's <c>collection_time</c> index, which is not keyed by server, so each per-server loop walks the
+    /// whole day (#6800).</para>
     /// </summary>
     public static readonly string QueryStoreSql = $$"""
         SELECT q.server_id, m.tag_id,
@@ -121,63 +106,20 @@ public static class QueryTagRollupSql
         """;
 
     /// <summary>
-    /// The fleet form of <see cref="QueryStoreSql"/> (#6800 part 2, step 2): the same six measures per <c>(server_id, tag_id)</c>, with the
-    /// whole hours the hourly builder has done read from <c>collect.query_store_hash_hourly</c> and the rest from the wide table.
-    /// <see cref="QueryTagRollupHashRoute"/> decides which is which. Parameters: the hourly arms' four first (#7240 step 4): $1 the servers they read
-    /// (<c>integer[]</c>) and $2, $3, $4 the gaps inside the hour ranges that the arms must not read, as parallel arrays (server
-    /// <c>integer[]</c>, gap start and gap end <c>timestamp[]</c>, each gap <c>[start, end)</c>); then $5 the
-    /// window end, then three per wide range: the servers that share it (<c>integer[]</c>), its <c>from</c> and its <c>to</c> (each range
-    /// <c>[from, to)</c>), the first range at $6, $7 and $8.
-    /// With <paramref name="days"/> (#6800 step 3c) the day pairs come next as $6 (day start <c>timestamp[]</c>) and $7 (server <c>integer[]</c>), probed in
-    /// <c>collect.query_store_hash_daily</c> with the same partials, and the first range moves to $8, $9 and $10.
-    /// The hourly arms' ranges come last, two per range: its <c>from</c> and its <c>to</c> (each range <c>[from, to)</c>), one arm for each of the
-    /// <paramref name="hourlyRanges"/> (at least one: with no range the lone arm takes NULL bounds and reads nothing).
-    /// <para>Every arm yields six partials per <c>(server_id, tag_id)</c> (sums of the weighted products and of the counts, the maximum of
-    /// the memory), and the final GROUP BY adds the arms: SUM of the sums, MAX of the maximum, so adding the arms
-    /// gives the wide statement's total. The tag map is joined inside each arm (#7240 step 5), a LEFT join on its primary key
-    /// <c>(server_id, key_kind, key)</c>, so a hash has at most one tag and an untagged hash keeps its row under a null <c>tag_id</c>. The
-    /// COALESCE and the cast to <c>double precision</c> are today's, applied after the arms are added.</para>
-    /// <para>The hourly arms (#7240 step 4) are one range on <c>hour</c> for each run of hours some server reads from the table (so the whole days the day table answers are never scanned), for the servers in scope, less the gaps: <see cref="QueryTagRollupHashRoute.HourlyRead"/>
-    /// derives the gaps from the plan's table pairs, so a gap is every hour of a server inside the range that is not one of its table
-    /// pairs (an hour not built, a stale pair, an hour a day row answers, an hour before the server's own start), and an anti-join removes
-    /// them. It replaces the <c>unnest</c> of every <c>(hour, server)</c> pair, which the planner merge-joined against
-    /// <c>ix_query_store_hash_hourly_hour_server</c>. Each arm is grouped by <c>(server_id, tag_id)</c> after the tag join, so the
-    /// hourly arm sends out one row per server and tag, not one per hash. Step 4 grouped it by <c>(server_id, query_hash)</c>
-    /// before the <c>UNION ALL</c>: on the 210-server load-test store that was 2.05 million groups in one process under a
-    /// <c>Parallel Append</c>, a hash aggregate that wrote 1.34 GB, which the 1 GB <c>temp_file_limit</c> of the <c>mcp</c> and <c>viewer</c>
-    /// roles refuses. Sums stay sums and the memory maximum stays a maximum, so the final totals are the same.</para>
-    /// <para>#7365: an hourly arm reads its range with plain bounds on <c>hour</c>, which a parallel scan can split between workers (the
-    /// <c>unnest</c> of the ranges the arm was joined to is a function scan, which one process reads whole), and the arm aggregates inside
-    /// its own query level, so <c>(server_id, tag_id)</c> are columns of the tables the planner has statistics for: it sees a handful of
-    /// groups and picks a hash aggregate per worker. A flat statement (no GROUP BY in the arms, one at the top) hides both columns behind
-    /// the <c>UNION ALL</c>, where the planner has no statistics, guesses 200 values for each, 40,000 groups, and at a small
-    /// <c>work_mem</c> or after some <c>ANALYZE</c> runs sorts every row of the hourly arm for a group aggregate instead (about 14,000
-    /// temp blocks on the million-row test seed). One arm per range and not one <c>EXISTS</c> over the range list: the semi-join takes one
-    /// ninth of the rows as two default inequality selectivities, so the arm looks far smaller than it is, and its tag-map and gap joins
-    /// can turn into merge joins that sort the hourly rows; the plain bounds around the list would also read every hour between the
-    /// first and the last range, the days the day table answers. A pair is read by the hourly arm only when it is a table pair and by a wide arm only when its hour lies in a
-    /// wide range, and the plan keeps those two sets apart. The wide side is one arm per DISTINCT <c>[from, to)</c>
-    /// (<paramref name="wideRanges"/>: every server that shares the tail shares one scan of it), and each arm carries its own numbered
-    /// parameters. Its bounds on <c>collection_time</c> are written plainly so a scan by <c>collection_time</c> is possible, which a
-    /// per-server loop must not use (<see cref="QueryStoreSql"/> explains the 13.0 s it cost), and its <c>first_execution_time</c> floor is
-    /// the range's own start less the purge margin, the same floor the builder uses for the hour and the wide statement's own for the first
-    /// range. Why one arm each and not one <c>CROSS JOIN LATERAL</c> over the ranges: inside a lateral the bounds are the outer row's values,
-    /// so the planner cannot see how wide a range is (the head of a window and its tail look alike), takes the range for selective, and adds
-    /// the <c>first_execution_time</c> index to the scan by <c>collection_time</c>; that index returns every row of the window and its
-    /// servers, so each range paid for the whole window's index entries and the bitmap went lossy. With the values in the arm the planner
-    /// sees the real range and scans <c>collection_time</c> alone. A constant floor shared by all ranges was tried first and did not stop
-    /// it (PR notes).</para>
-    ///
-    /// <para>The wide arms bound <c>first_execution_time</c> above by the earlier of the range's own end and the window end, plus
-    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/> (#6847). <see cref="QueryStoreSql"/> bounds by the window end. The slack's
-    /// reasons (#5523) are about a row's <c>collection_time</c>, not the window: a row collected before the range's end holds a first
-    /// execution at most the monitored clock's lead plus a collection cycle after that, which the 12 hours cover. A bound at the window end
-    /// let a range early in the window run its <c>(server_id, first_execution_time)</c> index range up to 12 hours past the WINDOW's end,
-    /// which PostgreSQL could then AND into the scan of <c>collection_time</c> and read the window's index entries to serve one range.
-    /// The table arm and the day arm have no such bound, because the hour and day rows do not carry the column. So the routed answer
-    /// equals <see cref="QueryStoreSql"/> except for a row whose first execution is more than 12 hours after its range's end (a monitored
-    /// server whose clock runs more than 12 hours fast, which the slack already leaves out): the statement drops it from a window it would
-    /// count in a wider one, and the tables keep it every time.</para>
+    /// Fleet form of <see cref="QueryStoreSql"/> (#6800): built whole hours from <c>query_store_hash_hourly</c>, the rest
+    /// from the wide table (<see cref="QueryTagRollupHashRoute"/>). $1 hourly servers, $2 to $4 their gaps (half-open),
+    /// $5 window end, then (with <paramref name="days"/>) day pairs $6/$7, three per wide range, then two per hourly range
+    /// (<paramref name="hourlyRanges"/>, at least one).
+    /// <para>Arms yield partials per <c>(server_id, tag_id)</c>, and the tag map is a LEFT join inside each so untagged
+    /// hashes stay (#7240). Hourly arms group after the join, not by <c>query_hash</c>, or the aggregate spills past the
+    /// <c>mcp</c> and <c>viewer</c> roles' <c>temp_file_limit</c>.</para>
+    /// <para>One arm per range with plain <c>hour</c> bounds, so the planner gets statistics on <c>(server_id, tag_id)</c>
+    /// and hash aggregates, rather than a <c>UNION ALL</c> or <c>EXISTS</c> form (#7365). Each wide range
+    /// (<paramref name="wideRanges"/>) has its own parameters, since <c>CROSS JOIN LATERAL</c> hides its width. Its plain
+    /// <c>collection_time</c> bounds must not be used by the per-server loop (<see cref="QueryStoreSql"/>).</para>
+    /// <para>Wide arms cap <c>first_execution_time</c> at the range end plus
+    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/> (#6847), not the window end, so the result differs only
+    /// for a row first executed more than 12 hours after its range end (a clock more than 12 hours fast).</para>
     /// </summary>
     public static string QueryStoreRoutedSqlFor(int wideRanges, bool days = false, int hourlyRanges = 1)
     {
@@ -325,6 +267,66 @@ public static class QueryTagRollupSql
         GROUP BY f.server_id, m.tag_id
         """;
 
+    /// <summary>
+    /// The plan cache with whole built hours (#11982): rollup over <c>[$4, $5)</c>, raw over the edges <c>($2, $4)</c> and
+    /// <c>[$5, $3]</c>, no overlap (<see cref="QueryTagRollupIoMid.Plan"/>), so the total equals
+    /// <see cref="PlanCacheRawSql"/>'s. $1 server ids, $2/$3 window.
+    /// </summary>
+    public static readonly string PlanCacheMidSql = MidSql(
+        "collect.query_stats_io_hourly", "collect.query_stats", "hash", alias => $"{alias}.query_hash");
+
+    /// <summary>#11982: <see cref="PlanCacheMidSql"/>'s procedures twin, over <c>collect.procedure_stats_io_hourly</c> and <c>collect.procedure_stats</c>.</summary>
+    public static readonly string ProceduresMidSql = MidSql(
+        "collect.procedure_stats_io_hourly", "collect.procedure_stats", "object",
+        alias => $"COALESCE({alias}.database_name, '') || '.' || COALESCE({alias}.schema_name, '') || '.' || COALESCE({alias}.object_name, '')");
+
+    private static string MidSql(string hourlyTable, string rawTable, string keyKind, System.Func<string, string> key)
+    {
+        string Arm(string alias, string measures, string where) => $"""
+                SELECT {alias}.server_id, m.tag_id,
+                       {measures}
+                FROM {(alias == "f" ? hourlyTable : rawTable)} AS {alias}
+                LEFT JOIN config.query_tag_map AS m
+                       ON m.server_id = {alias}.server_id AND m.key_kind = '{keyKind}'
+                      AND m.key = {key(alias)}
+                WHERE {alias}.server_id = ANY($1)
+                {where}
+                GROUP BY {alias}.server_id, m.tag_id
+            """;
+
+        const string hourlyMeasures = """
+            SUM(f.worker_time_sum) AS cpu_ms,
+                       SUM(f.elapsed_time_sum) AS duration_ms,
+                       SUM(f.logical_reads_sum) AS logical_reads,
+                       SUM(f.logical_writes_sum) AS logical_writes,
+                       SUM(f.execution_count_sum) AS executions
+            """;
+        const string rawMeasures = """
+            SUM(q.delta_worker_time) AS cpu_ms,
+                       SUM(q.delta_elapsed_time) AS duration_ms,
+                       SUM(q.delta_logical_reads) AS logical_reads,
+                       SUM(q.delta_logical_writes) AS logical_writes,
+                       SUM(q.delta_execution_count) AS executions
+            """;
+        var filter = $"AND   q.{TimescaleSupport.IntervalHonestSourceFilter}";
+        return $"""
+            SELECT p.server_id, p.tag_id,
+                   CAST(COALESCE(SUM(p.cpu_ms), 0) AS double precision) AS cpu_ms,
+                   CAST(COALESCE(SUM(p.duration_ms), 0) AS double precision) AS duration_ms,
+                   CAST(COALESCE(SUM(p.logical_reads), 0) AS double precision) AS logical_reads,
+                   CAST(COALESCE(SUM(p.logical_writes), 0) AS double precision) AS logical_writes,
+                   CAST(COALESCE(SUM(p.executions), 0) AS double precision) AS executions
+            FROM (
+            {Arm("f", hourlyMeasures, "AND   f.bucket >= $4\n                AND   f.bucket < $5")}
+                UNION ALL
+            {Arm("q", rawMeasures, "AND   q.collection_time > $2\n                AND   q.collection_time < $4\n                " + filter)}
+                UNION ALL
+            {Arm("q", rawMeasures, "AND   q.collection_time >= $5\n                AND   q.collection_time <= $3\n                " + filter)}
+            ) AS p
+            GROUP BY p.server_id, p.tag_id
+            """;
+    }
+
     private const string BlockedKey =
         "COALESCE(r.blocked_client_app, '') || chr(31) || COALESCE(r.blocked_login_name, '') || chr(31) || COALESCE(r.blocked_host_name, '') || chr(31) || COALESCE(r.database_name, '')";
 
@@ -333,8 +335,8 @@ public static class QueryTagRollupSql
 
     /// <summary>
     /// The two arms over one relation <c>r</c>: a row lands on the blocked side's tag (blocked) and on the blocking side's tag
-    /// (caused). <paramref name="with"/> is empty or a WITH list ending in a comma-free CTE; <paramref name="armWhere"/> is the
-    /// extra predicate on <c>r</c> (empty when the CTE already applied the window).
+    /// (caused). <paramref name="with"/> is empty or a WITH list ending in a comma-free CTE. <paramref name="armWhere"/> is the extra
+    /// predicate on <c>r</c>, empty when the CTE already applied the window.
     /// </summary>
     private static string BlockingSql(string with, string source, string armWhere, string blockedCount, string causedCount) => $"""
         {with}SELECT s.server_id, s.tag_id,
@@ -357,14 +359,10 @@ public static class QueryTagRollupSql
         """;
 
     /// <summary>
-    /// Blocking, blocked-process reports (#7163): the wait lands on the blocked side's tag (blocked) and on the blocking side's
-    /// tag (caused). The reports are collapsed to WAITS first (<see cref="BlockingWaits.WaitsCteSql"/>, the definition the
-    /// alert, the fleet tile and the daily summary share): SQL Server writes a report every threshold interval, each carrying
-    /// the wait so far, so summing the rows added a wait up about eleven times over a one-minute wait. <c>blocked_ms</c> and
-    /// <c>caused_ms</c> are the longest report of each wait and the counts are waits; a parallel query's thread waiting on its own
-    /// session is no wait (<see cref="BlockingWaits.NotSelfWaitSql"/>). The tag keys are the longest report's caller columns.
-    /// <see cref="EventFloorPlaceholder"/> (#7204) adds the <c>collection_time</c> floor ($4) inside the CTE, so the chunk exclusion applies before the collapse.
-    /// The columns keep the names <c>blocked_reports</c> and <c>caused_reports</c>, the section's contract.
+    /// Blocked-process reports (#7163): the wait lands on the blocked and blocking sides' tags. Reports are collapsed to
+    /// waits first (<see cref="BlockingWaits.WaitsCteSql"/>), as SQL Server repeats each wait every threshold interval.
+    /// Self-waits are excluded (<see cref="BlockingWaits.NotSelfWaitSql"/>). <see cref="EventFloorPlaceholder"/> puts the
+    /// floor inside the CTE so chunks are excluded first (#7204).
     /// </summary>
     public static readonly string BlockingReportsSql = BlockingSql(
         "WITH " + BlockingWaits.WaitsCteSql(
@@ -393,6 +391,33 @@ public static class QueryTagRollupSql
         AND   collection_time >= $5
         ORDER BY deadlock_time DESC, deadlock_id DESC
         LIMIT $4
+        """;
+
+    /// <summary>
+    /// PostgreSQL active-session samples grouped by the identity a tag rule matches, resolved in C# by
+    /// <c>PgQueryTagRules</c> (#12363). Window is (start, end]. Sessions are stored past collector floors, so counts are
+    /// samples, not CPU time. <c>client_addr</c> is stripped of its mask (#12643).
+    /// <c>comment_maybe_cut_samples</c> counts statement text cut at <c>track_activity_query_size</c>.
+    /// </summary>
+    public const string PgSessionSamplesSql = """
+        SELECT
+            server_id,
+            application_name,
+            username,
+            split_part(client_addr, '/', 1)                                            AS client_addr,
+            database_name,
+            COUNT(*) FILTER (WHERE state = 'active')                                   AS active_session_samples,
+            COUNT(*) FILTER (WHERE state = 'active' AND wait_event_type IS NOT NULL)   AS waiting_session_samples,
+            comment_tags,
+            COUNT(*) FILTER (WHERE state = 'active' AND comment_maybe_cut)             AS comment_maybe_cut_samples
+        FROM collect.pg_session_states
+        WHERE server_id = ANY($1)
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   coalesce(backend_type, 'client backend') = 'client backend'
+        AND   NOT coalesce(state_is_redacted, false)
+        GROUP BY server_id, application_name, username, split_part(client_addr, '/', 1), database_name, comment_tags
+        HAVING COUNT(*) FILTER (WHERE state = 'active') > 0
         """;
 
     /// <summary>The map rows for the deadlock processes: only the servers in the call ($1) and only the caller keys the window's processes carry ($2), never every caller row of the fleet.</summary>
@@ -433,6 +458,10 @@ public sealed record QueryTagRollupSection(string Name, IReadOnlyList<QueryTagRo
     /// <summary>DMV blocking snapshots.</summary>
     public static readonly QueryTagRollupSection BlockingSnapshots = new("blocking_snapshots",
         [new("blocked_ms"), new("caused_ms"), new("blocked_snapshots"), new("caused_snapshots")], "blocked_ms");
+
+    /// <summary>PostgreSQL (#12363): sampled active sessions from the stored session samples. Sample counts, not time and not CPU.</summary>
+    public static readonly QueryTagRollupSection PgActiveSessions = new("pg_active_sessions",
+        [new("active_session_samples"), new("waiting_session_samples")], "active_session_samples");
 
     /// <summary>Deadlocks: the count of graphs holding the tag (not additive) and the processes of the tag.</summary>
     public static readonly QueryTagRollupSection Deadlocks = new("deadlocks",

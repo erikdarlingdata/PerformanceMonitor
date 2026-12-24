@@ -81,7 +81,7 @@ public sealed class ViewerFinOpsObjectHeatmapDisplayZoneTests
             }
             await using var dataService = new ViewerDataService(connectionString);
             var tab = new FinOpsTab();
-            tab.Initialize(dataService);
+            tab.Initialize(dataService, serverStore: null);
             tab.SetServers([new DarlingServer(ServerId, ServerName, ServerName, true, null)], ServerId);
             var window = new Window { Content = tab, Width = 1000, Height = 700, Left = 0, Top = 0 };
             StaTestThread.ShowOffScreen(window);

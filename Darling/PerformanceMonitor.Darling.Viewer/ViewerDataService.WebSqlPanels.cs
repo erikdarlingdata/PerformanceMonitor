@@ -15,10 +15,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #6388: the SQL Server panels the web had and the Viewer lacked, each fed by the SAME store read the web endpoint's
-/// MCP tool calls (the read moved to <c>PerformanceMonitor.Darling.Storage</c> so both hosts run one text). The Viewer
-/// passes its own interactive command deadline, except for the Extension Install Census, whose reader pins the MCP read
-/// deadline itself; the rows come back as the shared read's own records, which the grids bind to directly or wrap for display
+/// #6388: the SQL Server panels the web had and the Viewer lacked, each fed by the same store read the web endpoint's MCP tool
+/// calls (in <c>PerformanceMonitor.Darling.Storage</c>). The Viewer passes its own interactive command deadline, except the
+/// Extension Install Census, whose reader pins the MCP read deadline. The grids bind to the shared read's records or wrap them
 /// (the Resource Semaphore grids null what the web nulls).
 /// </summary>
 public sealed partial class ViewerDataService

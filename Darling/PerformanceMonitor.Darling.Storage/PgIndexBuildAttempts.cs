@@ -14,12 +14,11 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9289: the record of a start-path index build that ran out of time. A build that times out rolls back whole, and without a record every
-/// later start retried it the same way and held the collectors for the full per-statement timeout (the nightly restart included), so the
-/// index never landed. The record holds when the attempt was made, the table's uncompressed heap pages then, and how long the build ran.
-/// <see cref="PgTableTuning"/> skips the build while the record is under <see cref="RetryAfter"/> old and the table is no smaller than it
-/// was. One row per index name, in a runtime table created beside the first record (like <c>collect.module_map_state</c>; not a migration).
-/// A successful build deletes the row.
+/// #9289: the record of a start-path index build that ran out of time. A build that times out rolls back whole, so without a record every
+/// later start retried it and held the collectors for the full per-statement timeout, and the index never landed. The record holds the
+/// attempt time, the table's uncompressed heap pages then and how long the build ran. <see cref="PgTableTuning"/> skips the build while the
+/// record is under <see cref="RetryAfter"/> old and the table is no smaller than it was. One row per index name, in a runtime table created
+/// beside the first record (like <c>collect.module_map_state</c>, not a migration). A successful build deletes the row.
 /// </summary>
 internal static class PgIndexBuildAttempts
 {

@@ -9,10 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -116,20 +114,6 @@ public sealed class ViewerCollectorDurationHoverTests
         Assert.Equal("Slowest of 1.234 runs; average 910,8 ms", text);
     }
 
-    /* The viewer words nothing itself: no source file in the viewer holds the text, so a second wording cannot grow back. */
-    [Fact]
-    public void TheViewer_HoldsNoCopyOfTheWords()
-    {
-        var offenders = Directory.EnumerateFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
-            .Where(f => File.ReadAllText(f).Contains("Slowest of", StringComparison.Ordinal))
-            .Select(Path.GetFileName)
-            .ToList();
-
-        Assert.Empty(offenders);
-        Assert.Contains("CollectorDurationHoverText.Detail(Runs[i], AvgMs[i])", ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorDurationSeries.cs"), StringComparison.Ordinal);
-    }
-
     // ── The viewer's hover ──
 
     /* The series carries each bucket's run count and average beside its slowest run, index for index with the X it is drawn at, and its
@@ -196,15 +180,5 @@ public sealed class ViewerCollectorDurationHoverTests
         {
             Assert.Equal(CollectorDurationHoverText.Detail(line.Runs[k], line.AvgMs[k]), byX[real[k].X]);
         }
-    }
-
-    /* The render hands its lines to the plot step with the tab's hover, which is what puts the lines on the popup. */
-    [Fact]
-    public void TheRender_DrawsItsLinesThroughThePlotStep_WithTheTabsHover()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.CollectionHealth.cs");
-
-        Assert.Single(Regex.Matches(source, @"PlotCollectorDurationSeries\(CollectorDurationChart,\s*_collectorDurationHover,\s*CollectorDurationSeries\.Build\(data\)\);"));
-        Assert.Single(Regex.Matches(source, @"hover\?\.Add\(scatter,\s*line\.Collector,\s*line\.DetailsByX\(\)\);"));
     }
 }

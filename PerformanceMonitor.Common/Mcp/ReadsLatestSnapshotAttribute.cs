@@ -28,13 +28,10 @@ public enum LatestSnapshotShape
 }
 
 /// <summary>
-/// Declares that an MCP tool reads the latest snapshot and says so on its payload: it publishes
-/// <c>captured_at</c> (and, for the shapes that take a window, <c>age_seconds</c> / <c>window</c>), because
-/// "latest" is a time and an agent that cannot see it reads every such answer as "now" (#3541 A10). The
-/// declaration lives with the tool, on both products, so adding a latest read is one attribute on the tool
-/// rather than a row in a test-side roster (#5950). <c>McpLatestSnapshotStampTests</c> reflects over it: every
-/// tool that carries it must behave as its <see cref="Shape"/> requires, and a tool that publishes a
-/// <c>captured_at</c> without carrying it fails by name.
+/// Declares that an MCP tool reads the latest snapshot and says so on its payload: it publishes <c>captured_at</c> (and, for shapes
+/// that take a window, <c>age_seconds</c> / <c>window</c>), because an agent that cannot see "latest" reads the answer as "now" (#3541).
+/// <c>McpLatestSnapshotStampTests</c> reflects over it: a tool that carries it must behave as its <see cref="Shape"/> requires, and a
+/// tool that publishes <c>captured_at</c> without it fails by name (#5950).
 /// </summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
 public sealed class ReadsLatestSnapshotAttribute : Attribute

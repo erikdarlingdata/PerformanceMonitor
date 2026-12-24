@@ -784,7 +784,7 @@ public sealed class ClientTimeoutsToolLiveTests
             Assert.True(body.GetProperty("budget_truncated").GetBoolean());
             var note = body.GetProperty("budget_note").GetString()!;
             Assert.Contains($"only {returned}", note, StringComparison.Ordinal);
-            Assert.Contains($"{limit - returned} were left out", note, StringComparison.Ordinal);
+            Assert.Contains($"{limit - returned} {(limit - returned == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
             Assert.Contains("as_of", note, StringComparison.Ordinal);
             Assert.Contains("collected_at", note, StringComparison.Ordinal);
             Assert.DoesNotContain("event_time", note, StringComparison.Ordinal);
@@ -891,7 +891,7 @@ public sealed class ClientTimeoutsToolLiveTests
             var note = body.GetProperty("budget_note").GetString()!;
             Assert.Contains("matched_calls", note, StringComparison.Ordinal);
             Assert.Contains($"only {returned} of the {WideMatchedCalls} matched calls fit", note, StringComparison.Ordinal);
-            Assert.Contains($"{WideMatchedCalls - returned} were left out", note, StringComparison.Ordinal);
+            Assert.Contains($"{WideMatchedCalls - returned} {(WideMatchedCalls - returned == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
             Assert.Contains("limit", note, StringComparison.Ordinal);
             Assert.DoesNotContain("as_of", note, StringComparison.Ordinal);
             Assert.DoesNotContain("hours_back", note, StringComparison.Ordinal);

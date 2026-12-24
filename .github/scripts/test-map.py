@@ -57,7 +57,7 @@ PATHLIKE = re.compile(r"^[\w.\-*]+(?:/[\w.\-*]+)*/?$")
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 IDENT = re.compile(r"\b[A-Z][A-Za-z0-9_]{2,}\b")
 FILE_EXT = {"cs", "js", "css", "xaml", "sql", "ps1", "yml", "yaml", "json", "html", "csproj", "props", "targets",
-            "md", "xml", "sh", "py", "psm1", "psd1", "txt", "config", "svg", "resx", "mjs", "conf", "ini", "cmd", "bat"}
+            "md", "xml", "sh", "py", "jsonl", "psm1", "psd1", "txt", "config", "svg", "resx", "mjs", "conf", "ini", "cmd", "bat"}
 MAX_BASENAME_MATCHES = 25
 MAX_TOOL_FILES = 6
 MEMBER_REF = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\.([A-Z][A-Za-z0-9_]{2,})\b")
@@ -127,7 +127,7 @@ KEEP_DARLING_TREE = frozenset({
 MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a type declared in more files than the cap
 # A repo path written in a comment or doc cref (`Lite/Analysis/AnomalyDetector.cs:120`): the author names the file the
 # class pins, so a change to it selects the class (#5459 slice 4, the Darling/Lite twin pairs).
-COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z]{1,8})\b")
+COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b")
 TEST_DIR = re.compile(r"(^|/)[\w.]*Tests?/")
 SKIP_DIRS = ("bin/", "obj/", "node_modules/")
 

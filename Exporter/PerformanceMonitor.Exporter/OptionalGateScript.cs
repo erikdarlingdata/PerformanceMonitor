@@ -3,9 +3,9 @@ using System.Text;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Builds the optional-table EXPLAIN gate SQL: one <c>EXPLAIN (COSTS OFF)</c> per window/snapshot table, taken from
-/// the real <see cref="SqlBuilder.BuildOptionalSelect(OptionalTable, IReadOnlyList{string})"/>, plus the
-/// collector-schedule check. Pure text; it never connects to a store.
+/// Builds the optional-table EXPLAIN gate SQL: one <c>EXPLAIN (COSTS OFF)</c> per window/snapshot table from
+/// <see cref="SqlBuilder.BuildOptionalSelect(OptionalTable, IReadOnlyList{string})"/>, plus the collector-schedule check.
+/// Pure text, never connects.
 /// </summary>
 public static class OptionalGateScript
 {
@@ -39,12 +39,9 @@ public static class OptionalGateScript
                 continue;
             }
 
-            // The projection must name only columns every table has. `server_name` is not one: about a third of the
-            // registry has no such column (the name is looked up from server_id, or there is no server at all), and a
-            // missing column fails the whole script. A window table projects its time column, which the window read
-            // needs anyway. A snapshot table has no time column and no other column every table shares, so it reads
-            // `*`: BuildOptionalSelect quotes every name (a quoted "*" is a column that does not exist), so a
-            // placeholder name is swapped for the star afterwards.
+            // Project only columns every table has: about a third of the registry has no `server_name`, and a missing column fails the
+            // whole script. A window table projects its time column. A snapshot table has none, so it reads `*`: BuildOptionalSelect
+            // quotes every name (a quoted "*" does not exist), so a placeholder is swapped for the star afterwards.
             var columns = table.Kind == OptionalTableKind.Snapshot
                 ? new[] { SnapshotStarPlaceholder }
                 : new[] { table.TimeColumn! };

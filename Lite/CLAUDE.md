@@ -8,7 +8,7 @@
 - `Analysis/`, `Investigations/`: findings and investigation notes.
 
 ## Where things live
-- The DuckDB store is `monitor.duckdb` under the user's local app data. The `duckdb` skill (`.claude/skills/duckdb/SKILL.md`) has the path and the read-only rule for querying it while Lite runs.
+- The DuckDB store is `monitor.duckdb` under the user's local app data. The `duckdb` skill (`.claude/skills/duckdb/SKILL.md`) has the path and the read-only rule for querying it while Lite is closed. A running Lite holds the file, so use its MCP tools then.
 - MCP tools: `Mcp/Mcp*Tools.cs`. Each tool's `Description(...)` is one long line, so pipe grep through `cut -c1-200`.
 
 ## Tests

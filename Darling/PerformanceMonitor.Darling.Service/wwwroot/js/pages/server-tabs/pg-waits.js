@@ -56,14 +56,46 @@ export function pgWaitTrendSpecs(ctx) {
   ];
 }
 
+/* #12276: the server's wait load as one line, the classes' rates added up (the tool's total_wait_ms_per_second). The split by class is the
+   tool's classes array, which a flat chart cannot draw, so the subtitle says where it is. `counter_reset` marks a sampler profile reset. */
+export function pgWaitLoadTrendSpecs(ctx) {
+  const tail = (data) => data && data.instrument === "measured"
+    ? "; measured wait time from the engine's cumulative counters, per second"
+    : "; estimates from a sampling profiler, so the shape is the finding";
+  return [
+    {
+      viz: "line",
+      title: "Wait Load",
+      subtitle: ctx.label + ", all wait classes added up, over time" + tail(null) + ". get_pg_wait_load_trend gives each class.",
+      subtitleFrom: (data) => ctx.label + ", all wait classes added up, over time" + tail(data) + ". get_pg_wait_load_trend gives each class.",
+      rowsKey: "points",
+      xKey: "collection_time",
+      series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],
+      format: "num2",
+      unit: "ms/s",
+      span: 2,
+      hideEmptySeries: true,
+      hideWhenNotCollected: true,
+      resetKey: "counter_reset",
+      resetLabel: "Profile reset",
+      emptyText: "No wait load in the window. A bucket needs a collection after the first, so a short window is legitimately empty here.",
+      emptyLine: "No wait load in this window. A bucket needs two collections, so a short window shows nothing.",
+    },
+  ];
+}
+
 /* #7428: what the Backends Seen column counts, by the instrument the answer names. Null where the answer does not say, so no claim is made. */
 export function pgWaitSamplingBackendsNote(data) {
   if (!data || typeof data !== "object") return null;
+  /* #12055, #12179 review: an Aurora answer from Performance Insights has no Backends Seen column, so it says what its columns are instead. */
+  if (data.source === "performance_insights") {
+    return "These rows are AWS Performance Insights' load by statement and wait, which samples the instance's active sessions every second. Session-seconds is average active sessions times the seconds covered, summed over the window, and % of Load is of the window's whole load. The statement is Performance Insights' tokenized text (literals removed). Query ID is the engine's statement id and joins the other grids, with Calls and Total Exec from the statement stats of the same window. A synthetic Performance Insights id has none, and a statement the statement stats did not hold in the window shows none either.";
+  }
   if (data.instrument === "extension_sampled") {
     return "Backends Seen is the number of distinct backends pg_wait_sampling has recorded for that wait since its profile last started, a running total that only rises until a restart or a reset. It is not how many were waiting in this window or at once.";
   }
   if (data.instrument === "service_sampled") {
-    return "Backends Seen is the number of distinct backends this service saw in that wait during its last sampling window, not a total since the service started.";
+    return "Backends Seen is the peak in one capture of the window: the most distinct backends any one capture of this service saw in that wait, not a total since the service started.";
   }
   return null;
 }
@@ -75,7 +107,7 @@ export const PG_WAIT_SAMPLING_COLUMNS = [
   { key: "samples", label: "Samples", format: "int" },
   { key: "estimated_wait_ms", label: "Est. Wait", format: "ms" },
   /* #7428: not a count of backends waiting. On the extension it is the distinct backends the profile has recorded for the wait since it
-     started, so it only rises until a reset, and on the service sampler it is the backends seen in the last window. Hence "Seen", and the
+     started, so it only rises until a reset, and on the service sampler it is the peak in one capture of the window (#12245). Hence "Seen", and the
      note above the grid (pgWaitSamplingBackendsNote) says which. */
   { key: "backends", label: "Backends Seen", format: "int" },
   { key: "pct_of_samples", label: "% of Samples", format: "num1" },
@@ -83,6 +115,27 @@ export const PG_WAIT_SAMPLING_COLUMNS = [
      hourly capture reaches the id, and always null for "no statement". */
   { key: "query_text", label: "Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.query_text) },
 ];
+
+/* #12055, #12179 review: the columns of the answer get_pg_wait_sampling gives from AWS Performance Insights (source "performance_insights"), which
+   an Aurora target answers with whenever that collector has rows in the window. Its rows carry the statement and the load in session-seconds, and none of
+   the sampler's queryid, samples, estimated wait or backends, so drawing PG_WAIT_SAMPLING_COLUMNS over them left six of its eight columns blank. */
+export const PG_WAIT_INSIGHTS_COLUMNS = [
+  { key: "statement", label: "Statement", wrap: true, valueList: false, render: (row) => codeDisclosure(row.statement) },
+  /* #12055: the engine's statement id, null for a synthetic Performance Insights id. Calls and Total Exec come from the statement stats of the same window and are
+     null (blank) for a statement they did not hold, never 0. */
+  { key: "queryid", label: "Query ID", mono: true, display: pgQueryIdText() },
+  { key: "event_type", label: "Type" },
+  { key: "wait_event", label: "Event" },
+  { key: "session_seconds", label: "Session-Seconds", format: "num2" },
+  { key: "pct_of_load", label: "% of Load", format: "num1" },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "total_exec_ms", label: "Total Exec", format: "ms" },
+];
+
+/* The columns to draw for an answer: the Performance Insights set when it says that is its source, else null (the panel's own sampler columns). */
+export function pgWaitSamplingColumnsFor(data) {
+  return data && typeof data === "object" && data.source === "performance_insights" ? PG_WAIT_INSIGHTS_COLUMNS : null;
+}
 
 /* #2629: OS CPU per query shape. Total first because it is the ranking, then the user/system split, because
    system time dominated by kernel work is a different finding from user time dominated by the planner.

@@ -70,6 +70,11 @@ public sealed class QueryStatsReadWatermarkTests
         query.Parameters.Single(p => p.Name == name).Value;
 
     /// <summary>The next statement, built and then abandoned the way a run that fails before its read is.</summary>
+    /* #12625: an idle key's interval shows whether its baseline was advanced only after a read that could have cut it,
+       when the interval is the key's own span. */
+    private static void CappedRead(CollectorDeltaCalculator deltas, DateTime at) =>
+        deltas.NoteWindowedRead(7, new[] { "query_stats_exec" }, database: null, capped: true, at);
+
     private static CollectorQuery BuildOnly(CollectorDeltaCalculator deltas, DateTime at) =>
         QueryStatsCollector.Instance.BuildQuery(Context(deltas, at));
 
@@ -211,6 +216,7 @@ public sealed class QueryStatsReadWatermarkTests
         var deltas = new CollectorDeltaCalculator();
         await RunOnAsync(deltas, T0, true, true, (1, 100), (2, 50));
         var second = await RunOnAsync(deltas, T0.AddSeconds(60), true, true, (1, 130));
+        CappedRead(deltas, T0.AddSeconds(90));
         var third = await RunOnAsync(deltas, T0.AddSeconds(120), true, true, (2, 80));
 
         foreach (var run in new[] { second, third })
@@ -233,6 +239,7 @@ public sealed class QueryStatsReadWatermarkTests
         BuildOnly(deltas, T0.AddSeconds(60));
         await RunAsync(deltas, T0.AddSeconds(120), true, (1, 160));
 
+        CappedRead(deltas, T0.AddSeconds(150));
         var fourth = await RunAsync(deltas, T0.AddSeconds(180), true, (2, 80));
         Assert.Equal(180, fourth.Rows.Single().Precomputed!.ExecInterval);
     }
@@ -266,6 +273,7 @@ public sealed class QueryStatsReadWatermarkTests
         await RunAsync(deltas, T0.AddSeconds(640), true, (1, 190));
 
         /* Key 2 last ran at T0, so by 640 s it is past the ten-minute window and was no longer advanced. Its baseline is the 590 s one. */
+        CappedRead(deltas, T0.AddSeconds(650));
         var last = await RunAsync(deltas, T0.AddSeconds(700), true, (2, 80));
         Assert.Equal(110, last.Rows.Single().Precomputed!.ExecInterval);
     }

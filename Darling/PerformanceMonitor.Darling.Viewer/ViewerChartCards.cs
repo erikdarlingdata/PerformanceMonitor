@@ -17,8 +17,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// #8151: the Viewer's charts sit in <see cref="ChartPanel"/> cards. The card carries the chart's name, so the Y axis shows only
-/// the unit; a chart whose plotted values are all zero says so in the card's header slot instead of drawing a flat line with no
-/// explanation.
+/// the unit, and a chart whose plotted values are all zero says so in the card's header slot.
 /// </summary>
 internal static class ViewerChartCards
 {

@@ -477,7 +477,7 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
         Assert.Contains("FROM procedure_stats", sql, StringComparison.Ordinal);
         Assert.Contains("GROUP BY database_name, schema_name, object_name, object_type", sql, StringComparison.Ordinal);
         Assert.Contains("$5::text[] IS NULL OR database_name = ANY($5)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_worker_time) AS rank_metric", TopRankings.Apply(sql, TopRanking.Cpu, hourly: false), StringComparison.Ordinal);
+        Assert.Contains("ORDER BY SUM(delta_worker_time) DESC NULLS LAST", TopRankings.Apply(sql, TopRanking.Cpu, hourly: false), StringComparison.Ordinal);
     }
 
     /* #3523: every by-CPU read RANKED by summed elapsed time — on a wait-bound server the real CPU
@@ -493,8 +493,17 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
     {
         /* #5226: the const spells the ranking as the anchor; the CPU default is the const expanded to worker time. */
         var sql = TopRankings.Apply(SqlByName(sqlName), TopRanking.Cpu, hourly: false);
-        Assert.Contains("SUM(delta_worker_time) AS rank_metric", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST", sql, StringComparison.Ordinal);
+        if (sqlName == nameof(DarlingDataReader.TopProceduresSql))
+        {
+            /* the one-pass statement ranks in its ORDER BY */
+            Assert.Contains("ORDER BY SUM(delta_worker_time) DESC NULLS LAST, SUM(delta_worker_time) DESC NULLS LAST", sql, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("SUM(delta_worker_time) AS rank_metric", sql, StringComparison.Ordinal);
+            Assert.Contains("ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST", sql, StringComparison.Ordinal);
+        }
+
         Assert.DoesNotContain("SUM(delta_elapsed_time) AS rank_metric", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("SUM(delta_elapsed_time) DESC", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("total_elapsed_us DESC", sql, StringComparison.Ordinal);
@@ -875,6 +884,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
             Assert.Contains("0xE2EDATAHASH", q, StringComparison.Ordinal);   /* the planted query surfaced */
             AssertServerEnvelope(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName), "procedures");
             AssertServerEnvelope(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName), "queries");
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-24), DateTime.UtcNow, ct);
             await AssertQueryStoreOutcomesAsync(postgres, cs!, ct);
 
             /* database_name filter narrows without erroring. */

@@ -249,6 +249,13 @@ public sealed class McpAnalysisFindingsCommandTests : IClassFixture<SharedDuckDb
             DateTime.Parse(collapsed.GetProperty("last_seen").GetString()!),
             "first_seen must precede last_seen on a two-occurrence chain");
 
+        /* #11913: every instant of a stored finding is UTC, so each ends in Z the way analyze_server's analysis_time does. */
+        foreach (var stamp in new[] { collapsed.GetProperty("analysis_time"), collapsed.GetProperty("first_seen"), collapsed.GetProperty("last_seen"),
+                     collapsed.GetProperty("time_range").GetProperty("start"), collapsed.GetProperty("time_range").GetProperty("end") })
+        {
+            Assert.EndsWith("Z", stamp.GetString(), StringComparison.Ordinal);
+        }
+
         /* The group time range spans both occurrences: earliest window start, latest end. */
         var timeRange = collapsed.GetProperty("time_range");
         Assert.True(

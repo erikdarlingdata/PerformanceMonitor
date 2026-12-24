@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects file I/O statistics via the shared <see cref="FileIoStatsCollector"/> definition
-    /// (on-prem server-wide vs. Azure per-database execution, the exclusion-filter splice, and
-    /// the eight "{database}|{file}" delta groups live there — the cross-SKU parity contract).
+    /// Collects file I/O statistics via the shared <see cref="FileIoStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectFileIoStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(FileIoStatsCollector.Instance, server, cancellationToken);

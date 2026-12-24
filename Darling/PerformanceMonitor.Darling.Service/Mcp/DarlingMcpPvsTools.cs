@@ -22,14 +22,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The ADR persistent version store MCP surface (#2029) — PVS was reachable over MCP only indirectly (the
-/// alert-settings knob group and the custom-view compose measures), which an agent scanning tool names for
-/// "what's my version store doing" would never find. One browsable tool tells the same story the FinOps
-/// grid, the #2018 trend chart, and the #1984 pressure alert tell: per-database PVS size with
-/// percent-of-database from the same data-file denominator, aborted-transaction counts, cleaner-run state
-/// (Microsoft's start-time-without-end-time shape), and the transaction-id lag — presented as the gap
-/// itself, never a verdict, for the same reason the grids refuse to invent a threshold Microsoft does not
-/// document.
+/// The ADR persistent version store MCP surface (#2029): per-database PVS size, aborted-transaction counts, cleaner-run state and the
+/// transaction-id lag, shown as the gap itself and never a verdict, because Microsoft documents no threshold.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPvsTools
@@ -46,9 +40,8 @@ public sealed class DarlingMcpPvsTools
         GetPvsStats(postgres, server_name, trend_hours_back, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// #7699 item 7, #7822: the server's engine facts from the registry, the way the hints tool reads them. They pick the empty sentence for a
-    /// server with no PVS rows (no persistent version store before SQL Server 2019, or the collector has not completed a cycle) and decide whether
-    /// the availability group secondary note applies. A registry that cannot be read keeps the unknown-version target, which is assumed newest.
+    /// #7699, #7822: the server's engine facts from the registry. They pick the empty sentence for a server with no PVS rows and decide
+    /// whether the availability group secondary note applies. An unreadable registry keeps the unknown-version target, assumed newest.
     /// </summary>
     internal static async Task<PerformanceMonitor.Collectors.CollectorTargetInfo> ReadTargetAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
@@ -80,15 +73,10 @@ public sealed class DarlingMcpPvsTools
     }
 
     /// <summary>
-    /// #5244: get_pvs_stats over a SET of databases (<see cref="DatabaseFilter.All"/> = every database): the chosen databases'
-    /// rows at the server's newest snapshot (<c>as_of</c> is the server's snapshot, so it does not move with the filter), and a
-    /// trend over the top five of the CHOSEN databases (the cap applies after the filter).
-    /// <para>One-name consumers made list-aware (#5244 M4), on the empty path: when the server has a PVS snapshot and the chosen
-    /// databases are not in it, the answer is <c>empty</c> for the chosen databases, with how many databases the snapshot does
-    /// hold. It never says "no PVS data collected for this server", which would be a verdict about the server. The
-    /// <c>not_collected</c> and unfiltered <c>empty</c> envelopes keep their words. Every answer shape carries the
-    /// <c>database_name</c> echo (the name, "the chosen databases", or null for every database), including those two.
-    /// The latest snapshot has no truncation sentence. This entry has no byte budget: the web dashboard reads it and draws every point.</para>
+    /// #5244: get_pvs_stats over a set of databases (<see cref="DatabaseFilter.All"/> = every database). Rows come from the server's newest
+    /// snapshot, so <c>as_of</c> does not move with the filter. The trend covers the top five of the chosen databases.
+    /// When the snapshot exists but holds none of the chosen databases, the answer is <c>empty</c> for them, never a verdict on the server.
+    /// This entry has no byte budget: the web dashboard reads it.
     /// </summary>
     internal static Task<string> GetPvsStats(
         NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, CancellationToken cancellationToken = default) =>
@@ -96,9 +84,8 @@ public sealed class DarlingMcpPvsTools
 
     /// <summary>
     /// The answer <see cref="GetPvsStats(NpgsqlDataSource, string?, int, DatabaseFilter, CancellationToken)"/> describes. #10097: with a
-    /// <paramref name="responseByteBudget"/> (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>) a trend over that size keeps
-    /// its newest collection times for every chosen database, so the points left off are the oldest ones, and says so in
-    /// <c>budget_truncated</c> and <c>budget_note</c>. Null is no budget.
+    /// <paramref name="responseByteBudget"/> a trend over that size drops its oldest points and sets <c>budget_truncated</c> and
+    /// <c>budget_note</c>. Null is no budget.
     /// </summary>
     internal static async Task<string> GetPvsStats(
         NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, int? responseByteBudget,
@@ -197,10 +184,10 @@ public sealed class DarlingMcpPvsTools
                    and the read de-skews them, so they compare directly against as_of above instead of reading
                    one whole UTC offset stale — 4 hours on the production fleet, on a value that is usually
                    seconds old, for the one question this tool exists to answer. */
-                aborted_version_cleaner_start_time = r.AbortedCleanerStartTimeUtc?.ToString("o"),
-                aborted_version_cleaner_end_time = r.AbortedCleanerEndTimeUtc?.ToString("o"),
-                offrow_version_cleaner_start_time = r.OffrowCleanerStartTimeUtc?.ToString("o"),
-                offrow_version_cleaner_end_time = r.OffrowCleanerEndTimeUtc?.ToString("o"),
+                aborted_version_cleaner_start_time = McpHelpers.FormatUtcInstant(r.AbortedCleanerStartTimeUtc),
+                aborted_version_cleaner_end_time = McpHelpers.FormatUtcInstant(r.AbortedCleanerEndTimeUtc),
+                offrow_version_cleaner_start_time = McpHelpers.FormatUtcInstant(r.OffrowCleanerStartTimeUtc),
+                offrow_version_cleaner_end_time = McpHelpers.FormatUtcInstant(r.OffrowCleanerEndTimeUtc),
                 /* The lag between these ids is how far cleanup is behind — the gap itself, never a verdict. */
                 oldest_active_transaction_id = r.OldestActiveTransactionId,
                 oldest_aborted_transaction_id = r.OldestAbortedTransactionId,
@@ -232,7 +219,7 @@ public sealed class DarlingMcpPvsTools
             {
                 server = resolved.DisplayName,
                 database_name = databaseFilter.Describe(),
-                as_of = rows[0].CollectionTime.ToString("o"),
+                as_of = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 /* #7706: null when every secondary copy here has a row (or there is none); the empty replies carry the same key. Fails open like every AG note. */
                 secondary_replica_note = await SecondaryNoteAsync(rows[0].CollectionTime),
                 databases,
@@ -284,7 +271,7 @@ public sealed class DarlingMcpPvsTools
                 database_name = g.Key,
                 points = g.Select(p => new
                 {
-                    collection_time = p.CollectionTime.ToString("o"),
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                     /* #3653: an unmeasured point is null, with the same pvs_measured flag the latest
                        snapshot carries — never a fabricated 0 MB in the series. Lite's twin
                        (McpPvsTools.cs, #3666) spells these two keys identically. */
@@ -296,10 +283,9 @@ public sealed class DarlingMcpPvsTools
             .ToList();
 
     /// <summary>
-    /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097): the first point the reply starts at (the oldest points are the ones
-    /// left off), then the two calls that narrow it. The trend looks back from <paramref name="nowUtc"/> and takes no window end, so the points
-    /// before the first one returned are read one database at a time with <c>database_name</c>, and <c>trend_hours_back</c> set to the span the
-    /// reply covers, rounded up to a whole hour so the window still starts at or before the first point, reads the same points.
+    /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097): the first point returned, then the two calls that narrow it.
+    /// The trend looks back from <paramref name="nowUtc"/> and takes no window end, so <c>trend_hours_back</c> is the span to
+    /// <paramref name="firstKept"/> rounded up to a whole hour.
     /// </summary>
     internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
     {
@@ -322,9 +308,8 @@ public sealed class DarlingMcpPvsTools
     }
 
     /// <summary>
-    /// Why <c>pct_of_database</c> is null, when it is (#3541 A12): the numerator was not measured, or the
-    /// denominator was absent or zero. Null when the percent is defined — including a defined 0.00 — so the
-    /// healthy row carries no note. Lite's twin words it identically.
+    /// Why <c>pct_of_database</c> is null (#3541): the numerator was not measured, or the denominator was absent or zero.
+    /// Null when the percent is defined, a defined 0.00 included. Lite's twin words it identically.
     /// </summary>
     internal static string? PctReason(bool pvsMeasured, double? databaseDataSizeMb)
     {

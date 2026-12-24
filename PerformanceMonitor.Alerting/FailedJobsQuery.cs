@@ -16,47 +16,29 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The live-msdb failed-jobs alert feed (Phase-5 slice E): the query and row mapping behind
-/// <see cref="FailedJobInfo"/>, previously duplicated verbatim in Lite's
-/// <c>RemoteCollectorService.RunningJobs.cs</c> and the Dashboard's
-/// <c>DatabaseService.NocHealth.cs</c>. This is NOT a collected table — it runs against the
-/// monitored server's msdb at alert-check time, because failure outcomes are not part of the
-/// collected <c>running_jobs</c> snapshot. It finds job runs that FAILED within the lookback
-/// window (the step_id = 0 outcome row, run_status = 0) and correlates the actual failing step
-/// (step_id &gt; 0, run_status = 0) from that run via instance_id, so step_id/step_name/message
-/// describe the failing step rather than the generic "(Job outcome)" row.
-/// <para>
-/// Hosts execute <see cref="Sql"/> on their own connections with their own gating:
-/// Lite pre-gates the call (online + non-Azure-SQL-DB + <c>HasMsdbAccess</c>) and rides the
-/// collector's connection path (MFA serialization, throttle, retry); the Dashboard skips Azure
-/// SQL DB (engineEdition == 5) at the call site and degrades a login that cannot SELECT the msdb
-/// job tables (SqlException 229/297/300/916) to an empty list; the future Darling
-/// engine gates on !IsAzureSqlDb + the same exception degrade — per the Phase-5 review finding
-/// (F11), Darling must NOT invent an msdb access probe (no <c>HasMsdbAccess</c> exists there).
-/// Every host returns an empty list on failure so a permission gap or transient error never
-/// fails the alert cycle.
-/// </para>
+/// The live-msdb failed-jobs alert feed (query and row mapping for <see cref="FailedJobInfo"/>), run on the monitored server at
+/// alert-check time, not a collected table. It finds job runs that FAILED in the lookback (step_id = 0, run_status = 0) and
+/// correlates the failing step by instance_id, so step_id, step_name and message describe that step.
+/// <para>Hosts run <see cref="Sql"/> on their own connections with their own gating. Lite pre-gates on online, non-Azure-SQL-DB
+/// and <c>HasMsdbAccess</c>. The Dashboard skips Azure SQL DB (engineEdition == 5) and turns a login that cannot SELECT the msdb
+/// job tables (SqlException 229/297/300/916) into an empty list. Darling gates on !IsAzureSqlDb with the same degrade and must
+/// NOT invent an msdb access probe. Every host returns an empty list on failure, so a permission gap or transient error never
+/// fails the alert cycle.</para>
 /// </summary>
 public static class FailedJobsQuery
 {
     /// <summary>
-    /// The single parameter <see cref="Sql"/> expects: the window in minutes (int), measured back from now to the
-    /// instant a run FAILED (its end), not to when it started (#10162). The engine passes the lookback widened to
-    /// cover the alert cooldown. Hosts bind it on their own command (SqlParameter / AddWithValue).
+    /// The single parameter <see cref="Sql"/> expects: the window in minutes (int), measured back from now to the instant a
+    /// run FAILED (its end), not to when it started (#10162). The engine passes the lookback widened to cover the alert
+    /// cooldown. Hosts bind it on their own command.
     /// </summary>
     public const string LookbackMinutesParameter = "@lookback_minutes";
 
     /// <summary>
-    /// run_date/run_time integers are converted to a SERVER-LOCAL datetime (GETDATE()-relative
-    /// lookback filter) — <see cref="FailedJobInfo.RunDateTime"/> is server-local, not UTC. The server's
-    /// own UTC offset rides along as <c>utc_offset_minutes</c> so
-    /// <see cref="FailedJobInfo.RunDateTimeUtc"/> can state the same instant in the frame the alert body
-    /// and <c>alert_time</c> share.
-    /// <para>The offset is the CURRENT one, applied to instants up to the lookback window old, so a
-    /// window straddling a DST transition converts the far side by an hour too much. Accepted: SQL Server
-    /// can only do better with <c>AT TIME ZONE</c> and a named zone, which the product does not collect,
-    /// and the alternative is being wrong by the whole offset every day of the year instead of by an hour
-    /// twice. The store-side de-skews apply a single scalar offset for the same reason.</para>
+    /// run_date/run_time become SERVER-LOCAL datetimes, so <see cref="FailedJobInfo.RunDateTime"/> is server-local, not UTC.
+    /// <c>utc_offset_minutes</c> lets <see cref="FailedJobInfo.RunDateTimeUtc"/> state the instant in the frame of the alert body and
+    /// <c>alert_time</c>. It is the CURRENT offset, so a window across a DST transition converts the far side an hour too much (only
+    /// <c>AT TIME ZONE</c> with a named zone, which is not collected, fixes that). The store-side de-skews use one scalar offset too.
     /// </summary>
     public const string Sql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -139,14 +121,9 @@ ORDER BY
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Maps <see cref="Sql"/>'s result rows (job_name, job_id, run_datetime, step_id, step_name,
-    /// message, utc_offset_minutes, run_duration — in that ordinal order) into <see cref="FailedJobInfo"/>. Moved
-    /// verbatim from the two host copies; the ONE reconciled difference at extraction time: the step_id
-    /// conversion adopts the Dashboard's explicit <see cref="CultureInfo.InvariantCulture"/> (Lite omitted
-    /// the provider — behaviorally identical for an int column).
-    /// <para>The offset and the run duration come last so the six original ordinals are untouched.
-    /// <c>run_duration</c> is the raw msdb HHMMSS integer of the job's outcome row (the whole run);
-    /// <see cref="RunDurationToSeconds"/> turns it into seconds.</para>
+    /// Maps <see cref="Sql"/>'s rows (job_name, job_id, run_datetime, step_id, step_name, message, utc_offset_minutes,
+    /// run_duration, by ordinal) into <see cref="FailedJobInfo"/>. <c>run_duration</c> is msdb's HHMMSS integer for the whole run
+    /// (<see cref="RunDurationToSeconds"/> converts it).
     /// </summary>
     public static async Task<List<FailedJobInfo>> ReadAsync(DbDataReader reader, CancellationToken cancellationToken)
     {
@@ -183,10 +160,9 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #8972: converts msdb's <c>sysjobhistory.run_duration</c> to seconds. msdb stores the duration as a
-    /// decimal-digit HHMMSS integer, not as seconds: 2324 seconds (38 minutes 44 seconds) is stored as 3844.
-    /// The hours part is everything above the last four digits, so a run of 100 hours or more (1000000 and up)
-    /// converts correctly. This is the only place the conversion lives.
+    /// #8972: converts msdb's <c>sysjobhistory.run_duration</c> to seconds. msdb stores a decimal-digit HHMMSS integer, so
+    /// 2324 seconds (38 minutes 44 seconds) is stored as 3844. The hours part is everything above the last four digits, so
+    /// a run of 100 hours or more (1000000 and up) converts correctly.
     /// </summary>
     public static int RunDurationToSeconds(int hhmmss)
         => (hhmmss / 10000) * 3600 + ((hhmmss / 100) % 100) * 60 + (hhmmss % 100);

@@ -211,8 +211,9 @@ public sealed class StoreHealthTests : IDisposable
         Assert.Equal(0L, await CountDeadlocksAsync());
     }
 
-    /// <summary>#9238: a collection checkpoint holds the write lock for 150 to 350 ms, and the used-data read gives up after the UI's
-    /// 100 ms. That null read must not reset the store on the file length, which is what this change removed. The file here is
+    /// <summary>#9238: a collection checkpoint holds the write lock for 150 to 350 ms, and a used-data read that cannot get the lock in
+    /// its wait gives up. The wait here is the 100 ms the step sets in <see cref="NewSizeCheckStep"/> (the service's own wait is 5 s,
+    /// #11410). That null read must not reset the store on the file length, which is what this change removed. The file here is
     /// between the reset point and twice it, with the data under the point: the old fallback reset it, and now it is left alone.</summary>
     [Fact]
     public async Task TheLoopsSizeCheck_WhenTheWriteLockIsHeld_AndTheDataIsUnderThePoint_DoesNotReset()
@@ -264,12 +265,16 @@ public sealed class StoreHealthTests : IDisposable
     }
 
     /// <summary>A service whose timed archive is not due, so only the size check can start a reset, and the step that runs the loop's
-    /// archival check at a given reset point.</summary>
+    /// archival check at a given reset point. The service's read-lock wait is shortened from its 5 s housekeeping default (#11410) to
+    /// 100 ms, so a call made with the write lock held gives up in 100 ms and not in 5 s.</summary>
     private Func<double, Task> NewSizeCheckStep()
     {
         var history = new StoreHousekeepingHistory(_historyPath);
         var archive = new ArchiveService(_duckDb, _archiveDir, NullLogger<ArchiveService>.Instance) { History = history };
-        var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
+        var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive)
+        {
+            UsedDataReadLockWait = TimeSpan.FromMilliseconds(100)
+        };
         const BindingFlags nonPublic = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(CollectionBackgroundService).GetField("_lastArchiveTime", nonPublic)!.SetValue(service, DateTime.UtcNow);
         var step = typeof(CollectionBackgroundService).GetMethod("RunArchivalIfDueAsync", nonPublic)!;
@@ -295,7 +300,7 @@ public sealed class StoreHealthTests : IDisposable
             using (_duckDb.AcquireWriteLock())
             {
                 System.Threading.Volatile.Write(ref held, true);
-                /* The call under test gives up on the lock after 100 ms and then returns, so this loop ends by the flag. The bound is
+                /* The call under test gives up on the lock after the 100 ms the step sets and then returns, so this loop ends by the flag. The bound is
                    a backstop only, and it is long so a fast spin cannot release the lock before the read has timed out. */
                 for (var i = 0; i < SpinLimit * 20 && !System.Threading.Volatile.Read(ref release); i++)
                 {

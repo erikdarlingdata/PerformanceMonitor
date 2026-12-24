@@ -18,17 +18,17 @@ using PerformanceMonitor.Analysis.PerfCast;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One Agent job tagged as maintenance for PerfCast (#10527): its kind and the server-local time it must finish by.
+/// One Agent job tagged as maintenance for PerfCast (#10527): its kind and server-local finish-by time.
 /// </summary>
 /// <param name="Id">The row id.</param>
 /// <param name="ServerId">The server the job runs on.</param>
-/// <param name="JobName">The Agent job name as the user typed it, matched to job history without case.</param>
+/// <param name="JobName">As typed, matched to job history without case.</param>
 /// <param name="Kind">What the job does.</param>
-/// <param name="MustFinishBy">The time of day on the server's local clock the job must finish by.</param>
-/// <param name="CreatedBy">Who tagged it, from the caller's token identity.</param>
-/// <param name="CreatedAt">When it was tagged (UTC).</param>
+/// <param name="MustFinishBy">Finish-by time on the server's local clock.</param>
+/// <param name="CreatedBy">The caller's token identity.</param>
+/// <param name="CreatedAt">UTC.</param>
 /// <param name="ModifiedBy">Who last changed it.</param>
-/// <param name="ModifiedAt">When it was last changed (UTC).</param>
+/// <param name="ModifiedAt">UTC.</param>
 public sealed record PerfCastMaintenanceJob(
     long Id,
     int ServerId,
@@ -45,14 +45,10 @@ public sealed record PerfCastMaintenanceJob(
 }
 
 /// <summary>
-/// V339 (#10527): <c>config.perfcast_maintenance_jobs</c>, per-server user configuration for PerfCast's maintenance
-/// windows, and the one copy of the SQL over it. It mirrors <c>config.identity_capacity_exclusions</c>: an identity key,
-/// a cascade on the server, a <c>lower()</c> unique index and the caller's identity on every write. No retention: a row
-/// lives until it is removed or its server is.
-///
-/// <para>The key is the job name without case, because a job id changes when a deploy script drops and recreates the job.
-/// A job dropped and recreated under the same name keeps its tag. An older build never reads the table, so rolling back
-/// past this rung loses the tags and nothing else.</para>
+/// V339 (#10527): <c>config.perfcast_maintenance_jobs</c>, per-server user configuration for PerfCast maintenance windows, and the one copy
+/// of the SQL over it. It mirrors <c>config.identity_capacity_exclusions</c>: identity key, server cascade, <c>lower()</c> unique index and
+/// the caller's identity on every write. No retention. The key is the job name without case, because a job id changes when a deploy script
+/// drops and recreates the job. An older build never reads the table, so rolling back loses only the tags.
 /// </summary>
 public static class PerfCastMaintenanceJobStore
 {
@@ -233,10 +229,9 @@ RETURNING j.id, j.server_id, j.job_name, j.job_kind, j.must_finish_by, j.created
     }
 
     /// <summary>
-    /// Sets a job's tag and returns the stored row, the row it replaced (null when it inserted) and whether it wrote
-    /// (#10632). The name is trimmed. <paramref name="who"/> is the caller's token identity. The name's row is read under
-    /// its lock in the write's own transaction, so a set racing this one waits, and the row returned as replaced is the one
-    /// this write replaced. A row that already holds the kind, finish time and spelling is not written.
+    /// Sets a job's tag and returns the stored row, the row it replaced (null when it inserted) and whether it wrote (#10632). The name is
+    /// trimmed and <paramref name="who"/> is the caller's token identity. The name's row is read under its lock in the write's transaction,
+    /// so a racing set waits. A row that already holds the kind, finish time and spelling is not written.
     /// </summary>
     public static async Task<(PerfCastMaintenanceJob Stored, PerfCastMaintenanceJob? Previous, bool Changed)> SetWithPreviousAsync(
         NpgsqlDataSource postgres, int serverId, string jobName, MaintenanceJobKind kind, TimeOnly mustFinishBy, string who,

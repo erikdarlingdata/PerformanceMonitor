@@ -23,11 +23,12 @@ public sealed record ArchiveRecutSkip(string Reason, int Files);
 /// <summary>How one table's archive files are laid out (#9421).</summary>
 /// <param name="Files">Parquet files of the table in the archive folder.</param>
 /// <param name="Bytes">Their size on disk.</param>
-/// <param name="FilesRead">Files whose footer the layout read covered. Less than <paramref name="Files"/> when the read ran out of time or a file went away.</param>
+/// <param name="FilesRead">Footers read. Less than <paramref name="Files"/> if time ran out or a file went away.</param>
 /// <param name="RowGroups">Row groups in the files read.</param>
 /// <param name="LargestGroupRows">The most rows in any one row group of the files read.</param>
-/// <param name="MixedServerGroups">Row groups whose server_id minimum differs from its maximum, so a read for one server cannot skip them. Null for a table that is not merged in server order.</param>
-/// <param name="FilesNeedingRecut">Files still due for the one-time re-cut (#9407): sorted tables' compaction files whose row groups are all small.</param>
+/// <param name="MixedServerGroups">Row groups with mixed server_id, which a one-server read cannot skip. Null if the table is
+/// not merged in server order.</param>
+/// <param name="FilesNeedingRecut">Files due the one-time re-cut (#9407): sorted tables' compaction files with all-small groups.</param>
 /// <param name="RecutSkips">Of those, the files the re-cut is skipping now, by reason. The rest wait for a pass.</param>
 public sealed record ArchiveTableLayout(
     string Table, int Files, long Bytes, int FilesRead, long RowGroups, long LargestGroupRows, long? MixedServerGroups,
@@ -44,10 +45,9 @@ public sealed record ArchiveLayoutInfo(
 
 /// <summary>
 /// Reads how the archive's parquet files are laid out (#9421): row groups, mixed-server groups, files the one-time re-cut still
-/// owes and leftover swap files. It reads <c>parquet_metadata</c> (the footer) of each file on its own in-memory DuckDB connection
-/// and never row data. It takes neither the store's write lock nor the process-wide archive lock, so collection and compaction go
-/// on. A file that is gone when it is opened (a swap or retention removed it) is skipped. The read stops at its time budget and
-/// says it is partial.
+/// owes and leftover swap files. It reads only the footer (<c>parquet_metadata</c>) of each file on its own in-memory DuckDB
+/// connection, taking neither the store's write lock nor the archive lock, so collection and compaction go on. A file gone when
+/// opened is skipped. The read stops at its time budget and says it is partial.
 /// </summary>
 internal sealed class ArchiveLayoutReader
 {

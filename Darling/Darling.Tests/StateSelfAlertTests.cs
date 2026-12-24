@@ -222,7 +222,9 @@ public sealed class StateSelfAlertTests
                         new[] { new RawPurgeOverHorizonReading(1, "t", "4 days", 0.5, new RawLastPurgeRecord(Now, "ran", null, null)) }, Ct);
                     break;
                 case State.PolicyJobStuckEscalated:
-                    await Evaluator.ApplyPolicyJobsStuckAsync(StorePolicyJobHealth.Empty, RearmFails, Ct);
+                    /* The read answered and the job is not stuck (#12628: a failed read would end nothing). */
+                    await Evaluator.ApplyPolicyJobsStuckAsync(
+                        new StorePolicyJobHealth(Array.Empty<StuckPolicyJob>(), StuckJob().Jobs), RearmFails, Ct);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(State));

@@ -20,11 +20,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>merge_deadlock_signatures</c> (#6006, D14): merges one deadlock signature into another on one server, so the daily
-/// rollup, the agent gate and the digest count them as one. Offered under both arms. Under the writes arm it is an ordinary
-/// write tool. Under the investigations arm it is a Level 2 action: <c>agent_action</c> is required and the change goes through
-/// <see cref="DarlingAgentActionGate"/> for the request's own server only, journaled with the agent's reason and listed in
-/// Agent changes with one-click undo (the undo stamps the merge's <c>undone_at</c> and keeps the row).
+/// <c>merge_deadlock_signatures</c> (#6006): merges one deadlock signature into another on one server, so the daily rollup,
+/// the agent gate and the digest count them as one. Under the investigations arm it is a Level 2 action: <c>agent_action</c> is
+/// required and the change goes through <see cref="DarlingAgentActionGate"/> for the request's own server only, with one-click undo
+/// (the undo stamps the merge's <c>undone_at</c> and keeps the row).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpSignatureMergeTools

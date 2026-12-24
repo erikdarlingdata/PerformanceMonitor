@@ -13,21 +13,12 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>recommendation</c> sentence of one PostgreSQL <c>audit_config</c> row (#7447).
-///
-/// <para><c>audit_config</c> renders every <c>CONFIG_PG_*</c> fact, healthy or not, but most advice blocks are
-/// written for the case where the fact fired ("autovacuum is OFF", "block read and write times are not being
-/// measured"). Printed beside a healthy value they state something false. So a row at severity 0 says what the
-/// setting is in plain words and carries no advice, with three exceptions that are context by design: their block
-/// describes the setting rather than a fault, and reads the same whether or not a finding fired.</para>
+/// The <c>recommendation</c> sentence of one PostgreSQL <c>audit_config</c> row (#7447). Most advice blocks are written for a fact that fired,
+/// so beside a healthy value they state something false. A severity 0 row says what the setting is and carries no advice, except the context keys.
 /// </summary>
 internal static class PgConfigAuditText
 {
-    /// <summary>
-    /// The keys whose advice block is context, not a fault. <c>checkpoint_timeout</c> and <c>wal_compression</c>
-    /// are stated beside the checkpoint-pressure finding and never root a card, and <c>work_mem</c> is graded on
-    /// spill evidence, so its block reads the same at any value.
-    /// </summary>
+    /// <summary>The keys whose advice block describes the setting rather than a fault, so it reads the same at any value.</summary>
     private static readonly HashSet<string> s_contextKeys = new(StringComparer.Ordinal)
     {
         PgTargetFactKeys.ConfigCheckpointTimeout,
@@ -42,8 +33,8 @@ internal static class PgConfigAuditText
     /// <param name="setting">The setting name the row shows.</param>
     /// <param name="currentValue">The value as the row shows it.</param>
     /// <param name="advice">The composed advice, or null when no block exists for the key.</param>
-    /// <param name="notApplicable">The row's status is not_applicable (an Aurora target for this setting).</param>
-    /// <param name="isAuroraCheckpointTimeout">The Aurora rider applies: the row is checkpoint_timeout on an Aurora target.</param>
+    /// <param name="notApplicable">The row's status is not_applicable.</param>
+    /// <param name="isAuroraCheckpointTimeout">The row is checkpoint_timeout on an Aurora target.</param>
     public static string Compose(
         Fact fact, string setting, string currentValue, AdviceBlock? advice, bool notApplicable, bool isAuroraCheckpointTimeout)
     {
@@ -78,11 +69,8 @@ internal static class PgConfigAuditText
         _ => $"{setting} is {currentValue}.",
     };
 
-    /// <summary>A remediation that opens by restating the setting and its value ("max_wal_size is 1 GB.") says again what the
-    /// headline just said, once the two run together as one Why text (#7670). Two shapes are dropped, both only when the opening
-    /// is the headline's own "name is": a bare restatement ("max_wal_size is 1 GB.") goes whole, and one that goes on after the
-    /// value ("shared_buffers is 4 GB, already sized above the default, and ...") loses the "name is value, " part and keeps what
-    /// it goes on to say, first letter capitalised. An opening with a semicolon before its first comma is kept as written.</summary>
+    /// <summary>Drops a remediation's opening that repeats the headline's own "name is value" (#7670): a bare restatement goes whole,
+    /// a longer one loses the "name is value, " part. An opening with a semicolon before its first comma is kept.</summary>
     internal static string DropRestatedLead(string headline, string remediation)
     {
         var at = headline.IndexOf(" is ", StringComparison.Ordinal);

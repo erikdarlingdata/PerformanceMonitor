@@ -44,9 +44,8 @@ public sealed partial class InvestigationRequestStore
     internal const int ServerActionLevel = 3;
 
     /// <summary>
-    /// Classifies a server's remediation slots (#5240, #5632 step 5). Missing: no login name or no secret slot. Reference: the slot
-    /// starts with <c>env:</c> or <c>file:</c>, the same prefixes <c>DarlingSecretSource.IsReference</c> and the store's own trigger
-    /// accept. StoredPassword: anything else. The text is never resolved or returned.
+    /// Classifies a server's remediation slots (#5240, #5632). Reference means <c>env:</c> or <c>file:</c>, the prefixes the
+    /// store's trigger accepts. The text is never resolved or returned.
     /// </summary>
     public static ServerCredentialState ClassifyCredential(string? username, string? stored)
     {
@@ -72,25 +71,19 @@ public sealed partial class InvestigationRequestStore
     }
 
     /// <summary>
-    /// The one gate for a server action (#5632, step 5). It answers whether ONE action may run on ONE server for ONE request, and
-    /// writes nothing but a journal row on a refusal. Every condition is required, checked in this order, and each refusal has its
-    /// own reason: 1 <c>actions_off</c> (<c>config_service.agent_actions_enabled</c>), then the claim (<c>claim_not_live</c>) and
-    /// <c>practice</c>, 2 <c>not_level_3</c> (the stamped level, and every metric re-resolved over the live routes; the lowest wins;
-    /// a Level 2 request is told Level 2 changes only the monitoring store), <c>other_server</c>, 3 <c>server_action_off</c> (that
-    /// server's row for that action is present and enabled; no row is off), 4 <c>no_remediation_credential</c> or
-    /// <c>credential_not_reference</c> (a login name and an <c>env:</c> or <c>file:</c> reference; a stored password is refused).
-    /// <c>mcp.allowWrites</c> is not an input and no flag skips a check. A refusal is journaled <c>refused</c>, at most once per
-    /// request, verified token, tool, code and hour, as the Level 2 gate journals it. <b>Nothing calls this yet:</b> steps 7, 10 and 12 will.
-    /// Null means every condition holds; the secret was not read or resolved.
+    /// The one gate for a server action (#5632): whether ONE action may run on ONE server for ONE request. Every condition is
+    /// required, each with its own refusal code. A refusal is journaled <c>refused</c>, at most once per request, verified token,
+    /// tool, code and hour, and is the only write. <c>mcp.allowWrites</c> is not an input and no flag skips a check. Null means
+    /// every condition holds, and the secret was not read.
     /// </summary>
     public async Task<AgentActionRefusal?> CheckServerActionAsync(ServerActionCall call, ServerActionHooks hooks,
         CancellationToken cancellationToken = default) =>
         (await CheckServerActionCoreAsync(call, hooks, cancellationToken)).Refusal;
 
     /// <summary>
-    /// <see cref="CheckServerActionAsync"/>, also answering whether the action needs a person's approval (#7109). The approval is an outcome,
-    /// never a refusal here: it is set only when every condition holds, so the tool can run its prepare step and a dry run and store a
-    /// proposal. Only the write's re-check refuses an action that needs approval.
+    /// <see cref="CheckServerActionAsync"/>, also answering whether the action needs a person's approval (#7109). The approval
+    /// is an outcome and never a refusal here, so the tool can run its dry run and store a proposal. Only the write's re-check
+    /// refuses an action that needs approval.
     /// </summary>
     private async Task<ServerActionCheck> CheckServerActionCoreAsync(ServerActionCall call, ServerActionHooks hooks,
         CancellationToken cancellationToken)
@@ -138,10 +131,9 @@ public sealed partial class InvestigationRequestStore
     }
 
     /// <summary>
-    /// The agent's conditions of a server action that can change between the gate and the write (#5632): the claim (and, in the gate, the
-    /// practice flag), then <see cref="SharedActionConditionsAsync"/>. The refusal codes and words are the same in both places. The approval
-    /// (#7109) is read there: the gate reports it, and the write (<paramref name="refuseNeedsApproval"/>) refuses it, so a route a person set to
-    /// <c>required</c> after the gate refuses the agent's write, and a future tool that reaches the write cannot skip it.
+    /// The agent's conditions of a server action that can change between the gate and the write (#5632). The codes and words
+    /// are the same in both places. The write (<paramref name="refuseNeedsApproval"/>) refuses the approval the gate only
+    /// reports (#7109), so a route set to <c>required</c> after the gate refuses the agent's write.
     /// </summary>
     private async Task<AgentActionRefusal?> ServerActionConditionsRefusalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         AgentActionRequest? request, string serverAction, AgentAction action, AgentActionTarget target,
@@ -174,12 +166,9 @@ public sealed partial class InvestigationRequestStore
     }
 
     /// <summary>
-    /// Every condition of a server action but the claim, in ONE method the agent's path and the approval path both run (#7109), so the two
-    /// cannot drift: the service switch (held <c>FOR SHARE</c> when <paramref name="lockRow"/>), the request not closed (and for
-    /// <c>kill_session</c> on an alert request, its alert not resolved), Level 3 over the live routes (the lowest level among the request's
-    /// metrics wins) with the approval setting over the same routes, the request's own server, this server's switch for this action (no row is
-    /// off) and, when <paramref name="readCredential"/> is given, the remediation login. The approval is returned, never refused here: the
-    /// agent's write refuses it, and on the approval path an approved proposal satisfies it.
+    /// Every condition of a server action but the claim, in ONE method the agent's path and the approval path both run (#7109)
+    /// so they cannot drift. The approval is returned and never refused here: the agent's write refuses it, and on the approval
+    /// path an approved proposal satisfies it.
     /// </summary>
     private async Task<(AgentActionRefusal? Refusal, ActionApprovalState? Approval)> SharedActionConditionsAsync(NpgsqlConnection connection,
         NpgsqlTransaction transaction, AgentActionRequest live, string serverAction, AgentActionTarget target,
@@ -274,9 +263,9 @@ SELECT NOT EXISTS (
     };
 
     /// <summary>
-    /// The two server-side conditions of the gate, shared by an agent's action and a person's undo (#5632, step 9): 3 this server's switch for this
-    /// action (no row means off), 4 the remediation login, a reference only. The secret is classified by its prefix and never resolved here.
-    /// <paramref name="person"/> only changes the words: a person is told how to turn the switch on, or to remove the force in SQL Server.
+    /// The two server-side gate conditions, shared by an agent's action and a person's undo (#5632): this server's switch for
+    /// this action (no row means off), and the remediation login, a reference only. The secret is classified by its prefix and
+    /// never resolved here. <paramref name="person"/> only changes the words.
     /// </summary>
     internal async Task<AgentActionRefusal?> SwitchAndCredentialRefusalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         int serverId, string serverName, string serverAction, Func<int, CancellationToken, Task<ServerCredentialState>> readCredential, bool person,

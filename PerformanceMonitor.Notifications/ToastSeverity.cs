@@ -9,11 +9,8 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Visual severity for a styled tray balloon (<c>StyledBalloon</c>), mapped to an accent glyph + color.
-/// Shared by both apps so the resolved/cleared "all clear" cards (Success = green check) render the same
-/// themed chrome as the snoozable condition cards (Warning/Error) instead of a plain Windows balloon.
-/// <c>Success</c> uses the same green (#16A34A) the email/webhook "RESOLVED" badge uses (see
-/// <see cref="AlertSeverity"/>) so the resolved state reads the same across every surface.
+/// Visual severity for a styled tray balloon (<c>StyledBalloon</c>), mapped to an accent glyph and color. Shared by both
+/// apps. <c>Success</c> uses the green (#16A34A) of the email/webhook "RESOLVED" badge (see <see cref="AlertSeverity"/>).
 /// </summary>
 public enum ToastSeverity
 {

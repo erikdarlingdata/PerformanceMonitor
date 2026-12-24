@@ -237,6 +237,13 @@ public sealed class PgLogCatalogueShapeTests
             ("timestamp out of range: \"%s\"", PgLogTextRedactor.QuotedValueMessageFormats),
             ("Key (%s)=(%s) is referenced from table \"%s\".", PgLogTextRedactor.KeyReferenceDetailFormats),
             ("Key is referenced from table \"%s\".", PgLogTextRedactor.KeyReferenceUnreadableDetailFormats),
+            /* The command and pg_hba.conf line forms (#11728). */
+            ("Connection matched file \"%s\" line %d: \"%s\"", PgLogTextRedactor.HbaMatchDetailFormats),
+            ("Connection matched pg_hba.conf line %d: \"%s\"", PgLogTextRedactor.HbaMatchOlderDetailFormats),
+            ("The failed archive command was: %s", PgLogTextRedactor.ArchiveCommandDetailFormats),
+            ("program \"%s\" failed", PgLogTextRedactor.ProgramFailedMessageFormats),
+            ("could not execute command \"%s\": %m", PgLogTextRedactor.CommandNotExecutedMessageFormats),
+            ("%s \"%s\": %s", PgLogTextRedactor.RecoveryCommandMessageFormats),
         ];
 
         /* Messages that are not the scanner's: COPY's and format()'s, which never head an "at or near". */

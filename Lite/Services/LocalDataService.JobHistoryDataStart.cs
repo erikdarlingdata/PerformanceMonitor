@@ -24,20 +24,12 @@ public sealed partial class LocalDataService
     private readonly ConcurrentDictionary<int, (long Generation, DateTime? Oldest, DateTime ReadUtc)> _oldestJobHistory = new();
 
     /// <summary>
-    /// The oldest instant the store holds job history from, for the Job History tab's time range picker's "Data starts" note:
-    /// the earlier of the oldest <c>job_history</c> row's collection and the oldest run it holds, for <paramref name="serverId"/>,
-    /// or for every server with a null <paramref name="serverId"/> (the tab's All Servers view), archived or hot. A first
-    /// collection copies the history msdb already holds, so a run can sit long before the collection that stored it, and the
-    /// grid shows it: the note names that run. Null when the scope has no row yet. The note previews whatever range a reader
-    /// types, so it cannot take the grid's window-bounded coverage probe (<see cref="GetJobHistoryDataStartAsync"/>): a probe
-    /// answers the oldest row inside the window it was asked about, which for a covered window is the window's own start.
-    /// <para>One read over <c>v_job_history</c>, so the archive counts: per server, <c>MIN(collection_time)</c> and
-    /// <c>MIN(run_datetime)</c>, the run on the server's wall clock and read to UTC on the clock the grid reads that server's
-    /// runs on (<see cref="ReadJobHistoryClockAsync"/>, with <paramref name="openTabClocks"/> as the grid's read takes them).
-    /// Kept per scope per archive view generation and for at most <see cref="ServerDataStartMaxAge"/>, as
-    /// <see cref="GetOldestRetainedAsync"/> keeps the server tab's: a store whose archive stands still costs one read per scope,
-    /// and an archive pass is followed by one more. The generation is sampled before the read, so a rebuild that lands mid-read
-    /// leaves an entry the next call reads again.</para>
+    /// The oldest job history instant for the time range picker's "Data starts" note: the earlier of the oldest collection
+    /// and oldest run (msdb history predates its collection), for one server or all, archived or hot. Null when none.
+    /// The note previews any typed range, so it cannot use the window-bounded <see cref="GetJobHistoryDataStartAsync"/>.
+    /// <para>Runs convert to UTC on the grid's clock (<see cref="ReadJobHistoryClockAsync"/>). Cached per scope and archive
+    /// view generation up to <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a rebuild
+    /// mid-read is re-read.</para>
     /// </summary>
     public Task<DateTime?> GetOldestJobHistoryAsync(int? serverId, CancellationToken cancellationToken = default) =>
         GetOldestJobHistoryAsync(serverId, null, cancellationToken);

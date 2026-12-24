@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// (listen/ssl), the <c>ReconcilePgHba</c> marked-block reconcile, the firewall command builders, and the
 /// store loopback-degrade decision (<c>ResolveNetworkExposure</c>). The live round-trips (an exposed
 /// cluster actually accepts a TLS verify-full client, an off-CIDR client is refused, the mcp role is
-/// denied the secret columns) are validated on DARLING01 and in the gated
+/// denied the secret columns) are validated against a live service and in the gated
 /// <see cref="DarlingSecuritySplitLiveTests"/>.
 /// </summary>
 public sealed class DarlingNetworkTests

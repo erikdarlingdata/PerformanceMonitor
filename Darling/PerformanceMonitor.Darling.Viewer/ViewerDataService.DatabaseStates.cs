@@ -15,13 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's reads/writes for the database-state alert's per-(server, database) expected state
-/// (<c>config.database_state_expected</c>) — the override editor's backing store. The SQL is
-/// <see cref="DatabaseStateExpectedStore"/>'s, shared with the MCP tools (#6397); it mirrors the service's
-/// <c>DarlingAlertReadAdapter</c> seed/deviation SQL so the editor and the alert agree on what "expected"
-/// means: opening the editor seeds a first-observation baseline for any current database that has none
-/// (skipped on a read-only seat, which can't write — the service seeds during its sweeps anyway). Writes
-/// route through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c> seat degrades to
+/// The viewer's reads and writes for the database-state alert's per-(server, database) expected state
+/// (<c>config.database_state_expected</c>), the override editor's store. The SQL is <see cref="DatabaseStateExpectedStore"/>'s,
+/// shared with the MCP tools (#6397). Opening the editor seeds a first-observation baseline for any current database that has
+/// none, skipped on a read-only seat. Writes go through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c> seat gets
 /// <see cref="ViewerReadOnlyException"/> rather than a raw 42501.
 /// </summary>
 public sealed partial class ViewerDataService
@@ -63,6 +60,16 @@ public sealed partial class ViewerDataService
     {
         await using var command = DatabaseStateExpectedStore.CreateSetCommand(_dataSource, serverId, databaseName, expectedState, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
         await ExecuteWriteAsync(command, cancellationToken);
+    }
+
+    /// <summary>The editor's save (#12970): sets the expected state only while the stored one is still <paramref name="readState"/>
+    /// (empty for none). False means it changed since it was read, and nothing was written.</summary>
+    public async Task<bool> TrySetDatabaseStateExpectedAsync(
+        int serverId, string databaseName, string expectedState, string readState, CancellationToken cancellationToken = default)
+    {
+        await using var command = DatabaseStateExpectedStore.CreateSetIfUnchangedCommand(
+            _dataSource, serverId, databaseName, expectedState, readState.Length == 0 ? null : readState, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        return await ExecuteWriteAsync(command, cancellationToken) > 0;
     }
 
     /// <summary>Re-baselines a database: sets its expected state to its current state and clears the override flag.</summary>

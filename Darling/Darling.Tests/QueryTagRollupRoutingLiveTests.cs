@@ -389,6 +389,167 @@ public sealed class QueryTagRollupRoutingLiveTests
             Assert.Equal(new double[] { 4_000_000, 6_000_000, 11, 0, 3 }, fact.Values);
         });
 
+    /* #11982: the raw window is (start, end] on collection_time and a bucket is [hour, hour + 1), so the rows that decide the routed totals sit on
+       the window's edges. Each test seeds one row on every edge it needs, tagged and untagged, for the plan cache and for procedures. */
+    private static DateTime ThisHour()
+    {
+        var now = DateTime.UtcNow;
+        return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+    }
+
+    /// <summary>Plants one tagged and one untagged group of each source at <paramref name="at"/>, with figures no other row shares.</summary>
+    private static async Task PlantPairAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime at, int n)
+    {
+        foreach (var kind in new[] { "TAG", "UNT" })
+        {
+            await TopRankingLiveTests.PlantQueryAsync(connection, ct, "collect.query_stats", serverId, serverName, at, "Q" + kind, 1_000 * n, 2_000 * n, 3 * n, n);
+            await TopRankingLiveTests.PlantProcedureAsync(connection, ct, "collect.procedure_stats", serverId, serverName, at, "P" + kind, 1_000 * n, 2_000 * n, 3 * n, n);
+        }
+    }
+
+    private static async Task TagTheTaggedGroupsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await TagAsync(connection, ct, "QT", "hash", TopRankingLiveTests.QueryHash("QTAG"));
+        await TagAsync(connection, ct, "PT", "object", TopRankingLiveTests.Db + ".dbo." + TopRankingLiveTests.ProcName("PTAG"));
+    }
+
+    private static string Shape(System.Collections.Generic.IEnumerable<QueryTagRollupFact> facts) =>
+        string.Join("|", facts.OrderBy(f => f.ServerId).ThenBy(f => f.TagId ?? int.MinValue)
+            .Select(f => $"{f.ServerId}/{f.TagId?.ToString(CultureInfo.InvariantCulture) ?? "-"}/" + string.Join(",", f.Values.Select(v => v.ToString("R", CultureInfo.InvariantCulture)))));
+
+    private static async Task<(RollupCoverage Coverage, NpgsqlDataSource Source)> CoverageAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, TimescaleSupport.QueryTagFloorViews, ct);
+        return (coverage, source);
+    }
+
+    /// <summary>The routed read of each stats section against the raw statement, for the same window and servers. Returns the routed shapes.</summary>
+    private static async Task AssertRoutedEqualsRawAsync(
+        NpgsqlDataSource source, RollupCoverage coverage, int[] servers, DateTime start, DateTime end, CancellationToken ct)
+    {
+        foreach (var (section, view, raw, mid) in new[]
+                 {
+                     (QueryTagRollupSection.PlanCache, TimescaleSupport.QueryStatsIoHourlyView, QueryTagRollupSql.PlanCacheRawSql, QueryTagRollupSql.PlanCacheMidSql),
+                     (QueryTagRollupSection.Procedures, TimescaleSupport.ProcedureStatsIoHourlyView, QueryTagRollupSql.ProceduresRawSql, QueryTagRollupSql.ProceduresMidSql),
+                 })
+        {
+            var expected = await DarlingQueryTagRollupReader.ReadFactsAsync(source, raw, section, servers, start, end, null, ct);
+            var routed = await DarlingQueryTagRollupReader.ReadRawOrMidFactsAsync(source, coverage, view, raw, mid, section, servers, start, end, ct);
+            Assert.Contains(expected, f => f.TagId is null);
+            Assert.Contains(expected, f => f.TagId is not null);
+            Assert.Equal(Shape(expected), Shape(routed));
+        }
+    }
+
+    /// <summary>#11982: a window whose first and last hours are partial, with a collection on every edge: at the start (raw leaves it out),
+    /// just after it, inside the whole hours, at the last whole hour's end (the raw tail owns it), after it, and at the window's end (raw counts
+    /// it). The routed totals equal the raw totals for the tagged and the untagged rows of both sections, so each edge is its own arm with
+    /// its own bound.</summary>
+    [Fact]
+    public Task TheRoutedTotals_EqualTheRawTotals_ForAWindowWithBothEdgesPartial() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var t = ThisHour();
+            var start = t.AddHours(-6).AddMinutes(20);
+            var end = t.AddMinutes(-30);
+            await TagTheTaggedGroupsAsync(connection, ct);
+            var n = 0;
+            foreach (var at in new[]
+                     {
+                         start.AddHours(-1), start, start.AddMinutes(10), t.AddHours(-5).AddMinutes(30), t.AddHours(-3).AddMinutes(15),
+                         t.AddHours(-1), t.AddHours(-1).AddMinutes(10), end, end.AddMinutes(10),
+                     })
+            {
+                await PlantPairAsync(connection, ct, ServerId, ServerName, at, ++n);
+            }
+
+            foreach (var view in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+            {
+                await RefreshAsync(connection, ct, view, t.AddHours(-12), t);
+            }
+
+            var (coverage, source) = await CoverageAsync(scratch, ct);
+            await using (source)
+            {
+                Assert.NotNull(QueryTagRollupIoMid.Plan(coverage, TimescaleSupport.QueryStatsIoHourlyView, start, end));
+                Assert.NotNull(QueryTagRollupIoMid.Plan(coverage, TimescaleSupport.ProcedureStatsIoHourlyView, start, end));
+                await AssertRoutedEqualsRawAsync(source, coverage, [ServerId], start, end, ct);
+            }
+        });
+
+    /// <summary>#11982: an hour inside the window that raw holds rows for and the rollup lacks (a refresh that never ran over it) keeps the
+    /// read on raw, so its rows are counted. The rollup alone reads less than raw there.</summary>
+    [Fact]
+    public Task AWindowWithAnHourNotBuilt_StaysRaw() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var t = ThisHour();
+            var start = t.AddHours(-6).AddMinutes(20);
+            var end = t.AddMinutes(-30);
+            await TagTheTaggedGroupsAsync(connection, ct);
+            var n = 0;
+            foreach (var at in new[] { start.AddMinutes(10), t.AddHours(-4).AddMinutes(30), t.AddHours(-3).AddMinutes(15), t.AddHours(-2).AddMinutes(5) })
+            {
+                await PlantPairAsync(connection, ct, ServerId, ServerName, at, ++n);
+            }
+
+            foreach (var view in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+            {
+                /* The hour starting 4 hours back is left out: built before it and after it. */
+                await RefreshAsync(connection, ct, view, t.AddHours(-12), t.AddHours(-4));
+                await RefreshAsync(connection, ct, view, t.AddHours(-3), t);
+            }
+
+            var (coverage, source) = await CoverageAsync(scratch, ct);
+            await using (source)
+            {
+                Assert.NotNull(QueryTagRollupIoMid.Plan(coverage, TimescaleSupport.QueryStatsIoHourlyView, start, end));
+                var rollupOnly = await DarlingQueryTagRollupReader.ReadFactsAsync(
+                    source, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSection.PlanCache, [ServerId], start.AddHours(1), end, null, ct);
+                var raw = await DarlingQueryTagRollupReader.ReadFactsAsync(
+                    source, QueryTagRollupSql.PlanCacheRawSql, QueryTagRollupSection.PlanCache, [ServerId], start.AddHours(1), end, null, ct);
+                Assert.True(rollupOnly.Sum(f => f.Values[4]) < raw.Sum(f => f.Values[4]), "the seed must leave the hour out of the rollup");
+                await AssertRoutedEqualsRawAsync(source, coverage, [ServerId], start, end, ct);
+            }
+        });
+
+    /// <summary>#11982: a fleet call where one server's hours are built and the other's are not. The built server reads the rollup for the
+    /// whole hours, the other reads raw, and the answer is the raw answer for both. The second server's rows are written after the refresh, so
+    /// the rollup lacks them.</summary>
+    [Fact]
+    public Task AFleetCall_WithOneServerBuiltAndOneNot_ReadsEachItsOwnWay() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerTwoId, ServerTwoName, ct);
+            var t = ThisHour();
+            var start = t.AddHours(-6).AddMinutes(20);
+            var end = t.AddMinutes(-30);
+            await TagTheTaggedGroupsAsync(connection, ct);
+            var n = 0;
+            foreach (var at in new[] { start.AddMinutes(10), t.AddHours(-4).AddMinutes(30), t.AddHours(-1), end })
+            {
+                await PlantPairAsync(connection, ct, ServerId, ServerName, at, ++n);
+            }
+
+            foreach (var view in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+            {
+                await RefreshAsync(connection, ct, view, t.AddHours(-12), t);
+            }
+
+            await PlantPairAsync(connection, ct, ServerTwoId, ServerTwoName, t.AddHours(-3).AddMinutes(10), ++n);
+            await PlantPairAsync(connection, ct, ServerTwoId, ServerTwoName, t.AddHours(-1), ++n);
+
+            var (coverage, source) = await CoverageAsync(scratch, ct);
+            await using (source)
+            {
+                var rollupOnly = await DarlingQueryTagRollupReader.ReadFactsAsync(
+                    source, QueryTagRollupSql.PlanCacheHourlySql, QueryTagRollupSection.PlanCache, [ServerTwoId], start.AddHours(1), end, null, ct);
+                Assert.Empty(rollupOnly);
+                await AssertRoutedEqualsRawAsync(source, coverage, [ServerId, ServerTwoId], start, end, ct);
+            }
+        });
+
     private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

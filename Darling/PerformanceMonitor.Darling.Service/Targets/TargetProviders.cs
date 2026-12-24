@@ -12,9 +12,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Resolves the <see cref="ITargetProvider"/> for an engine. A plain switch rather than a registry
-/// dictionary: the set of engines is closed and known at compile time, and a switch makes an
-/// unhandled engine a build-time concern instead of a runtime lookup miss.
+/// Resolves the <see cref="ITargetProvider"/> for an engine. A switch rather than a registry: the engines are closed at
+/// compile time, so an unhandled engine is a build-time concern.
 /// </summary>
 public static class TargetProviders
 {

@@ -83,7 +83,7 @@ public sealed class ActiveQueriesTempDbLogColumnsLiveTests
                 CollectionIdGenerator.Next(), t, ServerId, ServerName);
 
             var localTranStart = new DateTime(t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, DateTimeKind.Unspecified).AddHours(-4).AddMinutes(-3);
-            var expectedUtcTranStart = DateTime.SpecifyKind(localTranStart.AddHours(4), DateTimeKind.Unspecified).ToString("o");
+            var expectedUtcTranStart = DateTime.SpecifyKind(localTranStart.AddHours(4), DateTimeKind.Utc).ToString("o");
 
             const string insert = @"INSERT INTO query_snapshots (
     collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,

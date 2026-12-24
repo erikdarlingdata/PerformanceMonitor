@@ -96,7 +96,7 @@ public class Viewer4577Tests
     // A second and up: seconds with one decimal.
     [InlineData(1000L, "1.0s")]
     [InlineData(3475L, "3.5s")]
-    [InlineData(59_999L, "60.0s")]
+    [InlineData(59_999L, "1m 0s")]
     // A minute and up: minutes plus whole seconds.
     [InlineData(60_000L, "1m 0s")]
     [InlineData(1_235_000L, "20m 35s")]
@@ -152,22 +152,5 @@ public class Viewer4577Tests
             Assert.Equal(
                 MetricFormatter.FormatDuration(ms, Invariant),
                 MetricFormatter.FormatDuration((double)ms, Invariant));
-    }
-
-    /// <summary>Same walk-up idiom as <c>ViewerButtonAccessKeyTests.RepoRoot</c>.</summary>
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-                return directory.FullName;
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            "Could not locate the repository root (walked up from the test binary looking for "
-          + "PerformanceMonitor.sln). This test scans the source tree, so it cannot run without it.");
     }
 }

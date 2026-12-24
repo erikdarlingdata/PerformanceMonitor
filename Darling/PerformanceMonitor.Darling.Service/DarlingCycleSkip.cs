@@ -6,15 +6,13 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>
-/// #5735: what Darling says about the collection slots one server's loop stepped over. The same text is the
-/// <c>error_message</c> of the server's <c>collection_cycle</c> row in <c>collection_log</c> (Lite's twin, for #5643 in PR #5730, is
-/// <c>CollectionCycleSkip</c>, worded alike).
-/// </summary>
-/// <param name="SlotsSkipped">Slots lost, summed across the server's collectors: the row's <c>fanout_item_count</c>.</param>
-/// <param name="DurationMs">The cause's length: the row's <c>duration_ms</c>. Null when no cause's length was measured (no cause at
-/// all, or only a lost daily run, which has no length): the column then stays NULL, not a measured 0 ms.</param>
-/// <param name="SlowestItem">The cause's name (a collector, <c>gate_wait</c>, <c>launch_guard_hold</c>): the row's <c>slowest_item</c>.</param>
+/// <summary>#5735: what Darling reports about the slots a server's loop stepped over, also the <c>error_message</c> of its
+/// <c>collection_cycle</c> row in <c>collection_log</c> (Lite's twin is <c>CollectionCycleSkip</c>, #5643).</summary>
+/// <param name="SlotsSkipped">Slots lost across all collectors: the row's <c>fanout_item_count</c>.</param>
+/// <param name="DurationMs">The cause's length, the row's <c>duration_ms</c>. Null (not 0) when none was measured: no cause, or only a lost
+/// daily run.</param>
+/// <param name="SlowestItem">The cause's name (a collector, <c>gate_wait</c>, <c>launch_guard_hold</c>): the row's
+/// <c>slowest_item</c>.</param>
 /// <param name="SlowestItemMs">The named cause's length: the row's <c>slowest_item_ms</c>.</param>
 /// <param name="Message">The row's <c>error_message</c>.</param>
 internal sealed record CycleSkipReport(int SlotsSkipped, int? DurationMs, string SlowestItem, int SlowestItemMs, string Message);
@@ -35,11 +33,10 @@ internal sealed record CycleSkipSnapshot(
     internal CycleSkipCauses EarlierCauses { get; init; }
 }
 
-/// <summary>The measured causes the late run carries in: the previous body's length and its slowest collector, the time
-/// this body queued for a fleet slot, (#5824) the previous body's scheduled analysis pass length and how many analysis
-/// passes held fleet slots when this body got its slot, and the daily-run permit backlog as this body started: how many
-/// daily runs were waiting for a permit and how long the oldest had waited, and (#9192) what held the fleet slots during the gate
-/// wait: the longest collector of the bodies that held them. 0 or null is "not measured".</summary>
+/// <summary>The measured causes the late run carries in: the previous body's length and slowest collector, the time this body
+/// queued for a fleet slot, (#5824) the previous body's scheduled analysis pass length and how many analysis passes held fleet
+/// slots, the daily-run permit backlog (how many were waiting and how long the oldest waited), and (#9192) the longest
+/// collector of the bodies that held the fleet slots during the gate wait. 0 or null is "not measured".</summary>
 internal readonly record struct CycleSkipCauses(
     long PrevBodyMs,
     string? PrevBodySlowestName,
@@ -65,12 +62,9 @@ internal readonly record struct CycleSkipCauses(
 }
 
 /// <summary>
-/// #5735: the slots one server has lost since its last <c>collection_cycle</c> row, summed over its collectors. The places
-/// that step over a slot add to it (the grid advance and the run-time collector's lost day in <c>RunDueCollectorsAsync</c>, the
-/// daily run refused behind its own unfinished run in <c>RunOneAsync</c>, and <c>CountHeldSlots</c> while the memory launch
-/// guard holds bodies off); the server's next
-/// body writes one row from it, at most one in <see cref="DarlingCycleSkip.RowMinInterval"/>, and counts keep adding in
-/// between. Thread-safe: the sweep loop's thread and the body's thread both touch it.
+/// #5735: the slots one server has lost since its last <c>collection_cycle</c> row, summed over its collectors. The next body
+/// writes one row, at most one per <see cref="DarlingCycleSkip.RowMinInterval"/>.
+/// Thread-safe: the sweep loop's thread and the body's thread both touch it.
 /// </summary>
 internal sealed class CycleSkipAccumulator
 {
@@ -126,9 +120,8 @@ internal sealed class CycleSkipAccumulator
     }
 
     /// <summary>
-    /// #8539: keeps what a body measured with the slots still pending, for the row that reports them. A body calls it when
-    /// it reaches the flush and writes no row. Nothing is kept when no slot is pending: a long wait that cost no slot is not
-    /// a cause of the ones lost after it.
+    /// #8539: keeps what a body measured with slots still pending, for the row that reports them. Nothing is kept when no slot is
+    /// pending: a long wait that cost no slot is not a cause of the ones lost after it.
     /// </summary>
     internal void NoteCauses(CycleSkipCauses causes)
     {
@@ -210,13 +203,9 @@ internal sealed class CycleSkipAccumulator
 }
 
 /// <summary>
-/// #5735: words the report for the slots a server's loop stepped over. Darling's unit is one scheduled run of one
-/// collector (Lite's is a whole collection cycle), so a row's <c>fanout_item_count</c> is slots summed across the server's
-/// collectors, and the cause is one of: the previous body still running (no relaunch while in flight), the wait for a fleet
-/// slot, the memory launch guard's hold, or a daily collector that lost its day. A host that slept, a clock that
-/// stepped and a pause write no row: <see cref="SkipCreditFloor"/> leaves those slots out of every count, which is the
-/// documented difference from Lite (it records a wait overrun for a slept computer). Static and clockless, so a test
-/// drives it with stamps.
+/// #5735: words the report for stepped-over slots. Darling counts one scheduled run of one collector (Lite counts a whole cycle).
+/// A slept host, clock step or pause writes no row, as <see cref="SkipCreditFloor"/> leaves those slots out of every count
+/// (Lite records a wait overrun for a slept computer). Static and clockless, so a test drives it with stamps.
 /// </summary>
 internal static class DarlingCycleSkip
 {
@@ -377,9 +366,9 @@ internal static class DarlingCycleSkip
 
     /// <summary>
     /// #9192: the holder of the fleet slots a wait queued behind: the collector that ran longest in the bodies that held slots
-    /// meanwhile, how many of them it was the slowest collector in, and where its time went. The phase that took more of the
-    /// run is named with its share of the run, so a reader sees at once whether the wait came from the monitored servers or from
-    /// the store. A run that reported no split names the collector and its length only.
+    /// meanwhile, how many of them it was the slowest collector in, and where its time went. The phase that took more of the run
+    /// is named with its share, so a reader sees whether the wait came from the monitored servers or the store. A run with no
+    /// reported split names the collector and its length only.
     /// </summary>
     internal static string HolderText(SlotHolder holder)
     {
@@ -396,11 +385,10 @@ internal static class DarlingCycleSkip
     }
 
     /// <summary>
-    /// The per-collector part of the message. Three names, largest first, while the counts set them apart. #5824: a tie is
-    /// not a signal, so when every collector lost the same count the text says so instead of naming three in alphabetical
-    /// order, and when the third and fourth tie the list is given by count. The map holds the collectors that LOST a slot, not
-    /// every due one (<see cref="SkipCreditFloor"/> can leave a due collector's slots out), so the tie wording names only
-    /// those.
+    /// The per-collector part of the message: three names, largest first, while the counts set them apart. #5824: a tie is not a
+    /// signal, so when every collector lost the same count the text says so, and when the third and fourth tie the list is given by
+    /// count. The map holds the collectors that lost a slot, not every due one (<see cref="SkipCreditFloor"/> can leave a due
+    /// collector's slots out), so the tie wording names only those.
     /// </summary>
     internal static string TopText(IReadOnlyDictionary<string, long> perCollector)
     {

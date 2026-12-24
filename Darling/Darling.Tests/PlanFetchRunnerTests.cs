@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -51,6 +52,9 @@ public sealed class PlanFetchRunnerTests
 
         /// <summary>Handles whose plan takes longer than the command timeout: a command holding one ends in a command timeout.</summary>
         public HashSet<string> Slow { get; } = [];
+
+        /// <summary>The plan every handle answers with, when not <see cref="PlanOf"/>.</summary>
+        public string? PlanText { get; set; }
 
         /// <summary>Raised by a fetch command that is not otherwise answered, by the command's number from 1.</summary>
         public Func<int, Exception?>? FailFetch { get; set; }
@@ -99,7 +103,7 @@ public sealed class PlanFetchRunnerTests
             table.Columns.Add("query_plan_xml_bytes", typeof(long));
             foreach (var (ord, handle) in handles)
             {
-                var plan = PlanOf(handle);
+                var plan = PlanText ?? PlanOf(handle);
                 table.Rows.Add(ord, plan, (long)plan.Length);
             }
 
@@ -243,6 +247,53 @@ public sealed class PlanFetchRunnerTests
                 return rows.Select(r => r.QueryPlanXml).ToArray();
             }
         }
+    }
+
+    /// <summary>
+    /// A plan the statement filter replaced with its marker is remembered like any other plan, or it is fetched again every
+    /// cycle. One the filter's spent budget skipped is not remembered, so a later cycle reads it again.
+    /// </summary>
+    [Theory]
+    [InlineData(false, Keys)]
+    [InlineData(true, 0)]
+    public async Task TheDeferredPlanFetch_RemembersAWholeMarkerPlan_UnlessTheBudgetSkippedIt(bool budgetSpent, int remembered)
+    {
+        const string statement = "<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementText=\"";
+        var target = new Target
+        {
+            /* Cut off inside a parameter value, the plan cannot be parsed and is withheld whole for its own sake. */
+            PlanText = budgetSpent
+                ? statement + "SELECT 1\" /></Statements></Batch></BatchSequence></ShowPlanXML>"
+                : statement + "UPDATE t SET p = @1\"><QueryPlan><ParameterList><ColumnReference Column=\"@1\" ParameterCompiledValue=\"N&apos;S3",
+        };
+        var context = Context(defer: true, identity: false);
+        if (budgetSpent)
+        {
+            context.ScrubSessionFactory = SpentSession;
+        }
+
+        var rows = QueryStatsRows();
+        var (plans, _) = await NewRunner().FetchDeferredQueryStatsPlansAsync(
+            target, null!, Server(), context, rows, TestContext.Current.CancellationToken);
+
+        Assert.All(rows, r => Assert.Equal(SensitiveStatements.PlaceholderText, r.QueryPlanXml));
+        Assert.Equal(remembered, plans.Count);
+    }
+
+    private static SensitiveStatements.Session SpentSession()
+    {
+        var now = TimeSpan.Zero;
+        var session = new SensitiveStatements.Session(
+            _ =>
+            {
+                now += TimeSpan.FromSeconds(20);
+                return SensitiveStatements.Verdict.Clean;
+            },
+            () => now,
+            TimeSpan.FromSeconds(15),
+            new SensitiveStatements.TimedOutMemo());
+        session.Text("a value that spends the budget");
+        return session;
     }
 
     [Theory]

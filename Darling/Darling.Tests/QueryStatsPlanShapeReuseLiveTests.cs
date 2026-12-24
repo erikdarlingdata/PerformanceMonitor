@@ -198,7 +198,7 @@ public sealed class QueryStatsPlanShapeReuseLiveTests
                 {
                     row.QueryPlanXml = PlanFor(row);
                     row.QueryPlanXmlBytes = row.QueryPlanXml.Length * 2L;
-                    var digest = Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(row.QueryPlanXml)));
+                    var digest = Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(row.QueryPlanXml)));
                     identities.AddPending(key, digest, row.QueryPlanXmlBytes, now);
                     pending.Add(key);
                     DarlingCollectorRunner.RecordFetchedShape(ServerId, row, digest, shapes, pendingShapes, fetchedByShape, now);
@@ -206,18 +206,18 @@ public sealed class QueryStatsPlanShapeReuseLiveTests
 
                 DarlingCollectorRunner.ShareFetchedPlansByShape(ServerId, rows, fetchedByShape);
 
-                var before = await ScalarAsync(connection, "SELECT count(*) FROM query_plan_dim", ct);
+                var before = await ScalarAsync(connection, "SELECT count(*) FROM plan_content", ct);
                 await WriteAsync(connection, collectionTime, rows, ct);
                 identities.Settle(pending, committed: true, now);
                 shapes.Settle(pendingShapes, committed: true, now);
 
                 fetchedPerRun.Add(misses.Count);
-                plansPerRun.Add(await ScalarAsync(connection, "SELECT count(*) FROM query_plan_dim", ct) - before);
+                plansPerRun.Add(await ScalarAsync(connection, "SELECT count(*) FROM plan_content", ct) - before);
                 rowsStored += rows.Count;
             }
 
-            var planRows = await ScalarAsync(connection, "SELECT count(*) FROM query_plan_dim", ct);
-            var planBytes = await ScalarAsync(connection, "SELECT coalesce(sum(pg_column_size(d.*)), 0) FROM query_plan_dim AS d", ct);
+            var planRows = await ScalarAsync(connection, "SELECT count(*) FROM plan_content", ct);
+            var planBytes = await ScalarAsync(connection, "SELECT coalesce(sum(pg_column_size(d.*)), 0) FROM plan_content AS d", ct);
             var summary = "plans fetched per run " + string.Join(",", fetchedPerRun)
                 + "; query_plan_dim rows added per run " + string.Join(",", plansPerRun)
                 + "; query_plan_dim rows " + planRows.ToString(CultureInfo.InvariantCulture)
@@ -301,13 +301,13 @@ public sealed class QueryStatsPlanShapeReuseLiveTests
             for (var run = 0; run < Runs; run++)
             {
                 target.Run = run;
-                var plansBefore = await ScalarAsync(source, "SELECT count(*) FROM query_plan_dim", ct);
+                var plansBefore = await ScalarAsync(source, "SELECT count(*) FROM plan_content", ct);
                 var result = await runner.RunAsync(QueryStatsCollector.Instance, server, ct);
 
-                var plansAfter = await ScalarAsync(source, "SELECT count(*) FROM query_plan_dim", ct);
+                var plansAfter = await ScalarAsync(source, "SELECT count(*) FROM plan_content", ct);
                 plansPerRun.Add(plansAfter - plansBefore);
                 planRowsPerRun.Add(plansAfter);
-                planBytesPerRun.Add(await ScalarAsync(source, "SELECT coalesce(sum(pg_column_size(d.*)), 0) FROM query_plan_dim AS d", ct));
+                planBytesPerRun.Add(await ScalarAsync(source, "SELECT coalesce(sum(pg_column_size(d.*)), 0) FROM plan_content AS d", ct));
                 storedRows += result.Rows;
             }
 

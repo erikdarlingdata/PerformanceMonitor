@@ -242,6 +242,11 @@ export function databaseFilterControl({ serverId, server, onApply }) {
   return { node, label: () => button.textContent };
 }
 
+/** True while a popover is open: it sits inside the page head, so the head's measure is taller than the head's own height (#12734). */
+export function isDatabaseFilterOpen() {
+  return openFor !== null;
+}
+
 /**
  * Closes the open popover, as a click on its button does (the morning walk, W9). The open flag lives at module scope so the
  * 60 s poll's rebuild keeps a popover the reader is using; a navigation (a tab click, another server, a deep link) is not

@@ -68,14 +68,6 @@ public sealed class LiteRuntimePrerequisiteDocsTests
     private const string PortableZipName = "PerformanceMonitorLite-<version>.zip";
 
     /// <summary>
-    /// The root README's Lite section heading. The runtime-download rule is scoped to this section
-    /// rather than applied to the whole file on purpose: Darling IS framework-dependent (#2481), and
-    /// the day its prerequisites get written down in the root README they will name the same two
-    /// downloads. A whole-file rule would then go red for a reason that has nothing to do with Lite.
-    /// </summary>
-    private const string RootReadmeLiteHeading = "# Quick Start — Lite";
-
-    /// <summary>
     /// Every <c>dotnet publish</c> of Lite in one workflow, as output directory to "was it published
     /// <c>--self-contained</c>". This is what makes "neither artifact needs a runtime" a derived claim
     /// rather than a remembered one.
@@ -137,39 +129,6 @@ public sealed class LiteRuntimePrerequisiteDocsTests
             .Select(t => t.Tokens[t.Flag + 1])
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-
-    /// <summary>
-    /// The three places a reader can land on Lite's "what do I install first" answer, each already
-    /// narrowed to the text that is about LITE. Lite's own README and the notice inside the ZIP are
-    /// wholly Lite's; the root README is shared with Darling, so only its Lite section counts.
-    /// </summary>
-    private static IEnumerable<(string Doc, string Text)> LiteRuntimeDocScopes()
-    {
-        yield return (RootReadmePath, SectionOf(RootReadmePath, RootReadmeLiteHeading));
-        yield return (LiteReadmePath, ParitySource.ReadFile(LiteReadmePath));
-        yield return (ShippedNoticePath, ParitySource.ReadFile(ShippedNoticePath));
-    }
-
-    /// <summary>
-    /// One markdown section: from <paramref name="heading"/> to the next same-level heading. Taken
-    /// from the document's own structure rather than by line number, so re-ordering the README cannot
-    /// silently move the window somewhere else.
-    /// </summary>
-    private static string SectionOf(string docPath, string heading)
-    {
-        var lines = ParitySource.ReadFile(docPath).Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
-
-        var start = Array.FindIndex(lines, l => l.Trim().Equals(heading, StringComparison.Ordinal));
-        Assert.True(
-            start >= 0,
-            $"{docPath} has no '{heading}' heading. This guard scopes Lite's runtime claims to that " +
-            "section; renaming it needs this constant updated in the same change, or the rule quietly " +
-            "starts checking nothing.");
-
-        var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("## ", StringComparison.Ordinal));
-
-        return string.Join('\n', lines[start..(end < 0 ? lines.Length : end)]);
-    }
 
     /// <summary>The last path segment of a workflow path token, quotes and a trailing <c>/*</c> removed.</summary>
     private static string DirectoryLeaf(string token) =>

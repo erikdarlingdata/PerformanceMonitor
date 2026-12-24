@@ -73,18 +73,26 @@ internal sealed class SqlColumnStatsSource : IColumnStatsSource
     public SqlColumnStatsSource(DarlingCollectorRunner runner) => _runner = runner;
 
     public async Task<IColumnStatsConnection> OpenAsync(ServerRuntime server, string? azureDatabase, CancellationToken cancellationToken) =>
-        new Connection(await SqlSchemaCaptureSource.OpenSqlAsync(_runner, server, azureDatabase, cancellationToken), databaseScoped: azureDatabase is not null);
+        new Connection(
+            await SqlSchemaCaptureSource.OpenSqlAsync(_runner, server, azureDatabase, cancellationToken),
+            databaseScoped: azureDatabase is not null,
+            azureEngine: server.Target.IsAzureSqlDb || server.Target.IsAzureManagedInstance);
 
     private sealed class Connection : IColumnStatsConnection
     {
         private readonly SqlConnection _connection;
         private readonly bool _databaseScoped;
+        private readonly string _candidatesSql;
 
-        public Connection(SqlConnection connection, bool databaseScoped)
+        public Connection(SqlConnection connection, bool databaseScoped, bool azureEngine)
         {
             _connection = connection;
             _databaseScoped = databaseScoped;
             ServerVersion = Version.TryParse(connection.ServerVersion, out var version) ? version : new Version(0, 0, 0);
+
+            /* CURRENT_TIMEZONE_ID() exists on SQL Server 2022 (major 16) and later and on Azure SQL Database and Managed Instance, which
+               report major version 12. An older build cannot compile it, so this text is chosen here, once per connection (#11300). */
+            _candidatesSql = ColumnStatsQueries.BuildCandidatesSql(serverTimeZone: azureEngine || ServerVersion.Major >= 16);
         }
 
         public Version ServerVersion { get; }
@@ -108,7 +116,7 @@ internal sealed class SqlColumnStatsSource : IColumnStatsSource
         public async Task<(IReadOnlyList<StatCandidate> Candidates, SkipCounts Skipped, IReadOnlyList<(int ObjectId, int StatsId)> AllIds)> ReadCandidatesAsync(
             string database, CancellationToken cancellationToken)
         {
-            await using var command = Command(InDatabase(database, ColumnStatsQueries.CandidatesSql));
+            await using var command = Command(InDatabase(database, _candidatesSql));
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var candidates = new List<StatCandidate>();
             while (await reader.ReadAsync(cancellationToken))

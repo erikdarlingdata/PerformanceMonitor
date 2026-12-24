@@ -46,10 +46,9 @@ public sealed record AlertRuleForm(
     int? TagId);
 
 /// <summary>
-/// The rule edit form's logic, kept out of the dialog so a test can drive it (the same split as <c>KnownPatternsEditorModel</c>).
-/// It builds the definition JSON the web editor posts and hands it to <see cref="CustomAlertRuleDefinition.TryParse"/>, the one
-/// authority <c>/api/alerts/validate</c> and the store's callers use, so Validate says exactly what the web says. A rule being
-/// edited keeps every key this form does not own (metric filters, <c>evaluationIntervalSeconds</c>): only the keys below are rewritten.
+/// The rule edit form's logic, kept out of the dialog so a test can drive it. It hands the definition JSON the web editor
+/// posts to <see cref="CustomAlertRuleDefinition.TryParse"/>, the authority <c>/api/alerts/validate</c> uses, so Validate
+/// says what the web says. A rule being edited keeps every key this form does not own.
 /// </summary>
 public static class AlertRuleEditorModel
 {
@@ -98,12 +97,68 @@ public static class AlertRuleEditorModel
     public static string DefaultAggregateFor(ComposeMeasure m) =>
         m.Kind == MeasureKind.Ratio ? string.Empty : MeasureCatalog.WireName(m.DefaultTimeAgg);
 
+    /// <summary>The aggregate the form shows for a stored one: null when the metric has none, the default when the stored one is not offered.</summary>
+    public static string? ShownAggregate(ComposeMeasure m, string? aggregate)
+    {
+        var aggregates = AggregatesFor(m);
+        return aggregates.Count == 0 ? null : aggregates.Contains(aggregate ?? string.Empty) ? aggregate : DefaultAggregateFor(m);
+    }
+
+    /// <summary>The unit the form shows for a stored one: null when the metric has none, the default when the stored one is not offered.</summary>
+    public static string? ShownUnit(ComposeMeasure m, string? aggregate, string? unit)
+    {
+        var units = UnitChoicesFor(m, aggregate);
+        return !IsChoice(units[0]) ? null : unit is not null && units.Contains(unit) ? unit : units.Contains(m.DefaultUnit) ? m.DefaultUnit : units[0];
+    }
+
+    /// <summary>True when the definition's metric has a non-empty <c>groupBy</c>, which a new write refuses (#12845).</summary>
+    public static bool HasGroups(string? definitionJson)
+    {
+        if (string.IsNullOrWhiteSpace(definitionJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            return ((JsonNode.Parse(definitionJson) as JsonObject)?["metric"] as JsonObject)?["groupBy"] is JsonArray { Count: > 0 };
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
-    /// Builds the definition JSON from the form, on top of <paramref name="existingJson"/> when editing, and validates it through
-    /// <see cref="CustomAlertRuleDefinition.TryParse"/>. Returns null when the definition is accepted, else the refusal text:
-    /// the form's own message for a box that is not a number, or the validator's text verbatim.
+    /// Builds the definition JSON from the form, on top of <paramref name="existingJson"/> when editing, and validates it
+    /// through <see cref="CustomAlertRuleDefinition.TryParse"/>. Returns null when accepted, else the refusal text.
     /// </summary>
     public static string? TryBuild(string? existingJson, AlertRuleForm form, out string definitionJson)
+    {
+        var error = Build(existingJson, form, out definitionJson);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        /* #12845: the form has no control for groupBy, so a build drops it. When that is the only difference from the saved rule,
+           the saved JSON goes back unchanged, which the store takes: a rename or a new expiry keeps the rule as it is. */
+        if (HasGroups(existingJson) && Load(existingJson!) is { } stored && MeasureCatalog.Measure(stored.MeasureKey) is { } measure)
+        {
+            var aggregate = ShownAggregate(measure, stored.Aggregate);
+            var untouched = stored with { Aggregate = aggregate, Unit = ShownUnit(measure, aggregate, stored.Unit) };
+            if (Build(existingJson, untouched, out var asStored) is null && JsonNode.DeepEquals(JsonNode.Parse(asStored), JsonNode.Parse(definitionJson)))
+            {
+                definitionJson = existingJson!;
+                return null;
+            }
+        }
+
+        return Validate(definitionJson);
+    }
+
+    /// <summary>Writes the form over <paramref name="existingJson"/>; returns the refusal of a box the form cannot read, else null.</summary>
+    private static string? Build(string? existingJson, AlertRuleForm form, out string definitionJson)
     {
         definitionJson = string.Empty;
         var measure = MeasureCatalog.Measure(form.MeasureKey);
@@ -127,6 +182,7 @@ public static class AlertRuleEditorModel
         var previousMeasure = metric["measure"]?.ToString();
         metric.Remove("measure");
         metric.Remove("ratio");
+        metric.Remove("groupBy");
         if (measure.Kind == MeasureKind.Ratio)
         {
             metric["ratio"] = measure.Key;
@@ -219,7 +275,7 @@ public static class AlertRuleEditorModel
         }
 
         definitionJson = root.ToJsonString();
-        return Validate(definitionJson);
+        return null;
     }
 
     /// <summary>The validator's verdict: null when the definition parses, else its error text, the same string <c>/api/alerts/validate</c> returns.</summary>
@@ -230,9 +286,8 @@ public static class AlertRuleEditorModel
     }
 
     /// <summary>
-    /// The expiry the box holds: empty means none; otherwise an ISO-8601 UTC instant. A create refuses a past instant; an edit
-    /// refuses one only when it is a change from <paramref name="current"/>, so re-saving an already-expired rule still works.
-    /// Shared with the web routes through <see cref="CustomAlertExpiry"/>.
+    /// The expiry the box holds: empty means none, otherwise an ISO-8601 UTC instant. A create refuses a past instant. An edit
+    /// refuses one only when it changes <paramref name="current"/>, so re-saving an already-expired rule works.
     /// </summary>
     public static (DateTime? Expiry, string? Error) ResolveExpiry(string? text, bool isEdit, DateTime? current) =>
         isEdit ? CustomAlertExpiry.ResolveUpdateExpiry(text ?? string.Empty, current) : CustomAlertExpiry.ResolveCreateExpiry(text);

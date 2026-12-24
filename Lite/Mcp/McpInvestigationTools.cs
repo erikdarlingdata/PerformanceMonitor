@@ -17,13 +17,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The Level 1 investigation tools on Lite (#5820): the twin of Darling's <c>DarlingMcpInvestigationTools</c>, with the same
-/// names, parameters, status words and answers. An agent lists the requests alerts opened, claims one (the brief is
-/// composed and stored at claim time), and returns one report under its claim; a person reads the requests, reports and
-/// journal back. The two that claim and report are served only with <c>mcp_allow_investigations</c> on and the write tools off
-/// (<see cref="McpInvestigationPolicy"/>, by tool name); the two reads are served in every configuration (#8461). The shared
-/// <see cref="InvestigationToolCore"/> does the work; these are thin wrappers over the registered
-/// <see cref="IInvestigationRequestStore"/> (Lite's DuckDB store).
+/// The Level 1 investigation tools on Lite (#5820), the twin of Darling's <c>DarlingMcpInvestigationTools</c> with the same
+/// names, parameters and status words. The claim and report tools are served only with <c>mcp_allow_investigations</c> on and the
+/// write tools off (<see cref="McpInvestigationPolicy"/>). The two reads are served always (#8461). The shared
+/// <see cref="InvestigationToolCore"/> does the work over <see cref="IInvestigationRequestStore"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class McpInvestigationTools
@@ -550,7 +547,7 @@ public sealed class McpInvestigationTools
             {
                 return requestId is not null
                     ? InvestigationToolCore.Status("not_found", $"No investigation request has id {requestId}.")
-                    : InvestigationToolCore.Status("empty", $"No investigation request opened {McpHelpers.InTheLast($"{hours_back} hours")}.");
+                    : InvestigationToolCore.Status("empty", $"No investigation request opened {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}.");
             }
 
             return InvestigationToolCore.ReportsAnswer(read, requestId is null ? hours_back : null, mode, key, responseByteBudget);

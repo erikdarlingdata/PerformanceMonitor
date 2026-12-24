@@ -16,3 +16,9 @@ dotnet_diagnostic.CA1873.severity = none
 # BannedSymbols.txt (Thread.Sleep). The product projects that open PostgreSQL carry it with Darling/BannedSymbols.txt (#10270).
 # The rule is idle in a project without the analyzer.
 dotnet_diagnostic.RS0030.severity = error
+
+# IDE0051, IDE0052 and CA1823: an unused private member, a private member that is only written and an unused field are
+# warnings, and TreatWarningsAsErrors makes each one a build error, so dead code cannot come back (#11372).
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
+dotnet_diagnostic.CA1823.severity = warning

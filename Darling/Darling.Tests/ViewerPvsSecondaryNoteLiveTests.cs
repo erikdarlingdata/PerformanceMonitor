@@ -88,6 +88,35 @@ VALUES ($1,$2,$3,$4,'AgDb',9,TRUE,5,500)",
         Assert.Null(noNote);
     }
 
+    /// <summary>
+    /// #3653: a collection that could not read the version store has no size. The trend leaves that point out, where a 0 MB
+    /// point would draw a cliff into a series that has none.
+    /// </summary>
+    [Fact]
+    public async Task TheTrend_LeavesOutAnUnmeasuredCollection_InsteadOfPlottingZero()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        foreach (var (minutesAgo, sizeMb) in new (int, string)[] { (30, "10"), (5, "NULL") })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
+VALUES ($1,$2,$3,$4,'DbA',7,TRUE," + sizeMb + ",1000)",
+                CollectionIdGenerator.Next(), Naive(TimeSpan.FromMinutes(minutesAgo)), ServerId, ServerName);
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var trend = await viewer.GetPvsTrendAsync(ServerId, DateTime.UtcNow.AddHours(-2), cancellationToken: ct);
+
+        Assert.Equal(10.0, Assert.Single(trend).PvsSizeMb);
+    }
+
     [Fact]
     public async Task AFilterThatPicksOnlyASecondaryCopy_GetsTheNoteOnTheEmptyRowSet_AtTheSnapshotsOwnTime()
     {

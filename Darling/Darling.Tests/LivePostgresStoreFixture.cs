@@ -89,6 +89,9 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
     /// </summary>
     private string[] _baselineRelations = [];
 
+    /// <summary>The UTC day of the baseline. A run that crosses midnight gains the next day's plan content partition.</summary>
+    private DateOnly _baselineDay;
+
     public async ValueTask InitializeAsync()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -150,6 +153,7 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
 
         /* AFTER establishing: the baseline has to describe the store the tests will actually see, and
            migration plus the runtime setup above is what creates everything in it. */
+        _baselineDay = DateOnly.FromDateTime(DateTime.UtcNow);
         _baselineRelations = await RelationsAsync(connection, cancellationToken);
 
         /* #10593: the plain views the store holds right now, with their definitions, for the cleanups that drop aggregates. The sweep a
@@ -182,7 +186,10 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
     /// <para>The ledger is reported alongside, because the catalog knows WHAT leaked and only the ledger knows
     /// WHICH TEST could not remove it. Either one alone sends the next reader to the wrong place.</para>
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => CheckResidueAsync(DateTime.UtcNow);
+
+    /// <summary>The end-of-run check as of <paramref name="utcNow"/>, so a test can end a run on the next UTC day.</summary>
+    internal async ValueTask CheckResidueAsync(DateTime utcNow)
     {
         var ledger = LiveCleanupBatch.Ledger;
 
@@ -200,6 +207,7 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
             var relations = await RelationsAsync(connection, CancellationToken.None);
             leaked = [.. relations
                 .Except(_baselineRelations, StringComparer.Ordinal)
+                .Except(PartitionsDueSinceBaseline(utcNow), StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
 
             /* #10593: the reverse comparison, over the same schemas and relation kinds. A class that drops a relation it found and does
@@ -213,6 +221,19 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         if (report is not null)
         {
             throw new LiveStoreResidueException(report);
+        }
+    }
+
+    /// <summary>
+    /// The plan content partitions the product's create-ahead step makes for each UTC midnight the run crossed. They are the store's own
+    /// relations, as the days the migration made are, so they are not residue.
+    /// </summary>
+    private IEnumerable<string> PartitionsDueSinceBaseline(DateTime utcNow)
+    {
+        var last = DateOnly.FromDateTime(utcNow).AddDays(PlanContentPartitions.RungDaysAhead);
+        for (var day = _baselineDay.AddDays(PlanContentPartitions.RungDaysAhead + 1); day <= last; day = day.AddDays(1))
+        {
+            yield return "collect." + PlanContentPartitions.PartitionName(day);
         }
     }
 

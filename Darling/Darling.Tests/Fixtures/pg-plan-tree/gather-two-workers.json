@@ -1,0 +1,8 @@
+{"Plan":{"Node Type":"Gather","Parallel Aware":false,"Workers Planned":2,"Workers Launched":2,"Total Cost":5000.0,"Plan Rows":300000,"Actual Rows":300000,"Actual Loops":1,"Actual Total Time":400.0,"Plans":[
+  {"Node Type":"Hash Join","Parent Relationship":"Outer","Parallel Aware":true,"Join Type":"Inner","Total Cost":4000.0,"Plan Rows":100000,"Actual Rows":100000,"Actual Loops":3,"Actual Total Time":350.0,"Plans":[
+    {"Node Type":"Seq Scan","Parent Relationship":"Outer","Parallel Aware":true,"Relation Name":"lineitem","Alias":"l","Total Cost":3000.0,"Plan Rows":100000,"Actual Rows":100000,"Actual Loops":3,"Actual Total Time":200.0},
+    {"Node Type":"Hash","Parent Relationship":"Inner","Parallel Aware":true,"Total Cost":500.0,"Plan Rows":1000,"Actual Rows":1000,"Actual Loops":3,"Actual Total Time":120.0,"Plans":[
+      {"Node Type":"Seq Scan","Parent Relationship":"Outer","Parallel Aware":true,"Relation Name":"parts","Alias":"p","Total Cost":400.0,"Plan Rows":1000,"Actual Rows":1000,"Actual Loops":3,"Actual Total Time":90.0}
+    ]}
+  ]}
+]}}

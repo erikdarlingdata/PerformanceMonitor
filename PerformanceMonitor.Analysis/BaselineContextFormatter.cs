@@ -13,23 +13,17 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// Formats baseline context from anomaly fact metadata into a structured dictionary
-/// (deviation, ratio, baseline mean/stddev, time bucket, tier, samples).
-/// <para>
-/// Lifted from the per-app <c>Mcp/McpAnalysisTools.cs</c> (<c>ToolRecommendations</c>)
-/// into shared analysis so both the MCP output and the shared
-/// <c>AnalysisNotificationService</c> finding formatter can call one copy (plan §4.4).
-/// </para>
+/// (deviation, ratio, baseline mean/stddev, time bucket, tier, samples). Shared by the MCP output and
+/// <c>AnalysisNotificationService</c>'s finding formatter.
 /// </summary>
 public static class BaselineContextFormatter
 {
     private static readonly string[] DayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
     /// <summary>
-    /// Formats baseline context from anomaly fact metadata into a structured dictionary
-    /// (deviation, ratio, baseline mean/stddev, time bucket, tier, samples). Used by MCP
-    /// output and by the analysis notification path's finding formatter.
-    /// <paramref name="plainWording"/> (#6925) renders the two deviations as "6.1 times its usual variation"
-    /// for text a person reads (the notification path); the default keeps the compact "6.1σ" that MCP clients parse.
+    /// Formats baseline context from anomaly fact metadata into a structured dictionary.
+    /// <paramref name="plainWording"/> (#6925) renders the two deviations as "6.1 times its usual variation" for text a
+    /// person reads (the notification path). The default keeps the compact "6.1σ" that MCP clients parse.
     /// </summary>
     public static Dictionary<string, object>? FormatBaselineContext(Dictionary<string, double> metadata, bool plainWording = false)
     {

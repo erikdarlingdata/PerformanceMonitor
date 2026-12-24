@@ -17,27 +17,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The server's LATEST <c>ag_replica_states</c> snapshot (#1696) — the rows at that table's own
-    /// MAX(collection_time), plus that timestamp so the caller can decide whether the reading is fresh
-    /// enough to judge. Darling's twin is <c>DarlingAgStatesReader</c>; this is the same two-step
-    /// newest-instant shape (#4228), adapted to DuckDB and to Lite's already-per-server call site.
-    ///
-    /// <para><b>Two steps, like the Postgres reader — but a plain equality bound, not a floor.</b> The
-    /// original single statement found "this server's newest row" with a correlated
-    /// <c>collection_time = (SELECT MAX(collection_time) ... WHERE server_id = $1)</c>, which measured
-    /// 47-93 ms against a DuckDB table seeded at the real <c>ScheduleManager</c> defaults for
-    /// <c>ag_replica_states</c> (1-minute frequency, 30-day retention, several servers' rows interleaved by
-    /// collection tick — the shape a multi-server Lite install actually writes). <see cref="DarlingAgStatesReader"/>
-    /// splits that into an ordered-descent step one (cheap: the index on <c>(server_id, collection_time)</c>
-    /// answers it as a range scan) and a bound step two. Lite's read is already scoped to ONE server per call
-    /// (there is no fleet-wide shared floor to keep a stale server from dragging back), so step two here uses
-    /// step one's own exact instant as an equality bound instead of Darling's <c>&gt;= floor</c> aggregate —
-    /// simpler, and still exactly the same answer. Measured after the split: 3-14 ms for the same seed.</para>
-    ///
-    /// <para>Rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL are DROPPED: those are the
-    /// identity of the alert's state key, and under WSFC quorum loss they can read NULL. A row that cannot be
-    /// keyed cannot have an edge tracked for it, so keying it under a placeholder would invent transitions.
-    /// Zero rows is the NORMAL result on a server with no Availability Groups.</para>
+    /// The server's latest <c>ag_replica_states</c> snapshot (#1696): the rows at that table's MAX(collection_time), plus that
+    /// timestamp so the caller can judge freshness. Darling's twin is <c>DarlingAgStatesReader</c>. Two steps (find the newest
+    /// instant, then an equality read) because a correlated MAX subquery is far slower (#4228).
+    /// <para>Rows with a NULL <c>ag_name</c> or <c>replica_server_name</c> (WSFC quorum loss) are dropped: they are the alert's
+    /// state-key identity, and a placeholder key would invent transitions. Zero rows is normal with no Availability Groups.</para>
     /// </summary>
     public async Task<(DateTime? CollectionTimeUtc, List<AgReplicaReading> Replicas)> GetLatestAgReplicaStatesAsync(int serverId)
     {
@@ -96,14 +80,10 @@ ORDER BY ag_name, replica_server_name";
     }
 
     /// <summary>
-    /// The server's LATEST <c>ag_database_replica_states</c> snapshot (#1696), with its OWN
-    /// MAX(collection_time). Separate from <see cref="GetLatestAgReplicaStatesAsync"/> — and separately
-    /// freshness-gated by the caller — because the two AG collectors carry independent schedule entries: a
-    /// disabled or failing database-grain collector must not have the replica grain's healthy timestamp vouch
-    /// for its stale rows, which would keep re-firing "AG Sync Fell Behind" off days-old lag readings.
-    ///
-    /// <para>Same two-step newest-instant split as <see cref="GetLatestAgReplicaStatesAsync"/> (#4228): an
-    /// ordered-descent step one, then step two bound by that exact instant.</para>
+    /// The latest <c>ag_database_replica_states</c> snapshot (#1696) with its own MAX(collection_time), freshness-gated by the
+    /// caller: the two AG collectors have independent schedules, so a healthy replica-grain timestamp must not vouch for stale
+    /// database rows (which would keep re-firing "AG Sync Fell Behind"). Same two-step read as
+    /// <see cref="GetLatestAgReplicaStatesAsync"/> (#4228).
     /// </summary>
     public async Task<(DateTime? CollectionTimeUtc, List<AgDatabaseReading> Databases)> GetLatestAgDatabaseReplicaStatesAsync(int serverId)
     {

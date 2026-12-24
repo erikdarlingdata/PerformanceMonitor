@@ -26,9 +26,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// What the personal MCP token tools need from the host (#9643): whether personal tokens are served here (<c>mcp.personalTokens</c> on, not a
-/// front door, with a snapshot), the snapshot the MCP gate reads, and the store owner's connection. The tools take it as one service
-/// parameter, so a host with personal tokens off still resolves it and the tools answer <c>not_served</c>.
+/// What the personal MCP token tools need from the host (#9643): the personal-token settings, the snapshot the MCP gate reads and the store owner's
+/// connection. A host with personal tokens off still resolves it and the tools answer <c>not_served</c>.
 /// </summary>
 public sealed class DarlingPersonalTokenSeat
 {
@@ -47,11 +46,9 @@ public sealed class DarlingPersonalTokenSeat
 }
 
 /// <summary>
-/// The personal MCP token tools (#9643): <c>mint_personal_token</c> makes a token for a named person, <c>revoke_personal_token</c> revokes one and
-/// <c>get_personal_tokens</c> lists them. The two writes and the list are all served only under <c>mcp.allowServerAdmin</c> (with <c>mcp.allowWrites</c>
-/// and a token), like <c>add_servers</c>, and sit in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. They run the same core as the web page
-/// (<see cref="DarlingPersonalTokenAdmin"/>) on the store owner's connection. The mint answer is the one place a token value ever appears: it is in
-/// no log line, no journal row and no exception text.
+/// The personal MCP token tools (#9643): mint, revoke and list. All three are served only under <c>mcp.allowServerAdmin</c> and sit in
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. They share <see cref="DarlingPersonalTokenAdmin"/> with the web page. The mint answer is the
+/// one place a token value appears: never in a log line, journal row or exception text.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPersonalTokenTools

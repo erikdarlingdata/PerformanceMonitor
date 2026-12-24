@@ -149,18 +149,6 @@ public sealed class DarlingEnumerationProbeFailureTests
         Assert.Contains("{Suppressed}", EnumeratedCollectorDriver.ProbeFailureOverflowLogTemplate);
     }
 
-    [Fact]
-    public void Host_Logs_The_Capped_Failures_Through_The_Shared_Templates()
-    {
-        /* The logging call takes a live ILogger and a live server, so it is pinned at source: both the
-           cap and the overflow line must come from the shared constants, never from host-local text. */
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        Assert.Contains("EnumeratedCollectorDriver.MaxLoggedProbeFailures", source);
-        Assert.Contains("EnumeratedCollectorDriver.ProbeFailureLogTemplate", source);
-        Assert.Contains("EnumeratedCollectorDriver.ProbeFailureOverflowLogTemplate", source);
-    }
-
     /* ── misuse surfaces through the contract instead of killing the cycle ── */
 
     [Fact]

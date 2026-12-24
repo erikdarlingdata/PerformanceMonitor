@@ -29,7 +29,7 @@ public sealed class MigrationProbeLadderTests
         "MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
 
     public static IEnumerable<object[]> Rungs() =>
-        RungRewindArtifacts.Ladder.Select(r => new object[] { r.Version, r.ProbeParameter });
+        RungRewindArtifacts.Ladder.Where(r => r.ProbeParameter is not null).Select(r => new object[] { r.Version, r.ProbeParameter! });
 
     /// <summary>
     /// The probe answers rung k when sentinel k is the newest one present. The ladder's older entries answer the "stopped one
@@ -58,7 +58,9 @@ public sealed class MigrationProbeLadderTests
         var allPresent = parameters.Select(_ => (object)true).ToArray();
         var newest = RungRewindArtifacts.Ladder.Max(r => r.Version);
 
-        Assert.Equal(StorageVersion.SchemaVersion, (int)Map.Invoke(null, allPresent)!);
+        /* The probe's last arm is V385 (#12180): a rung after it adds no sentinel, so a fully marked store maps to the newest rung that has one. */
+        var newestProbed = RungRewindArtifacts.Ladder.Where(r => r.ProbeParameter is not null).Max(r => r.Version);
+        Assert.Equal(newestProbed, (int)Map.Invoke(null, allPresent)!);
         Assert.True(
             newest == StorageVersion.SchemaVersion,
             $"RungRewindArtifacts.Ladder ends at V{newest}, but the store is at V{StorageVersion.SchemaVersion}: add the new rung's entry (version, probe parameter, drop SQL)");

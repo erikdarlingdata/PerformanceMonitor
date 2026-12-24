@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Collectors;
@@ -8,46 +9,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The system_health parse-on-read MCP tools — get_health_parser_system_health / _severe_errors /
-/// _io_issues / _scheduler_issues / _memory_conditions / _cpu_tasks / _memory_broker / _memory_node_oom /
-/// _significant_waits — served over Lite's DuckDB store. Each wraps the existing System Events reader,
-/// which shreds the raw
-/// system_health event_xml with the shared PerformanceMonitor.Common.SystemHealthParser and gates it through
-/// SystemHealthSignificance (the SAME significant set the viewer's System Events tab shows). System Health
-/// is the one UNGATED category (its corruption/contention counter series returns every snapshot). STORED
-/// reads, no live monitored-server hit; windowed on the XE event_time. Each tool caps output at limit.
+/// The system_health parse-on-read MCP tools over Lite's DuckDB store. Each shreds raw event_xml with
+/// <c>SystemHealthParser</c> and gates it through <c>SystemHealthSignificance</c> (the viewer's System Events set, System Health
+/// alone ungated), windowed on the XE event_time and capped at limit.
 ///
-/// <para>
-/// Every one of the nine publishes its SOURCE WITNESS (#3541 A12): <c>source_observed</c> — whether the
-/// collector has ever stored a system_health event of any type for this server, i.e. whether the ring buffer
-/// has ever been read into the store — and <c>last_captured_at</c>, the collector's newest capture. A zero-row
-/// window is then one of four nothings (<see cref="EmptyAsync"/>) and says which; a server whose session has
-/// never been read answers <c>unavailable</c>, never <c>empty</c>. Before this, eight of the nine answered a
-/// dead session with the same word a healthy quiet hour earns. Darling's twin does the same.
-/// </para>
+/// <para>Each publishes <c>source_observed</c> and <c>last_captured_at</c> (#3541), and a server whose session has never been
+/// read answers <c>unavailable</c>, never <c>empty</c> (<see cref="EmptyAsync"/>). Darling's twin does the same.</para>
 ///
-/// <para>
-/// #4966: each data answer also says where the data starts (<c>effective_start</c>, <c>window_truncated</c>,
-/// <c>truncation_note</c>, right after <c>hours_back</c>), and each <c>empty</c> answer carries the same three keys
-/// under <c>hints</c>. The probe is the shared coverage floor (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>)
-/// over <c>v_system_health_events</c>: the earlier of the first stored event and the collector's first logged run
-/// inside the window, both read on <c>event_time</c>, the column the nine reads window on. It counts events of
-/// every type, because one collector stores them all, so it describes where the session's capture starts and not
-/// where one category's first hit sits. The event-time form (<see cref="McpQueryTools.EventWindowNoticeAsync"/>) is
-/// not used: a first run of this collector stores events from up to
-/// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before itself, but the probe
-/// already reads <c>event_time</c>, so it names such an event itself and no row a page shows can be older than its floor.
-/// <c>not_collected</c> and <c>unavailable</c> answers keep their shape and carry no keys.
-/// </para>
+/// <para>#4966: data answers carry <c>effective_start</c>, <c>window_truncated</c> and <c>truncation_note</c> (under
+/// <c>hints</c> when <c>empty</c>), from the coverage floor over all event types on <c>event_time</c>, so no shown row is older
+/// than its floor. <c>not_collected</c> and <c>unavailable</c> answers carry no keys.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpHealthParserTools
 {
     /// <summary>
-    /// The collector every one of these nine reads is served by. Named once so the #2511 capability probe
-    /// asks about the same collector on every read and on both SKUs; a test scans both MCP trees for the
-    /// names passed to the probe and holds them to <c>CollectorCatalog</c>, because an unknown name would
-    /// answer "supported" and silently restore the old wrong message.
+    /// The collector every one of these nine reads is served by. Named once so the #2511 capability probe asks about the same collector
+    /// on both SKUs. A test holds the names passed to the probe to <c>CollectorCatalog</c>, because an unknown name answers "supported".
     /// </summary>
     private const string SystemHealthCollectorName = "system_health_events";
 
@@ -55,17 +33,27 @@ public sealed class McpHealthParserTools
     private const string SystemHealthTable = "system_health_events";
 
     /// <summary>
-    /// #4966: the window notice of one of the nine reads. The window is the one the read took (<paramref name="windowEnd"/>
-    /// minus <paramref name="hoursBack"/>, which is what <c>GetTimeRange</c> gives for an <c>as_of</c> anchor). A data
-    /// answer over a window of 90 minutes or less starts no probe; an empty one always does.
+    /// #4966: the window notice of one of the nine reads, over the window the read took. A data answer over a window of
+    /// 90 minutes or less starts no probe, an empty one always does.
     /// </summary>
-    private static Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
+    private static async Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
         LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, bool emptyAnswer = false)
     {
         var requestedStart = windowEnd.AddHours(-hoursBack);
-        return McpQueryTools.WindowNoticeAsync(
+        var notice = await McpQueryTools.WindowNoticeAsync(
             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.SystemHealthEvents, serverId, requestedStart, windowEnd),
             requestedStart, windowEnd, SystemHealthTable, emptyAnswer: emptyAnswer);
+        if (!emptyAnswer)
+        {
+            return notice;
+        }
+
+        /* #12948: an empty answer is an all-clear only where the collector watched the window to its end. The row floor's own cut note
+           stays only for a window that was watched from a later start to its end. */
+        var verdict = await dataService.JudgeWatchedRangeAsync(serverId, SystemHealthCollectorName, requestedStart, windowEnd);
+        return notice.WindowTruncated && verdict.Kind == WatchKind.PartlyWatched && !(verdict.ToUtc < windowEnd)
+            ? notice with { WindowState = verdict.State }
+            : notice.Judged(verdict, windowEnd);
     }
 
     [McpServerTool(Name = "get_health_parser_system_health"), Description("Gets parsed system_health health indicators (the sp_server_diagnostics component results) over an event_time window ending at as_of, newest first. Ungated: every parsed event is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets parsed system_health extended event data: overall health indicators (spinlock backoffs, sick spinlocks, latch warnings, dump requests, non-yielding tasks, SQL vs system CPU, bad pages) captured by sp_server_diagnostics. On SQL Server on Linux, system_cpu_utilization is null and system_cpu_note says why, because the host figure is not reported there. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
@@ -302,7 +290,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_scheduler_issues", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit, the limit that fits, and the as_of that reads the events before the oldest one shown; event_count still counts every event in the window and shown is the number of events in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryConditions(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -327,7 +315,7 @@ public sealed class McpHealthParserTools
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -376,6 +364,17 @@ public sealed class McpHealthParserTools
                     last_os_error = r.LastOsError
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
+               it. The events stay newest first and the oldest are left off, whole events only, and the reply says so (budget_truncated, budget_note
+               with how many of how many fit, and the as_of that reaches the events left off).
+               event_count stays the count of every event in the window and shown becomes the number of events the reply holds. rows[kept - 1]
+               is the oldest event kept, since the events are newest first. Darling's twin does the same. */
+            return McpResponseBudget.CapArrayInReply(
+                reply, "events", "newest first", "events",
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
+                onKept: (payload, kept) => payload["shown"] = kept);
         }
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
@@ -437,7 +436,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_cpu_tasks", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_memory_broker"), Description("Gets memory broker notifications from system_health over an event_time window ending at as_of, newest first. Gated: SHRINK notifications only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory broker events from system_health: broker ratio changes and target adjustments (currently predicated / allocated / previously allocated), the broker name, and the notification (SHRINK; the gate returns no other). The broker carries STABLE, GROW or SHRINK, and a shrink is not always an incident, since a broker lowers its target under ordinary workload shifts too. notification_counts splits events_in_window by notification value (for example GROW 12, SHRINK 0, STABLE 40), so a window with no SHRINK still shows what the broker did. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_memory_broker"), Description("Gets memory broker notifications from system_health over an event_time window ending at as_of, newest first. Gated: SHRINK notifications only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory broker events from system_health: broker ratio changes and target adjustments (currently predicated / allocated / previously allocated), with new_target, overall, currently_predicated, currently_allocated and previously_allocated in 8 KB pages, the broker name, and the notification (SHRINK; the gate returns no other). The broker carries STABLE, GROW or SHRINK, and a shrink is not always an incident, since a broker lowers its target under ordinary workload shifts too. notification_counts splits events_in_window by notification value (for example GROW 12, SHRINK 0, STABLE 40), so a window with no SHRINK still shows what the broker did. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryBroker(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -449,18 +448,21 @@ public sealed class McpHealthParserTools
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
 
+        /* #11244: the call's read lock wait and phases, for the slow-read line the finally block writes, as get_query_store_regressions keeps them. */
+        using var lockWaits = ReadLockWaitTally.Begin();
+        var phases = new ReadPhaseSplit();
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
             if (validation != null) return validation;
 
-            var (rows, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
-            var lastCapturedAt = await dataService.GetLastSystemHealthCaptureAsync(resolved.ServerId);
+            var (rows, significantCount, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, phases: phases, limit: limit);
+            var lastCapturedAt = await phases.TimeAsync("last capture", () => dataService.GetLastSystemHealthCaptureAsync(resolved.ServerId));
             if (rows.Count == 0)
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.MemoryBrokerEvent,
                     "none carried a SHRINK notification (STABLE and GROW broker adjustments are routine; notification_counts shows what the window held)", capturedInWindow: null, lastCapturedAt, notificationCounts), windowEnd.AddHours(-hours_back));
 
-            var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
+            var notice = await phases.TimeAsync("window notice", () => WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd));
 
             return JsonSerializer.Serialize(new
             {
@@ -473,7 +475,7 @@ public sealed class McpHealthParserTools
                 truncation_note = notice.TruncationNote,
                 source_observed = true,
                 last_captured_at = Stamp(lastCapturedAt),
-                event_count = rows.Count,
+                event_count = significantCount,
                 /* #7466: every broker event the window held (the same raw count the empty reply gives) and its split by notification value, so a reader sees what the SHRINK gate filtered out. */
                 events_in_window = rawEventCount,
                 notification_counts = notificationCounts,
@@ -497,6 +499,25 @@ public sealed class McpHealthParserTools
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_broker", ex); }
+        finally
+        {
+            ReportSlowMemoryBrokerRead(resolved.DisplayName, resolved.ServerId, hours_back, phases, lockWaits);
+        }
+    }
+
+    /// <summary>
+    /// #11244: one Information line when a <c>get_health_parser_memory_broker</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
+    /// like <c>get_query_store_regressions</c>: the store's read lock wait over the call and the time of each phase in order.
+    /// "other" is what no phase accounts for.
+    /// </summary>
+    private static void ReportSlowMemoryBrokerRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
+    {
+        var total = phases.Total;
+        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
+
+        AppLogger.Info("McpHealthParserTools",
+            $"Memory broker read took {(long)total.TotalMilliseconds} ms for {serverName} (server {serverId}, {hoursBack} hours): " +
+            $"{lockWaits.DescribeLockWait()}, {phases.Describe(total)}");
     }
 
     [McpServerTool(Name = "get_health_parser_memory_node_oom"), Description("Gets memory-node out-of-memory events from system_health over an event_time window ending at as_of, newest first. Ungated: every recorded OOM is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory node OOM events from system_health: out-of-memory conditions on specific NUMA nodes, with the node's physical/virtual/page-file memory, target/reserved/committed KB, the failure type, and the memory-low flags. Never gated: every recorded OOM is returned. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
@@ -573,7 +594,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_node_oom", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Gets individual waits from system_health, one row per wait_info event with the waiting statement's SQL text, over an event_time window ending at as_of, newest first. Floors: a real session, a non-BACKUP statement, at least 500 ms, and a wait type off the idle/background list; shorter waits are never listed. get_wait_stats has the instance-wide totals. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement waited at least 500 ms on a wait type that is not idle/background - the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_significant_waits"), Description("Gets individual waits from system_health, one row per wait_info event with the waiting statement's SQL text, over an event_time window ending at as_of, newest first. Floors: real session and non-BACKUP SQL (SOS_WORKER needs neither), at least 500 ms, a non-idle wait type; shorter waits are never listed. get_wait_stats has the instance-wide totals. An empty answer with status empty is a real result: nothing in this window passed the floors, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets significant individual waits from system_health: one row per wait_info event where a real session's non-BACKUP statement, or a task waiting for a worker thread (SOS_WORKER, session 0, no query_text), waited at least 500 ms on a wait type that is not idle/background - the wait type, total and signal duration, the wait resource, the session id and the waiting statement. get_wait_stats gives the instance-wide totals and can never name the statement that paid them; this is the individual waits, with their SQL text. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSignificantWaits(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -606,7 +627,7 @@ public sealed class McpHealthParserTools
                     same words.
                 */
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.WaitInfoEvent,
-                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)",
+                    $"none was significant (needs a real session and a non-BACKUP statement unless it is a worker-thread wait, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)",
                     capturedInWindow: captured, lastCapturedAt, healthyWhenNoNote: true), windowEnd.AddHours(-hours_back));
             }
 
@@ -645,42 +666,20 @@ public sealed class McpHealthParserTools
     /* ─────────────────────────── the four nothings (#3541 A12) ─────────────────────────── */
 
     /// <summary>
-    /// What zero rows means for one system_health category, which is four different things — and only the
-    /// first two are good news. Modelled on get_health_parser_significant_waits' three-way ladder (#2484),
-    /// which was the ONE read of the nine that refused to call a never-read session a clean bill; the other
-    /// eight answered <c>empty</c> to everything, so a dead <c>system_health</c> session, a collector that
-    /// never ran, and a healthy quiet hour all read as "no severe errors". Contract rule 5: zero is a
-    /// measurement, and an absence must say what it is an absence OF.
-    ///
-    /// <para><b>Rung 1 — captured and gated out.</b> Events of the type WERE stored in the window; the
-    /// shred + significance gate kept none. Healthy. The waits reader returns the count with its rows; the
-    /// other eight return survivors only, so the count is a bounded second read over the same window,
-    /// taken here only once the rows came back empty. <b>Rung 2 — captured before, not in this window.</b>
-    /// Quiet window; widening reaches the most recent events, and the message says when the last one was
-    /// stored so the caller knows how far. <b>Rung 3 — this type never, but the session IS being read.</b>
-    /// Other categories have been stored, so the ring buffer is reachable and the engine has simply never
-    /// recorded one of these — for a memory-node OOM or a severe error that is the healthy measurement, not a
-    /// blind spot, and it must not be called unavailable. <b>Rung 4 — nothing of any type, ever.</b> When the collector's newest run is SUCCESS and read the live
-    /// session through its event_file target (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453) the session was read to the
-    /// end and held nothing: <c>empty</c>, a true negative. Otherwise a dead
-    /// session or a collector that never ran: <c>unavailable</c>, the #3524 shape, never <c>empty</c>. The
-    /// #2511 engine-capability probe goes first on this rung because it is the stronger claim (an Azure SQL
-    /// Database has no session to start), and its text stays exactly right for every engine that does
-    /// collect this.</para>
-    ///
-    /// <para>#4966: the three <c>empty</c> rungs also carry the window-floor keys under <c>hints</c> (an empty answer over
-    /// a window the store does not reach back to is not a true negative); the <c>unavailable</c> and <c>not_collected</c>
-    /// rung stays bare.</para>
-    ///
-    /// <para>Every rung carries the same two witness keys the data envelope carries
-    /// (<c>source_observed</c>, <c>last_captured_at</c>) plus the rung's own evidence, at the top level
-    /// beside <c>status</c> — the trend family's precedent (#3541 A2): a caller reads the witness without
-    /// first checking which branch answered. Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the
-    /// twin, sentence for sentence; <c>McpMissMessageParityPinTests</c> holds the shared ones.</para>
-    ///
-    /// <para>#7167: this ladder answers <c>empty</c> as a true negative only while the server is being collected, so each of the nine
-    /// reads wraps its call in <c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, which turns an <c>empty</c> from an offline server into <c>unavailable</c>.
-    /// The wrap sits at the call sites so the capability question stays inside this method, where the wiring scan reads it.</para>
+    /// What zero rows means for one system_health category. An absence must say what it is an absence of (#2484).
+    /// <list type="number">
+    /// <item>Events of the type stored in the window, none past the significance gate: healthy.</item>
+    /// <item>Captured before but not in this window: quiet, with the last capture time.</item>
+    /// <item>This type never, but the session is read (other categories stored): healthy for a memory-node OOM or severe error.</item>
+    /// <item>Nothing ever: <c>empty</c> only when the newest run is SUCCESS and read the live session through its event_file target
+    /// (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453), else <c>unavailable</c> (#3524). The engine-capability probe
+    /// (#2511) goes first, because an Azure SQL Database has no session to start.</item>
+    /// </list>
+    /// <para>Every rung carries <c>source_observed</c> and <c>last_captured_at</c> (#3541). The <c>empty</c> rungs also carry the
+    /// window-floor keys under <c>hints</c> (#4966). Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the twin, and
+    /// <c>McpMissMessageParityPinTests</c> holds the shared sentences.</para>
+    /// <para>The offline wrap (<c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, #7167) sits at the call sites, so the capability
+    /// question stays inside this method, where the wiring scan reads it.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
@@ -717,12 +716,15 @@ public sealed class McpHealthParserTools
         if (captured > 0)
         {
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            /* #13036: captured events are held whether or not a run was logged, so their count stays in the answer. */
+            var factual = $"{CountText.Plural(captured, $"{eventType} event")} {(captured == 1 ? "was" : "were")} captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}";
             return WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
-                    factual: $"{CountText.Plural(captured, $"{eventType} event")} {(captured == 1 ? "was" : "were")} captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
-                    coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
+                notice.WatchSentence is { } unwatched
+                    ? $"{factual}. {unwatched}"
+                    : notice.QuietUnlessCut(
+                        factual: factual,
+                        coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: captured,
                 hints: notice.AsHints(), notificationCounts: notificationCounts);
         }
@@ -739,8 +741,7 @@ public sealed class McpHealthParserTools
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
             return WitnessStatus(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {eventType} events were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. This server has captured them before (the newest was stored at {Stamp(seen)})",
                     coveredClaim: ", so nothing happened in this window: widen hours_back to reach the most recent events."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: seen, eventsInWindow: 0,
@@ -749,11 +750,16 @@ public sealed class McpHealthParserTools
 
         if (lastCapturedAt is DateTime alive)
         {
+            var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            var quiet = $"No {eventType} events were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: an event of another type proves the session is read, not that this range was watched to its end. */
             return WitnessStatus(
                 "empty",
-                $"No {eventType} events have been captured for {serverName} at any time, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine has not recorded one. Not a blind spot, and a wider window would not change it.",
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, but its system_health session is being read (the collector last stored an event of another type at {Stamp(alive)}), so for this category the absence is a measurement: the engine did not record one in this window. Not a blind spot.",
                 sourceObserved: true, alive, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+                hints: notice.AsHints());
         }
 
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
@@ -763,11 +769,16 @@ public sealed class McpHealthParserTools
         var runNote = await dataService.GetLatestCollectorRunNoteAsync(serverId, SystemHealthCollectorName);
         if (SystemHealthSourceNote.ReadThroughEventFile(runNote))
         {
+            var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            var quiet = $"No system_health events of ANY type were captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}";
+            /* #12948: the newest run speaks for its own read, so the all-clear also needs the range watched to its end. */
             return WitnessStatus(
                 "empty",
-                $"No system_health events of ANY type have been captured for {serverName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                (notice.WatchSentence ?? notice.TruncationNote) is { } unwatched
+                    ? $"{quiet}. {unwatched}"
+                    : $"{quiet}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
-                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+                hints: notice.AsHints());
         }
 
         /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
@@ -775,7 +786,7 @@ public sealed class McpHealthParserTools
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Darling's twin. */
         if (healthyWhenNoNote
             && string.IsNullOrWhiteSpace(runNote)
-            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
+            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events", (windowEnd.AddHours(-hoursBack), windowEnd)) is { } healthyEmpty)
         {
             return WitnessStatus(
                 "empty",
@@ -796,11 +807,9 @@ public sealed class McpHealthParserTools
     }
 
     /// <summary>
-    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: the
-    /// same <c>source_observed</c> / <c>last_captured_at</c> pair the data envelope carries, plus what this
-    /// rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>). Top-level rather than under
-    /// <c>hints</c> so the keys sit in one place whichever branch answered. The one thing under <c>hints</c> is the #4966
-    /// window-floor trio, which an <c>empty</c> rung passes in and the <c>unavailable</c> rung leaves out.
+    /// <see cref="McpHelpers.Status"/> with the source witness beside <c>status</c> and <c>message</c>: <c>source_observed</c> and
+    /// <c>last_captured_at</c> plus what this rung measured (<c>last_captured_of_type_at</c>, <c>events_in_window</c>), at the top
+    /// level. Only the #4966 window-floor trio goes under <c>hints</c>, which an <c>empty</c> rung passes in.
     /// </summary>
     private static string WitnessStatus(
         string status, string message, bool sourceObserved, DateTime? lastCapturedAt, DateTime? lastCapturedOfTypeAt, int eventsInWindow,
@@ -822,6 +831,6 @@ public sealed class McpHealthParserTools
         return JsonSerializer.Serialize(answer, McpHelpers.JsonOptions);
     }
 
-    /// <summary>The store's naive-UTC stamp in the same ISO shape the rows' <c>event_time</c> uses; null stays null.</summary>
-    private static string? Stamp(DateTime? stamp) => stamp?.ToString("o");
+    /// <summary>The store's naive-UTC collection stamp (last_captured_at, last_captured_of_type_at) as a UTC instant ending in Z (#11216); null stays null.</summary>
+    private static string? Stamp(DateTime? stamp) => McpHelpers.FormatUtcInstant(stamp);
 }

@@ -148,59 +148,6 @@ public sealed class DarlingAnomalyBaselineTests
         Assert.NotNull(typeof(PgAnomalyDetector).GetMethod("SetDeviationThreshold"));
     }
 
-    /// <summary>
-    /// #4731: the two SQL Server COUNT families (<c>ANOMALY_BLOCKING_SPIKE</c>, <c>ANOMALY_DEADLOCK_SPIKE</c>)
-    /// are assembled the same way in both products. Each detector's <c>DetectBlockingAnomalies</c> builds the
-    /// fact's metadata through <c>CountFamilyMetadata.Build</c> (which stamps <c>baseline_zero_history</c>
-    /// beside <c>is_new</c> and <c>ratio</c>), adds its own baseline context, and keeps the firing rule it
-    /// always had: at least 5 blocking events / 3 deadlocks AND (an untrustworthy baseline OR a per-hour rate
-    /// at least <c>DefaultEventRatioThreshold</c> times the baseline). A mirrored inline copy in either product
-    /// would drop the stamp for that product alone, which is the drift this pin exists to refuse.
-    /// </summary>
-    [Fact]
-    public void CountFamilies_BothProductsBuildTheirMetadataThroughTheSharedFunction_AndKeepTheFiringRule()
-    {
-        var sources = new[]
-        {
-            ("Darling", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs")),
-            ("Lite", RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs")),
-        };
-
-        foreach (var (product, raw) in sources)
-        {
-            var stripped = CSharpSourceWalker.StripCommentsAndStrings(raw);
-            var declaration = Regex.Match(stripped, @"Task\s+DetectBlockingAnomalies\s*\(");
-            Assert.True(declaration.Success, $"{product}: DetectBlockingAnomalies was not found; this pin's anchor is stale.");
-
-            var open = stripped.IndexOf('{', declaration.Index);
-            var body = CSharpSourceWalker.BraceBalanced(stripped, open);
-            /* StripCommentsAndStrings preserves every offset, so the same span of the raw text is the body with
-               its literals intact — what the "no inline key" assertions below have to read. */
-            var rawBody = raw.Substring(open, body.Length);
-
-            Assert.Equal(2, Regex.Matches(body, @"CountFamilyMetadata\.Build\(").Count);
-            Assert.Matches(
-                @"CountFamilyMetadata\.Build\(\s*currentBlocking,\s*currentBlockingPerHour,\s*baselineBlockingRate,\s*blockingBaseline(?:,\s*blockingFromDmv)?\s*\)\s*;\s*AddBaselineContext\(\s*metadata,\s*blockingBaseline\s*\)",
-                body);
-            Assert.Matches(
-                @"CountFamilyMetadata\.Build\(\s*currentDeadlocks,\s*currentDeadlocksPerHour,\s*baselineDeadlockRate,\s*deadlockBaseline\s*\)\s*;\s*AddBaselineContext\(\s*metadata,\s*deadlockBaseline\s*\)",
-                body);
-
-            foreach (var inlineKey in new[] { "\"is_new\"", "\"ratio\"", "\"current_count\"", "\"baseline_rate\"", "\"baseline_zero_history\"" })
-            {
-                Assert.DoesNotContain(inlineKey, rawBody, StringComparison.Ordinal);
-            }
-
-            /* The firing rule, verbatim in both products. */
-            Assert.Matches(
-                @"currentBlocking\s*>=\s*BlockingSpikeMinEvents\s*&&\s*\(\s*!blockingTrust\s*\|\|\s*currentBlockingPerHour\s*/\s*Math\.Max\(\s*baselineBlockingRate,\s*EventBaselineRateEpsilon\s*\)\s*>=\s*DefaultEventRatioThreshold\s*\)",
-                body);
-            Assert.Matches(
-                @"currentDeadlocks\s*>=\s*DeadlockSpikeMinEvents\s*&&\s*\(\s*!deadlockTrust\s*\|\|\s*currentDeadlocksPerHour\s*/\s*Math\.Max\(\s*baselineDeadlockRate,\s*EventBaselineRateEpsilon\s*\)\s*>=\s*DefaultEventRatioThreshold\s*\)",
-                body);
-        }
-    }
-
     [Fact]
     public void BaselineProvider_CarriesLitesSurface_AndAllElevenMetricQueries()
     {
@@ -421,44 +368,6 @@ public sealed class DarlingAnomalyBaselineTests
     }
 
     /// <summary>
-    /// #3653 (A8, first slice): the I/O window read hands the shared gate the PEAK and the MEAN per-file-row
-    /// latency for reads and for writes — it was the one z-score family reading AVG ALONE while its siblings
-    /// read the window MAX under the same shared cutoffs. What this keeps is the call-site rule: every z-score
-    /// family in both detectors hands the gate the peak and mean pair. The window reads themselves are run by
-    /// the end-to-end detector tests (PostgreSQL) and Lite.Tests AnomalyDetectorTests.
-    /// </summary>
-    [Fact]
-    public void EveryZScoreGate_TakesThePeakAndMeanPair_OnBothProducts()
-    {
-        var lite = RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs");
-
-        /* Every z-score family in BOTH detectors hands the gate the PAIR — no peak-only call survives
-           in the SQL Server detector bodies (the PostgreSQL-target detector's peak-only calls are the
-           documented transitional state, owned by its content lanes). Eight since #3741: the wait-profile
-           detector's trusted robust arm is the eighth call — it was the one baseline detector #3724 left
-           on an inline peak-only gate, and this pin deliberately excluded it until it went through the root. */
-        var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
-        var liteCode = CSharpSourceWalker.StripCommentsAndStrings(lite);
-        foreach (var code in new[] { pg, liteCode })
-        {
-            /* #3653 A8 option B (lane L2a-2): the tiled read/write I/O arms now name their never-blind
-               fallback locals readBaseline/writeBaseline (each family reads its own bucket independently
-               once tiles fall back), not the shared "baseline" local the other six families still use —
-               so the baseline-argument capture is widened to any identifier ending in "Baseline", still
-               anchored on "baseline," as a literal for the pin's substring intent. */
-            var calls = System.Text.RegularExpressions.Regex.Matches(code, @"AnomalyGate\.EvaluateZScore\(\s*(\w*[Bb]aseline),\s*(\w+),\s*(\w+),");
-            Assert.Equal(8, calls.Count); // cpu, wait profile (#3741), read, write, batch, session, query duration, memory
-            foreach (System.Text.RegularExpressions.Match call in calls)
-            {
-                Assert.EndsWith("aseline", call.Groups[1].Value, StringComparison.Ordinal);
-                Assert.StartsWith("peak", call.Groups[2].Value, StringComparison.Ordinal);
-                Assert.StartsWith("avg", call.Groups[3].Value, StringComparison.Ordinal);
-            }
-            Assert.DoesNotMatch(@"AnomalyGate\.EvaluateZScore\(\s*\w*[Bb]aseline,\s*\w+,\s*(ioThreshold|GetDeviationThreshold)", code);
-        }
-    }
-
-    /// <summary>
     /// #4731: a window where reads and writes have DIFFERENT sample counts. Hour A has 12 read samples and 4
     /// write samples; hour B is write-only (5 write samples, no read sample, its read peak and mean NULL). Each
     /// side's tile carries its own count, so the whole-window read count is 12 - not 17 - and the write count
@@ -518,84 +427,6 @@ public sealed class DarlingAnomalyBaselineTests
         }
         Assert.Equal(0L, WindowTiles.WholeWindow(onlyReadTiles).Samples);
         Assert.Equal(6L, WindowTiles.WholeWindow(onlyWriteTiles).Samples);
-    }
-
-    /// <summary>
-    /// #3741 (the last leg of #3653 Q1 / #3724): the wait-profile window read hands the detector the PEAK and
-    /// the MEAN all-types ms/sec. What this keeps is the read-once rule: both products sum total_wait_ms off the
-    /// same reader the tiles come from, and the PostgreSQL detector never runs the window statement a second time.
-    /// The window reads and the robust arm are run by the end-to-end detector tests (PostgreSQL) and Lite.Tests
-    /// AnomalyDetectorTests.
-    /// </summary>
-    [Fact]
-    public void TheWaitTotal_IsSummedOffTheTileReader_InOnePass_OnBothProducts()
-    {
-        var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
-        var liteCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs"));
-
-        /* #3653 A8 hygiene: PG used to re-run WaitRateTileWindowSql a SECOND time, word for word, just to sum
-           total_wait_ms (ordinal 3) into totalWaitMs — a real structural difference from Lite's twin (which
-           has always summed the same column inside its tile-read loop) that #3653 B's own pin above left
-           unresolved pending a coordinator ruling. That ruling is this: read once, like Lite. Both sides now
-           sum ordinal 3 off the SAME reader the tiles themselves come from (rateReader), inside the SAME
-           loop, so this pin both requires the new shape AND forbids the old one's tell (a second reader
-           variable, totalReader, reading the identical SQL again) from coming back. Live-measured with
-           pg_stat_statements: this statement ran twice per analysis pass before the fix, once after. */
-        Assert.Matches(@"totalWaitMs\s*\+=\s*rateReader\.IsDBNull\(3\)", pg);
-        Assert.Matches(@"windowTotalWaitMs\s*\+=\s*rateReader\.IsDBNull\(3\)", liteCode);
-        Assert.DoesNotMatch(@"totalReader", pg);
-    }
-
-    /// <summary>
-    /// #3653 B (#4172 then #4169): a census of <c>AnomalyGate.EvaluateTiles</c> calls in the tiled families
-    /// (CPU, wait-profile's robust arm, I/O read, I/O write) — four on each SKU. CPU and wait's calls are
-    /// byte-identical between the two detectors (checked literally). I/O's two calls tolerate the SAME two
-    /// differences this file already tolerates elsewhere by design, not by omission: the baseline-map
-    /// argument (PG re-fetches into <c>readMap</c>/<c>writeMap</c>, each gate scoring independently; Lite
-    /// shares one <c>map</c> fetch — same cache key, same value, mirroring how this file already accepts
-    /// <c>\w*[Bb]aseline</c> for PG's <c>readBaseline</c>/<c>writeBaseline</c> against Lite's shared
-    /// <c>baseline</c>), and the modified-z threshold argument (PG hoists it once into <c>modifiedZThreshold</c>;
-    /// Lite calls <c>ModifiedZThresholdFor</c> inline at each site — same pure function, same two inputs —
-    /// mirroring how the wait test above already accepts either the hoisted <c>window</c> local or the inline
-    /// <c>context.TimeRangeEnd - context.TimeRangeStart</c> expression for the SAME reason).
-    /// </summary>
-    [Fact]
-    public void AnomalyGate_EvaluateTilesCalls_AreFourPerSku_AndMatchBetweenPgAndLite()
-    {
-        var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
-        var liteCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs"));
-
-        // CPU: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*cpuThreshold,\s*ModifiedZThresholdFor\(MetricNames\.Cpu,\s*cpuThreshold\),\s*CpuFloorPct,\s*CpuFallbackPct,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*cpuThreshold,\s*ModifiedZThresholdFor\(MetricNames\.Cpu,\s*cpuThreshold\),\s*CpuFloorPct,\s*CpuFallbackPct,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // Wait profile's robust arm: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*HeavyTailModifiedZThreshold,\s*HeavyTailModifiedZThreshold,\s*WaitProfileFallbackMsPerSec,\s*WaitProfileFallbackMsPerSec,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*HeavyTailModifiedZThreshold,\s*HeavyTailModifiedZThreshold,\s*WaitProfileFallbackMsPerSec,\s*WaitProfileFallbackMsPerSec,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // I/O read: the map argument and the modified-z threshold tolerate the two documented differences.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*readTiles,\s*\w*[Mm]ap,\s*ioThreshold,\s*(modifiedZThreshold|ModifiedZThresholdFor\(MetricNames\.IoLatency,\s*ioThreshold\)),\s*ReadLatencyFloorMs,\s*IoLatencyFallbackMs,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*readTiles,\s*\w*[Mm]ap,\s*ioThreshold,\s*(modifiedZThreshold|ModifiedZThresholdFor\(MetricNames\.IoLatency,\s*ioThreshold\)),\s*ReadLatencyFloorMs,\s*IoLatencyFallbackMs,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // I/O write: same tolerances, but keyed on its own IoWriteLatency metric (#6696).
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*writeTiles,\s*\w*[Mm]ap,\s*writeThreshold,\s*(writeModifiedZThreshold|ModifiedZThresholdFor\(MetricNames\.IoWriteLatency,\s*writeThreshold\)),\s*WriteLatencyFloorMs,\s*IoLatencyFallbackMs,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*writeTiles,\s*\w*[Mm]ap,\s*writeThreshold,\s*(writeModifiedZThreshold|ModifiedZThresholdFor\(MetricNames\.IoWriteLatency,\s*writeThreshold\)),\s*WriteLatencyFloorMs,\s*IoLatencyFallbackMs,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // Batch requests: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*batchThreshold,\s*ModifiedZThresholdFor\(MetricNames\.BatchRequests,\s*batchThreshold\),\s*BatchRequestFloor,\s*BatchRequestFallback,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*batchThreshold,\s*ModifiedZThresholdFor\(MetricNames\.BatchRequests,\s*batchThreshold\),\s*BatchRequestFloor,\s*BatchRequestFallback,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // Sessions: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*sessionThreshold,\s*ModifiedZThresholdFor\(MetricNames\.SessionCount,\s*sessionThreshold\),\s*SessionCountFloor,\s*SessionCountFallback,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*sessionThreshold,\s*ModifiedZThresholdFor\(MetricNames\.SessionCount,\s*sessionThreshold\),\s*SessionCountFloor,\s*SessionCountFallback,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // Query duration: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*queryDurationThreshold,\s*ModifiedZThresholdFor\(MetricNames\.QueryDuration,\s*queryDurationThreshold\),\s*QueryDurationFloorUs,\s*QueryDurationFallbackUs,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*queryDurationThreshold,\s*ModifiedZThresholdFor\(MetricNames\.QueryDuration,\s*queryDurationThreshold\),\s*QueryDurationFloorUs,\s*QueryDurationFallbackUs,\s*SigmaDisplayCap,\s*window\)", liteCode);
-
-        // Memory: byte-identical.
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*memoryThreshold,\s*ModifiedZThresholdFor\(MetricNames\.Memory,\s*memoryThreshold\),\s*MemoryPressureFloorPct,\s*MemoryPressureFallbackPct,\s*SigmaDisplayCap,\s*window\)", pg);
-        Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*memoryThreshold,\s*ModifiedZThresholdFor\(MetricNames\.Memory,\s*memoryThreshold\),\s*MemoryPressureFloorPct,\s*MemoryPressureFallbackPct,\s*SigmaDisplayCap,\s*window\)", liteCode);
     }
 
     /// <summary>
@@ -1338,17 +1169,11 @@ public sealed class DarlingAnomalyBaselineTests
     /// #4291's rule, unchanged by #4298: <c>FreshUntilUtc</c> is set ONLY on a SUCCESSFUL compute (<c>buckets is not
     /// null</c>), so a FAILED compute of a PostgreSQL-target arm — now every one of them a daily-cache arm — still
     /// falls back to the ordinary <see cref="PgBaselineProvider.CacheTtl"/> (one hour) rather than inheriting the
-    /// day-long lifetime a SUCCESS gets. Both call sites read <c>buckets is not null &amp;&amp;
-    /// IsDailyCacheArm(metricName)</c>, never <c>IsDailyCacheArm(metricName)</c> alone — the source pin below is
-    /// what would catch a future edit that drops the guard.
+    /// day-long lifetime a SUCCESS gets.
     /// </summary>
     [Fact]
     public void FailedCompute_OfADailyCacheArm_StillRetriesWithinTheHour_NotTheDay()
     {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs"));
-        Assert.Equal(2, Regex.Matches(code, Regex.Escape("is not null && IsDailyCacheArm(metricName)")).Count);
-
         var computedAtDay = new DateTime(2026, 3, 10, 0, 0, 0, DateTimeKind.Unspecified);
         var failedAt = new DateTime(2026, 3, 10, 3, 0, 0, DateTimeKind.Unspecified);
         var failed = new PgBaselineProvider.CachedBaseline

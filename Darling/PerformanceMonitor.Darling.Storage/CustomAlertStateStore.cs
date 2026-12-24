@@ -17,18 +17,11 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Persists the <see cref="AlertPersistenceGate"/>'s per-<c>(rule_id, server_id)</c> hysteresis state to
-/// <c>config.custom_alert_state</c> (#3285). Written by the <c>CustomAlertEvaluator</c> on the worker's
-/// OWNER pool (the evaluator already reads collect + writes <c>config_alert_log</c> there), so this store does
-/// NOT go through the least-privilege viewer/mcp pools and needs no extra grant.
-///
-/// <para>The resettable consecutive-breach/clear counter is the shape no existing state table offered (the
-/// edge-trigger watermark is a monotonic single int; <c>incident_occurrences</c> is a replace-the-set
-/// accumulator). <c>rule_version</c> is stamped so the evaluator can detect a threshold edit and reset the
-/// streak — <see cref="LoadAsync"/> zeroes the counters when the stored version differs from the rule's
-/// current version, so a stale count never fires against a new bar — while preserving <c>firing</c> so an
-/// already-open incident is not silently dropped (it resolves normally). <c>next_due_at</c> carries per-rule
-/// cadence so a single sweep timer can still honor a rule's own interval.</para>
+/// Persists the <see cref="AlertPersistenceGate"/>'s per-<c>(rule_id, server_id)</c> hysteresis state to <c>config.custom_alert_state</c>
+/// (#3285). Written by <c>CustomAlertEvaluator</c> on the worker's owner pool, so it needs no viewer/mcp grant.
+/// <para><c>rule_version</c> is stamped so <see cref="LoadAsync"/> zeroes the counters when the stored version differs from the rule's,
+/// so a stale count never fires against a new bar, while preserving <c>firing</c> so an open incident still resolves.
+/// <c>next_due_at</c> carries per-rule cadence for a single sweep timer.</para>
 /// </summary>
 public sealed class CustomAlertStateStore
 {
@@ -93,11 +86,9 @@ FROM custom_alert_state s
 JOIN custom_alert_rules r ON r.id = s.rule_id";
 
     /// <summary>
-    /// Loads one subject's state for the rule at <paramref name="currentRuleVersion"/>. Returns
-    /// <see cref="CustomAlertRuleState.Fresh"/> when no row exists. When the stored <c>rule_version</c> differs
-    /// (the rule was edited), the consecutive counters are RESET to zero so a stale streak cannot fire against
-    /// the new threshold — but <c>firing</c>/<c>fired_severity</c> are preserved so an open incident resolves
-    /// normally rather than being orphaned.
+    /// Loads one subject's state for the rule at <paramref name="currentRuleVersion"/>. Returns <see cref="CustomAlertRuleState.Fresh"/>
+    /// when no row exists. When the stored <c>rule_version</c> differs (the rule was edited), the consecutive counters reset to zero but
+    /// <c>firing</c>/<c>fired_severity</c> are preserved so an open incident resolves rather than being orphaned.
     /// </summary>
     public async Task<CustomAlertRuleState> LoadAsync(
         long ruleId, int serverId, int currentRuleVersion, CancellationToken cancellationToken = default)
@@ -227,10 +218,9 @@ JOIN custom_alert_rules r ON r.id = s.rule_id";
 }
 
 /// <summary>
-/// One subject's persisted evaluation state: the gate's <see cref="PersistenceState"/> plus the bookkeeping
-/// the evaluator needs — the <c>rule_version</c> the state was written under (for streak reset on edit), the
-/// severity a currently-firing incident fired at (to detect a Warning→Critical transition and to render the
-/// resolve), and the last-evaluated / next-due timestamps that make per-rule cadence work over a single sweep.
+/// One subject's persisted evaluation state: the gate's <see cref="PersistenceState"/> plus the <c>rule_version</c> it was written under
+/// (streak reset on edit), the severity a firing incident fired at (to detect Warning to Critical and render the resolve), and the
+/// last-evaluated and next-due timestamps for per-rule cadence.
 /// </summary>
 public sealed record CustomAlertRuleState(
     PersistenceState Persistence,

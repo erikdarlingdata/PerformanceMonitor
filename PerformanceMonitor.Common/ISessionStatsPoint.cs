@@ -11,14 +11,10 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The host-neutral read surface of a single server-wide session-summary snapshot — EXACTLY the properties the
-/// shared Session Stats chart renderer (the seven <c>SessionSeriesSpec</c> selectors + the
-/// <c>CollectionTime</c> the trend orders and projects on) and the shared
-/// <see cref="SessionStatsSummary.Format"/> summary-strip projection (top application / top host / distinct
-/// databases) read. Both apps' snapshot types implement this so the (previously byte-identical) render + summary
-/// live once: Lite's <c>SessionStatsPoint</c> class (DuckDB reads) and the Darling viewer's
-/// <c>SessionStatsPoint</c> positional record (Postgres reads). Every member matches by name and type across
-/// both snapshot declarations — no widening seam is needed (contrast <see cref="ICpuSchedulerSnapshot"/>).
+/// The read surface of a single server-wide session-summary snapshot: what the shared Session Stats chart renderer
+/// and <see cref="SessionStatsSummary.Format"/> read. Lite's <c>SessionStatsPoint</c> class and the Darling viewer's
+/// record both implement it. Every member matches by name and type, so no widening seam is needed
+/// (contrast <see cref="ICpuSchedulerSnapshot"/>).
 /// </summary>
 public interface ISessionStatsPoint
 {

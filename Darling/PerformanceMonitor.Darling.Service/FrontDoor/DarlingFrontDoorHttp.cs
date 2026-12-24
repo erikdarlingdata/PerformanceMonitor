@@ -14,10 +14,9 @@ using System.Security.Cryptography.X509Certificates;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The HTTP handler every front-door call to a store goes through (#6840). It trusts a store's certificate one of two ways and
-/// never a third: the system's own validation, or, when the store's <c>certificateSha256</c> is set, that exact certificate and
-/// nothing else. It does not follow redirects (a store that redirects is answering for somebody else) and it keeps no cookies
-/// (the web proxy carries each store's session itself, so one store's cookie is never sent to another).
+/// The HTTP handler every front-door call to a store goes through (#6840). It trusts the system's certificate validation or,
+/// when <c>certificateSha256</c> is set, that exact certificate only. It follows no redirects (a redirecting store is answering
+/// for somebody else) and keeps no cookies, so one store's cookie is never sent to another.
 /// </summary>
 internal static class DarlingFrontDoorHttp
 {

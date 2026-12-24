@@ -11,11 +11,10 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #9194: the cancellation a server tab's load hands to every store read it starts, without a token parameter on each of the
-/// reads. A sub-tab load runs inside a scope (<see cref="Enter"/>), and a store read that was given no token of its own takes the
-/// scope's, so picking another sub-tab cancels the reads of the one being left and the picked tab's own read starts at once instead
-/// of queueing behind them. A read given a token of its own keeps it. Shared work that serves more than one caller, such as the
-/// single-flight caches, clears the scope first (<see cref="Clear"/>) so one tab's pick never cancels what others wait on.
+/// #9194: the cancellation a server tab's load hands to every store read it starts, without a token parameter on each.
+/// A sub-tab load runs inside a scope (<see cref="Enter"/>), and a read given no token takes the scope's, so picking another
+/// sub-tab cancels the reads of the one being left. A read given its own token keeps it. Shared work that serves several
+/// callers, such as the single-flight caches, clears the scope first (<see cref="Clear"/>).
 /// </summary>
 internal static class ViewerReadScope
 {

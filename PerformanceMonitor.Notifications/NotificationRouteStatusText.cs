@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The status words a notification route's row shows when its scope does not match anything (#5750), in ONE place so the Lite
-/// Notification Routes window and the Darling viewer's routes grid cannot say different things. Each product's UI helper
-/// points its own constant at these; nothing else spells them.
+/// The status words a route's row shows when its scope matches nothing (#5750), so the Lite Notification Routes
+/// window and the Darling viewer's routes grid say the same thing.
 /// </summary>
 public static class NotificationRouteStatusText
 {

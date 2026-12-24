@@ -42,7 +42,7 @@ public sealed class McpPerfmonTools
             if (filtered.Count == 0)
             {
                 return TrendPayloads.PerfmonLatestMiss(
-                    counter_name, instance_name, rows[0].CollectionTime.ToString("o"),
+                    counter_name, instance_name, McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                     rows.Select(r => r.CounterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
                     byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList());
             }
@@ -57,7 +57,7 @@ public sealed class McpPerfmonTools
 
             /* #3541 A10: captured_at is taken from the unfiltered snapshot, so a filter that matches nothing still says when.
                #6180: the page is cut to the shared response target (see TrendPayloads.PerfmonLatestReply). */
-            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, rows[0].CollectionTime.ToString("o"), result);
+            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result);
         }
         catch (Exception ex)
         {
@@ -131,7 +131,7 @@ public sealed class McpPerfmonTools
                     /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                     return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "unavailable",
-                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast($"{hours_back} hours")} yet " +
+                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle)."),
                         dataService, QueryWindowRelation.PerfmonStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "perfmon_stats");
 
@@ -165,9 +165,7 @@ public sealed class McpPerfmonTools
     }
 
     /// <summary>
-    /// True when the caller asked for Page Life Expectancy by any common spelling. Matches the full
-    /// counter name (case-insensitive) or an exact "PLE" — but not "PLE" as a substring, so counters
-    /// like "samples" don't false-positive.
+    /// True for the full counter name (case-insensitive) or an exact "PLE", not "PLE" as a substring, so counters like "samples" do not match.
     /// </summary>
     private static bool IsPageLifeExpectancy(string counterName) =>
         counterName.Contains("page life expectancy", StringComparison.OrdinalIgnoreCase) ||

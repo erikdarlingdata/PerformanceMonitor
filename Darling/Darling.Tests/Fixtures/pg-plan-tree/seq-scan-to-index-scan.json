@@ -1,0 +1,4 @@
+{"Plan":{"Node Type":"Nested Loop","Join Type":"Inner","Total Cost":900.0,"Plan Rows":100,"Actual Rows":5000,"Actual Loops":1,"Actual Total Time":1000.0,"Shared Hit Blocks":15100,"Shared Read Blocks":25,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[
+  {"Node Type":"Index Scan","Parent Relationship":"Outer","Scan Direction":"Forward","Index Name":"orders_created_idx","Relation Name":"orders","Alias":"o","Total Cost":60.0,"Plan Rows":10,"Actual Rows":5000,"Actual Loops":1,"Actual Total Time":200.0,"Shared Hit Blocks":100,"Shared Read Blocks":25,"Temp Read Blocks":0,"Temp Written Blocks":0},
+  {"Node Type":"Index Scan","Parent Relationship":"Inner","Scan Direction":"Forward","Index Name":"customers_pkey","Relation Name":"customers","Alias":"c","Total Cost":8.0,"Plan Rows":1,"Actual Rows":1,"Actual Loops":5000,"Actual Total Time":0.15,"Shared Hit Blocks":15000,"Shared Read Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0}
+]}}

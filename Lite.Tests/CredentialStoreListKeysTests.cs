@@ -15,8 +15,9 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #5775: <see cref="CredentialStore.ListKeys"/> against the real Windows Credential Manager, under a key prefix made of a
-/// fresh GUID so nothing of the user's is read or touched, and cleaned up in a finally. Skips when this session cannot write a
-/// credential (a service account or a locked-down runner), because then there is nothing to enumerate.
+/// fresh GUID so nothing of the user's is read or touched, and cleaned up in a finally. Skips when this session has no
+/// logon session (error 1312, for example an SSH logon, #11906), because then there is nothing to enumerate. Any other
+/// write failure fails the test.
 /// </summary>
 [Collection("credential-manager")]
 public sealed class CredentialStoreListKeysTests
@@ -30,7 +31,8 @@ public sealed class CredentialStoreListKeysTests
         string[] keys = [unique + "a", unique + "b"];
         try
         {
-            Assert.SkipWhen(!mine.SaveCredential(keys[0], "webhook", "https://value.invalid/a"), "This session cannot write to Windows Credential Manager.");
+            CredentialManagerSession.SkipWhenNoLogonSession(mine);
+            Assert.True(mine.SaveCredential(keys[0], "webhook", "https://value.invalid/a"));
             Assert.True(mine.SaveCredential(keys[1], "webhook", "https://value.invalid/b"));
             Assert.True(other.SaveCredential(unique + "c", "webhook", "https://value.invalid/c"));
             Assert.True(mine.SaveCredential("Unrelated_" + unique, "webhook", "https://value.invalid/d"));

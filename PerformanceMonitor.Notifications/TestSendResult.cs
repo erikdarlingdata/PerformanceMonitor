@@ -9,11 +9,10 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// What one test send did (#9636), in the shape a host can answer with: whether it was delivered, the HTTP status the endpoint
-/// returned (webhook channels, null when no response came back), the SMTP status the mail server reported (email, null when it
-/// reported none), the failure's text, and the exception's type when the send threw. <paramref name="NotConfigured"/> is set when
-/// the channel had nothing to send to and nothing was sent. The text can carry what the endpoint or the exception said, so a
-/// host that returns it to a caller strips the channel's secrets first.
+/// What one test send did (#9636): whether it was delivered, the HTTP status (webhook channels, null when no response came
+/// back), the SMTP status (email, null when none), the failure's text, and the exception's type when the send threw.
+/// <paramref name="NotConfigured"/> is set when the channel had nothing to send to. The text can carry what the endpoint or
+/// exception said, so a host that returns it to a caller strips the channel's secrets first.
 /// </summary>
 public sealed record TestSendResult(
     bool Delivered,

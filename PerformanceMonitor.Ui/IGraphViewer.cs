@@ -10,8 +10,7 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// A graph viewer control hosted by <see cref="GraphViewerWindow"/>. Implementers subscribe to
-/// <see cref="ThemeManager.ThemeChanged"/> in their constructor and must unsubscribe in
-/// <see cref="Cleanup"/> — the host window calls it on close (mirrors the PlanViewerControl lifecycle).
+/// <see cref="ThemeManager.ThemeChanged"/> in their constructor and must unsubscribe in <see cref="Cleanup"/>.
 /// </summary>
 public interface IGraphViewer
 {

@@ -11,27 +11,11 @@ using System;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The RDS log could not be READ — as distinct from being read and holding nothing (#2633).
-///
-/// <para>
-/// This type exists because those two states were the same value. <c>IngestAsync</c> caught every failure,
-/// logged a warning and returned <c>0</c> rows, and the runner turned <c>0</c> into a
-/// <c>collection_log</c> row reading <b>SUCCESS</b> with the note "no new auto_explain plans in the RDS log
-/// window" — a positive claim that the log was opened and was empty. On the monitoring host the truth was
-/// <c>rds:DescribeDBLogFiles</c> denied by IAM: nothing was opened at all.
-/// </para>
-///
-/// <para>
-/// That is a REGRESSION against the route this one replaced. The <c>pg_read_file</c> path answers the same
-/// situation with <c>PERMISSIONS</c> and a message naming the grant; the managed path, which is the one a
-/// real fleet is on, was the one that went quiet. And the app-log warning is not a substitute:
-/// <c>collection_log</c> is where collection health is read, and it was saying this collector was fine.
-/// </para>
-///
-/// <para>
-/// Tolerating the failure stays right — one target's IAM gap must not take the cycle down. What changes is
-/// that the cycle now says which kind of nothing it found.
-/// </para>
+/// The RDS log could not be READ, as distinct from being read and holding nothing (#2633). Without this type a failure
+/// returned <c>0</c> rows and the runner wrote a <c>collection_log</c> SUCCESS row claiming the log was opened and empty, when
+/// IAM had denied <c>rds:DescribeDBLogFiles</c>. The <c>pg_read_file</c> route answers the same situation with
+/// <c>PERMISSIONS</c> naming the grant, and the app-log warning is no substitute because <c>collection_log</c> is where
+/// collection health is read. One target's failure is still tolerated so it cannot take the cycle down.
 /// </summary>
 public sealed class RdsLogUnavailableException : Exception
 {
@@ -40,24 +24,17 @@ public sealed class RdsLogUnavailableException : Exception
         => IsAuthorizationFailure = isAuthorizationFailure;
 
     /// <summary>
-    /// The call was DENIED rather than failing for some other reason.
-    ///
-    /// <para>Only this case degrades to <c>PERMISSIONS</c>. Everything else — a throttle, a failover, an
-    /// endpoint that stopped resolving — stays loud, because the store's own rule is that an unclassified
-    /// failure must be loud rather than quietly swallowed, and a permanent-sounding status on a transient
-    /// fault is how a real outage gets read as a configuration choice.</para>
+    /// The call was DENIED rather than failing for another reason. Only this case degrades to <c>PERMISSIONS</c>. A throttle,
+    /// failover or unresolvable endpoint stays loud, because a permanent-sounding status on a transient fault reads a real
+    /// outage as a configuration choice.
     /// </summary>
     public bool IsAuthorizationFailure { get; }
 
     /// <summary>
-    /// Whether an exception from the AWS SDK is an authorization refusal.
-    ///
-    /// <para>Matched on the MESSAGE as well as the type, because the SDK reports this in more than one
-    /// shape depending on the call: an <c>AmazonServiceException</c> carrying an
-    /// <c>AccessDenied</c>/<c>AccessDeniedException</c> error code, and — as measured on the fleet — a
-    /// plain "User: … is not authorized to perform: rds:DescribeDBLogFiles … because no identity-based
-    /// policy allows" message. Deliberately not matched on the HTTP status alone: 403 also covers an
-    /// expired credential, which is a different thing to tell an operator.</para>
+    /// Whether an exception from the AWS SDK is an authorization refusal. Matched on the MESSAGE as well as the type, because
+    /// the SDK reports it either as an <c>AmazonServiceException</c> with an <c>AccessDenied</c>/<c>AccessDeniedException</c>
+    /// code or as a plain "User: ... is not authorized to perform: rds:DescribeDBLogFiles" message. Not matched on HTTP 403
+    /// alone, which also covers an expired credential.
     /// </summary>
     public static bool IsAuthorizationRefusal(Exception ex)
     {

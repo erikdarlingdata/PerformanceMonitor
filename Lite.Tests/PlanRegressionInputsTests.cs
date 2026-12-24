@@ -10,11 +10,13 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
@@ -623,24 +625,32 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
                 .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString()));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut(
-        bool theNullHashStatementIsTheChangeOfInput)
+    /// <summary>
+    /// Query ManifestsB's four plans: a hashed statement (0xQHMIX) and a statement with a NULL hash, each with a cheap plan and a dearer one. The two statements are
+    /// one query with a NULL hash (#10262, #11408), and it has one pair, the cheapest plan against the newest: the hashed statement's cheap plan (85, 100,000 us a
+    /// call) and the NULL-hash statement's newest plan (88, 2,000,000 us, run last). Its other two plans, 87 (400,000 us) and 86 (1,500,000 us, run 10 minutes before 88),
+    /// are neither the cheapest nor the newest, so neither ranking rests on a tie.
+    /// </summary>
+    private async Task SeedAHashedAndANullHashStatementAsync(FixturePlanSource source, string newestInput)
     {
-        /* #10262: query ManifestsB holds a statement the read cannot tell apart (a NULL hash) and a hashed one, each with its own
-           plan pair. One pair is a change of input (the dearer), the other a real regression. The verdict on either covers the
-           whole query, as the (database, query_id) key did, so no row of ManifestsB reaches the fact or the drill-down. */
-        var changedHash = theNullHashStatementIsTheChangeOfInput ? NoQueryHash : "0xQHMIX";
-        var realHash = theNullHashStatementIsTheChangeOfInput ? "0xQHMIX" : NoQueryHash;
+        await SeedPlanAsync(ManifestsB, 85, "0xCHEAP85", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), queryHash: "0xQHMIX");
+        await SeedPlanAsync(ManifestsB, 87, "0xCHEAP87", PlainText, cpuUs: 400_000, firstIntervalId: 3, lastExec: PeriodStart.AddDays(-4), queryHash: NoQueryHash);
+        await SeedPlanAsync(ManifestsB, 86, "0xCOSTLY86", PlainText, cpuUs: 1_500_000, firstIntervalId: 11, lastExec: PeriodEnd.AddMinutes(-10), queryHash: "0xQHMIX");
+        await SeedPlanAsync(ManifestsB, 88, "0xCOSTLY88", PlainText, cpuUs: 2_000_000, firstIntervalId: 13, lastExec: PeriodEnd, queryHash: NoQueryHash);
+        foreach (var plan in new long[] { 85, 86, 87 }) source.Add(plan, "7");
+        source.Add(88, newestInput);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AQueryWithAHashedAndANullHashStatement_IsOnePair_LeftOutWhenTheValuesDiffer_AndReportedOnceWhenTheyMatch(bool valuesDiffer)
+    {
+        /* #10262, #11408: when the two plans of the pair were compiled for different values, the change of input explains the cost and the whole query is left
+           out of the fact and the drill-down. When they were compiled for the same value, the query is reported once, by that pair, with a NULL hash on the
+           offender and one row in the drill-down. */
         var source = new FixturePlanSource();
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: changedHash);
-        source.Add(85, "7");
-        source.Add(86, "1");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: realHash);
-        source.Add(87, "7");
-        source.Add(88, "7");
+        await SeedAHashedAndANullHashStatementAsync(source, valuesDiffer ? "1" : "7");
         await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
         source.Add(CheapPlanId(RealRegression), "7");
         source.Add(CostlyPlanId(RealRegression), "7");
@@ -648,61 +658,34 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         var pass = NewContext();
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
             .Single(f => f.Key == "PLAN_REGRESSION");
-
-        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal(
-            [$"{RealRegression}|0xQH{RealRegression}"],
-            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
         var rows = (await DrillDownRowsAsync(pass))
             .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
             .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
             .ToList();
-        Assert.DoesNotContain("0xCHEAP85|0xCOSTLY86", rows);
-        Assert.Empty(rows);
-    }
 
-    [Fact]
-    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown()
-    {
-        /* #10262: 49 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
-           last candidate the cost read keeps (PlanRegressionCostCap, 50) and its NULL-hash statement, whose two plans were compiled for
-           different values, is the first it cuts. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its
-           hashed statement only, and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
-        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 1;
-        var source = new FixturePlanSource();
-        for (long q = 1000; q < 1000 + Fillers; q++)
+        if (valuesDiffer)
         {
-            await SeedRegressionAsync(q, RecompileText, factor: q);
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+            Assert.Empty(rows);
         }
-
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
-        source.Add(85, "7");
-        source.Add(86, "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
-        source.Add(87, "7");
-        source.Add(88, "1");
-
-        var pass = NewContext();
-        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
-            .Single(f => f.Key == "PLAN_REGRESSION");
-
-        Assert.Equal(Fillers, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal([$"{ManifestsB}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-        var rows = (await DrillDownRowsAsync(pass))
-            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
-            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
-        Assert.Equal(["0xCHEAP85|0xCOSTLY86"], rows);
+        else
+        {
+            Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                [$"{ManifestsB}|", $"{RealRegression}|0xQH{RealRegression}"],
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderBy(k => k, StringComparer.Ordinal));
+            Assert.Equal(["0xCHEAP85|0xCOSTLY88"], rows);
+        }
     }
 
     [Fact]
-    public async Task ANullHashStatementInsideTheCut_OfAQueryWhoseHashedStatementIsARealRegression_LeavesTheWholeQueryOut()
+    public async Task AQueryWithANullHashStatementAtTheCut_IsJudgedAsOneQuery_AndLeftOutWhole()
     {
-        /* #10262: the same query ManifestsB with 47 recompiling queries and one real regression (RealRegression) above it, so its hashed
-           statement (0xQHMIX, a real regression) is the 49th candidate and its NULL-hash statement, whose two plans were compiled for
-           different values, the 50th, inside the cost read's cap (PlanRegressionCostCap, 50). The input check judges the NULL-hash pair,
-           finds a change of input and leaves ManifestsB out whole, so the fact names the real regression above it alone and the drill-down
-           lists no row of ManifestsB. */
-        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 3;
+        /* #10262, #11408: 48 recompiling queries and one real regression outrank query ManifestsB, so it is the 50th candidate, the last one the cost read keeps
+           (PlanRegressionCostCap, 50). Its hashed and NULL-hash statements are one query with one pair, compiled for different values over one text, so the input
+           check judges that pair, finds a change of input and leaves ManifestsB out whole. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 2;
         var source = new FixturePlanSource();
         for (long q = 1000; q < 1000 + Fillers; q++)
         {
@@ -712,12 +695,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         await SeedRegressionAsync(RealRegression, PlainText, factor: 40);
         source.Add(CheapPlanId(RealRegression), "7");
         source.Add(CostlyPlanId(RealRegression), "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
-        source.Add(85, "7");
-        source.Add(86, "7");
-        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
-        source.Add(87, "7");
-        source.Add(88, "1");
+        await SeedAHashedAndANullHashStatementAsync(source, newestInput: "1");
 
         var pass = NewContext();
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
@@ -725,10 +703,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
 
         Assert.Equal(Fillers + 1, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal([$"{RealRegression}|0xQH{RealRegression}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
-        var rows = (await DrillDownRowsAsync(pass))
-            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
-            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
-        Assert.Empty(rows);
+        Assert.DoesNotContain(await DrillDownRowsAsync(pass), r => r.GetProperty("query_id").GetInt64() == ManifestsB);
     }
 
     /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
@@ -848,19 +823,19 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
     /// <summary>A cheap plan that ran five days back and a costlier one still running at the window's end.</summary>
     private async Task SeedRegressionAsync(
         long queryId, string? text, double factor, string? replicaRole = null, long? cheapPlanId = null, long? costlyPlanId = null,
-        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null)
+        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null, string? database = null)
     {
         var cheap = cheapPlanId ?? CheapPlanId(queryId);
         var costly = costlyPlanId ?? CostlyPlanId(queryId);
         await SeedPlanAsync(queryId, cheap, "0xCHEAP" + cheap, text, cpuUs: 100_000,
-            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash);
+            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash, database: database);
         await SeedPlanAsync(queryId, costly, "0xCOSTLY" + costly, text, cpuUs: 100_000 * factor,
-            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash);
+            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash, database: database);
     }
 
     private async Task SeedPlanAsync(
         long queryId, long planId, string planHash, string? text, double cpuUs, long firstIntervalId, DateTime lastExec,
-        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null)
+        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null, string? database = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -887,7 +862,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
                 cmd.Parameters.Add(new DuckDBParameter { Value = PeriodEnd.AddMinutes(-10 + collection) });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
-                cmd.Parameters.Add(new DuckDBParameter { Value = Database });
+                cmd.Parameters.Add(new DuckDBParameter { Value = database ?? Database });
                 cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = planId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = firstExec });
@@ -1315,7 +1290,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         @"(?<hits>\d+) answered from an earlier pass, (?<skippedPairs>\d+) skipped after an earlier failure, " +
         @"(?<unverified>\d+) unverified \((?<unreached>\d+) unreached, (?<skipped>\d+) skipped, (?<noPlan>\d+) without a plan to fetch, " +
         @"(?<failed>\d+) fetch failed, (?<uncomparable>\d+) uncomparable, (?<withheld>\d+) withheld by the filter, " +
-        @"(?<threw>\d+) compare threw, (?<text>\d+) text unknown\)",
+        @"(?<threw>\d+) compare threw, (?<text>\d+) text unknown\), " +
+        @"(?<pairs>\d+) pairs judged: fetch wait (?<fetchWait>\d+) ms, plan hash read \d+ ms, compare \d+ ms",
         RegexOptions.CultureInvariant);
 
     private static int Num(Match line, string group) => int.Parse(line.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -1333,7 +1309,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         source.AddXml(CostlyPlanId(1), bigPlan);
         source.Behavior = async (planId, token) =>
         {
-            if (planId == CostlyPlanId(1)) await Task.Delay(1_100, token);
+            if (planId == CostlyPlanId(1)) await Task.Delay(DuckDbFactCollector.PlanInputSlowThreshold + TimeSpan.FromMilliseconds(100), token);
         };
 
         /* 2: the filter withheld a statement and its values, so the pair is uncomparable with withheld text. */
@@ -1395,8 +1371,51 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         Assert.Equal(fact!.Metadata["inputs_unverified_count"], Num(line, "unverified"));
 
         /* The slowest fetch that returned a plan, and the largest plan, for choosing a per-fetch timeout from the logs. */
-        Assert.True(Num(line, "slowest") >= 1_000);
+        Assert.True(Num(line, "slowest") >= DuckDbFactCollector.PlanInputSlowThreshold.TotalMilliseconds);
         Assert.Equal(bigPlan.Length, Num(line, "largest"));
+
+        /* #11246: the line splits the check's own time, and the slow fetch is the pair's wait. */
+        Assert.True(Num(line, "pairs") > 0);
+        Assert.True(Num(line, "fetchWait") >= DuckDbFactCollector.PlanInputSlowThreshold.TotalMilliseconds);
+    }
+
+    /// <summary>
+    /// #11246: a check under the slow threshold logs nothing at Information, and its split at Debug: the pairs judged, and the time
+    /// they waited for their fetches, read the plans' hashes and compared them. A field log of a fast check then says where its time went.
+    /// </summary>
+    [Fact]
+    public async Task AFastCheck_LogsItsSplitAtDebugOnly_NamingTheFetchWaitTheHashReadAndTheCompare()
+    {
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(1, PlainText, factor: 119, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(1), "1");
+        source.Add(CostlyPlanId(1), "2");
+        await SeedRegressionAsync(2, PlainText, factor: 118, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(2), "7");
+        source.Add(CostlyPlanId(2), "7");
+
+        var levelBefore = AppLogger.MinimumLevel;
+        AppLogger.SetMinimumLevel(LogLevel.Debug);
+        List<string> lines;
+        try
+        {
+            AppLogger.DrainBufferedLines();
+            await RunSharedAsync(source, new PlanInputOutcomeCache());
+            lines = AppLogger.DrainBufferedLines();
+        }
+        finally
+        {
+            AppLogger.SetMinimumLevel(levelBefore);
+        }
+
+        /* The logger's level and buffer are process-wide, and a pass from a class outside the app-logger-statics collection writes its own
+           "input check took" line into the same buffer, so count only this pass's server (#11246). */
+        var ownCheck = "input check took";
+        var forThisServer = " ms for " + ServerName + " (server " + ServerId + "): ";
+        var checkLines = lines.Where(l => l.Contains(ownCheck, StringComparison.Ordinal) && l.Contains(forThisServer, StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(checkLines);
+        Assert.Matches(@"2 candidates, 4 fetches, 2 pairs judged: fetch wait \d+ ms, plan hash read \d+ ms, compare \d+ ms", line);
+        Assert.DoesNotContain("answered from an earlier pass", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1601,5 +1620,247 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         Assert.Equal((queries - (DuckDbFactCollector.MaxPlanInputFetches / 2)) * 2, source.Fetched.Count);
         Assert.Equal(0, second!.Metadata["inputs_unverified_count"]);
         Assert.Equal(queries, second.Metadata["offender_count"]);
+    }
+
+    /* #11485: a plan fetch a pass calls off (the sibling plan's failure, the pass's own cancel, a time limit) can still end in an exception
+       after nothing waits for it. Each such fault is observed when it happens, so none reaches the unobserved task handler, which logs an
+       Error with the whole exception at the next collection. */
+
+    /// <summary>
+    /// A plan source whose fetches stay pending until the test ends them, as a command in flight on the monitored server does. The task
+    /// it hands out is the one a pass abandons, so it is still running when the pass has returned.
+    /// </summary>
+    private sealed class HeldPlanSource : IQueryStorePlanSource
+    {
+        private readonly ConcurrentDictionary<long, TaskCompletionSource<string?>> _held = new();
+        private readonly ConcurrentDictionary<long, TaskCompletionSource> _started = new();
+
+        private TaskCompletionSource Started(long planId) =>
+            _started.GetOrAdd(planId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        /// <summary>Ends when the pass has asked for the plan.</summary>
+        public Task StartedAsync(long planId) => Started(planId).Task.WaitAsync(TimeSpan.FromMinutes(2));
+
+        public Task<string?> FetchQueryStorePlanXmlAsync(int serverId, string databaseName, long planId, CancellationToken cancellationToken)
+        {
+            var held = _held.GetOrAdd(planId, _ => new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously));
+            Started(planId).TrySetResult();
+            return held.Task;
+        }
+
+        /// <summary>Ends the held fetch of the plan in the exception and keeps no reference to its task, so a fault nobody observes is left to the finalizer.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Fault(long planId, Exception fault)
+        {
+            if (_held.TryRemove(planId, out var held)) held.TrySetException(fault);
+        }
+    }
+
+    private static string RestoreMessage => "Database 'Sales' cannot be opened. It is in the middle of a restore.";
+
+    /// <summary>
+    /// Runs <paramref name="whileWatching"/>, forces a finalizer pass, and returns the messages of the unobserved task exceptions that
+    /// carry <paramref name="marker"/>. The marker keeps another test's unobserved fault out of the answer.
+    /// </summary>
+    private static async Task<List<string>> UnobservedWithAsync(string marker, Func<Task> whileWatching)
+    {
+        var seen = new List<string>();
+
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var inner in e.Exception.Flatten().InnerExceptions)
+            {
+                if (inner.Message.Contains(marker, StringComparison.Ordinal))
+                    lock (seen) seen.Add(inner.Message);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await whileWatching();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        lock (seen) return [.. seen];
+    }
+
+    /// <summary>
+    /// One pass over one candidate whose two plan fetches the source holds. The newer plan's fetch fails with the restore error, which
+    /// calls off the older plan's fetch. That one is still running when the pass has returned, and then ends in a command fault. Not
+    /// inlined, so the pass's tasks are out of reach of every local when the caller collects.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<(Fact? Fact, AnalysisContext Pass)> RunAPassWhoseCalledOffFetchFaultsAfterItAsync(HeldPlanSource source, string marker)
+    {
+        var pass = NewContext();
+        var run = new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass);
+        await source.StartedAsync(CheapPlanId(1));
+
+        source.Fault(CostlyPlanId(1), SqlExceptionFactory.Create(927, 14, RestoreMessage));
+        var fact = (await run).SingleOrDefault(f => f.Key == "PLAN_REGRESSION");
+
+        source.Fault(CheapPlanId(1), SqlExceptionFactory.Create(0, 20, "A severe error occurred on the current command. " + marker));
+        return (fact, pass);
+    }
+
+    [Fact]
+    public async Task AFetchCalledOffByItsSiblingsFailure_IsNeverAnUnobservedTask_WhenItFaultsAfterThePassReturned()
+    {
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        var marker = "unobserved-probe-" + Guid.NewGuid().ToString("N");
+        Fact? fact = null;
+        AnalysisContext? pass = null;
+
+        var unobserved = await UnobservedWithAsync(marker, async () =>
+        {
+            (fact, pass) = await RunAPassWhoseCalledOffFetchFaultsAfterItAsync(new HeldPlanSource(), marker);
+        });
+
+        /* The pass ends as a failed fetch ends it: the candidate stays, counted unverified, and the family reports no failure. */
+        Assert.Equal(1, Convert.ToInt32(fact!.Metadata["offender_count"]));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+        Assert.DoesNotContain(pass!.CollectionFailures, f => f.Read == nameof(DuckDbFactCollector.CollectPlanRegressionFactsAsync));
+        Assert.Empty(unobserved);
+    }
+
+    /// <summary>The pass is cancelled while both plan fetches of a pair are in flight, and both end in a command fault after it has thrown. Not inlined, as above.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<Exception?> RunACancelledPassWhoseFetchesFaultAfterItAsync(HeldPlanSource source, string marker)
+    {
+        using var cancel = new CancellationTokenSource();
+        var pass = NewContext();
+        pass.CancellationToken = cancel.Token;
+        var run = new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass);
+        await source.StartedAsync(CostlyPlanId(1));
+        await source.StartedAsync(CheapPlanId(1));
+
+        cancel.Cancel();
+        var thrown = await Record.ExceptionAsync(() => run);
+
+        source.Fault(CostlyPlanId(1), SqlExceptionFactory.Create(0, 20, "A severe error occurred on the current command. " + marker));
+        source.Fault(CheapPlanId(1), SqlExceptionFactory.Create(0, 20, "The request failed to run because the batch is aborted. " + marker));
+        return thrown;
+    }
+
+    [Fact]
+    public async Task ACancelledPass_LeavesNoUnobservedTask_WhenItsTwoFetchesFaultAfterItThrew()
+    {
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        var marker = "unobserved-probe-" + Guid.NewGuid().ToString("N");
+        Exception? thrown = null;
+
+        var unobserved = await UnobservedWithAsync(marker, async () =>
+        {
+            thrown = await RunACancelledPassWhoseFetchesFaultAfterItAsync(new HeldPlanSource(), marker);
+        });
+
+        Assert.IsAssignableFrom<OperationCanceledException>(thrown);
+        Assert.Empty(unobserved);
+    }
+
+    [Theory]
+    [InlineData(921, true)]
+    [InlineData(927, true)]
+    [InlineData(942, true)]
+    [InlineData(952, true)]
+    [InlineData(208, false)]
+    [InlineData(18456, false)]
+    [InlineData(0, false)]
+    public void TheErrorsOfARestoringRecoveringOfflineOrTransitionDatabase_AreTheOnesThatMeanTheDatabaseIsUnavailable(int number, bool unavailable)
+    {
+        var sql = SqlExceptionFactory.Create(number, 14, "message");
+
+        Assert.Equal(unavailable, DuckDbFactCollector.IsDatabaseUnavailable(sql));
+        Assert.Equal(unavailable, DuckDbFactCollector.IsDatabaseUnavailable(new InvalidOperationException("wrapped", sql)));
+    }
+
+    /// <summary>
+    /// #11485: a database the monitored server reports as restoring or in transition is a state, not a fault. Its plans are not fetched,
+    /// the pass logs one Information line with the count and no Error, its candidates stay in the fact counted unverified, and the
+    /// healthy database's candidate is judged as it is when nothing is restoring.
+    /// </summary>
+    [Fact]
+    public async Task ARestoringDatabase_IsAnExpectedSkip_LoggedOnceAtInformation_AndTheHealthyDatabasesFactsAreUnchanged()
+    {
+        const string restoringA = "RestoringA";
+        const string restoringB = "RestoringB";
+        const string healthy = "HealthyDb";
+        const long firstInA = 1, healthyQuery = 2, inB = 3, secondInA = 4;
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(firstInA, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringA);
+        await SeedRegressionAsync(secondInA, PlainText, factor: 35, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringA);
+        await SeedRegressionAsync(healthyQuery, PlainText, factor: 30, cheapRows: Rows(10), costlyRows: Rows(10), database: healthy);
+        await SeedRegressionAsync(inB, PlainText, factor: 25, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringB);
+        foreach (var q in new[] { firstInA, healthyQuery, inB, secondInA })
+        {
+            source.Add(CheapPlanId(q), "7");
+            source.Add(CostlyPlanId(q), "7");
+        }
+
+        /* The same store with every database up: the reference for the healthy database's facts. */
+        var (upFact, upPass) = await RunAsync(source);
+        Assert.Equal(4, Convert.ToInt32(upFact.Metadata["offender_count"]));
+        Assert.Equal(0, Convert.ToInt32(upFact.Metadata["inputs_unverified_count"]));
+        source.Fetched.Clear();
+
+        /* Database A answers its first fetch with the restore error, database B with the in-transition error. */
+        source.Behavior = (planId, _) =>
+            planId == CostlyPlanId(firstInA) ? Task.FromException(SqlExceptionFactory.Create(927, 14, RestoreMessage))
+            : planId == CostlyPlanId(inB) ? Task.FromException(SqlExceptionFactory.Create(952, 14, "Database 'Sales' is in transition. Try the statement later."))
+            : Task.CompletedTask;
+
+        AppLogger.DrainBufferedLines();
+        var (fact, pass) = await RunAsync(source);
+        var lines = AppLogger.DrainBufferedLines();
+
+        var ownServer = " on " + ServerName + " (server " + ServerId + ") ";
+        var skipLine = Assert.Single(lines, l => l.Contains("left out", StringComparison.Ordinal) && l.Contains(ownServer, StringComparison.Ordinal));
+        Assert.Contains("left out 2 databases" + ownServer, skipLine, StringComparison.Ordinal);
+        Assert.Contains("restoring, in recovery, offline or in transition", skipLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("ERROR", skipLine, StringComparison.Ordinal);
+        Assert.DoesNotContain(lines, l => l.Contains("CollectPlanRegressionFactsAsync failed for " + ServerName, StringComparison.Ordinal));
+        Assert.DoesNotContain(pass.CollectionFailures, f => f.Read == nameof(DuckDbFactCollector.CollectPlanRegressionFactsAsync));
+
+        /* A's second candidate and B's are not fetched: the pass makes no further fetch into a database it knows is unavailable. */
+        Assert.Equal([CostlyPlanId(firstInA), CostlyPlanId(healthyQuery), CheapPlanId(healthyQuery), CostlyPlanId(inB)], source.Fetched.ToArray());
+
+        /* The restoring databases' candidates stay, counted unverified, and the healthy database's is judged as before. */
+        Assert.Equal(4, Convert.ToInt32(fact.Metadata["offender_count"]));
+        Assert.Equal(3, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+        Assert.Equal(
+            upPass.PlanRegressionOffenders!.Where(o => o.DatabaseName == healthy),
+            pass.PlanRegressionOffenders!.Where(o => o.DatabaseName == healthy));
+        Assert.Equal(
+            upPass.PlanRegressionOffenders!.Select(o => o.DatabaseName).OrderBy(n => n, StringComparer.Ordinal),
+            pass.PlanRegressionOffenders!.Select(o => o.DatabaseName).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    /// <summary>A fault of the plan source that is not a database state keeps its Error line and is no skip: the restoring-database skip is not a catch-all.</summary>
+    [Fact]
+    public async Task AFaultThatIsNoDatabaseState_IsStillLoggedAsAnError_AndLogsNoSkipLine()
+    {
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(1), "7");
+        source.Add(CostlyPlanId(1), "7");
+        source.Behavior = (planId, _) => planId == CostlyPlanId(1)
+            ? Task.FromException(SqlExceptionFactory.Create(18456, 14, "Login failed for user 'app'."))
+            : Task.CompletedTask;
+
+        AppLogger.DrainBufferedLines();
+        var (fact, _) = await RunAsync(source);
+        var lines = AppLogger.DrainBufferedLines();
+
+        Assert.Contains(lines, l => l.Contains("CollectPlanRegressionFactsAsync failed for " + ServerName, StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains("left out", StringComparison.Ordinal) && l.Contains(" on " + ServerName + " (server " + ServerId + ") ", StringComparison.Ordinal));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
     }
 }

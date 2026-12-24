@@ -494,7 +494,7 @@ ANALYZE collect.plan_regression_daily_built;", ct);
                on the server alone and read every day of it, which a small due day of a small server would hide. */
             Assert.All(due, node => Assert.True(node.IndexCond is not null && node.IndexCond.Contains("server_id", StringComparison.Ordinal)
                 && node.IndexCond.Contains("day", StringComparison.Ordinal), $"index condition: {node.IndexCond ?? "none"}"));
-            Assert.All(due, node => Assert.True(node.Index is "ux_plan_regression_daily" or "ix_plan_regression_daily_server_day",
+            Assert.All(due, node => Assert.True(node.Index is "ux_plan_regression_daily" or "ix_plan_regression_daily_server_day" or "ux_plan_regression_daily_legacy" or "ix_plan_regression_daily_server_day_legacy",
                 $"{node.NodeType} on {node.Index ?? "no index"}"));
             Assert.True(due.Sum(node => node.RowsRead) <= 10, $"the cleanup read {due.Sum(node => node.RowsRead)} totals rows for ten due ones");
 
@@ -613,7 +613,7 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         var found = new List<TotalsScan>();
         void Walk(System.Text.Json.JsonElement node)
         {
-            if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "plan_regression_daily"
+            if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() is "plan_regression_daily" or "plan_regression_daily_legacy"
                 && node.GetProperty("Node Type").GetString()!.Contains("Scan", StringComparison.Ordinal))
             {
                 var loops = node.GetProperty("Actual Loops").GetDouble();
@@ -696,30 +696,5 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         Assert.Contains("DELETE FROM collect.plan_regression_daily_built", PlanRegressionDaily.GcBuiltSql, StringComparison.Ordinal);
         Assert.Contains("RETURNING server_id, day", PlanRegressionDaily.GcBuiltSql, StringComparison.Ordinal);
         Assert.Contains("DELETE FROM collect.plan_regression_daily\nWHERE server_id = $1::integer\nAND   day = $2::date;", PlanRegressionDaily.GcTotalsSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-    }
-
-    private static string Body(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return string.Empty;
-        }
-
-        var open = source.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source[(open + 1)..i];
-            }
-        }
-
-        return string.Empty;
     }
 }

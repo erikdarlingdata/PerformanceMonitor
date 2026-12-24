@@ -51,6 +51,10 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
     {
         public List<(LogLevel Level, string Message)> Lines { get; } = new();
 
+        /* The structured key/value pairs of each line, parallel to Lines (#11767). A test that counts a warning asks for the table it names
+           here, so a rewording of the message does not break it. */
+        public List<(LogLevel Level, IReadOnlyList<KeyValuePair<string, object?>> State)> States { get; } = new();
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -60,6 +64,17 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
             lock (Lines)
             {
                 Lines.Add((logLevel, formatter(state, exception)));
+                States.Add((logLevel, state as IReadOnlyList<KeyValuePair<string, object?>> ?? Array.Empty<KeyValuePair<string, object?>>()));
+            }
+        }
+
+        /// <summary>The Warning-level lines whose structured <c>Table</c> argument equals <paramref name="table"/>.</summary>
+        public int CountWarningsForTable(string table)
+        {
+            lock (Lines)
+            {
+                return States.Count(s => s.Level == LogLevel.Warning
+                    && s.State.Any(kv => kv.Key == "Table" && string.Equals(kv.Value?.ToString(), table, StringComparison.Ordinal)));
             }
         }
 

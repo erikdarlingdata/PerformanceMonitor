@@ -12,11 +12,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// One day's worth of banded data supplied to <see cref="PerformanceCalendar"/>. Apps build one of
-    /// these per day that had any collection (from their own <c>DailySummaryRow</c> range read), setting the
-    /// <see cref="Band"/> they already computed via <see cref="DailyHealthBandCalculator"/>, a hover
-    /// <see cref="Tooltip"/>, and the <see cref="Signals"/> + key metrics the shared day-detail panel renders
-    /// on click. Days absent from the supplied set render as <see cref="DailyHealthBand.NoData"/> (no panel).
+    /// One day's banded data supplied to <see cref="PerformanceCalendar"/>: the <see cref="Band"/> from
+    /// <see cref="DailyHealthBandCalculator"/>, a hover <see cref="Tooltip"/>, and the <see cref="Signals"/> and key metrics
+    /// the day-detail panel renders. Days absent from the set render as <see cref="DailyHealthBand.NoData"/>.
     /// </summary>
     public sealed class PerformanceCalendarDay
     {
@@ -48,6 +46,10 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>The day's peak/max block wait in ms (0 when unknown), shown on the panel's blocking reason.</summary>
         public long PeakBlockMs { get; init; }
+
+        /// <summary>Which part of the day was watched (#13018, <see cref="DailySummaryWatch.Sentence"/>), shown under the panel's
+        /// reasons. Null for a day watched whole.</summary>
+        public string? WatchSentence { get; init; }
     }
 
     /// <summary>Event args carrying a day-detail drill request: the clicked day plus which grid to jump to.

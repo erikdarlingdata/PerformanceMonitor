@@ -65,6 +65,24 @@ public class DarlingFrontDoorDirectoryTests
     }
 
     [Fact]
+    public async Task A_stores_state_counts_the_servers_its_list_names_as_PostgreSQL_and_leaves_out_a_disabled_one()
+    {
+        /* #12567: the Fleet page sizes a loading section by the engine of the servers a store lists. */
+        await using var use1 = await FakeMcpPeer.StartAsync(new[] { "SQL01" });
+        use1.AddServerOfKind("PG01", "postgres");
+        use1.AddServerOfKind("PG02", "aurora-postgres");
+        use1.AddDisabledServer("PG03", "postgres");
+        await using var use2 = await FakeMcpPeer.StartAsync(new[] { "SQL02", "SQL03" });
+        await using var rig = new FrontDoorRig(new[] { ("use1", use1), ("use2", use2) });
+        await rig.Directory.RefreshAsync(Ct);
+
+        var states = rig.Directory.Stores.ToDictionary(s => s.Store.Name, s => (Servers: s.Servers.Count, s.PostgresServers));
+
+        Assert.Equal((3, 2), states["use1"]);
+        Assert.Equal((2, 0), states["use2"]);
+    }
+
+    [Fact]
     public async Task A_primary_in_one_store_and_its_replica_in_another_make_a_partial_name_ambiguous()
     {
         await using var use1 = await FakeMcpPeer.StartAsync(new[] { "PROD-SQL01" });

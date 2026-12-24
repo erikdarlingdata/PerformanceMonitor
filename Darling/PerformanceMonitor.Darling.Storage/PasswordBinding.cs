@@ -17,10 +17,9 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// What a sealed password belongs to (#5366): a purpose and the ordered connection fields the password is used with.
-/// Both go into the sealed value's associated data, so a value opens only for the purpose and the fields it was sealed
-/// for. The field set and order are part of the stored format: a migration that rewrites a bound column breaks every
-/// value sealed over the old text, so a change here or to a bound column needs a plan for the values already stored.
+/// What a sealed password belongs to (#5366): a purpose and the ordered connection fields the password is used with. Both go into the sealed value's associated data,
+/// so a value opens only for the purpose and fields it was sealed for. The field set and order are part of the stored format: a migration that rewrites a bound column breaks
+/// every value sealed over the old text, so a change here or to a bound column needs a plan for the stored values.
 /// </summary>
 public sealed class PasswordBinding
 {
@@ -49,11 +48,9 @@ public sealed class PasswordBinding
         return new(WebAccessTokenPurpose, new string?[] { groupId.ToString("D"), tokenGeneration.ToString("D") });
     }
 
-    /// <summary>The webhook slots, in the order the notification row lists its columns: the Teams URL, the Slack URL,
-    /// the generic URL, the PagerDuty routing key and the generic headers, then the generic webhook's signing key (#5998).
-    /// The signing key and the previous signing key share the one slot: a rotation moves the sealed text from one column to
-    /// the other without opening it, and both are bound to the same row, proxy and generic URL. The Slack bot token and app-level
-    /// token (#7656) have their own slots on the settings row and are bound to no proxy.</summary>
+    /// <summary>The webhook slots, in the order the notification row lists its columns: the Teams URL, the Slack URL, the generic URL, the PagerDuty routing key and the generic headers, then the generic webhook's signing key (#5998).
+    /// The signing key and the previous signing key share one slot: a rotation moves the sealed text between columns without opening it, and both are bound to the same row, proxy and generic URL.
+    /// The Slack bot token and app-level token (#7656) have their own slots on the settings row and are bound to no proxy.</summary>
     public static readonly IReadOnlyList<string> WebhookSlots = new[]
     {
         "teams", "slack", "generic", "pagerduty", "generic_headers", SigningKeySlot, SlackBotTokenSlot, SlackAppTokenSlot,
@@ -129,13 +126,10 @@ public sealed class PasswordBinding
     public IReadOnlyList<string?> Fields { get; }
 
     /// <summary>
-    /// The binding for a server's SQL password or service-principal secret: host, port, database, read-only intent,
-    /// authentication, username, encrypt mode, certificate trust, multi-subnet failover and engine, and, ONLY when the server has
-    /// a Query Store replica (#6254, <see cref="QueryStoreReplicaSetting.Normalize"/>), that host as an eleventh field. With no
-    /// replica the fields, and so every seal stored before the setting existed, are exactly the ten. With a replica the binding
-    /// differs, so a password sealed without it, or for another replica host, does not open: whoever sets or changes the replica
-    /// must enter the password again, and cannot make the service send the stored one to a host of their choice. The server id is
-    /// not bound, so a row keeps its password when it is renumbered.
+    /// The binding for a server's SQL password or service-principal secret: the connection fields, plus the Query Store replica host when the server has one (#6254, <see cref="QueryStoreReplicaSetting.Normalize"/>).
+    /// With no replica the fields are unchanged, so every seal stored before the setting existed still opens. With a replica, a password sealed without it or for another host does not open:
+    /// whoever sets or changes the replica must enter the password again and cannot make the service send the stored one to a host of their choice.
+    /// The server id is not bound, so a row keeps its password when it is renumbered.
     /// </summary>
     public static PasswordBinding ForServer(ServerConnectionIdentity c)
     {

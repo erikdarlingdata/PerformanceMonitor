@@ -16,13 +16,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database configuration from sys.databases (on-load only). Extracted verbatim from Lite's
-/// RemoteCollectorService.ServerConfig.cs, including the version gates: the 2019 columns
-/// (accelerated database recovery, memory-optimized) are selected when major version ≥ 15,
-/// version unknown (0 = assume newest), or Azure (SQL DB edition 5 / MI edition 8); the optimized-locking
-/// column when major ≥ 17 (SQL Server 2025) or the target is Azure SQL Database, which reports major 12 but
-/// documents the column; Managed Instance is not documented to have it, so it stays out (a missing column
-/// would fail the whole collector). Ungated columns write NULL, matching the schema.
+/// Per-database configuration from sys.databases (on-load only), with the version gates from Lite's
+/// RemoteCollectorService.ServerConfig.cs. The 2019 columns are selected at major version 15 or later, unknown
+/// version (0 assumes newest), or Azure (SQL DB edition 5, MI edition 8). The optimized-locking column needs major 17
+/// or Azure SQL Database, which reports major 12 but documents it. Managed Instance is not documented to have it, and
+/// a missing column would fail the whole collector. Ungated columns write NULL.
 /// </summary>
 public sealed class DatabaseConfigCollector : CollectorDefinitionBase<DatabaseConfigCollector.Row>
 {
@@ -65,9 +63,9 @@ public sealed class DatabaseConfigCollector : CollectorDefinitionBase<DatabaseCo
     }
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (the Query Store and delayed durability columns of sys.databases), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Version floor (#9099): the SQL reads sys.databases columns that SQL Server 2014 and older lack, so below the
+    /// supported floor the collector reads as not collected instead of failing every cycle. Unknown version (0) assumes
+    /// newest, and Azure SQL Database and Managed Instance are never gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);

@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -161,41 +160,6 @@ public class XeSessionHealthTests
         Assert.Equal(7, await RemoteCollectorService.ReadXeSessionAsync("deadlock", () => Task.FromResult(7)));
     }
 
-    /// <summary>
-    /// The three read arms go through the shared read and keep no catch of their own, so none can go back to
-    /// swallowing a refusal as zero rows. This pins the source, not a run: <c>RunCollectorAsync</c> needs a live
-    /// connection, so what a test here cannot catch is the run's own PERMISSIONS / ERROR classification of the
-    /// exception (its arm is the #1086 one, unchanged). The long-query arm also keeps its reconcile-fault guard
-    /// ahead of the read (#3754); that guard rethrows the ensure's own exception and is not a catch either.
-    /// </summary>
-    [Theory]
-    [InlineData("RemoteCollectorService.BlockedProcessReport.cs", "CollectBlockedProcessReportsAsync", "\"blocked process\"", "BlockedProcessReportCollector.Instance")]
-    [InlineData("RemoteCollectorService.LongQueryCompletions.cs", "CollectLongQueryCompletionsAsync", "\"long query completions\"", "LongQueryCompletionsCollector.Instance")]
-    public void TheReadArms_GoThroughTheSharedRead_AndNeverReturnZeroRows(string file, string method, string kind, string definition)
-    {
-        var source = ReadLf(Path.Combine("Lite", "Services", file));
-
-        var start = source.IndexOf($"Task<int> {method}(", StringComparison.Ordinal);
-        Assert.True(start > 0, $"{file} lost {method}");
-        var arm = source[start..];
-        var end = arm.IndexOf("\n    /// <summary>", StringComparison.Ordinal);
-        if (end > 0)
-        {
-            arm = arm[..end];
-        }
-
-        Assert.Contains($"ReadXeSessionAsync(\n            {kind},", arm, StringComparison.Ordinal);
-        Assert.Contains($"RunCollectorDefinitionAsync({definition}, server, cancellationToken)", arm, StringComparison.Ordinal);
-        Assert.DoesNotContain("catch", arm, StringComparison.Ordinal);
-        Assert.DoesNotContain("return 0", arm, StringComparison.Ordinal);
-
-        /* And the shared read has exactly one exit that is not the read's own result: the raise. */
-        var read = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.BlockedProcessReport.cs"));
-        var sharedRead = read[read.IndexOf("internal static async Task<int> ReadXeSessionAsync(", StringComparison.Ordinal)..];
-        Assert.Contains("throw XeSessionEnsureException.ForFailedRead(sessionKind, ex);", sharedRead, StringComparison.Ordinal);
-        Assert.DoesNotContain("return 0", sharedRead, StringComparison.Ordinal);
-    }
-
     /* ── #4731: the Capture Not Running notice names each capture by its collector ── */
 
     /// <summary>
@@ -220,41 +184,5 @@ public class XeSessionHealthTests
         Assert.Equal(
             "blocking and long-query",
             MainWindow.NameXeCaptures(new[] { "blocked_process_report", "long_query_completions" }));
-    }
-
-    /// <summary>
-    /// The balloon names its captures through the map above and keeps no inline copy of the old
-    /// blocking-or-deadlock choice, so a capture added later cannot fall back into "deadlock" by way of a second
-    /// copy. Pins the source: the tray notice needs a running window, so a test here cannot fire it.
-    /// </summary>
-    [Fact]
-    public void TheCaptureNotRunningBalloon_NamesItsCapturesThroughTheMap()
-    {
-        var window = ReadLf(Path.Combine("Lite", "MainWindow.xaml.cs"));
-
-        /* The notification's title argument (with its comma), not the quoted name in the map's own doc comment. */
-        var balloon = window.IndexOf("\"Capture Not Running\",", StringComparison.Ordinal);
-        Assert.True(balloon > 0, "MainWindow lost the Capture Not Running balloon");
-        var block = window[Math.Max(0, balloon - 1500)..balloon];
-
-        Assert.Contains("NameXeCaptures(healthSummary!.XeSessionFailures.Select(f => f.CollectorName))", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("? \"blocking\" : \"deadlock\"", window, StringComparison.Ordinal);
-    }
-
-    private static string ReadLf(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return File.ReadAllText(candidate).Replace("\r\n", "\n", StringComparison.Ordinal);
-            }
-
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

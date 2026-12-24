@@ -34,6 +34,8 @@ CHART_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE="${CHART_DIR}/tests/fixtures/plain-postgres.yaml"
 ROLES_FIXTURE="${CHART_DIR}/tests/fixtures/plain-postgres-createrole.yaml"
 PG_IMAGE="${KIND_PG_IMAGE:-postgres:17}"
+# The bundled store image the pods pull, when the caller names one (Docker Hub's mirror when Hub refuses). Empty: the chart's own.
+STORE_IMAGE="${KIND_STORE_IMAGE:-}"
 RELEASE=pm
 FULL="${RELEASE}-performancemonitor-darling"
 JOB="${FULL}-store-roles"
@@ -93,7 +95,8 @@ dump() {
 
 install() {
   h install "${RELEASE}" "${CHART_DIR}" -n "${NS}" \
-    --set "image.repository=${repository},image.tag=${tag},image.pullPolicy=Never" "$@" >/dev/null
+    --set "image.repository=${repository},image.tag=${tag},image.pullPolicy=Never" \
+    ${STORE_IMAGE:+--set "store.bundled.image=${STORE_IMAGE}"} "$@" >/dev/null
 }
 
 apply_fixture() {

@@ -3,16 +3,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Walks every statement in a plan, including the ones nested inside a stored procedure or a
-/// user-defined function body (#4514).
-///
-/// <para><b>Why this exists.</b> <see cref="ShowPlanParser"/> has always read a statement's
-/// <see cref="PlanStatement.UdfPlans"/> and <see cref="PlanStatement.StoredProcPlan"/> — for an
-/// <c>EXEC &lt;procedure&gt;</c> plan, that is where every statement actually lives, since the
-/// EXEC statement itself carries no query plan of its own. Nothing downstream read those fields:
-/// <see cref="PlanAnalyzer.Analyze"/>, <see cref="BenefitScorer.Score"/> and
-/// <c>ShowPlanParser.ComputeOperatorCosts</c> all walked <c>batch.Statements</c> only, so a
-/// procedure or function body got no findings, no benefit scores and no operator costs.</para>
+/// Walks every statement in a plan, including those nested in a stored procedure or UDF body (#4514).
+/// For an <c>EXEC &lt;procedure&gt;</c> plan every real statement lives in
+/// <see cref="PlanStatement.StoredProcPlan"/> or <see cref="PlanStatement.UdfPlans"/>, because the EXEC
+/// statement carries no query plan of its own. Walking <c>batch.Statements</c> alone misses them.
 /// </summary>
 public static class PlanStatements
 {
@@ -30,13 +24,9 @@ public static class PlanStatements
     }
 
     /// <summary>
-    /// <paramref name="statements"/> and everything nested beneath them.
-    ///
-    /// <para>Defined in terms of <see cref="EnumerateAllWithContainer(IReadOnlyList{PlanStatement})"/>
-    /// (#4535, mirroring erikdarlingdata/PerformanceStudio dev (85492a1)
-    /// <c>src/PlanViewer.Core/Services/PlanStatements.cs:38-45</c>) so the plain and the
-    /// context-carrying enumeration are literally the same walk — a consumer picking either one
-    /// gets the same statements in the same order.</para>
+    /// <paramref name="statements"/> and everything nested beneath them. Defined over
+    /// <see cref="EnumerateAllWithContainer(IReadOnlyList{PlanStatement})"/> so both enumerations are the
+    /// same walk in the same order (#4535, mirroring erikdarlingdata/PerformanceStudio dev (85492a1)).
     /// </summary>
     public static IEnumerable<PlanStatement> EnumerateAll(IReadOnlyList<PlanStatement> statements)
     {
@@ -45,10 +35,8 @@ public static class PlanStatements
     }
 
     /// <summary>
-    /// Every statement in the plan with the name of the module whose body it came from, for
-    /// consumers that show statements to a person rather than just walking them (#4535). Ported
-    /// from erikdarlingdata/PerformanceStudio dev (85492a1)
-    /// <c>src/PlanViewer.Core/Services/PlanStatements.cs:59-72</c>.
+    /// Every statement in the plan with the name of the module whose body it came from, for consumers that
+    /// show statements to a person (#4535). Ported from erikdarlingdata/PerformanceStudio dev (85492a1).
     /// </summary>
     public static IEnumerable<StatementWithContainer> EnumerateAllWithContainer(ParsedPlan plan)
     {
@@ -60,14 +48,10 @@ public static class PlanStatements
     }
 
     /// <summary>
-    /// <paramref name="statements"/> and everything nested beneath them, each paired with the
-    /// module path it lives in (null for the outer batch).
-    ///
-    /// <para>An explicit stack rather than recursion, because procedure bodies nest — a
-    /// procedure calling a procedure calling a function — and unbounded recursion over
-    /// caller-supplied plan XML is exactly the shape #4512's depth guard exists to bound.</para>
-    /// Ported from erikdarlingdata/PerformanceStudio dev (85492a1)
-    /// <c>src/PlanViewer.Core/Services/PlanStatements.cs:76-92</c>.
+    /// <paramref name="statements"/> and everything nested beneath them, each paired with its module path
+    /// (null for the outer batch). An explicit stack, not recursion: procedure bodies nest, and unbounded
+    /// recursion over caller-supplied plan XML is what #4512's depth guard bounds.
+    /// Ported from erikdarlingdata/PerformanceStudio dev (85492a1).
     /// </summary>
     public static IEnumerable<StatementWithContainer> EnumerateAllWithContainer(IReadOnlyList<PlanStatement> statements)
     {
@@ -99,11 +83,8 @@ public static class PlanStatements
     }
 
     /// <summary>
-    /// Chains module names for nesting, so a statement two bodies deep reads
-    /// "dbo.Outer &gt; dbo.Inner" rather than pretending it sits directly in dbo.Inner's caller.
-    /// A module the plan left unnamed contributes nothing to the path — the traversal reports
-    /// what the plan said, not a placeholder — so its statements inherit the enclosing path (or
-    /// none).
+    /// Chains module names for nesting ("dbo.Outer &gt; dbo.Inner"). An unnamed module adds nothing to the
+    /// path, so its statements inherit the enclosing path.
     /// </summary>
     private static string? AppendModule(string? outerPath, string? procName)
     {
@@ -114,9 +95,7 @@ public static class PlanStatements
 }
 
 /// <summary>
-/// One statement from <see cref="PlanStatements.EnumerateAllWithContainer(ParsedPlan)"/>:
-/// the statement itself, and the proc/UDF module path it came from — null for a statement in
-/// the outer batch, "dbo.Proc" for a procedure body, "dbo.Outer &gt; dbo.Inner" for nested
-/// bodies.
+/// One statement from <see cref="PlanStatements.EnumerateAllWithContainer(ParsedPlan)"/> and its
+/// proc/UDF module path: null in the outer batch, "dbo.Proc", or "dbo.Outer &gt; dbo.Inner" when nested.
 /// </summary>
 public readonly record struct StatementWithContainer(PlanStatement Statement, string? ContainerPath);

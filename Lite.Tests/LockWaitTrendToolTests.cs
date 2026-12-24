@@ -27,7 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 ///
 /// <para>Since #3897 the family is the SERIES — every LCK type's wait summed per collection, bucketed — and the
 /// types are a LEGEND of the ones that waited, with the idle ones counted. It was a row per (collection, type),
-/// which grew with every lock type a server had ever waited on and was 96% zeros on DARLING01.</para>
+/// which grew with every lock type a server had ever waited on and was mostly zeros (#3897).</para>
 ///
 /// <para>The properties that carry the weight, and none of them is "the SQL runs". The empty branch must NOT
 /// be filtered the way the read is — a server collected for months that never took a lock wait is the
@@ -98,6 +98,10 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
         await SeedWaitAsync(Truncate(DateTime.UtcNow).AddMinutes(-30), "CXPACKET", 999_999);
         /* #7167: the store reaches back past the window start, so the window is covered and the all-clear claim stands. */
         await SeedWaitAsync(Truncate(DateTime.UtcNow).AddHours(-5), "CXPACKET", 999_999);
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync(DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var noLocks = Root(await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 4));
         Assert.Equal("empty", noLocks.GetProperty("status").GetString());
@@ -234,7 +238,7 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
         /* The same LENGTH of window at the default anchor cannot reach it — so it is the anchor doing the
            work, not hours_back. */
         var unanchored = Root(await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 1));
-        Assert.Equal("empty", unanchored.GetProperty("status").GetString());
+        Assert.Equal("unavailable", unanchored.GetProperty("status").GetString());   /* no run is logged there, so nothing was watched (#12948) */
 
         /* An anchor we cannot use is refused, never silently treated as now. */
         var bad = await McpBlockingTools.GetLockWaitTrend(service, _serverManager, ServerName, 1, "last tuesday");
@@ -257,6 +261,20 @@ public sealed class LockWaitTrendToolTests : IClassFixture<SharedDuckDbFixture>,
     }
 
     /// <summary>A wait_stats row; <paramref name="interval"/> null is the pre-v60 shape the read LAG-rates.</summary>
+    private async Task SeedRunAsync(DateTime at)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'wait_stats', $3, 10, 'SUCCESS', 1)";
+        command.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
+        await command.ExecuteNonQueryAsync();
+    }
+
     private async Task SeedWaitAsync(DateTime collectionTime, string waitType, long deltaMs, int? interval = null)
     {
         using var readLock = _duckDb.AcquireReadLock();

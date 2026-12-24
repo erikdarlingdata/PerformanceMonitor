@@ -22,10 +22,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal static partial class DarlingDataReader
 {
     /// <summary>
-    /// #9164: the whole hours <c>[MidStart, MidEnd)</c> a raw top-queries read takes from <c>collect.query_stats_host_hourly</c>. The read is
-    /// (start, end] on <c>collection_time</c>, so an hour bucket <c>[h, h + 1h)</c> is whole only when <c>h &gt; start</c> and
-    /// <c>h + 1h &lt;= end</c>. Every other row, the part of the window before <c>MidStart</c> and the part from <c>MidEnd</c> through the
-    /// end, is read from raw.
+    /// #9164: the whole hours <c>[MidStart, MidEnd)</c> a raw top-queries read takes from <c>collect.query_stats_host_hourly</c>.
+    /// The read is (start, end] on <c>collection_time</c>, so an hour bucket <c>[h, h + 1h)</c> is whole only when <c>h &gt; start</c>
+    /// and <c>h + 1h &lt;= end</c>. The rest of the window is read from raw.
     /// </summary>
     internal sealed record HostHourlyMid(DateTime MidStart, DateTime MidEnd);
 
@@ -97,35 +96,79 @@ internal static partial class DarlingDataReader
              {DatabaseFilter.ExcludeClause("database_name", 8)}
               /*TAG:hash:query_hash*/";
 
-        var head = $@"WITH units AS MATERIALIZED (
-            /* #9164: the whole hours of the window, from the hourly host rollup. */
-            SELECT database_name, query_hash, host_object_name, {unitColumns}
+        /* The columns the ranking reads: the narrow units carry these and nothing else. */
+        var rankNames = new[] { "total_executions", "total_cpu_us", "total_elapsed_us", "total_reads", "max_dop" };
+        var rankColumns = string.Join(", ", rankNames);
+        var rankEdgeSelect = string.Join(",\n                ", values.Where(c => rankNames.Contains(c.Name)).Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {c.Name}"));
+
+        var edgeUnitSelect = string.Join(",\n                ", values.Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {Unit(c.Name)}"));
+        var head = $@"WITH units_n AS NOT MATERIALIZED (
+            /* The ranking input: the whole hours from the hourly host rollup and the raw edges, with only the columns the ranking reads. */
+            SELECT database_name, query_hash, host_object_name, {rankColumns}
             FROM collect.query_stats_host_hourly
             WHERE server_id = $1
             AND   bucket >= $9
             AND   bucket < $10{unitFilters}
             UNION ALL
-            /* The edges: (start, MidStart) and [MidEnd, end] of the raw table. */
             SELECT database_name, query_hash, host_object_name,
-                {string.Join(",\n                ", values.Select(c => $"CAST(({c.Aggregate}) AS {c.Type}) AS {Unit(c.Name)}"))}
+                {rankEdgeSelect}
             FROM query_stats
             WHERE server_id = $1
-            AND   ((collection_time > $2 AND collection_time < $9) OR (collection_time >= $10 AND collection_time <= $3)){unitFilters}
+            AND   collection_time > $2
+            AND   collection_time < $9{unitFilters}
+            GROUP BY database_name, query_hash, host_object_name
+            UNION ALL
+            /* #11966: the trailing edge is its own arm, so each edge seeks its own time range. $9 < $10 (the mid is whole hours), so no raw row
+               falls in both arms, and the winners step sums the units of a key whichever arm they came from. */
+            SELECT database_name, query_hash, host_object_name,
+                {rankEdgeSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time >= $10
+            AND   collection_time <= $3{unitFilters}
             GROUP BY database_name, query_hash, host_object_name
         ),
         winners AS MATERIALIZED (
-            /* Pass 1 of the raw statement over the units: the same groups, the same two HAVING predicates, the same parallelism floor
+            /* Pass 1 of the raw statement over the narrow units: the same groups, the same two HAVING predicates, the same parallelism floor
                and the same total order, summed from the honest-row sums the units carry. */
             SELECT
                 {winSelect},
                 $RANK$ AS rank_metric,
                 SUM(total_cpu_us) AS rank_cpu
-            FROM units
+            FROM units_n
             GROUP BY {groupBy}
             HAVING (SUM(total_executions) > 0 OR SUM(total_elapsed_us) > 0)
             AND COALESCE(MAX(max_dop), 0) >= $6
             ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, {winOrder}
             LIMIT $7
+        ),
+        units AS MATERIALIZED (
+            /* #9164: the whole hours of the window, from the hourly host rollup, wide, for the keys the winners can match only. */
+            SELECT database_name, query_hash, host_object_name, {unitColumns}
+            FROM collect.query_stats_host_hourly
+            WHERE server_id = $1
+            AND   bucket >= $9
+            AND   bucket < $10{unitFilters}
+            AND   ({restartPick})
+            UNION ALL
+            /* The edges of the raw table, one arm each (#11966): (start, MidStart) and [MidEnd, end]. */
+            SELECT database_name, query_hash, host_object_name,
+                {edgeUnitSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time < $9{unitFilters}
+            AND   ({restartPick})
+            GROUP BY database_name, query_hash, host_object_name
+            UNION ALL
+            SELECT database_name, query_hash, host_object_name,
+                {edgeUnitSelect}
+            FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time >= $10
+            AND   collection_time <= $3{unitFilters}
+            AND   ({restartPick})
+            GROUP BY database_name, query_hash, host_object_name
         ),
         restart_units AS MATERIALIZED (
             /* The hour ledger counts only interval-honest rows, so a late batch of restart rows (interval 0) leaves a built hour 'complete'
@@ -220,11 +263,10 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>
-    /// #9164: reads a raw top-queries window through the hourly host rollup, or returns null when the read must run the raw statement:
-    /// a store without the rollup (below V287), an hour of the mid that the rollup does not hold whole anywhere but at the end, or an end that
-    /// shrinks the mid below <see cref="QueryStatsHostHourly.MinMid"/> (<see cref="QueryStatsHostHourly.UsableMidEndAsync"/>). Hours at the end of the mid the
-    /// tick has not built yet move to the raw edge: the mid ends at the last built hour. The coverage check and the statement run in one repeatable-read
-    /// transaction, so a build or a late row between them cannot change what the check answered.
+    /// #9164: reads a raw top-queries window through the hourly host rollup, or returns null when the read must run the raw
+    /// statement: a store below V287, an hour the rollup does not hold whole, or an end that shrinks the mid below
+    /// <see cref="QueryStatsHostHourly.MinMid"/> (<see cref="QueryStatsHostHourly.UsableMidEndAsync"/>). The coverage check and the
+    /// statement share one repeatable-read transaction so a build or late row between them cannot change the check's answer.
     /// </summary>
     private static async Task<List<TopQueryRow>?> TryReadTopQueriesHostHourlyAsync(
         NpgsqlDataSource postgres, HostHourlyMid mid, string sql, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,

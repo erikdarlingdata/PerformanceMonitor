@@ -11,9 +11,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The one server-scope predicate the composer's fact reads and the hourly-edges count guard share (#5525), so the guard proves the
 /// rollup over exactly the rows the read takes. See the compiler's <c>ComposeCompiler.ServerScope</c> for the full semantics; this is
-/// its text, in three spellings of the same scope: <see cref="ResolvedPredicate"/>, which the product reads with (the read resolves
-/// the names to ids first, #10279), <see cref="ResolvedInitPlanPredicate"/>, the same ids read through an InitPlan where a bound array
-/// would send the planner to a worse plan, and <see cref="Predicate"/>, which resolves the names inside the statement.
+/// its text, in two spellings of the same scope: <see cref="ResolvedPredicate"/>, which the product reads with (the read resolves
+/// the names to ids first, #10279), and <see cref="Predicate"/>, which resolves the names inside the statement.
 /// </summary>
 public static class ServerScopeSql
 {
@@ -32,28 +31,14 @@ public static class ServerScopeSql
 
     /// <summary>
     /// <c>&lt;prefix&gt;server_id = ANY(ids)</c>, or, when <paramref name="unregisteredParam"/> is given, that predicate in parentheses
-    /// OR'd with <c>&lt;prefix&gt;server_name = ANY(unregistered)</c>. <paramref name="idsParam"/> is an <c>int[]</c> parameter the run
-    /// binds with the <c>server_id</c> of every registry row that carries one of the scoped names (<see cref="ResolveIdsSql"/>), read
-    /// in the same transaction as the statement, so the planner knows the ids when it plans the fact scan. An empty array matches no
-    /// registered row (it never reads as the whole fleet); the unregistered arm is the same as in <see cref="Predicate"/>. Only
-    /// parameter names reach the text; no value does.
+    /// OR'd with <c>&lt;prefix&gt;server_name = ANY(unregistered)</c>. <paramref name="idsParam"/> is an <c>int[]</c> parameter bound
+    /// with the <c>server_id</c> of every registry row carrying a scoped name (<see cref="ResolveIdsSql"/>), read in the same
+    /// transaction, so the planner knows the ids when it plans the fact scan. An empty array matches no registered row, never the
+    /// whole fleet. Only parameter names reach the text.
     /// </summary>
     public static string ResolvedPredicate(string prefix, string idsParam, string? unregisteredParam)
     {
         var byId = $"{prefix}server_id = ANY({idsParam})";
-        return unregisteredParam is null ? byId : $"({byId} OR {prefix}server_name = ANY({unregisteredParam}))";
-    }
-
-    /// <summary>
-    /// <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT unnest(ids)))</c>, or, when <paramref name="unregisteredParam"/> is given, that
-    /// predicate in parentheses OR'd with <c>&lt;prefix&gt;server_name = ANY(unregistered)</c>: the rows <see cref="ResolvedPredicate"/>
-    /// takes, with the bound ids read through an InitPlan. The planner takes the length of an array it cannot see as unknown, the way it
-    /// does for the registry sub-select of <see cref="Predicate"/>, where it takes a bound array as long as it is; a join or probe that
-    /// is scoped by this spelling is therefore not planned as a loop over the one id the array holds. Only parameter names reach the text.
-    /// </summary>
-    public static string ResolvedInitPlanPredicate(string prefix, string idsParam, string? unregisteredParam)
-    {
-        var byId = $"{prefix}server_id = ANY(ARRAY(SELECT unnest({idsParam})))";
         return unregisteredParam is null ? byId : $"({byId} OR {prefix}server_name = ANY({unregisteredParam}))";
     }
 

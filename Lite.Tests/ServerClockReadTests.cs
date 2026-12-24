@@ -41,8 +41,6 @@ public sealed class ServerClockReadTests : IClassFixture<SharedDuckDbFixture>, I
 
     private static DateTime At(int y, int mo, int d, int h, int mi) => new(y, mo, d, h, mi, 0, DateTimeKind.Unspecified);
 
-    private static ServerClock Eastern() => ServerClock.Resolve(EasternZone, -300);
-
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {
         if (_seedConn is null)

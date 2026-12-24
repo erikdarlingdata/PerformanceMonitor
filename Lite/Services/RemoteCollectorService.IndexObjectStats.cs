@@ -16,10 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects per-table/per-index size, usage, and locking statistics via the shared
-    /// <see cref="IndexObjectStatsCollector"/> definition (the #temp-staged sp_IndexCleanup
-    /// technique, the per-database execution on both platforms, and the dedicated 300 s
-    /// per-database budget from the #1135 fix live there — the cross-SKU parity contract).
+    /// Collects per-table and per-index size, usage and locking statistics via the shared <see cref="IndexObjectStatsCollector"/>
+    /// definition, which holds the dedicated per-database budget (#1135).
     /// </summary>
     private Task<int> CollectIndexObjectStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, cancellationToken);

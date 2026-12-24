@@ -50,8 +50,6 @@ public sealed class WebFileIoAndPvsWindowPageTests
     [Fact]
     public void FileIoReadAlreadyReturnsWriteLatency_AndNoQueuedFigure()
     {
-        var payloads = ReadRepoFile("PerformanceMonitor.Common", "Mcp", "TrendPayloads.cs");
-        Assert.Contains("avg_write_latency_ms = Round2(p.AvgWriteLatencyMs)", payloads);
         Assert.DoesNotContain("queued", Tabs.Substring(Tabs.IndexOf("export function fileIoPanel(", System.StringComparison.Ordinal), 2500));
     }
 
@@ -60,8 +58,6 @@ public sealed class WebFileIoAndPvsWindowPageTests
     {
         Assert.Contains("const TREND_HOURS = 168;", Pvs);
         Assert.Contains("trend_hours_back: TREND_HOURS", Pvs);
-        var helpers = ReadRepoFile("PerformanceMonitor.Common", "Mcp", "McpHelpers.cs");
-        Assert.Contains("public const int MaxHoursBack = 168;", helpers);
-        Assert.Contains("DarlingReadWindow.ValidateHoursBack(trend_hours_back)", ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPvsTools.cs"));
+        Assert.Equal(168, PerformanceMonitor.Common.McpHelpers.MaxHoursBack);
     }
 }

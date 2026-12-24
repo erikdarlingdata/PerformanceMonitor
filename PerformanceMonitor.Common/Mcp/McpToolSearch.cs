@@ -16,15 +16,11 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// <c>find_tools</c> (#9388): a search over the tools a caller can call, so a client that loads every
-/// <c>tools/list</c> definition up front can ask for the two or three a question needs. Shared by both SKUs'
-/// twin tool classes, like <see cref="McpToolGuide"/>.
+/// <c>find_tools</c> (#9388): search over the tools a caller can call. Shared by both SKUs, like <see cref="McpToolGuide"/>.
 ///
-/// <para>The search runs over the tools the CALLER'S request serves, never over the registration catalog. The
-/// caller passes the collection the request's own <c>tools/list</c> serves and <c>tools/call</c> dispatches
-/// over (the SDK's <c>McpServer.ServerOptions.ToolCollection</c> after the host's per-request options hook ran),
-/// so a tool that a token's policy, a write switch or a path profile leaves out is never named. It reads no
-/// store data and no monitored server.</para>
+/// <para>It searches what the request serves (<c>McpServer.ServerOptions.ToolCollection</c> after the per-request options
+/// hook), never the registration catalog, so a tool that policy, a write switch or a path profile leaves out is never
+/// named. It reads no store and no monitored server.</para>
 /// </summary>
 public static class McpToolSearch
 {
@@ -59,12 +55,24 @@ public static class McpToolSearch
     private const int EnvelopeBytes = 2_048;
 
     /// <summary>
-    /// The <see cref="ToolName"/> answer over <paramref name="served"/>. Never throws for a caller's input: an empty
-    /// query, an unknown <paramref name="detail"/> and an out-of-range <paramref name="limit"/> are answered in the result.
-    /// Every answer with results or with no match ends its notes with <see cref="ReconnectNote"/>, followed by
-    /// <paramref name="skuNote"/> when the SKU has a way round a stale client tool list. The empty-query error names no tool and carries no note.
+    /// The <see cref="ToolName"/> answer over <paramref name="served"/>. Never throws for a caller's input: an empty query, an
+    /// unknown <paramref name="detail"/> or a bad <paramref name="limit"/> is answered in the result. Results or no match end
+    /// the notes with <see cref="ReconnectNote"/> then <paramref name="skuNote"/>. The empty-query error has no note.
+    /// Tools rank by how many query words their names hold. A word equal to one of
+    /// a tool's <paramref name="featureNames"/>
+    /// counts as a name word, once (#11219, #11237). Ties go, in order, to more whole-part name words (bounded by
+    /// underscores or name ends), more feature-name words, more description-head words, then name. A feature word of
+    /// any tool is skipped in the whole-part step, so it cannot lift another tool over the feature's own. Edge
+    /// punctuation is trimmed from a query word, and letters outside the BMP count as punctuation there (#11317). A
+    /// one-word query equal to a whole tool name, any case, lists that tool first (#11467).
     /// </summary>
-    public static string Render(IEnumerable<McpServerTool>? served, string? query, string? detail, int? limit, string? skuNote = null)
+    public static string Render(
+        IEnumerable<McpServerTool>? served,
+        string? query,
+        string? detail,
+        int? limit,
+        string? skuNote = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames = null)
     {
         var words = Words(query);
         if (words.Count == 0)
@@ -109,10 +117,18 @@ public static class McpToolSearch
             .ToList();
         var hasGuideTool = tools.Any(t => string.Equals(t.ProtocolTool.Name, McpToolGuide.ToolName, StringComparison.Ordinal));
 
+        /* On equal sums a whole name part, on a word that no tool lists as a feature name, comes before a feature hit (#11237): the
+           feature's own name alone still lists its main tool first, because no other tool's whole name hit on that word counts, and a
+           name hit on another query word, such as maintenance in "perfcast maintenance", outranks the feature hit. */
+        var featureWords = FeatureWordsOf(featureNames);
+        var exact = words.Count == 1 ? words[0] : null;
         var ranked = tools
-            .Select(t => Candidate.Of(t, words))
-            .Where(c => c.NameHits + c.HeadHits > 0)
-            .OrderByDescending(c => c.NameHits)
+            .Select(t => Candidate.Of(t, words, featureNames, featureWords))
+            .Where(c => c.FeatureHits + c.NameHits + c.HeadHits > 0)
+            .OrderByDescending(c => IsExactName(c.Name, exact))
+            .ThenByDescending(c => c.FeatureHits + c.NameHits)
+            .ThenByDescending(c => c.WholeNameHits)
+            .ThenByDescending(c => c.FeatureHits)
             .ThenByDescending(c => c.HeadHits)
             .ThenBy(c => c.Name, StringComparer.Ordinal)
             .ToList();
@@ -193,14 +209,45 @@ public static class McpToolSearch
         return JsonSerializer.Serialize(answer, McpHelpers.JsonOptions);
     }
 
-    /// <summary>The distinct, lower-cased query words. Words split on spaces and commas only, so a part of a tool name such as
-    /// <c>wait_stats</c> stays one word.</summary>
+    /// <summary>The distinct, lower-cased query words. Words split on spaces, tabs, line breaks, commas and semicolons, so <c>wait_stats</c>
+    /// stays one word. Each word loses the punctuation on both ends (#11237). Letters, digits and underscores stay, and a word with nothing
+    /// left is dropped. The trim reads UTF-16 chars, so a surrogate-pair letter counts as punctuation at a word's edge, and a query of only
+    /// such letters is answered as an empty query (#11317). No tool name or description holds one.</summary>
     private static List<string> Words(string? query) =>
         (query ?? string.Empty)
             .Split(new[] { ' ', '\t', '\r', '\n', ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(w => w.ToLowerInvariant())
+            .Select(w => TrimPunctuation(w).ToLowerInvariant())
+            .Where(w => w.Length > 0)
             .Distinct(StringComparer.Ordinal)
             .ToList();
+
+    private static string TrimPunctuation(string word)
+    {
+        var start = 0;
+        var end = word.Length;
+        while (start < end && !IsWordCharacter(word[start]))
+        {
+            start++;
+        }
+
+        while (end > start && !IsWordCharacter(word[end - 1]))
+        {
+            end--;
+        }
+
+        return word[start..end];
+    }
+
+    private static bool IsWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>True when the query is one word and it is the tool's whole name, ignoring case (#11467). A query of several words has
+    /// no whole name to match.</summary>
+    private static bool IsExactName(string toolName, string? soleWord) =>
+        soleWord is not null && string.Equals(toolName, soleWord, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Every feature name any tool in <paramref name="featureNames"/> answers to, lower-cased (#11237).</summary>
+    private static HashSet<string> FeatureWordsOf(IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames) =>
+        new((featureNames?.Values ?? Enumerable.Empty<IReadOnlyList<string>>()).SelectMany(v => v), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The first sentence of a description head, cut at <see cref="MaxSummaryCharacters"/> when it runs longer.</summary>
     internal static string FirstSentence(string head)
@@ -254,9 +301,13 @@ public static class McpToolSearch
     }
 
     /// <summary>One served tool with its search scores.</summary>
-    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int NameHits, int HeadHits)
+    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int FeatureHits, int NameHits, int WholeNameHits, int HeadHits)
     {
-        public static Candidate Of(McpServerTool tool, IReadOnlyList<string> words)
+        public static Candidate Of(
+            McpServerTool tool,
+            IReadOnlyList<string> words,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames,
+            HashSet<string> featureWords)
         {
             var name = tool.ProtocolTool.Name;
             var description = tool.ProtocolTool.Description ?? string.Empty;
@@ -265,12 +316,43 @@ public static class McpToolSearch
             var hasGuide = description.EndsWith(McpToolGuide.GuidePointer, StringComparison.Ordinal);
             var head = hasGuide ? description[..^McpToolGuide.GuidePointer.Length] : description;
 
+            /* A feature name counts only as a whole query word, so a part of it ("perf") counts for nothing. A counted feature name ranks
+               as one more word in the tool's name. */
+            var features = featureNames is not null && featureNames.TryGetValue(name, out var listed) ? listed : Array.Empty<string>();
+
+            /* A word is a whole part of the name when underscores or the name's ends bound it: wait_stats is whole in get_wait_stats. */
+            var bounded = "_" + name + "_";
+
+            /* A word that is one of this tool's feature names counts once, as a feature hit, even when the name holds it too (#11237). A
+               whole name hit counts only a word that is no tool's feature name, so a feature name inside another tool's name never
+               outranks the feature's own tool. */
+            var featureHits = 0;
+            var nameHits = 0;
+            var wholeNameHits = 0;
+            foreach (var w in words)
+            {
+                if (features.Contains(w, StringComparer.OrdinalIgnoreCase))
+                {
+                    featureHits++;
+                }
+                else if (name.Contains(w, StringComparison.OrdinalIgnoreCase))
+                {
+                    nameHits++;
+                    if (!featureWords.Contains(w) && bounded.Contains("_" + w + "_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        wholeNameHits++;
+                    }
+                }
+            }
+
             return new Candidate(
                 tool,
                 name,
                 head,
                 hasGuide,
-                words.Count(w => name.Contains(w, StringComparison.OrdinalIgnoreCase)),
+                featureHits,
+                nameHits,
+                wholeNameHits,
                 words.Count(w => head.Contains(w, StringComparison.OrdinalIgnoreCase)));
         }
     }

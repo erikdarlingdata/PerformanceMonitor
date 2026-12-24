@@ -16,19 +16,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9993: runs the capped hourly builders of <c>query_stats</c> (the host rollup and the Query Heatmap's cells) one tick at a time, and gives a
-/// builder whose tick left work behind further ticks, one after another, until it has caught up or the catch-up budget ends.
-///
-/// <para>A builder's tick is bounded by its own caps, so a builder that is many hours behind (after an upgrade, or after the service was
-/// down) builds one capped slice per hourly tick, and a long read takes every hour not yet built from the raw rows. The catch-up gives it the
-/// rest of its compute time in the same hour. Each catch-up tick is the builder's own tick under its own caps.</para>
-///
-/// <para>One gate covers every tick, the hourly tick's own and the catch-up's, so two builders never read the same raw rows at once and a
-/// builder never runs twice at once. Nothing waits at the gate. When a catch-up tick still holds it, the hourly tick records its own tick of
-/// that builder as skipped and goes on to its next tenant. When the hourly tick holds it, the catch-up run ends and the hourly tick's own
-/// result decides whether another run follows.</para>
-///
-/// <para>The clock is injected, so no test needs a real wait.</para>
+/// #9993: runs the capped hourly builders of <c>query_stats</c> (host rollup, Query Heatmap cells) one tick at a time, giving a
+/// builder left behind further ticks, under its own caps, until caught up or the budget ends.
+/// <para>One gate covers hourly and catch-up ticks, so builders never overlap. Nothing waits at it: an hourly tick finding a
+/// catch-up tick holding it records a skip, and a catch-up run finding the hourly tick holding it ends.</para>
 /// </summary>
 internal sealed class HourlyBuilderCatchUp
 {
@@ -81,17 +72,16 @@ internal sealed class HourlyBuilderCatchUp
     }
 
     /// <summary>
-    /// Whether a tick of a builder that plans at most <paramref name="planCap"/> hours left work a further tick would take. It did when it stopped
-    /// at its time cap with planned hours not started, or when its plan was full, because the plan lists no hour past its cap. A tick that built
-    /// nothing gets no further tick: its hours failed or its time went elsewhere, and the next hourly tick plans them again.
+    /// Whether a tick of a builder that plans at most <paramref name="planCap"/> hours left work a further tick would take: it stopped at its time
+    /// cap with planned hours not started, or its plan was full (the plan lists no hour past its cap). A tick that built nothing gets no further
+    /// tick, because the next hourly tick plans those hours again.
     /// </summary>
     internal static bool LeftWorkBehind(int hoursBuilt, int failed, int deferred, int planCap) =>
         hoursBuilt > 0 && (deferred > 0 || hoursBuilt + failed + deferred >= planCap);
 
     /// <summary>
     /// The hourly tick's own tick of <paramref name="builder"/>, under the gate. When a catch-up tick holds the gate this writes a skipped step
-    /// row and returns at once, and the builder counts as behind so a catch-up run follows this hourly tick. A tick that fails goes on to the
-    /// caller, as it does without the gate.
+    /// row and returns, and the builder counts as behind so a catch-up run follows. A tick that fails goes on to the caller.
     /// </summary>
     internal async Task RunHourlyTickAsync(Builder builder, StepWriter writeStep, CancellationToken cancellationToken)
     {
@@ -123,11 +113,10 @@ internal sealed class HourlyBuilderCatchUp
     }
 
     /// <summary>
-    /// One catch-up run: takes the builders of <paramref name="builders"/> whose last hourly tick left work behind and runs their ticks in turn,
-    /// each under the gate and each writing its own step row, until every one has caught up. No tick starts once <paramref name="utcNow"/>
-    /// reaches <paramref name="deadlineUtc"/>, and the last tick of a builder that is still behind at that point says so in its row. A tick that
-    /// fails is logged and its builder leaves the run, and the others go on. The run ends when it finds the hourly tick running a builder.
-    /// Cancellation ends the run.
+    /// One catch-up run: runs the ticks of the <paramref name="builders"/> whose last hourly tick left work behind, each under the gate with its own
+    /// step row, until every one has caught up. No tick starts once <paramref name="utcNow"/> reaches <paramref name="deadlineUtc"/>, and the last tick
+    /// of a builder still behind says so in its row. A failed tick is logged and its builder leaves the run. The run ends when the hourly tick is
+    /// running a builder, and on cancellation.
     /// </summary>
     internal async Task<CatchUpResult> RunCatchUpAsync(
         IReadOnlyList<Builder> builders, StepWriter writeStep, Func<DateTime> utcNow, DateTime deadlineUtc, ILogger logger,
@@ -207,6 +196,31 @@ internal sealed class HourlyBuilderCatchUp
         }
 
         return new CatchUpResult(ticks, CatchUpEnd.CaughtUp, Array.Empty<string>());
+    }
+
+    /// <summary>
+    /// #11499: runs <paramref name="work"/> under the gate, so it never overlaps a builder's tick or a catch-up run. Returns false without running it
+    /// when a tick holds the gate. Nothing waits.
+    /// </summary>
+    internal async Task<bool> TryRunExclusiveAsync(Func<Task> work, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TryTakeGate())
+        {
+            return false;
+        }
+
+        try
+        {
+            await work().ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            ReleaseGate();
+        }
     }
 
     private bool TryTakeGate() => Interlocked.CompareExchange(ref _tickRunning, 1, 0) == 0;

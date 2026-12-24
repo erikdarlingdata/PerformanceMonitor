@@ -80,10 +80,12 @@ const QS_NOTE = "hourly buckets start on the hour: no bucket before 2026-10-26T2
 const asks = [];
 /* #8083: when set, list_query_tags answers as the service does on a store with no tag (the empty envelope). */
 let noTags = false;
+/* #12912: when set, the tag list answers ok with its tags and also carries a top-level message. */
+let cutList = false;
 const answerFor = (name, q) => {
   if (name === "list_servers") return { servers: [{ server_name: "a", display_name: "Server A", engine_kind: "sqlserver" }, { server_name: "b" }] };
   if (name === "list_query_tags" && noTags) return { status: "empty", message: "No query tags exist. create_query_tag adds one.", tags: [] };
-  if (name === "list_query_tags") return { status: "ok", tags: [{ tag_id: 3, name: "Prod", path: "Prod", colour: "#4E79A7" }, { tag_id: 7, name: "Web", path: "Prod / Web", colour: "#59A14F" }, { tag_id: 8, name: "Batch", path: "Batch", colour: null }] };
+  if (name === "list_query_tags") return { status: "ok", ...(cutList ? { truncated: true, message: "Some assignments are not listed." } : {}), tags: [{ tag_id: 3, name: "Prod", path: "Prod", colour: "#4E79A7" }, { tag_id: 7, name: "Web", path: "Prod / Web", colour: "#59A14F" }, { tag_id: 8, name: "Batch", path: "Batch", colour: null }] };
   if (name === "get_resource_use_by_tag") {
     const tagOnly = !!q.get("tag");
     const fleet = !q.get("server");
@@ -194,6 +196,9 @@ const out = {};
   out.backlogOneNotes = mutedOf({ ...base, window_truncated: true, backlog_hours_waiting: 1, hours_left_out: 1 });
   out.noBacklogNotes = mutedOf({ ...base, window_truncated: false });
   out.zeroBacklogNotes = mutedOf({ ...base, window_truncated: true, backlog_hours_waiting: 0, hours_left_out: 0 });
+  /* #13005: a past window's sentence about its last interval, with rows and without. */
+  out.intervalNotes = mutedOf({ ...base, status: "ok", tag_rows: [], untagged: { executions: 1 }, total: { executions: 1 }, interval_note: "the read's own sentence" });
+  out.emptyIntervalNotes = mutedOf({ ...base, status: "empty", message: "No rows in the window.", interval_note: "the read's own sentence" });
 }
 
 /* #7376: a server (or a whole section) the read answers not_collected shows its message only, with no table of zeros under it. */
@@ -311,6 +316,53 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
   out.untaggedOnlyUnderTag = shape(modules.page.sectionCard(plan, { section: "plan_cache", status: "ok", tag_rows: [], total_scope: "tag_subtree", total: fig(0, 0) }, () => {}));
 }
 
+/* #12363: the PostgreSQL section. A read that holds pg_active_sessions draws it as its own table under a "PostgreSQL" heading, with the unit in
+   the column header, the note under the heading and the untagged row; one that holds none (a SQL Server only fleet) draws no PostgreSQL heading. */
+{
+  const pgFig = (active, waiting) => ({ active_session_samples: active, waiting_session_samples: waiting });
+  const pgBlock = {
+    section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
+    tag_rows: [{ tag_id: 7, tag: "Web", path: "Prod / Web", own: pgFig(30, 4), subtree: pgFig(30, 4) }],
+    untagged: pgFig(12, 1), total: pgFig(42, 5),
+  };
+  const shape = (cards) => {
+    const pg = cards.find((c) => c.attrs["data-section"] === "pg_active_sessions");
+    return {
+      sections: cards.map((c) => c.attrs["data-section"]),
+      headings: cards.flatMap((c) => all(c).filter((n) => n.tag === "h3").map((n) => n.textContent)),
+      pgText: pg ? pg.textContent : null,
+      pgHeads: pg ? all(pg).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
+      pgRows: pg ? all(pg).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent)) : [],
+      pgMuted: pg ? all(pg).filter((n) => n.className === "muted").map((n) => n.textContent) : [],
+      pgStrips: pg ? all(pg).filter((n) => /\bstrip\b/.test(n.className || "")).map((n) => n.textContent) : [],
+      pgTables: pg ? all(pg).filter((n) => n.tag === "table").length : 0,
+    };
+  };
+  const range = "the last 24 hours";
+  const sql = [planCache(null, false), deadlocks()];
+  out.pgMixed = shape(modules.page.sectionCards([...sql, pgBlock], () => {}, range, []));
+  out.pgSqlOnly = shape(modules.page.sectionCards(sql, () => {}, range, []));
+  out.pgOnly = shape(modules.page.sectionCards([pgBlock], () => {}, range, []));
+  out.pgEmpty = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "empty", message: "No active session samples in the window.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0), untagged: pgFig(0, 0) }], () => {}, range, []));
+  out.pgUnavailable = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "unavailable", message: "The session samples table is not there yet.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0) }], () => {}, range, []));
+  /* #12948: a deadlock section whose range was not watched to its end, for one server and for the fleet. */
+  const failed = { ...deadlocks(), status: "unavailable", window_state: "not_watched", message: "The deadlocks collector did not run in this range, so nothing was watched." };
+  const partly = { ...deadlocks(), window_state: "partly_watched", message: "Only this morning was watched, and nothing was found in it." };
+  const drawn = (block) => {
+    const card = modules.page.sectionCard({ name: "deadlocks", title: "Deadlocks" }, block, () => {}, range, []);
+    return { text: card.textContent, tables: all(card).filter((n) => n.tag === "table").length };
+  };
+  out.unwatched = [failed, partly, { ...failed, message: "s1: " + failed.message, fleet_total: { deadlocks: 0, processes: 0 }, servers: [{ ...failed, server: "s1" }, { ...partly, server: "s2" }, { ...deadlocks(), server: "s3" }] }].map(drawn);
+  /* A fleet total that leaves an unwatched server out says so, and an unwatched PostgreSQL fleet section keeps each server's sentence. */
+  out.unwatchedTotal = drawn({ ...deadlocks(), status: "ok", fleet_total: { deadlocks: 2, processes: 4 }, fleet_total_note: "1 of 2 servers measured", servers: [{ ...failed, server: "s1" }, { ...deadlocks(), server: "s2" }] }).text;
+  out.unwatchedPg = modules.page.sectionCards([{ section: "pg_active_sessions", status: "unavailable", window_state: "not_watched", message: "pg1: nothing was watched.", source: "collect.pg_session_states", fleet_total: pgFig(0, 0), servers: [{ section: "pg_active_sessions", status: "unavailable", window_state: "not_watched", message: "The pg_session_states collector did not run in this range.", server: "pg1" }] }], () => {}, range, []).map((c) => c.textContent).join(" ");
+  out.pgFleet = shape(modules.page.sectionCards([{
+    section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
+    servers: [{ ...pgBlock, server: "pg1" }, { section: "pg_active_sessions", status: "empty", message: "No rows in the window for this server.", tag_rows: [], total: pgFig(0, 0), server: "pg2" }],
+    fleet_total: pgFig(42, 5),
+  }], () => {}, range, []));
+}
+
 /* #6157: the Availability Groups card names the reporting server by its display name, and falls back to the key. */
 {
   const cards = [{ server_name: "a", display_name: "Server A" }, { server_name: "b" }];
@@ -319,6 +371,22 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
   out.agSubtitleNoDisplayName = sub("b", cards);
   out.agSubtitleUnknown = sub("zz", cards);
   out.agSubtitleNoFleet = sub("a", []);
+}
+
+/* #12912: an ok answer that carries a message is data: the page asks for the usage and draws its sections. The grid below reads the same answer
+   first, so its filter offers the tags of it. */
+cutList = true;
+{
+  const main = new FakeNode("main");
+  main.isRoot = true;
+  asks.length = 0;
+  modules.page.renderQueryTagUsage(main);
+  await flush();
+  out.cutList = {
+    byTagReads: readsOf("get_resource_use_by_tag").length,
+    panels: all(main).filter((n) => n.attrs["data-section"]).length,
+    noTagsStrips: all(main).filter((n) => /\bno-tags\b/.test(n.className || "")).length,
+  };
 }
 
 /* The grid. */

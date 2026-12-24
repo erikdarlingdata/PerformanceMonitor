@@ -28,10 +28,9 @@ public sealed record ThresholdOverrideRow(
 }
 
 /// <summary>
-/// The statements behind <c>config.config_threshold_overrides</c> (#5916), shared by the <c>set_alert_threshold_override</c> tool,
-/// the web admin route and the Viewer's grid so the three cannot write the table three ways. Each takes the caller's connection
-/// and transaction (the tool journals its write in the same transaction) or a data source (the list). Key and bound checks are
-/// not here: they are <c>DarlingThresholdKeys</c>' (<c>PerformanceMonitor.Alerting</c>), applied by every caller before any write.
+/// The statements behind <c>config.config_threshold_overrides</c> (#5916), shared by the <c>set_alert_threshold_override</c> tool, the web admin
+/// route and the Viewer's grid. Each takes the caller's connection and transaction (the tool journals its write in the same transaction) or a data
+/// source (the list). Key and bound checks belong to <c>DarlingThresholdKeys</c> (<c>PerformanceMonitor.Alerting</c>), applied by every caller first.
 /// </summary>
 public static partial class ThresholdOverrideStore
 {
@@ -107,9 +106,9 @@ public static partial class ThresholdOverrideStore
     public const string GlobalRowSql = "SELECT to_jsonb(a) FROM config.config_alert_settings AS a WHERE id = 1";
 
     /// <summary>
-    /// Every override with the global value it replaces. <paramref name="columnFor"/> maps a wire name to the global setting's
-    /// column on <c>config.config_alert_settings</c> (null for a key this build does not know, which keeps its row and shows no
-    /// global value). A role without SELECT on the table raises 42501, which the caller reports.
+    /// Every override with the global value it replaces. <paramref name="columnFor"/> maps a wire name to the global setting's column on
+    /// <c>config.config_alert_settings</c> (null for an unknown key, which keeps its row and shows no global value). A role without SELECT on the
+    /// table raises 42501, which the caller reports.
     /// </summary>
     public static async Task<IReadOnlyList<ThresholdOverrideRow>> ListAsync(
         NpgsqlDataSource postgres, Func<string, string?> columnFor, CancellationToken ct)

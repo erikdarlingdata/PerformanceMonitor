@@ -123,7 +123,8 @@ CROSS JOIN generate_series(1, 1600) AS n;", ct);
         var indexes = new List<string>();
         Walk(document.RootElement[0].GetProperty("Plan"), indexes);
 
-        Assert.Contains(IndexName, indexes);
+        /* #11220: on the partitioned table the delete reads the (server_id, day) btree of the partition that holds the rows, the legacy partition's copy among them. */
+        Assert.Contains(indexes, index => index == IndexName || index == IndexName + "_legacy");
     }
 
     private static void Walk(JsonElement plan, List<string> indexes)

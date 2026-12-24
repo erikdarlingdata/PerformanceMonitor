@@ -22,17 +22,11 @@ using PerformanceMonitor.Darling.Service.Hosting;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The web dashboard's known-pattern editor writes (#6334): <c>POST /api/known-patterns</c> (add, 201), <c>PUT /api/known-patterns/{id}</c>
-/// (replace the whole entry, 200) and <c>DELETE /api/known-patterns/{id}</c> (200). The list is the existing read, <c>/api/read/get_known_patterns</c>.
-/// They follow the mute-rule routes: <c>application/json</c> is required on every write (415 otherwise, the CSRF discipline), a read-only seat
-/// is refused by the host's method gate (<see cref="DarlingWebSeat.IsRequestAllowed"/>) before a route runs, a bad body is a 400 carrying the
-/// reason, and an unknown id is a 404. Writes go through <see cref="PgKnownPatternStore"/> only, on the viewer-role pool, which holds EXECUTE on the
-/// three store functions and nothing else on the table. The entry's <c>created_by</c> is the seat's <see cref="DarlingWebSeat.EditorPrincipal"/>.
-/// A server id must name a monitored server definition (<c>config.config_monitored_servers</c>), the table the store functions check, so a server the editors' pickers list is never refused. The MCP tools create_known_pattern / update_known_pattern / delete_known_pattern (#6398) call the same store and the same input check (<see cref="PgKnownPatternStore.BuildInputAsync"/>).
-///
-/// <para>Body (add and replace, one JSON object): <c>note</c> (required), <c>server_id</c>, <c>metric_name</c>, <c>time_of_day</c> ("HH:mm"),
-/// <c>time_zone</c> (IANA id), <c>window_minutes</c>, <c>expires_at_utc</c> (ISO 8601). A field left out or null means any / UTC / the default window / never.
-/// The refusal text is <see cref="KnownPatternInput.Validate"/>'s, the same in the Viewer.</para>
+/// The web known-pattern editor writes (#6334): <c>POST /api/known-patterns</c> (201), <c>PUT /api/known-patterns/{id}</c> and
+/// <c>DELETE /api/known-patterns/{id}</c> (200). Like the mute-rule routes: <c>application/json</c> is required on every write (415, CSRF),
+/// a bad body is a 400, an unknown id a 404. Writes go through <see cref="PgKnownPatternStore"/> on the viewer-role pool.
+/// A server id must name a row in <c>config.config_monitored_servers</c>, the table the store functions check.
+/// The refusal text is <see cref="KnownPatternInput.Validate"/>'s, the same in the Viewer.
 /// </summary>
 internal static class DarlingKnownPatternRoutes
 {

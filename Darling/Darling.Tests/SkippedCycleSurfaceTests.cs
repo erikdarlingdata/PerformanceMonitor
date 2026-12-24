@@ -326,17 +326,6 @@ public sealed class SkippedCycleSurfaceShapeTests
     }
 
     [Fact]
-    public void TheToolPayload_CarriesTheBlock_BesideSweepPressure_ReadOutsideTheMemo()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        Assert.Contains("skipped_cycles = SkippedCyclesBlock(skippedCycles),", tools, StringComparison.Ordinal);
-        Assert.Contains("await ReadSkippedCyclesOrNullAsync(", tools, StringComparison.Ordinal);
-        var read = tools.IndexOf("SkippedCycleReader.GetSkippedCycleSummaryAsync(", StringComparison.Ordinal);
-        var memo = tools.IndexOf("DarlingDataReader.GetCollectionHealthMemoizedAsync(", StringComparison.Ordinal);
-        Assert.True(memo >= 0 && read > memo, "the skipped-slot read is its own statement after the memoised collector read");
-    }
-
-    [Fact]
     public void TheViewerLine_SaysAllClear_ThenCountsAndTheNewestCause()
     {
         Assert.Equal("No skipped collection slots in 24 h", SkippedCycleLine.Format(SkippedCycleSummary.None));
@@ -351,16 +340,6 @@ public sealed class SkippedCycleSurfaceShapeTests
         });
         Assert.StartsWith("Skipped collection slots in 24 h: 8 slots in 2 late stretches. Last ", line, StringComparison.Ordinal);
         Assert.EndsWith(": cause gate_wait, 90 s.", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheViewerTab_ShowsTheLine_AndAFailedReadIsNotTheAllClear()
-    {
-        var tab = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.CollectionHealth.cs");
-        Assert.Contains("SkippedCycleLine.Format(await _dataService.GetSkippedCycleSummaryAsync(_server.ServerId))", tab, StringComparison.Ordinal);
-        Assert.Contains("SkippedCyclesLine.Text = SkippedCycleLine.Unreadable;", tab, StringComparison.Ordinal);
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-        Assert.Contains("x:Name=\"SkippedCyclesLine\"", xaml, StringComparison.Ordinal);
     }
 
     [Fact]

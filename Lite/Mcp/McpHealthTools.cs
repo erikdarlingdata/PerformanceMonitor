@@ -26,12 +26,35 @@ public sealed class McpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Darling's (#3541 A10); the cross-SKU census pins them
     /// equal. Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     /// <summary>The span <c>GetServerSummaryAsync</c>'s blocking and deadlock counts cover (its two
     /// <c>UtcNow.AddHours(-1)</c> bounds), published so "recent" has a number. Darling's twin is
     /// <c>DarlingHealthReader.ServerSummaryCountsWindowHours</c>.</summary>
     internal const int ServerSummaryCountsWindowHours = 1;
+
+    /// <summary>The get_server_summary reply for one summary card. Every collection stamp in it is a UTC instant ending in Z (#11216).</summary>
+    internal static string ServerSummaryPayload(string displayName, ServerSummaryItem summary)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            server = displayName,
+            cpu_percent = summary.ShownCpuPercent,
+            /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
+               collection of ANY collector — a live collection log beside a dead CPU collector made a
+               day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
+            cpu_captured_at = McpHelpers.FormatUtcInstant(summary.ShownCpuCollectionTime),
+            memory_mb = summary.MemoryMb,
+            memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCollectionTime),
+            blocking_count = summary.BlockingCount,
+            deadlock_count = summary.DeadlockCount,
+            /* #12948: false when the count is 0 and no collector watched the hour, so the 0 is not an all-clear. */
+            blocking_measured = summary.BlockingIsMeasured,
+            deadlocks_measured = summary.DeadlocksAreMeasured,
+            counts_window_hours = ServerSummaryCountsWindowHours,
+            last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
+        }, McpHelpers.JsonOptions);
+    }
 
     [McpServerTool(Name = "get_server_summary"), Description(ServerSummaryDescription)]
     public static async Task<string> GetServerSummary(
@@ -53,21 +76,7 @@ public sealed class McpHealthTools
                     $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
             }
 
-            return JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                cpu_percent = summary.ShownCpuPercent,
-                /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
-                   collection of ANY collector — a live collection log beside a dead CPU collector made a
-                   day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
-                cpu_captured_at = summary.ShownCpuCollectionTime?.ToString("o"),
-                memory_mb = summary.MemoryMb,
-                memory_captured_at = summary.MemoryCollectionTime?.ToString("o"),
-                blocking_count = summary.BlockingCount,
-                deadlock_count = summary.DeadlockCount,
-                counts_window_hours = ServerSummaryCountsWindowHours,
-                last_collection = summary.LastCollectionTime?.ToString("o")
-            }, McpHelpers.JsonOptions);
+            return ServerSummaryPayload(resolved.DisplayName, summary);
         }
         catch (Exception ex)
         {
@@ -75,7 +84,7 @@ public sealed class McpHealthTools
         }
     }
 
-    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention (collected or no_run_record) the band stands on real zeros, no_run_record too; only its collection-error share has no denominator. <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), past_horizon (before the horizon but some signal table still holds rows, the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded, banded on the counts as read, which are measurements there; the collection-error share has no denominator).")]
+    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention the band stands on real zeros, but a quiet partly_watched or no_run_record day watched under an hour is NoData (see data_note). <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), partly_watched (the blocking or deadlock collector did not watch the whole day: data_note says which part, a zero covers only that part, and with under an hour watched a quiet day is health_band=NoData), past_horizon (before the horizon but some signal table still holds rows, the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded, banded on the counts as read, or NoData when quiet and known to be unwatched; the collection-error share has no denominator).")]
     public static async Task<string> GetDailySummary(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -136,10 +145,10 @@ public sealed class McpHealthTools
                    Dashboard's daily-summary column name) — removing it is a wire-shape change, not a spelling. */
                 overall_health = row.HealthBand.ToString(),
                 health_band = row.HealthBand.ToString(),
-                /* #3541 A9: collected, past_horizon or no_run_record here (purged returned above); the note
+                /* #3541 A9: collected, partly_watched, past_horizon or no_run_record here (purged returned above); the note
                    says what the zeros are on a non-collected day, null on a collected one. */
                 data_state = DailySummaryRetention.Label(row.DataState),
-                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent) : null,
+                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent, row.Watch) : null,
                 retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                 /* #8572: the store's numeric carries sixteen decimals (9387.6560000000000000); the source is whole milliseconds, so three places. */
                 total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
@@ -168,16 +177,11 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #2484: the daily rollup across a SPAN of days — the Performance Calendar's month grid, which had no
-    /// read on either SKU.
-    ///
-    /// <para>A SIBLING of get_daily_summary rather than a wider version of it, and Darling's twin says the
-    /// same in more detail: the single-day tool returns a flat object of scalars, a range returns rows, and
-    /// one tool that returned either depending on whether a span argument arrived would make every consumer
-    /// branch on a parameter it may not have sent. They share the ONE aggregate underneath, which is what
-    /// stops them ever disagreeing about a day.</para>
+    /// #2484: the daily rollup across a span of days, the Performance Calendar's month grid. A sibling of get_daily_summary, not a wider
+    /// version: a single-day tool returns scalars and a range returns rows, and one tool returning either by argument would make every
+    /// consumer branch on it. Both share one aggregate, so they cannot disagree about a day.
     /// </summary>
-    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet (Healthy), so a gap is a COLLECTION gap. status empty: no collected day in range but the server has history elsewhere; status unavailable: nothing was ever collected. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went: scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy, not missing), so a gap in the returned days is a gap in COLLECTION: INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do, the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy: a purged day's zeros are absences, and days_before_horizon counts both kinds. A day inside retention with no collector run recorded is data_state=no_run_record: it keeps its band (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
+    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet, so a gap is a COLLECTION gap. status unavailable: no collected day in range. partly_watched: a zero covers only the watched part; a quiet day watched under an hour is NoData. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went: scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy when it was watched, not missing), so a gap in the returned days is a gap in COLLECTION: INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do, the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy: a purged day's zeros are absences, and days_before_horizon counts both kinds. A day that the blocking or deadlock collector did not watch whole is data_state=partly_watched: data_note says which part was watched, a zero covers only that part, with under an hour watched a quiet day is NoData, and partly_watched_day_count counts these days (collected_day_count includes them). A day inside retention with no collector run recorded is data_state=no_run_record: it keeps its band unless it is quiet and known to be unwatched (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
     public static async Task<string> GetDailySummaryRange(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -233,9 +237,9 @@ public sealed class McpHealthTools
                 var everCollected = await dataService.HasAnyCollectionLogAsync(resolved.ServerId);
                 return everCollected
                     ? McpHelpers.Status(
-                        "empty",
+                        "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") })
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd"), collected_elsewhere = true })
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
@@ -268,7 +272,7 @@ public sealed class McpHealthTools
                 retention_horizon = shown[0].RetentionHorizon?.ToString("yyyy-MM-dd"),
                 days_before_horizon = shown.Count(row => row.DataState is DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
                 purged_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Purged),
-                collected_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Collected),
+                collected_day_count = shown.Count(row => row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.PartlyWatched),
                 days = shown.Select(row => new
                 {
                     summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -276,7 +280,7 @@ public sealed class McpHealthTools
                     overall_health = row.HealthBand.ToString(),
                     health_band = row.HealthBand.ToString(),
                     data_state = DailySummaryRetention.Label(row.DataState),
-                    data_note = row.RetentionHorizon is { } rowHorizon ? DailySummaryRetention.Note(row.DataState, rowHorizon, row.SignalSourcesPresent) : null,
+                    data_note = row.RetentionHorizon is { } rowHorizon ? DailySummaryRetention.Note(row.DataState, rowHorizon, row.SignalSourcesPresent, row.Watch) : null,
                     total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
                     top_wait_type = row.TopWaitType,
                     unique_queries = row.UniqueQueries,
@@ -296,8 +300,10 @@ public sealed class McpHealthTools
                 budget_truncated = cut,
                 budget_note = cut
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest days first", "days",
-                        $"The oldest {rows.Count - kept:#,0} days are not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
+                        $"The oldest {CountText.Plural(rows.Count - kept, "day")} {(rows.Count - kept == 1 ? "is" : "are")} not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
                     : null,
+                /* #13018: how many of collected_day_count the blocking or deadlock collector did not watch whole. */
+                partly_watched_day_count = shown.Count(row => row.DataState == DailySummaryDataState.PartlyWatched),
             }, McpHelpers.JsonOptions);
             }
 
@@ -317,12 +323,12 @@ public sealed class McpHealthTools
             ? ServerHealthClassifier.ServerConnectionBlock(since.ToUniversalTime(), status.ErrorMessage, null, nowUtc, hasCollectorRows)
             : null;
 
-    [McpServerTool(Name = "get_collection_health"), Description("Per-collector 7-day health for a server. STOPPED (gate off) does not count as failing; rows_stored=0 is NOT a fault by itself: output_finding says whether it is a resting event-collector or a denial needing a grant. last_error is a sticky slot, not necessarily current: check last_error_at/denied_since_last_success. regressed_from_productive floors WARNING on an axis SEPARATE from failed_collector_count, never add them. alert_read_health uses a DIFFERENT since-restart window, not this one; zero there means none since restart, not none in 7 days. <<GUIDE>> A collector reads STOPPED rather than FAILING when it has attempted nothing at all (no success, no error, nothing), for longer than the FAILING cutoff, despite a history of runs: that is a collector whose gate (AppliesTo) flipped off for this target rather than one that keeps running and erroring, and it does not count toward a server's failing-collector total. A collector reads EXTENSION_MISSING when every attempt in the window was skipped because a PostgreSQL extension it declares is not installed on the target - last_error names the extension, CREATE EXTENSION (plus shared_preload_libraries and a restart where the message says so) is the remedy, never a grant, and an optional extension left uninstalled is a legitimate resting state rather than a fault. That last reading holds ONLY for a collector that never produced on this target, and regressed_from_productive is the field that tells you which one you are looking at: it is true when this collector WAS storing rows and has reported a named skip - EXTENSION_MISSING, PERMISSIONS or SESSION_MISSING - on every cycle since. That is a restart or an upgrade changing what the collector can read, which is a regression rather than rest, and it is not something the band can tell you on its own: the skip bands are reached only when the whole window holds no success, so a collector that regressed inside the last day still has a fresh success, reads HEALTHY on the ordinary staleness ladder, and is floored to WARNING by this flag alone. last_productive_at is when this collector last stored anything, rows_in_prior_7d is how much it stored over this seven-day window and is served only when the flag is true (only then is that figure entirely pre-regression, because a named skip stores nothing), and regression_finding is the sentence that puts the three facts in the order they happened. The flag is also true for the second regression class: a collector that WAS storing rows and has recorded SUCCESS with zero rows on its last three runs, which no skip word or staleness reading can show. A collector whose rows exist only while the target is busy (waiting_tasks, query_snapshots, running_jobs, job_history, procedure_stats, query_stats, pg_lock_stats, pg_session_states) must also have gone 72 hours without a row, because an idle target legitimately returns nothing for that long, and query_store must have gone just over a day, its longest Query Store interval. Darling's get_fleet_overview counts the same rows per server as its regressed_collector_count. That count is a SEPARATE AXIS from its failed_collector_count and the two must never be added: one regression reads WARNING on its first day and FAILING once its success clock runs out, and is regressed on both. Each row also carries last_note/note_count: what a NON-failing run reported, e.g. an enumeration that came back with 0 items. For a note without counts, note_count equal to total_runs means the collector has been collecting nothing all window, not a fault (the target may be legitimately empty), but the reason a HEALTHY collector can still have no data; when last_note carries label=value counts it is the newest NOTED run's counts and never a window total, and note_count equal to total_runs then says only that every run measured itself. target_has_user_databases tells those two apart: true means the target DID have user databases in the same window, so an all-window empty enumeration is worth investigating (a login that cannot enter them, an exclusion filter that matched everything, a databases scope on the collector's schedule row that admits nothing - the last a Darling-only schedule knob); false means either no user databases or no inventory to go on. Each row also carries abandoned and abandon_rate_pct: cycles the 120-second whole-server wall-clock budget gave up on, which stored nothing and advanced no watermark. Unlike a yield, which retries, an abandoned cycle is collected data you do not have. A rate above 0.5% bands the collector WARNING, so a WARNING here may have nothing to do with errors - read abandoned beside errors to attribute it. Read last_error with care: it is a single slot carrying the newest ERROR, PERMISSIONS, or EXTENSION_MISSING message in the whole window, and a message in it is NOT evidence that the condition is current. Read last_error_at for when it happened, last_denied_at for when the newest DENIAL specifically happened, and denied_since_last_success for the derived answer - true means a denial is the collector's current state, false means every denial in the window predates a later success and the collector is reading fine now. Do not infer a live condition from last_error alone. Total abandonment still reads FAILING through staleness; the rate exists for the partial case, where a collector abandons some cycles and succeeds often enough to stay fresh, which otherwise read HEALTHY with errors 0 indefinitely. The sweep_pressure block is the server-level roll-up: it compares the collectors' combined execution demand (average duration amortized by cadence) against the minute the fastest cadence holds. SATURATED means the collection body cannot fit inside its cadence, so relaunches are skipped and the server collects at a multiple of its configured interval while every collector still reads healthy: heaviest_collectors names where that budget goes. That verdict is the SUSTAINED answer only. peak_cycle_risk is the separate single-sweep answer: peak_cycle_ms is what the body costs on the cycle where every scheduled cadence comes due together, and BODY_OVERRUN means that one body cannot fit the budget even when the verdict reads OK, the signature of one infrequent heavy collector, which amortization hides and heaviest_collectors therefore ranks out of sight. peak_collector names it, and peak_cycle_note explains it. Read both fields: a server can be OK/BODY_OVERRUN (a schedule-shape problem, fix by moving or splitting that collector) or SATURATED/BODY_OVERRUN (a capacity problem). Every collector row carries avg_duration_ms, p95_duration_ms and max_duration_ms, because a collector's runs are not always one population. Read the three together: avg close to p95 close to max is one population, avg far below p95 is two, and p95 far below max is one pathological run. peak_cycle_ms is built from p95 (floored at the mean, so it can never read lower than a mean-based figure) for exactly that reason, and peak_collector carries peak_run_ms beside avg_duration_ms so the gap is visible. p95_duration_ms is exact on Lite; on Darling it is the upper bound of its log-spaced duration bucket, up to about 47% above the exact p95, and the peak cycle charges the bucket's lower bound, which peak_cycle_note says. Those three still describe RUNS, and a collector that runs once per DATABASE writes one blended row, so no run-level statistic can say which database cost what. Up to ten fan out from an enumeration on any SQL Server target (query_store, plan_correction, query_store_health, query_store_forced_plans, query_store_hints, identity_capacity, and object_inventory and object_dependencies in Darling only, index_object_stats, database_scoped_config); separately, eleven more fan out over a per-database connection loop when the target is Azure SQL DB, and pg_autovacuum_stats always does on PostgreSQL. The per-collector `fanout` block is that answer, null for a collector that does not fan out: `items` is how wide the fan-out was, `slowest`/`slowest_ms` name the dearest database and its cost on the window's worst run, `run_ms` is that whole run, `slowest_share_pct` is slowest_ms / run_ms as a percentage (the slowest item's share of the whole pass), and `dominance` is slowest_ms * items / run_ms, the slowest item against the MEAN item: 1.0 for a perfectly even fan-out, rising with concentration. The remediation decision routes through the SHARE, not through dominance: a low share means the cost is the fan-out's WIDTH (no single database is worth chasing, and bounded parallelism is the lever), while a high share means one database dominates the pass and a per-database schedule override or a stagger is what helps. Dominance is NOT that verdict, because its ceiling is items. A fixed threshold on dominance misreads exactly the widest fan-outs, where the cost lives. Dominance only reads as dominance when it approaches a meaningful fraction of items (share = dominance / items); it stays published as the evenness ratio, for continuity. Do not try to infer any of this from p95 versus avg, on a per-database collector that ratio is usually saturated by empty-versus-productive runs and says nothing about databases. Every field named so far describes what a collector SPENT; rows_stored, runs_with_rows and productive_run_pct are what it BOUGHT, counted over the same window as total_runs and the durations, so cost and output on a row always describe the same runs. Read them together for the readings that need different actions: rows_stored above zero is expensive AND productive; rows_stored zero with denied_since_last_success false, no faulted run and no note is a collector that read and found nothing, which for one that stores a row only when an event occurs (e.g. deadlocks, blocked_process_report, pg_blocking, pg_xmin_horizon) is the correct resting state and needs no action; rows_stored zero with denied_since_last_success true is a collector that could not read and needs a grant. output_finding says which zero reading applies and is null whenever rows_stored is positive. There are five, in the order they are decided: a current denial is the grant case; errors plus session_missing above zero means that many runs recorded a fault rather than a result, so on those runs the collector was UNABLE to read and the resting-state reading is withheld for the whole window (every run faulted is nothing read at all and needs action - the case an Azure SQL DB target produced when two collectors failed on every database every sweep and were recorded SUCCESS with a sentence saying they had read and found nothing); note_count above zero means the runs themselves recorded what they found, so the finding defers to last_note instead of assuming a category - which is what keeps a DELIBERATE zero distinguishable from a collector that quietly stopped storing rows; nothing on the row explaining the zero from an event collector is that collector at rest; and the same from a collector that is NOT event-triggered - a configuration or snapshot read such as database_scoped_config, which returns a row per setting per database - is its source coming back empty on every run, which is not a resting state and the finding says needs a look. The event-collector set is a closed list on the shared classifier, so a collector left off it gets the non-reassuring sentence rather than the reassuring one. query_store on a read-replica target is the deliberate case: it is not an event collector, and every run notes an empty enumeration because Query Store on a readable secondary is excluded by design. This is deliberately NOT a band. A verdict keyed on cost-plus-zero-rows would fire on the healthy quiet install rather than the blind one. These are NOT the hourly per-collector series Darling's get_collector_cost reports as total_rows - a separate series over that caller's own days_back and across every server at once, and Darling-only, so Lite has no twin of it; the top-level output_note names both windows and disclaims that one. rows_stored is also what a run STORED, never what the monitored engine counted, so a zero cannot tell a genuinely quiet source apart from a reader capturing nothing off a busy one - nothing on this surface measures that. One block on this response is deliberately NOT on the seven-day window: alert_read_health, which counts the alerting layer's OWN store reads that failed and were swallowed. A condition check that cannot read the store logs one line and skips - correctly, because firing on absent evidence would fabricate an alert and resolving on it would fabricate a recovery - and that skip is not a collector run, so it writes no collection_log row and reaches no other health surface: only a grep of the service log found the class. It matters out of proportion to the count because the alert pass runs on a much shorter store deadline than the collection sweep, so as store latency rises the alerting layer is the FIRST thing to fail and collection is the last - during one measured episode of store lock contention the service log's error rate rose 41 to 61 per hour, every line an alerting-side read, while collector failures over the same hours FELL from 23 to 2. Read server_read_failures beside server_alert_passes for this server (a pass is one alert evaluation pass containing many reads, so more failures than passes is ordinary and the pair is NOT a ratio; a Darling sweep runs two passes for a SQL Server target, three for a PostgreSQL one, and Lite runs one, so the denominator is comparable within a host and engine but not across them), instance_read_failures for the whole service (which also covers the fleet-scoped conditions that belong to no server and so appear in no per-server count: " + AlertReadFailureCounter.FleetScopedReads + "), fleet_read_failures for how many of that service total belong to no server at all - the figure that makes a nonzero service count readable from a server whose own count is zero, because those two populations take opposite actions: a blind fleet-scoped read means the store's own self-alerts went quiet and two of them are the reads whose alerts would say the store is in trouble, while one on another server is answered by reading this same block there, last_failure_read for which condition went blind most recently, last_failure_elapsed_ms for how long that read ran before it faulted - which is the term that says whose deadline ended it ONLY WHERE THE ALERT PASS SETS ONE. The Darling service does, on every store read; Lite's alerting reads go into its local store with no command deadline at all, so on Lite this is a plain duration that says a read became slow and nothing about who ended it. Where there is a deadline: an elapsed at or about it means this process stopped waiting while the statement was still running on the store, one well below that bound means the store returned a fault, and the exception text cannot make that distinction because a client-side deadline renders as a torn stream with no SQLSTATE exactly like a dropped connection. A figure well ABOVE the bound is a third reading: the failure was not a single bounded read, which each site's clock restart between consecutive awaits makes rare and which is expected only on the shared engine sweep entry, whose awaited operation is a whole alert pass - and last_failure_at to tell a healed episode from a live one: this count never ages out of a window, so a nonzero value with a stamp from days ago is history. Every count on this block carries its own newest-failure stamp, read name and elapsed, so none of them sits undated: last_failure_* are THIS server's, fleet_last_failure_* are the fleet-scoped conditions' and are attributable by construction, and instance_last_failure_* are the newest failure anywhere in this service whatever its scope - that last trio may therefore name a read on a server you did not ask about and makes no claim about which, which is why the fleet trio is reported separately rather than inferred from it. The third population is a subtraction: instance_read_failures minus server_read_failures minus fleet_read_failures is how many failed on OTHER servers, and that one has no stamp here by design - nothing holds a newest failure for it, and a count with nothing to date or name it is the gap the three trios close, so read this block on those servers to attribute it. retried_reads is the SECOND population and on the Darling service is where most of what this block used to count now lands: reads that crossed the 10 s alert-pass deadline once and succeeded on the single retry two seconds later - the store's write bands' cost, counted rather than blinding an alert. Every one of those would once have been a swallowed failure, so read the two together: retries rising with failures at zero is a store under write pressure whose alerting is intact, and both rising is a store where a second attempt twelve seconds later still found the band on, which wants the store's write schedule looked at rather than the reader's. A read that failed twice counts in both. It carries no stamp and no read name, deliberately: a retried read did not go blind, so there is no episode to date. instance_retried_reads is the same figure across the whole service, with no fleet part because nothing records a fleet-scoped retry today. On Lite both read zero as a property of the SKU and not of a quiet store: Lite's alerting reads carry no command deadline, so there is no deadline to cross and nothing to retry. counting_since is when this process began counting, early in its own startup - these are in-memory counts and a restart takes them to zero, so a zero means \"none since counting_since\" and NOT \"none in seven days\"; check the stamp before reading the zero as reassurance. It does NOT count alerts that failed to DELIVER and makes no claim about them - that is get_alert_history's question. And deliberately not a band. The service block beside alert_read_health is the build-attribution read: nothing else on this surface says WHAT build is answering, so the question an operator watching an install actually asks - \"is the running service the build that carries fix X\" - is answered by version directly instead of by restart inference plus a merge-list lookup the watcher has no way to perform. version is the running build's informational version - the same read the Darling service's --version verb prints, with any SemVer build-metadata suffix stripped and the prerelease suffix KEPT, because the nightly stamp lives in the prerelease and one nightly differs from the next in nothing else; Lite has no version verb and reads the same attribute off its own app assembly, stamped from the same single declaration. counting_since remains the restart detector, and a restart is NOT a build: a crash-restart moves it exactly as an install does. started_at is the SAME instant counting_since carries, deliberately: one clock for one fact. compiled_schema_version is the schema rung this BUILD expects - the compiled constant, not a read of the store's migrated rung - so beside version it says what this build requires of the store it serves, whether or not that store has caught up. When a recent analysis pass could not read one of its fact families for this server, the payload also carries analysis_caveats (analysis_time, families_failed, families_total, entries[{family, read, outcome, message, failed_in_last_passes}]): the analysis pass's own reads of the collectors' tables, a different layer from the collector rows; absent when the last 24 remembered passes were clean. Process memory: a service restart forgets. full_detail: every collector row above defaults to a compact shape - collector, status, compact, total_runs, rows_stored, avg_duration_ms, last_success - for a collector that is HEALTHY with zero errors, session_missing, extension_missing, permission_denied and abandoned runs this window, not regressed, and either stored rows or is a known event collector reading zero at rest. Any other row - failing, stale, stopped, erroring, denied, regressed, or a non-event collector's unexplained zero - is never dropped and never silently shortened to that seven-field shape: it gets partial_detail: true instead of compact, and a leaner shape naming what is wrong and since when - collector, status, partial_detail, total_runs, errors, session_missing, abandoned, rows_stored, last_success, last_error, last_error_truncated, last_error_at, last_denied_at, denied_since_last_success, regressed_from_productive, regression_finding, recovered_note, output_finding, output_finding_truncated - rather than every field named earlier in this guide. In a partial row a missing key means null, false or 0: only collector, status, partial_detail, total_runs and errors are always present, and a key shows only when its value is set. Pass full_detail=true for every field on every row regardless of health or tier. collector_detail_note on the envelope names how many rows compacted, how many took the leaner shape, and how full_detail restores each. Run time: a collector that runs once a day or less often can have a run time, a fixed time of day on the monitored server's own clock. run_at is that time as 24-hour HH:MM, or null when the collector has none. next_run_utc is when the collector is next due, in UTC, or null when it has no run time or is disabled. It is the run time plus this server's fixed spread of under 60 minutes, so a fleet-wide run time does not start every server in the same minute, and a run may start up to 60 minutes after it. When next_run_utc equals the time of the read, the collector is due now and has not run for this slot yet. A day missed past those 60 minutes is skipped, never replayed, so a collector that skipped a day reads STALE before its next run (a daily collector goes stale after 36 hours). run_time_note says so: how long the collector has not run, the stale line it is past, and when the next run is due. On Lite it also names the slot, in the form run_at uses, and says Lite collects only while it is open. run_time_note is null when no day was skipped, and while the collector is due now or disabled. A server whose clock is not known yet reads the run time as UTC. A run time does not change the health bands, which stay on the shipped cadence, and frequency_minutes elsewhere in this payload is still the shipped cadence. A full row always carries run_at, next_run_utc and run_time_note, each null when the collector has no run time. A partial row (a collector that needs a look) and a compact row (a healthy collector with nothing to report) carry run_at and next_run_utc only when the collector has a run time, so a partial or compact row without them has none. A partial row carries run_time_note under the same condition, and a compact row never carries it, because a skipped day is not healthy. skipped_cycles: slots skipped in 24 h; status unavailable, figures null if its read failed. get_collection_log: skipped_cycle_rows counts them. FLEET FORM: server_name \"*\" with collector_name gives that collector's newest SUCCESS and failure on every server (hours_back, default 24), servers it does not apply to under not_applicable. needs_setup = all EXTENSION_MISSING (servers_needing_setup); regressed_from_productive marks a regression. Held to 32 KB. read_source: on the query_store row, where its newest run read from, e.g. \"replica 12, primary 2\"; absent otherwise.")]
+    [McpServerTool(Name = "get_collection_health"), Description("Per-collector 7-day health for a server. STOPPED (gate off) does not count as failing; rows_stored=0 is NOT a fault by itself: output_finding says whether it is a resting event-collector or a denial needing a grant. last_error is a sticky slot, not necessarily current: check last_error_at/denied_since_last_success. regressed_from_productive floors WARNING on an axis SEPARATE from failed_collector_count, never add them. alert_read_health uses a DIFFERENT since-restart window, not this one; zero there means none since restart, not none in 7 days. <<GUIDE>> A collector reads STOPPED rather than FAILING when it has attempted nothing at all (no success, no error, nothing), for longer than the FAILING cutoff, despite a history of runs: that is a collector whose gate (AppliesTo) flipped off for this target rather than one that keeps running and erroring, and it does not count toward a server's failing-collector total. A collector reads EXTENSION_MISSING when every attempt in the window was skipped because a PostgreSQL extension it declares is not installed on the target - last_error names the extension, CREATE EXTENSION (plus shared_preload_libraries and a restart where the message says so) is the remedy, never a grant, and an optional extension left uninstalled is a legitimate resting state rather than a fault. That last reading holds ONLY for a collector that never produced on this target, and regressed_from_productive is the field that tells you which one you are looking at: it is true when this collector WAS storing rows and has reported a named skip - EXTENSION_MISSING, PERMISSIONS or SESSION_MISSING - on every cycle since. That is a restart or an upgrade changing what the collector can read, which is a regression rather than rest, and it is not something the band can tell you on its own: the skip bands are reached only when the whole window holds no success, so a collector that regressed inside the last day still has a fresh success, reads HEALTHY on the ordinary staleness ladder, and is floored to WARNING by this flag alone. last_productive_at is when this collector last stored anything, rows_in_prior_7d is how much it stored over this seven-day window and is served only when the flag is true (only then is that figure entirely pre-regression, because a named skip stores nothing), and regression_finding is the sentence that puts the three facts in the order they happened. The flag is also true for the second regression class: a collector that WAS storing rows and has recorded SUCCESS with zero rows on its last three runs, which no skip word or staleness reading can show. A collector whose rows exist only while the target is busy (waiting_tasks, query_snapshots, running_jobs, job_history, procedure_stats, query_stats, pg_lock_stats, pg_session_states) must also have gone 72 hours without a row, because an idle target legitimately returns nothing for that long, and query_store must have gone just over a day, its longest Query Store interval. Darling's get_fleet_overview counts the same rows per server as its regressed_collector_count. That count is a SEPARATE AXIS from its failed_collector_count and the two must never be added: one regression reads WARNING on its first day and FAILING once its success clock runs out, and is regressed on both. Each row also carries last_note/note_count: what a NON-failing run reported, e.g. an enumeration that came back with 0 items. For a note without counts, note_count equal to total_runs means the collector has been collecting nothing all window, not a fault (the target may be legitimately empty), but the reason a HEALTHY collector can still have no data; when last_note carries label=value counts it is the newest NOTED run's counts and never a window total, and note_count equal to total_runs then says only that every run measured itself. target_has_user_databases tells those two apart: true means the target DID have user databases in the same window, so an all-window empty enumeration is worth investigating (a login that cannot enter them, an exclusion filter that matched everything, a databases scope on the collector's schedule row that admits nothing - the last a Darling-only schedule knob); false means either no user databases or no inventory to go on. Each row also carries abandoned and abandon_rate_pct: cycles the 120-second whole-server wall-clock budget gave up on, which stored nothing and advanced no watermark. Unlike a yield, which retries, an abandoned cycle is collected data you do not have. A rate above 0.5% bands the collector WARNING, so a WARNING here may have nothing to do with errors - read abandoned beside errors to attribute it. Read last_error with care: it is a single slot carrying the newest ERROR, PERMISSIONS, or EXTENSION_MISSING message in the whole window, and a message in it is NOT evidence that the condition is current. Read last_error_at for when it happened, last_denied_at for when the newest DENIAL specifically happened, and denied_since_last_success for the derived answer - true means a denial is the collector's current state, false means every denial in the window predates a later success and the collector is reading fine now. Do not infer a live condition from last_error alone. Total abandonment still reads FAILING through staleness; the rate exists for the partial case, where a collector abandons some cycles and succeeds often enough to stay fresh, which otherwise read HEALTHY with errors 0 indefinitely. The sweep_pressure block is the server-level roll-up: it compares the collectors' combined execution demand (average duration amortized by cadence) against the minute the fastest cadence holds. SATURATED means the collection body cannot fit inside its cadence, so relaunches are skipped and the server collects at a multiple of its configured interval while every collector still reads healthy: heaviest_collectors names where that budget goes. That verdict is the SUSTAINED answer only. peak_cycle_risk is the separate single-sweep answer: peak_cycle_ms is what the body costs on the cycle where every scheduled cadence comes due together, and BODY_OVERRUN means that one body cannot fit the budget even when the verdict reads OK, the signature of one infrequent heavy collector, which amortization hides and heaviest_collectors therefore ranks out of sight. peak_collector names it, and peak_cycle_note explains it. Read both fields: a server can be OK/BODY_OVERRUN (a schedule-shape problem, fix by moving or splitting that collector) or SATURATED/BODY_OVERRUN (a capacity problem). Every collector row carries avg_duration_ms, p95_duration_ms and max_duration_ms, because a collector's runs are not always one population. Read the three together: avg close to p95 close to max is one population, avg far below p95 is two, and p95 far below max is one pathological run. peak_cycle_ms is built from p95 (floored at the mean, so it can never read lower than a mean-based figure) for exactly that reason, and peak_collector carries peak_run_ms beside avg_duration_ms so the gap is visible. p95_duration_ms is exact on Lite; on Darling it is the upper bound of its log-spaced duration bucket, up to about 47% above the exact p95, and the peak cycle charges the bucket's lower bound, which peak_cycle_note says. Those three still describe RUNS, and a collector that runs once per DATABASE writes one blended row, so no run-level statistic can say which database cost what. Up to ten fan out from an enumeration on any SQL Server target (query_store, plan_correction, query_store_health, query_store_forced_plans, query_store_hints, identity_capacity, and object_inventory and object_dependencies in Darling only, index_object_stats, database_scoped_config); separately, eleven more fan out over a per-database connection loop when the target is Azure SQL DB, and pg_autovacuum_stats always does on PostgreSQL. The per-collector `fanout` block is that answer, null for a collector that does not fan out: `items` is how wide the fan-out was, `slowest`/`slowest_ms` name the dearest database and its cost on the window's worst run, `run_ms` is that whole run, `slowest_share_pct` is slowest_ms / run_ms as a percentage (the slowest item's share of the whole pass), and `dominance` is slowest_ms * items / run_ms, the slowest item against the MEAN item: 1.0 for a perfectly even fan-out, rising with concentration. The remediation decision routes through the SHARE, not through dominance: a low share means the cost is the fan-out's WIDTH (no single database is worth chasing, and bounded parallelism is the lever), while a high share means one database dominates the pass and a per-database schedule override or a stagger is what helps. Dominance is NOT that verdict, because its ceiling is items. A fixed threshold on dominance misreads exactly the widest fan-outs, where the cost lives. Dominance only reads as dominance when it approaches a meaningful fraction of items (share = dominance / items); it stays published as the evenness ratio, for continuity. Do not try to infer any of this from p95 versus avg, on a per-database collector that ratio is usually saturated by empty-versus-productive runs and says nothing about databases. Every field named so far describes what a collector SPENT; rows_stored, runs_with_rows and productive_run_pct are what it BOUGHT, counted over the same window as total_runs and the durations, so cost and output on a row always describe the same runs. Read them together for the readings that need different actions: rows_stored above zero is expensive AND productive; rows_stored zero with denied_since_last_success false, no faulted run and no note is a collector that read and found nothing, which for one that stores a row only when an event occurs (e.g. deadlocks, blocked_process_report, pg_blocking, pg_xmin_horizon) is the correct resting state and needs no action; rows_stored zero with denied_since_last_success true is a collector that could not read and needs a grant. output_finding says which zero reading applies and is null whenever rows_stored is positive. Six readings, in decision order: a current denial is the grant case; errors plus session_missing above zero means that many runs recorded a fault rather than a result, so on those runs the collector was UNABLE to read and the resting-state reading is withheld for the whole window (every run faulted is nothing read at all and needs action - the case an Azure SQL DB target produced when two collectors failed on every database every sweep and were recorded SUCCESS saying they had read and found nothing); a newest run that never asked its source (last_note says why) is not one that read and found nothing; note_count above zero means the runs recorded what they found, so the finding defers to last_note instead of assuming a category - which keeps a DELIBERATE zero distinguishable from a collector that quietly stopped storing rows; nothing on the row explaining the zero from an event collector is that collector at rest; and the same from a collector that is NOT event-triggered - a configuration or snapshot read such as database_scoped_config, which returns a row per setting per database - is its source coming back empty on every run, which is not a resting state and the finding says needs a look. The event-collector set is a closed list on the shared classifier, so a collector left off it gets the non-reassuring sentence. query_store on a read-replica target is the deliberate case: it is not an event collector, and every run notes an empty enumeration because Query Store on a readable secondary is excluded by design. This is deliberately NOT a band. A verdict keyed on cost-plus-zero-rows would fire on the healthy quiet install rather than the blind one. These are NOT the hourly per-collector series Darling's get_collector_cost reports as total_rows - a separate series over that caller's own days_back and across every server at once, and Darling-only, so Lite has no twin of it; the top-level output_note names both windows and disclaims that one. rows_stored is also what a run STORED, never what the monitored engine counted, so a zero cannot tell a genuinely quiet source apart from a reader capturing nothing off a busy one - nothing on this surface measures that. One block on this response is deliberately NOT on the seven-day window: alert_read_health, which counts the alerting layer's OWN store reads that failed and were swallowed. A condition check that cannot read the store logs one line and skips - correctly, because firing on absent evidence would fabricate an alert and resolving on it would fabricate a recovery - and that skip is not a collector run, so it writes no collection_log row and reaches no other health surface: only a grep of the service log found the class. It matters out of proportion to the count because the alert pass runs on a much shorter store deadline than the collection sweep, so as store latency rises the alerting layer is the FIRST thing to fail and collection is the last - during one measured episode of store lock contention the service log's error rate rose 41 to 61 per hour, every line an alerting-side read, while collector failures over the same hours FELL from 23 to 2. Read server_read_failures beside server_alert_passes for this server (a pass is one alert evaluation pass containing many reads, so more failures than passes is ordinary and the pair is NOT a ratio; a Darling sweep runs two passes for a SQL Server target, three for a PostgreSQL one, and Lite runs one, so the denominator is comparable within a host and engine but not across them), instance_read_failures for the whole service (which also covers the fleet-scoped conditions that belong to no server and so appear in no per-server count: " + AlertReadFailureCounter.FleetScopedReads + "), fleet_read_failures for how many of that service total belong to no server at all - the figure that makes a nonzero service count readable from a server whose own count is zero, because those two populations take opposite actions: a blind fleet-scoped read means the store's own self-alerts went quiet and two of them are the reads whose alerts would say the store is in trouble, while one on another server is answered by reading this same block there, last_failure_read for which condition went blind most recently, last_failure_elapsed_ms for how long that read ran before it faulted - which is the term that says whose deadline ended it ONLY WHERE THE ALERT PASS SETS ONE. The Darling service does, on every store read; Lite's alerting reads go into its local store with no command deadline at all, so on Lite this is a plain duration that says a read became slow and nothing about who ended it. Where there is a deadline: an elapsed at or about it means this process stopped waiting while the statement was still running on the store, one well below that bound means the store returned a fault, and the exception text cannot make that distinction because a client-side deadline renders as a torn stream with no SQLSTATE exactly like a dropped connection. A figure well ABOVE the bound is a third reading: the failure was not a single bounded read, which each site's clock restart between consecutive awaits makes rare and which is expected only on the shared engine sweep entry, whose awaited operation is a whole alert pass - and last_failure_at to tell a healed episode from a live one: this count never ages out of a window, so a nonzero value with a stamp from days ago is history. Every count on this block carries its own newest-failure stamp, read name and elapsed, so none of them sits undated: last_failure_* are THIS server's, fleet_last_failure_* are the fleet-scoped conditions' and are attributable by construction, and instance_last_failure_* are the newest failure anywhere in this service whatever its scope - that last trio may therefore name a read on a server you did not ask about and makes no claim about which, which is why the fleet trio is reported separately rather than inferred from it. The third population is a subtraction: instance_read_failures minus server_read_failures minus fleet_read_failures is how many failed on OTHER servers, and that one has no stamp here by design - nothing holds a newest failure for it, and a count with nothing to date or name it is the gap the three trios close, so read this block on those servers to attribute it. retried_reads is the SECOND population and on the Darling service is where most of what this block used to count now lands: reads that crossed the 10 s alert-pass deadline once and succeeded on the single retry two seconds later - the store's write bands' cost, counted rather than blinding an alert. Every one of those would once have been a swallowed failure, so read the two together: retries rising with failures at zero is a store under write pressure whose alerting is intact, and both rising is a store where a second attempt twelve seconds later still found the band on, which wants the store's write schedule looked at rather than the reader's. A read that failed twice counts in both. It carries no stamp and no read name, deliberately: a retried read did not go blind, so there is no episode to date. instance_retried_reads is the same figure across the whole service, with no fleet part because nothing records a fleet-scoped retry today. On Lite both read zero as a property of the SKU and not of a quiet store: Lite's alerting reads carry no command deadline, so there is no deadline to cross and nothing to retry. counting_since is when this process began counting, early in its own startup - these are in-memory counts and a restart takes them to zero, so a zero means \"none since counting_since\" and NOT \"none in seven days\"; check the stamp before reading the zero as reassurance. It does NOT count alerts that failed to DELIVER and makes no claim about them - that is get_alert_history's question. And deliberately not a band. The service block beside alert_read_health is the build-attribution read: nothing else on this surface says WHAT build is answering, so the question an operator watching an install actually asks - \"is the running service the build that carries fix X\" - is answered by version directly instead of by restart inference plus a merge-list lookup the watcher has no way to perform. version is the running build's informational version - the same read the Darling service's --version verb prints, with any SemVer build-metadata suffix stripped and the prerelease suffix KEPT, because the nightly stamp lives in the prerelease and one nightly differs from the next in nothing else; Lite has no version verb and reads the same attribute off its own app assembly, stamped from the same single declaration. counting_since remains the restart detector, and a restart is NOT a build: a crash-restart moves it exactly as an install does. started_at is the SAME instant counting_since carries, deliberately: one clock for one fact. compiled_schema_version is the schema rung this BUILD expects - the compiled constant, not a read of the store's migrated rung - so beside version it says what this build requires of the store it serves, whether or not that store has caught up. When a recent analysis pass could not read one of its fact families for this server, the payload also carries analysis_caveats (analysis_time, families_failed, families_total, entries[{family, read, outcome, message, failed_in_last_passes}]): the analysis pass's own reads of the collectors' tables, a different layer from the collector rows; absent when the last 24 remembered passes were clean. Process memory: a service restart forgets. full_detail: every collector row above defaults to a compact shape - collector, status, compact, total_runs, rows_stored, avg_duration_ms, last_success - for a collector that is HEALTHY with zero errors, session_missing, extension_missing, permission_denied and abandoned runs this window, not regressed, whose newest run's note does not say the cycle did not look, and either stored rows or is a known event collector reading zero at rest. Any other row - failing, stale, stopped, erroring, denied, regressed, did-not-look, or a non-event collector's unexplained zero - is never dropped and never silently shortened to that seven-field shape: it gets partial_detail: true instead of compact, and a leaner shape naming what is wrong and since when - collector, status, partial_detail, total_runs, errors, session_missing, abandoned, rows_stored, last_success, last_error, last_error_truncated, last_error_at, last_denied_at, denied_since_last_success, regressed_from_productive, regression_finding, recovered_note, last_note, note_count (only for a did-not-look note), output_finding, output_finding_truncated - rather than every field named earlier in this guide. In a partial row a missing key means null, false or 0: only collector, status, partial_detail, total_runs and errors are always present, and a key shows only when its value is set. Pass full_detail=true for every field on every row regardless of health or tier. collector_detail_note on the envelope names how many rows compacted, how many took the leaner shape, and how full_detail restores each. Run time: a collector that runs once a day or less often can have a run time, a fixed time of day on the monitored server's own clock. run_at is that time as 24-hour HH:MM, or null when the collector has none. next_run_utc is when the collector is next due, in UTC, or null when it has no run time or is disabled. It is the run time plus this server's fixed spread of under 60 minutes, so a fleet-wide run time does not start every server in the same minute, and a run may start up to 60 minutes after it. When next_run_utc equals the time of the read, the collector is due now and has not run for this slot yet. A day missed past those 60 minutes is skipped, never replayed, so a collector that skipped a day reads STALE before its next run (a daily collector goes stale after 36 hours). run_time_note says so: how long the collector has not run, the stale line it is past, and when the next run is due. On Lite it also names the slot, in the form run_at uses, and says Lite collects only while it is open. run_time_note is null when no day was skipped, and while the collector is due now or disabled. A server whose clock is not known yet reads the run time as UTC. A run time does not change the health bands or frequency_minutes, which stay on the shipped cadence. A full row always carries run_at, next_run_utc and run_time_note, each null when the collector has no run time. A partial or compact row carries run_at and next_run_utc only when the collector has a run time, so one without them has none. A partial row carries run_time_note under the same condition, and a compact row never carries it, because a skipped day is not healthy. skipped_cycles: slots skipped in 24 h; status unavailable, figures null if its read failed. get_collection_log: skipped_cycle_rows counts them. FLEET FORM: server_name \"*\" with collector_name gives its newest SUCCESS and failure per server (hours_back, default 24), others under not_applicable. needs_setup = all EXTENSION_MISSING (servers_needing_setup); stopped_producing = rows, then empty runs; regressed_from_productive = a regression. Held to 32 KB. read_source: on the query_store row, where its newest run read from, e.g. \"replica 12, primary 2\"; absent otherwise.")]
     public static async Task<string> GetCollectionHealth(
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Return every field for every collector. Default compacts a HEALTHY collector with nothing to report; failing, stale, stopped, erroring, denied or regressed collectors always keep every field.")] bool full_detail = false,
+        [Description("Every field on every row. One server: default compacts a HEALTHY collector with nothing to report; failing, stale, stopped, erroring, denied or regressed ones stay full. Fleet: see its note.")] bool full_detail = false,
         McpCollectorRunTimes? runTimes = null,
         [Description("With server_name \"*\": the one collector to report on every server (e.g. query_store, wait_stats). Required then; ignored for one server.")] string? collector_name = null,
         [Description("With server_name \"*\": hours of history, 1 to 168. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null)
@@ -330,7 +336,7 @@ public sealed class McpHealthTools
         /* #6074: server_name "*" is the fleet form, one collector's liveness on every enabled server (omitted still means the lone server). */
         if (server_name is not null && server_name.Trim() == "*")
         {
-            return await GetCollectionHealthFleetAsync(dataService, serverManager, collector_name, hours_back ?? 24);
+            return await GetCollectionHealthFleetAsync(dataService, serverManager, collector_name, hours_back ?? 24, full_detail);
         }
 
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
@@ -458,7 +464,7 @@ public sealed class McpHealthTools
                 rows_stored = r.RowsStored,
                 runs_with_rows = r.RunsWithRows,
                 productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),
-                last_success = r.LastSuccessTime?.ToString("o"),
+                last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
                 last_error = r.LastError,
                 /* #3010: WHEN that error was, which the field never carried. `last_error` is a single slot
                    holding the newest ERROR/PERMISSIONS message in the window, and it was served with no
@@ -475,8 +481,8 @@ public sealed class McpHealthTools
                    So all three ride together: the instant of the newest failure of either class, the
                    instant of the newest DENIAL specifically, and the derived answer to the only question a
                    reader actually has — is this current, or a fossil. */
-                last_error_at = r.LastErrorTime?.ToString("o"),
-                last_denied_at = r.LastDeniedTime?.ToString("o"),
+                last_error_at = McpHelpers.FormatUtcInstant(r.LastErrorTime),
+                last_denied_at = McpHelpers.FormatUtcInstant(r.LastDeniedTime),
                 denied_since_last_success = r.DeniedSinceLastSuccess,
                 /* #3017's third term, and the whole reason this waited for #3010. rows_stored = 0 spans
                    two collectors that want opposite actions: one that read and found nothing, and one
@@ -513,7 +519,7 @@ public sealed class McpHealthTools
                    unconditionally: on a HEALTHY row below the N=3 boundary it is what says how close this
                    collector is to it. */
                 regressed_from_productive = r.AnyRegression,
-                last_productive_at = r.LastProductiveTime?.ToString("o"),
+                last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),
                 rows_in_prior_7d = r.AnyRegression ? r.RowsStored : (long?)null,
                 regression_finding = r.AnyRegressionFinding,
                 zero_row_success_runs = r.TrailingZeroRowSuccessRuns,
@@ -643,16 +649,23 @@ public sealed class McpHealthTools
                WRITES nulls, so a property would ship analysis_caveats: null on every clean answer — and it reads
                the process-wide ledger because the scheduled sweep builds a fresh analysis service per pass.
                A different layer from the collector rows above: 43 healthy collectors above a family the pass timed out reading. */
-            /* #6180: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target. The
-               collectors are cut from the end to fit it, whole rows only, and the reply says how many it kept and how to
-               get the compact form that carries them all. */
+            /* #6180, #12204, #12214: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target.
+               Past the budget whole rows are left off by need: the appended rows first, then the healthy rows, the explained zeros, the
+               HEALTHY rows that need a look, the rows with a band other than HEALTHY, and last the rows with an error or a denial. The
+               logged rows come first in collectorRows and rank by their own state, the rows appended after them rank last, and the reply
+               says how many rows it kept and names every row it leaves off. */
             var collectorRows = result.ToList();
+            var cutEntries = collectorRows
+                .Select((row, index) => index < shownRows.Count
+                    ? (Row: row, Name: shownRows[index].CollectorName, Rank: CollectionHealthCutRank(shownRows[index]))
+                    : (Row: row, Name: McpResponseBudget.CollectorNameOf(row, McpHelpers.JsonOptions), Rank: McpResponseBudget.CutAppended))
+                .ToList();
             /* #6254: the Query Store collector's newest read source, when it has one (the row carries it from the health read). Empty with the
                replica setting off, and then the reply is the one it was before. */
             var readSources = rows
                 .Where(r => !string.IsNullOrWhiteSpace(r.ReadSource))
                 .ToDictionary(r => r.CollectorName, r => r.ReadSource!, StringComparer.Ordinal);
-            return McpResponseBudget.FitPrefix(collectorRows.Count, collectorCount => McpHelpers.WithCollectorReadSource(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(new
+            return McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, (keptEntries, leftOffEntries) => McpHelpers.WithCollectorReadSource(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(new
             {
                 server = resolved.DisplayName,
                 /* #7590: set only while the in-process check says the server is unreachable; the collector rows are the last runs from before. */
@@ -806,15 +819,16 @@ public sealed class McpHealthTools
                 collector_detail_note = full_detail
                     ? CollectorDetailNote.FullDetail
                     : CollectorDetailNote.Build(compactCount, shownRows.Count, partialCount, collectorRows.Count - shownRows.Count, explainedZeroCount),
-                /* #6180: the response-size cut, observed. Null note and false flag when every collector fit. */
-                truncated = collectorCount < collectorRows.Count,
-                collectors_returned = collectorCount,
+                /* #6180: the response-size cut, observed. Null note and false flag when every collector fit.
+                   #12204: a cut reply also carries collectors_omitted, the names of the rows left off, written after collectors_total. */
+                truncated = leftOffEntries.Count > 0,
+                collectors_returned = keptEntries.Count,
                 collectors_total = collectorRows.Count,
-                size_note = collectorCount < collectorRows.Count
-                    ? $"{collectorRows.Count - collectorCount} of {CountText.Plural(collectorRows.Count, "collector row")} {(collectorRows.Count - collectorCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Call again without full_detail: healthy collectors are then compacted and every collector fits."
+                size_note = leftOffEntries.Count > 0
+                    ? McpResponseBudget.CollectionHealthSizeNote(leftOffEntries.Count, collectorRows.Count, full_detail)
                     : null,
-                collectors = collectorRows.Take(collectorCount)
-            }, resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), readSources)).Json;
+                collectors = keptEntries.Select(e => e.Row).ToList()
+            }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), readSources)).Json;
         }
         catch (Exception ex)
         {
@@ -828,7 +842,7 @@ public sealed class McpHealthTools
     /// <summary>#6074: the fleet form of get_collection_health. The twin of Darling's <c>GetCollectionHealthFleetAsync</c>: the same
     /// <see cref="CollectorFleetLiveness.LivenessSql"/> over <c>v_collection_log</c>, the same <see cref="CollectorFleetLiveness.Build"/>.</summary>
     private static async Task<string> GetCollectionHealthFleetAsync(
-        LocalDataService dataService, ServerManager serverManager, string? collector_name, int hours_back)
+        LocalDataService dataService, ServerManager serverManager, string? collector_name, int hours_back, bool full_detail)
     {
         if (CollectorFleetLiveness.ValidateCollector(collector_name) is { } badCollector) return badCollector;
         var hoursError = McpHelpers.ValidateHoursBack(hours_back);
@@ -845,6 +859,11 @@ public sealed class McpHealthTools
                 return McpHelpers.Status("unavailable", "No enabled server is registered, so there is no fleet to report on.");
             }
 
+            /* #12147: a collector whose stopped-producing check measures quiet time against its cadence is judged at the interval it is
+               scheduled at on each server, the one the one-server rows carry. Every other collector keeps the shipped cadence. */
+            var scheduled = CollectorHealthClassifier.IsActivitySourcedCollector(collector) && CollectorScheduleDefaults.All.ContainsKey(collector)
+                ? dataService.CollectorFrequencyMinutes
+                : null;
             var servers = new List<CollectorFleetLiveness.ServerFacts>();
             foreach (var s in enabled)
             {
@@ -852,11 +871,15 @@ public sealed class McpHealthTools
                 servers.Add(new CollectorFleetLiveness.ServerFacts(
                     id, s.ServerName, string.IsNullOrWhiteSpace(s.DisplayName) ? null : s.DisplayName,
                     await McpEngineCapability.EngineEditionAsync(dataService, id), null,
-                    McpEngineCapability.AwsRdsKindOf(serverManager, id), McpEngineCapability.SqlMajorVersionOf(serverManager, id)));
+                    McpEngineCapability.AwsRdsKindOf(serverManager, id), McpEngineCapability.SqlMajorVersionOf(serverManager, id),
+                    FrequencyMinutes: scheduled is null
+                        ? null
+                        : CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, scheduled(id, collector), fleetOverride: null))));
             }
 
             var runs = await dataService.GetCollectorFleetLivenessAsync(collector, windowStart, windowEnd);
-            return CollectorFleetLiveness.Build(collector, hours_back, windowStart, windowEnd, servers, runs);
+            return CollectorFleetLiveness.Build(collector, hours_back, windowStart, windowEnd, servers, runs, fullDetail: full_detail);
         }
         catch (Exception ex)
         {
@@ -875,8 +898,7 @@ public sealed class McpHealthTools
 
     /// <summary>
     /// #5735: runs the skipped-cycle read and returns null when it fails, so the caller can degrade the block instead of losing
-    /// the payload. Cancellation propagates (the caller asked to stop); every other failure is logged once and swallowed.
-    /// Field-for-field Darling's twin.
+    /// the payload. Cancellation propagates, every other failure is logged once and swallowed.
     /// </summary>
     internal static async Task<SkippedCycleSummary?> ReadSkippedCyclesOrNullAsync(Func<Task<SkippedCycleSummary>> read)
     {
@@ -894,17 +916,16 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #5643: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. A late collection cycle skipped the slots it ran
-    /// through; the loop logs one <c>collection_cycle</c>/<c>SKIPPED</c> row per server for it. Zero is a real answer (status ok,
-    /// count_24h 0, the rest null); the block is always present, so a missing field never reads as "none". A read that failed is
-    /// <paramref name="s"/> null: status unavailable and every figure null, never a zero. Same fields, same order as Darling's twin.
+    /// #5643: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. Zero is a real answer (status ok, count_24h 0, the rest
+    /// null) and the block is always present. A failed read is <paramref name="s"/> null: status unavailable and every figure null,
+    /// never a zero. Same fields as Darling's twin.
     /// </summary>
     internal static object SkippedCyclesBlock(SkippedCycleSummary? s) => new
     {
         status = s is null ? SkippedCyclesUnavailable : SkippedCyclesRead,
         count_24h = s?.Count,
         slots_skipped_24h = s?.SlotsSkipped,
-        last_at = s?.LastAtUtc?.ToString("o"),
+        last_at = McpHelpers.FormatUtcInstant(s?.LastAtUtc),
         last_slowest_step = s?.LastSlowestStep,
         last_slowest_step_ms = s?.LastSlowestStepMs,
         last_message = s?.LastMessage
@@ -926,15 +947,20 @@ public sealed class McpHealthTools
        regressed rows to WARNING, #3819) and PermissionDeniedCount == 0 already implies
        DeniedSinceLastSuccess is false (it requires a PERMISSIONS run to exist), so neither is re-checked here
        — this predicate tests only what HealthStatus does NOT already cover. YieldCount is deliberately absent:
-       a yield retries and is benign by design (#1805), unlike the counts checked here. Field-for-field
-       Darling's twin. */
-    private static bool IsCollectionHealthCompactEligible(CollectorHealthRow r) =>
+       a yield retries and is benign by design (#1805), unlike the counts checked here. #12153: a newest run whose own
+       note says the collector never asked its source this cycle (IsDidNotLookNote) keeps the row out of the compact
+       shape, which has no note key; a resting collector's counters and "no new events" notes do not. The newest run's
+       note, not LastNote: a run that looked leaves either no note or a note without the did-not-look words, and LastNote
+       would keep the old one. When the newest run is not a SUCCESS its note is null and the row is judged by its other
+       signals. Field-for-field Darling's twin. */
+    internal static bool IsCollectionHealthCompactEligible(CollectorHealthRow r) =>
         r.HealthStatus == CollectorHealthClassifier.Healthy
         && r.ErrorCount == 0
         && r.SessionMissingCount == 0
         && r.ExtensionMissingCount == 0
         && r.PermissionDeniedCount == 0
         && r.AbandonedCount == 0
+        && !CollectorHealthClassifier.IsDidNotLookNote(r.LatestRunNote)
         && (r.RowsStored > 0 || CollectorHealthClassifier.IsEventCollector(r.CollectorName));
 
     /// <summary>#9086: the HEALTHY zero-row row whose output_finding explains the zero, so the note does not count it among the collectors that
@@ -944,11 +970,14 @@ public sealed class McpHealthTools
             r.HealthStatus, r.CollectorName, r.RowsStored, r.TotalRuns, r.ErrorCount, r.SessionMissingCount,
             r.ExtensionMissingCount, r.PermissionDeniedCount, r.AbandonedCount, r.NoteCount);
 
-    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
-    /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)
-    /// without the ~30 fields a row with nothing to report does not need. <c>compact: true</c> is the caller's
-    /// signal that this row was shortened — a full row never carries the property, so its mere presence is
-    /// unambiguous without a second lookup against <c>full_detail</c>.</summary>
+    /// <summary>#12204, #12214: how soon the row is left off when the reply is over the budget, from its own state, the one compact predicate,
+    /// the #9086 explained-zero predicate and its band (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field Darling's twin.</summary>
+    internal static int CollectionHealthCutRank(CollectorHealthRow r) =>
+        McpResponseBudget.CollectionHealthCutRank(
+            IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
+
+    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough to confirm the
+    /// collector is fine and cheap. <c>compact: true</c> marks a shortened row, a full row never carries the property.</summary>
     private static object CompactCollectionHealthRow(CollectorHealthRow r, CollectorRunTimeReading? runTime) => runTime is null
         ? new
         {
@@ -958,7 +987,7 @@ public sealed class McpHealthTools
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
         }
         /* #4938: a compact row exists to stay small, so two null keys on every one of ~40 rows would only make it
            bigger. A compact row carries the run time only when the collector has one, which is the row that needs it:
@@ -973,23 +1002,16 @@ public sealed class McpHealthTools
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
             run_at = (string?)runTime.RunAt,
             next_run_utc = runTime.NextRunUtcText,
         };
 
-    /// <summary>#4198: the shape a row that FAILS <see cref="IsCollectionHealthCompactEligible"/> gets by
-    /// default -- neither the full ~30-field shape nor <see cref="CompactCollectionHealthRow"/>'s "nothing to
-    /// report" seven. Previewing every free-text field alone could not clear the response budget on either
-    /// SKU's #4198 fixture (measured, not assumed), so the row itself is cut down to what says a collector is
-    /// wrong and since when. <c>partial_detail: true</c> is the caller's signal -- deliberately NOT
-    /// <c>compact</c>, whose meaning is "healthy, nothing to report": CollectionHealthPayloadBudgetLiveTests
-    /// and its Lite twin assert a row that needs a look never carries <c>compact</c>, specifically so a caller
-    /// scanning for <c>compact != true</c> never skips it, and reusing that marker here would defeat that check
-    /// silently. #5748: this row omits every key whose value is null, false or 0, so a missing key means exactly
-    /// that; the identity keys collector, status, partial_detail, total_runs and errors always stay. full_detail=true
-    /// restores every field named in the guide above, same as it does for a compact
-    /// row.</summary>
+    /// <summary>#4198: the shape a row that fails <see cref="IsCollectionHealthCompactEligible"/> gets by default, cut down to what
+    /// says a collector is wrong and since when. <c>partial_detail: true</c> marks it, deliberately not <c>compact</c>, which means
+    /// "healthy, nothing to report": a caller scanning for <c>compact != true</c> must never skip a row that needs a look
+    /// (CollectionHealthPayloadBudgetLiveTests). #5748: the row omits every key whose value is null, false or 0, except collector,
+    /// status, partial_detail, total_runs and errors. full_detail=true restores every field.</summary>
     internal static Dictionary<string, object?> PartialCollectionHealthRow(CollectorHealthRow r, CollectorRunTimeReading? runTime)
     {
         /* OutputFinding recomputes FormatOutputFinding's sentence on every access -- read it once rather than
@@ -1036,7 +1058,16 @@ public sealed class McpHealthTools
         AddUnlessDefault(row, "regression_finding", r.AnyRegressionFinding);
         /* #5646: the recovery sentence, with the last failure time. */
         AddUnlessDefault(row, "recovered_note", r.RecoveredNote);
-        AddUnlessDefault(row, "output_finding", McpHelpers.Truncate(outputFinding, OutputFindingPreviewLength));
+        /* #12153: a did-not-look note is a fixed short sentence, so it rides whole with the count of runs that left a note.
+           The gate is the newest run's own note. LastNote is the newest noted run's text, which is the newest run's note
+           except when two SUCCESS rows share the newest instant. Any other note stays off the partial row: a resting
+           collector writes one on most runs. Darling's twin. */
+        if (CollectorHealthClassifier.IsDidNotLookNote(r.LatestRunNote))
+        {
+            AddUnlessDefault(row, "last_note", r.LastNote);
+            AddUnlessDefault(row, "note_count", r.NoteCount);
+        }
+        AddUnlessDefault(row, "output_finding", McpHelpers.TruncateAtWord(outputFinding, OutputFindingPreviewLength));
         if (outputFinding is not null && outputFinding.Length > OutputFindingPreviewLength)
             row["output_finding_truncated"] = true;
         /* #4938: a partial row carries the run time only when the collector has one, like a compact row. A collector
@@ -1053,9 +1084,12 @@ public sealed class McpHealthTools
         return row;
     }
 
-    /// <summary>#7643: a partial row's time, the round-trip form to the whole second (its kind suffix kept). Field-for-field Darling's twin.</summary>
+    /// <summary>#7643: a partial row's time to the whole second. #11487: always UTC with the Z, like the full row's (a stored time is
+    /// Kind=Unspecified, and the "K" suffix printed nothing for it). Field-for-field Darling's twin.</summary>
     private static string? WholeSecond(DateTime? value) =>
-        value?.ToString("yyyy-MM-dd'T'HH:mm:ssK", System.Globalization.CultureInfo.InvariantCulture);
+        value is { } instant
+            ? DateTime.SpecifyKind(instant, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>#5748: adds a partial row's key unless the value is null, false or 0. Three overloads rather than one
     /// object check, so a number is compared as a number and a bool as a bool. Field-for-field Darling's twin.</summary>
@@ -1080,11 +1114,8 @@ public sealed class McpHealthTools
     /// does).</summary>
     private const int ErrorMessagePreviewLength = 500;
 
-    /// <summary>#4198: PartialCollectionHealthRow.output_finding's preview length -- shorter than
-    /// <see cref="ErrorMessagePreviewLength"/> because it previews a template sentence (FormatOutputFinding),
-    /// not a driver/engine error string, and because #4198 measured it as the single dominant cost on a fixture
-    /// where every row needs a look and the finding is populated on all of them (~600 B untruncated, on
-    /// average).</summary>
+    /// <summary>#4198: PartialCollectionHealthRow.output_finding's preview length, shorter than <see cref="ErrorMessagePreviewLength"/>
+    /// because it previews a template sentence and was the dominant cost on a fixture where every row needs a look.</summary>
     private const int OutputFindingPreviewLength = 200;
 
     [McpServerTool(Name = "get_collection_log"), Description("Raw per-run collector log: duration split into monitored-server and store-write time, rows, status, error. NEWEST FIRST by default; min_duration_ms flips it to SLOWEST FIRST, ranked by cost. hours_back is the ask; oldest/newest_returned_collection_time bound what you actually got, under a min_duration_ms floor that is the cost-ranked sample's age, not reach. Filters apply before the cap; truncated/run_count reflect matches. status is the failure filter: an unknown value is refused, never silently empty. get_collection_health is the rollup; this is the underlying runs. <<GUIDE>> Gets the RAW per-run collection log for a server, NEWEST FIRST by default and SLOWEST FIRST whenever min_duration_ms is supplied: one row per collector run with its total duration, the part spent querying the monitored server, the part spent writing to the local store, rows collected, status and any error. error_message is a preview by default (ErrorMessagePreviewLength characters, error_message_truncated marks a cut); full_text returns it whole. get_collection_health rolls these into a per-collector verdict; this is the underlying runs, which is what you need when the rollup says healthy and collection still looks wrong, or when you want to see what a collector was doing during a specific incident window. READ THE PAGE-SPAN FIELDS BEFORE CONCLUDING ANYTHING FROM THE ROWS. hours_back is the span you ASKED for; oldest_returned_collection_time and newest_returned_collection_time bound the page you GOT, and the row cap can make those wildly different: enough collectors writing often enough will satisfy a 24-hour request out of the last few seconds of activity. truncated says the cap bit; the two timestamps say what the page holds. THE TWO FIELDS MEAN DIFFERENT THINGS UNDER THE TWO ORDERINGS and the difference matters: under the default newest-first ordering the page is a contiguous slice of the window's tail, so oldest_returned_collection_time IS how far back this read reached; under a min_duration_ms floor the page is a cost-RANKED sample drawn from the whole window, so it tells you how old the slowest matching runs are and NOTHING about reach. Read order to know which you have. Neither field is a window floor: nothing here probes for the oldest row the window could have held. A read whose newest and oldest are seconds apart has told you nothing about the window you named, and raising limit does NOT fix it under the default ordering because the slow runs are not the recent ones: min_duration_ms is the knob for that, because supplying it ranks by duration instead of by time. All THREE filters are applied in SQL, BEFORE the cap, so truncated and run_count describe the MATCHING rows rather than the unfiltered window. order names which ordering you got, so a caller never has to infer it from the filters it sent. status IS THE FAILURE-HUNTING FILTER and the reason to reach for this tool during an incident: 'show me the failures' is the most common question asked of this log, and without it a caller pages the newest-first tail eyeballing status, which the page-span contract above explains cannot work, because the cap covers a fraction of the window and raising limit does not reach a failure that is not recent. Pass one of SUCCESS, SKIPPED, YIELDED, ABANDONED, ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING, WARNING (case-insensitive); an unknown value is REFUSED and the refusal names the whole set, rather than being applied as an equality filter that returns an empty page a caller would read as 'no failures'. get_collection_health is not this question's answer either: it carries one last_error per collector over a rollup, not the runs, their timestamps or their sequence, which is what says whether every collector failed at once or one collector failed all night. A status filter changes the page from a contiguous tail to a filtered one, so read the two page-span timestamps the same way you would under a duration floor. The filter you sent is echoed back as status_filter (not status, which on an empty result is the miss word instead), in the stored UPPERCASE spelling whatever case you sent. Two of those statuses are Darling-only in practice, EXTENSION_MISSING and WARNING are written by PostgreSQL collectors and the fleet-maintenance passes, neither of which exists on this SKU, and they are accepted rather than refused here so the vocabulary is ONE set on both products: a filter that matches nothing on this SKU is an honest empty answer, where a refusal would teach a caller the value does not exist. One precision on sql_duration_ms, which Darling's twin of this tool states at length: on the collectors that enumerate databases it is the driver's per-item stopwatch, which also wraps the per-database watermark refresh - a read against the LOCAL store, so a small part of it is not the monitored server. What does NOT apply here is the large part: this SKU never enables the deferred plan-XML or statement-text fetches, so none of the store probe or write-back that dominates Darling's figure for query_store is in this one, and there is nothing here to attribute. Five parameters carry more guidance than their 200-character cap allows; the rest of each below. collector_name: A name this server has never run returns the no-matches status rather than a quiet-window one. min_duration_ms: Applied in SQL before the cap. 0 is a real value: it admits every run and is how you ask for the whole window ranked by cost. A negative is refused. Omit for no floor and newest-first order. status: THE FAILURE FILTER, 'show me the failures' is what this log exists to answer, and paging the newest-first tail cannot reach a failure that is not recent. An unknown value is REFUSED, naming the accepted set, rather than applied as a filter that matches nothing. Omit for every status. server_name: Omitted, blank, or \"*\" reads the WHOLE FLEET (every enabled server's runs, merged and ranked together, each row carrying server_name) matching Darling's twin exactly (Lite has no (fleet) maintenance sentinel to protect). limit: Default McpResponseBudget.CollectionLogPerServerDefaultLimit (58) for one server, matching Darling's twin. The fleet-wide form (server_name omitted or \"*\") defaults instead to McpResponseBudget.CollectionLogFleetDefaultLimit, sized the same way; pass limit explicitly for more rows either way. read_source: a Query Store run that read a replica carries where its rows came from, for example \"replica 12, primary 2\"; absent on every other run." + McpHelpers.UtcStampsDescription)]
@@ -1237,23 +1268,27 @@ public sealed class McpHealthTools
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that collection is running and that the server is enabled; get_collection_health will be equally empty until it does.");
                 }
 
-                var emptyNotice = await NoticeAsync(emptyAnswer: true);
+                /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
+                var windowHoldsRuns = filtered && await dataService.CountRecentCollectionLogAsync(
+                    resolved.ServerId, hours, asOfUtc: windowEnd, collectorName: null, minDurationMs: null, status: null) > 0;
 
-                if (filtered)
+                if (windowHoldsRuns)
                 {
+                    var filteredNotice = await NoticeAsync(emptyAnswer: true);
                     return McpHelpers.Status(
                         "empty",
                         $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.",
-                        emptyNotice.AsHints());
+                        filteredNotice.AsHints());
                 }
 
-                return McpHelpers.Status(
+                var emptyNotice = await McpQueryTools.WindowNoticeAsync(
+                    () => Task.FromResult<DateTime?>(null), requestedStart, windowEnd, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
-                    McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
-                        coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
-                    emptyNotice.AsHints());
+                        coveredClaim: "."),
+                    emptyNotice.AsHints()));
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
@@ -1261,7 +1296,7 @@ public sealed class McpHealthTools
             var result = rows.Select(r => new
             {
                 collector = r.CollectorName,
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 duration_ms = r.DurationMs,
                 /*
                     The split matters more than the total: a collector slow because the monitored server
@@ -1362,11 +1397,9 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// The FLEET-WIDE form of <see cref="GetCollectionLog"/> (#4199), Darling's twin exactly: same
-    /// validations, same filters, same truncated/ordering contract, merged across every ENABLED server
-    /// instead of scoped to one, each row carrying which server it came from.
-    /// <para>#4966: no window-floor notice here. The one-server form says where THAT server's run log starts; this form
-    /// names no server and merges every enabled server's runs, so there is no single start to give.</para>
+    /// The fleet-wide form of <see cref="GetCollectionLog"/> (#4199), Darling's twin exactly, merged across every enabled server with
+    /// each row carrying its server.
+    /// <para>#4966: no window-floor notice here, since the form names no server and has no single start to give.</para>
     /// </summary>
     private static async Task<string> GetCollectionLogFleetAsync(
         LocalDataService dataService,
@@ -1433,16 +1466,17 @@ public sealed class McpHealthTools
                         $"No collector runs fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds.");
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
-                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.");
+                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
+                    new { window_state = "not_held" }));
             }
 
             var result = rows.Select(r => new
             {
                 server_name = r.ServerName,
                 collector = r.CollectorName,
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 duration_ms = r.DurationMs,
                 sql_duration_ms = r.SqlDurationMs,
                 store_duration_ms = r.DuckDbDurationMs,
@@ -1560,18 +1594,29 @@ public sealed class McpHealthTools
                 var healthyEmpty = everCollected
                     ? null
                     : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples");
+                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", (windowEnd.AddHours(-hours), windowEnd));
                 if (healthyEmpty != null)
                 {
                     /* #7005: the window notice rides every empty answer of this tool. */
                     return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status("empty", healthyEmpty), dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, "waiting_tasks");
                 }
 
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(everCollected
-                    ? McpHelpers.Status(
+                if (everCollected)
+                {
+                    /* #12940: the all-clear only for a window the store holds. #12959: a window before the first kept row names where the data starts. */
+                    var windowStart = windowEnd.AddHours(-hours);
+                    var notice = await McpQueryTools.EmptyWindowNoticeAsync(
+                        dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd, "waiting_tasks");
+                    return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "empty",
-                        $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")
-                    : McpHelpers.Status(
+                        McpQueryTools.QuietWindowMessage(
+                            notice,
+                            factual: $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
+                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")),
+                        dataService, notice, resolved.ServerId, windowStart, windowEnd);
+                }
+
+                return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "unavailable",
                         $"No waiting-task samples have EVER been recorded for {resolved.DisplayName}, so this is NOT an all-clear: there is nothing to read. Check that collection is running for this server before concluding it was quiet."),
                     dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, "waiting_tasks");
@@ -1595,28 +1640,42 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads two SEPARATE series in one answer: blocking
-    /// (the blocked process reports, with the always-on DMV blocking snapshots beside them) and deadlocks. Two rules, each
-    /// for what it joins. Inside the blocking series the floor is the EARLIER of the XE reports and the DMV snapshots
-    /// (<see cref="LocalDataService.EarlierCoverageFloor"/>, the grid's own also-covered rule): they measure the same thing,
-    /// so either one covering the window covers it. Between the two series the notice comes from the LATER floor
-    /// (<see cref="LocalDataService.LaterCoverageFloor"/>): they measure different things, and a series whose collector
-    /// started inside the window has an empty head that reads as "none happened" beside the other series' data, so the
-    /// other series being covered must not hide it. A null probe answer gives way to the other series' floor. Each probe
-    /// reads the column its series windows on (<c>event_time</c>, <c>deadlock_time</c>), so no row a bucket stands for is
-    /// older than its floor. A data answer over a window of 90 minutes or less starts no probe; an empty answer always
-    /// probes both.
+    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads blocking (blocked process reports and DMV snapshots) and
+    /// deadlocks. Within blocking the floor is the earlier of the two (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either
+    /// covering the window covers it. Across the two series it is the later (<see cref="LocalDataService.LaterCoverageFloor"/>): a series
+    /// started inside the window has an empty head that reads as "none happened". A null probe gives way to the other floor. Each probe
+    /// reads its series' window column. A data answer over 90 minutes or less starts no probe. An empty answer asks
+    /// <see cref="JudgeBlockingStatsAsync"/> instead.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
-        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd)
     {
         var requestedStart = windowEnd.AddHours(-hours);
         return McpQueryTools.WindowNoticeAsync(
             async () => LocalDataService.LaterCoverageFloor(
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, serverId, requestedStart, windowEnd),
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, serverId, requestedStart, windowEnd)),
-            requestedStart, windowEnd, "blocked_process_report and deadlocks", emptyAnswer: emptyAnswer);
+            requestedStart, windowEnd, "blocked_process_report and deadlocks");
     }
+
+    /// <summary>#12948: how much of the window each series of <c>get_blocking_stats</c> was watched. Either blocking collector can show blocking.</summary>
+    private static async Task<(WatchVerdict Blocking, WatchVerdict Deadlocks)> JudgeBlockingStatsAsync(
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool overRows)
+    {
+        var start = windowEnd.AddHours(-hours);
+        return (
+            WatchVerdict.Either(
+                await dataService.JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, windowEnd, overRows: overRows),
+                await dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", start, windowEnd, overRows: overRows)),
+            await dataService.JudgeWatchedRangeAsync(serverId, "deadlocks", start, windowEnd, overRows: overRows));
+    }
+
+    /// <summary>The <c>windows</c> block of <c>get_blocking_stats</c>: the state of each series (#12948).</summary>
+    private static object BlockingStatsWindows((WatchVerdict Blocking, WatchVerdict Deadlocks) watched) => new
+    {
+        blocking = new { state = watched.Blocking.State, note = watched.Blocking.Sentence },
+        deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
+    };
 
     [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingStats(
@@ -1673,26 +1732,39 @@ public sealed class McpHealthTools
                 var everRan =
                     await dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId)
                     || await dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId);
-                var emptyNotice = everRan
-                    ? await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd, emptyAnswer: true)
-                    : default;
+                /* #12948: the claim needs both series watched to the end of the window. */
+                var emptyWatched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: false);
+                var emptyNotice = McpQueryTools.WindowNotice(windowEnd.AddHours(-hours), windowEnd.AddHours(-hours), "blocked_process_report and deadlocks", emptyAnswer: true).Judged(WatchVerdict.Both(emptyWatched.Deadlocks, emptyWatched.Blocking), windowEnd);
                 /* #8146: this read spans the blocked-process reports and the deadlocks, so the ring-buffer loss of either collector rides the empty answer's hints. */
                 var emptyLoss = everRan ? RingBufferLossAnswer.Combine(
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd),
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd)) : null;
+                var span = $"recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}";
+                var chosen = database == null ? "" : McpDatabaseSelection.ForChosen(new[] { database });
+                var emptyTail = emptyNotice.WindowTruncated && emptyLoss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : "";
+                /* #13036: a half that was watched keeps its zero beside the half that was not. Darling's twin does the same. */
+                var oneHalf = McpHelpers.OneHalfWatched($"No blocking{chosen} {span}", emptyWatched.Blocking, $"No deadlocks {span}", emptyWatched.Deadlocks);
                 return RingBufferLossAnswer.AttachToHints(everRan
                     ? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        oneHalf is not null ? oneHalf + emptyTail : emptyNotice.QuietUnlessCut(
                             factual: database == null
-                                ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}"
-                                : $"No blocking{McpDatabaseSelection.ForChosen(new[] { database })} (and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
+                                ? $"No blocking or deadlocks {span}"
+                                : $"No blocking{chosen} (and no deadlocks, which are not limited by database) {span}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
-                            coveredClaim: emptyLoss is null
+                            coveredClaim: emptyLoss is not { } claimed
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + "."),
-                        emptyNotice.AsHints()), windowEnd.AddHours(-hours))
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.Claim(claimed) + ".",
+                            tail: emptyTail),
+                        new
+                        {
+                            effective_start = emptyNotice.EffectiveStart,
+                            effective_end = emptyNotice.EffectiveEnd,
+                            window_truncated = emptyNotice.WindowTruncated,
+                            window_state = emptyNotice.WindowState,
+                            truncation_note = emptyNotice.TruncationNote,
+                            windows = BlockingStatsWindows(emptyWatched),
+                        }), windowEnd.AddHours(-hours))
                     : McpHelpers.Status(
                         "unavailable",
                         $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."),
@@ -1700,6 +1772,7 @@ public sealed class McpHealthTools
             }
 
             var notice = await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd);
+            var watched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: true);
 
             /* #8146: the ring-buffer loss of the two collectors this read spans is a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(JsonSerializer.Serialize(new
@@ -1712,6 +1785,8 @@ public sealed class McpHealthTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                /* #12948: an empty series beside a full one is a zero only where its own collector watched. */
+                windows = BlockingStatsWindows(watched),
                 /* #5244: the database the blocking series is limited to (the deadlock series never is); null for all.
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,
@@ -1720,7 +1795,7 @@ public sealed class McpHealthTools
                 source = blocking.Count == 0 ? null : blocking[0].Source,
                 blocking_duration = blocking.Select(b => new
                 {
-                    time = b.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(b.Time),
                     event_count = b.EventCount,
                     total_duration_ms = b.TotalDurationMs,
                     max_duration_ms = b.MaxDurationMs,
@@ -1728,7 +1803,7 @@ public sealed class McpHealthTools
                 }),
                 deadlock_severity = deadlocks.Select(d => new
                 {
-                    time = d.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(d.Time),
                     victim_count = d.VictimCount,
                     /* Every process's wait, not just the victims' -- the Dashboard analyzer's semantics. */
                     total_wait_ms = d.TotalWaitMs,
@@ -1746,15 +1821,10 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// The product version string for <c>get_collection_health</c>'s <c>service</c> block — this assembly's
-    /// informational version (the one <c>Directory.Build.props</c> declaration every project inherits), with
-    /// any SemVer <c>+build</c> metadata suffix stripped and the prerelease suffix KEPT, falling back to the
-    /// assembly version. The twin of Darling's <c>DarlingCliCommands.ProductVersion</c>, which lives in the
-    /// Darling service assembly this SKU does not reference — and it must stay these mechanics rather than
-    /// the nearest local helper, because <c>VersionText.Normalize</c> (the display form the server list
-    /// uses) collapses to Major.Minor.Build and would strip the nightly's prerelease stamp, which is exactly
-    /// the part that distinguishes one nightly from the next. Pure (reads this assembly's own attributes),
-    /// and internal so the pin reads the value rather than trusting this sentence.
+    /// The product version string for <c>get_collection_health</c>'s <c>service</c> block: the assembly's informational version with the
+    /// SemVer <c>+build</c> suffix stripped and the prerelease suffix kept, else the assembly version. Twin of Darling's
+    /// <c>DarlingCliCommands.ProductVersion</c>. Not <c>VersionText.Normalize</c>, which collapses to Major.Minor.Build and would
+    /// strip the nightly's prerelease stamp.
     /// </summary>
     internal static string ProductVersion()
     {

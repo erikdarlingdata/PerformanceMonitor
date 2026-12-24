@@ -11,13 +11,10 @@ using System;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One poison wait type's delta since the previous collection. Canonical shared copy (Phase-5 A0) —
-/// Lite and the Dashboard previously carried member-identical local twins; both apps alias this type via
-/// a global using so call sites are unchanged.
-/// <para>Since #3539 A4 the shared <see cref="AlertEngine"/> no longer consumes this type: its Poison Wait
-/// alert reads <see cref="PoisonWaitAccumulation"/> (a window sum per wait type) through
-/// <see cref="IAlertReadAdapter.GetPoisonWaitAccumulationAsync"/>. The deprecated Dashboard's own alert
-/// loop and <see cref="AlertContextBuilders.BuildPoisonWaitContext"/> still use it, which is why it stays.</para>
+/// One poison wait type's delta since the previous collection. Shared by Lite and the Dashboard through a global
+/// using alias.
+/// <para>The shared <see cref="AlertEngine"/> reads <see cref="PoisonWaitAccumulation"/> instead (#3539). The deprecated
+/// Dashboard's alert loop and <see cref="AlertContextBuilders.BuildPoisonWaitContext"/> still use this type.</para>
 /// </summary>
 public class PoisonWaitDelta
 {
@@ -27,12 +24,10 @@ public class PoisonWaitDelta
     public double AvgMsPerWait { get; set; }
 
     /// <summary>
-    /// The wait_stats row's own collection_time — the collector's cadence, not the alert engine's.
-    /// AlertEngine keys its re-fire decision on this because the alert cooldown and the collector's
-    /// delivered cadence are independent clocks: at fleet load the collector can lag the cooldown,
-    /// and re-reading the SAME still-uncollected row is not a new observation of a standing
-    /// condition (unlike CPU, which is resampled every sweep) — it is the identical delta
-    /// computation surfacing twice.
+    /// The wait_stats row's own collection_time, the collector's cadence and not the alert engine's. AlertEngine keys
+    /// its re-fire decision on it: the cooldown and the collector's cadence are independent clocks, and re-reading the
+    /// same still-uncollected row is the identical delta surfacing twice, not a new observation (unlike CPU, which is
+    /// resampled every sweep).
     /// </summary>
     public DateTime CollectionTime { get; set; }
 }

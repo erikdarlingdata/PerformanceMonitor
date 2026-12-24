@@ -22,10 +22,9 @@ public sealed class HourlyRollupExportResult
 
 /// <summary>
 /// Exports one hourly-rollup optional table: the window's single raw read is appended into an in-memory DuckDB table
-/// named <c>raw</c> (the same appender loop <see cref="OptionalTableExporter"/> uses), then <see
-/// cref="RollupSql.Build"/> turns that into <c>rolled</c>, which is written out as exactly ONE Parquet part named
-/// after the spec's <c>Name</c> (e.g. <c>pg_statement_stats_hourly</c>), ordered by <c>server_name, hour</c> and then every other column. No raw
-/// part is ever written for an Hourly-grain table.
+/// <c>raw</c> (the loop <see cref="OptionalTableExporter"/> uses), <see cref="RollupSql.Build"/> builds <c>rolled</c>,
+/// and it is written as ONE Parquet part named after the spec's <c>Name</c>, ordered by <c>server_name, hour</c> then every
+/// other column. No raw part is written for an Hourly-grain table.
 /// </summary>
 public static class HourlyRollupExporter
 {
@@ -33,21 +32,17 @@ public static class HourlyRollupExporter
     private const string PartParquetOptions = "FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000, ROW_GROUP_SIZE_BYTES '64MB'";
 
     /// <summary>
-    /// How far before the window the read of a spec with Counter rules starts, so that each key's last sample before
-    /// the window is in the read: the longest collector cycle (15 minutes) plus slack. Those rows feed only the
-    /// counters' `_delta_hour_bridged` and are never counted (see <see cref="RollupSql.Build"/>).
+    /// How far before the window a Counter-rule read starts, so each key's last earlier sample is read: the longest collector
+    /// cycle (15 minutes) plus slack. Those rows feed only `_delta_hour_bridged` (see <see cref="RollupSql.Build"/>).
     /// </summary>
     public static readonly TimeSpan CounterBridgeLookback = TimeSpan.FromMinutes(20);
 
     /// <summary>
-    /// Reads <paramref name="reader"/>'s rows into a DuckDB table named <c>raw</c>, checks that every key and
-    /// rule column named by <paramref name="spec"/> is present in the discovered shape, builds
-    /// <c>rolled</c> via <see cref="RollupSql.Build"/>, and writes it as one sorted Parquet part under
-    /// <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="spec"/>.Name/. Rows before
-    /// <paramref name="fromUtc"/> are bridge samples for the counters (see <see cref="CounterBridgeLookback"/>): they
-    /// are read and appended, but only the counters' `_delta_hour_bridged` sees them.
-    /// <paramref name="tempDirectory"/> is where the working database and its spill folder live (default: the system temp
-    /// folder). A test passes its own empty folder so it sees only its own export's files (#10175).
+    /// Reads <paramref name="reader"/> into DuckDB table <c>raw</c>, checks that every key and rule column of
+    /// <paramref name="spec"/> is present, builds <c>rolled</c> via <see cref="RollupSql.Build"/> and writes one sorted Parquet
+    /// part under <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="spec"/>.Name/. Rows before
+    /// <paramref name="fromUtc"/> are bridge samples (see <see cref="CounterBridgeLookback"/>) seen only by `_delta_hour_bridged`.
+    /// <paramref name="tempDirectory"/> holds the working database and spill folder (default: system temp). A test passes its own (#10175).
     /// </summary>
     public static async Task<HourlyRollupExportResult> ExportAsync(
         RollupSpec spec,
@@ -68,11 +63,17 @@ public static class HourlyRollupExporter
 
         var requiredColumns = new List<string> { "server_name", spec.TimeColumn };
         requiredColumns.AddRange(spec.Key);
-        requiredColumns.AddRange(spec.Rules.SelectMany(RuleSourceColumns));
+        requiredColumns.AddRange(spec.Rules.Where(r => r.AbsentColumnType is null).SelectMany(RuleSourceColumns));
         if (spec.HasSampleInterval)
         {
             requiredColumns.Add("sample_interval_seconds");
         }
+
+        // A late-added rule (#12053) is not required: a store below the version that added its columns is exported with them NULL.
+        var absentLate = spec.Rules
+            .Where(r => r.AbsentColumnType is not null)
+            .SelectMany(r => RuleSourceColumns(r).Where(c => !discoveredNames.Contains(c)).Select(c => (Name: c, Type: r.AbsentColumnType!)))
+            .ToList();
 
         var missing = requiredColumns.Distinct(StringComparer.Ordinal)
             .Where(c => !discoveredNames.Contains(c))
@@ -111,6 +112,11 @@ public static class HourlyRollupExporter
 
                 appender.Close();
                 storeStopwatch.Stop();
+
+                foreach (var (name, type) in absentLate)
+                {
+                    Execute(connection, $"ALTER TABLE raw ADD COLUMN {QuoteIdentifier(name)} {type}");
+                }
 
                 var writeStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var rollupSql = RollupSql.Build(spec, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));

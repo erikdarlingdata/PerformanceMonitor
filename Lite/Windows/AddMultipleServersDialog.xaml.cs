@@ -24,13 +24,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// "Add Multiple Servers" — paste a server list, set one shared authentication + encryption block, optionally
-/// probe every server, and add all non-duplicate rows in one shot. SQL / service-principal credentials are
-/// entered ONCE and minted as a single shared <see cref="CredentialProfile"/> that every added row references
-/// (never N per-server secrets). Duplicates of already-monitored servers are skipped via the shared
-/// <see cref="ServerIdHelper"/> identity, case-folded. Deliberately excludes Entra MFA (an interactive popup
-/// per row is a popup storm — single-add remains the MFA path) and the single-dialog's per-server niceties
-/// (favorite, description, utility DB, read-only intent, monthly cost). The single AddServerDialog is not edited.
+/// "Add Multiple Servers": paste a list with one shared authentication and encryption block, optionally probe, and add
+/// non-duplicate rows. SQL and service-principal credentials become one shared <see cref="CredentialProfile"/>.
+/// Duplicates are found case-folded via <see cref="ServerIdHelper"/>. Entra MFA (a popup per row) and the single
+/// dialog's per-server fields are excluded.
 /// </summary>
 public partial class AddMultipleServersDialog : Window
 {
@@ -56,6 +53,12 @@ public partial class AddMultipleServersDialog : Window
 
     /// <summary>Number of rows that failed to build/add (per-row errors; the batch continues past them).</summary>
     public int FailedCount { get; private set; }
+
+    /// <summary>Number of lines the last Add could not read (#12969).</summary>
+    public int UnreadCount { get; private set; }
+
+    /// <summary>The profile an earlier Add of this window made, so the next Add with the same credentials uses it (#12969).</summary>
+    private (string Credentials, string ProfileId)? _madeProfile;
 
     public AddMultipleServersDialog(ServerManager serverManager, ProfileManager profileManager)
     {
@@ -365,7 +368,7 @@ public partial class AddMultipleServersDialog : Window
         // PlanAdditions then decides which built rows are added, skipped as duplicates, or collided.
         var built = new List<(BulkServerParseLine Line, ServerConnection Server)>();
         int failed = 0;
-        string? firstBuildError = null;
+        var notAdded = new Dictionary<int, string>();
 
         foreach (var line in result.Servers)
         {
@@ -373,8 +376,7 @@ public partial class AddMultipleServersDialog : Window
             if (server == null)
             {
                 failed++;
-                firstBuildError ??= buildError;
-                MarkRow(line.LineNumber, "Failed: " + buildError);
+                notAdded[line.LineNumber] = "Failed: " + buildError;
                 continue;
             }
             built.Add((line, server));
@@ -386,25 +388,16 @@ public partial class AddMultipleServersDialog : Window
         int collided = plan.Collisions.Count;
         foreach (var (line, holder) in plan.Collisions)
         {
-            MarkRow(line.LineNumber, CollisionRowStatus(holder));
+            notAdded[line.LineNumber] = CollisionRowStatus(holder);
         }
 
-        // (3) Zero survivors → no profile created (no orphan secret).
-        if (toAdd.Count == 0)
+        // (3) Create the ONE shared credential profile (SQL / SP only) when at least one new row survives, so no secret is orphaned.
+        var credentials = string.Join('\0', shared.AuthType, shared.Username, shared.Secret, shared.AzureClientId, shared.AzureTenantId, shared.NewProfileName);
+        if (shared.CreateProfile && toAdd.Count > 0 && _madeProfile is { } made && made.Credentials == credentials)
         {
-            AddedCount = 0;
-            SkippedCount = skipped;
-            CollidedCount = collided;
-            FailedCount = failed;
-            var collidedPart = collided > 0 ? $", {collided} collided" : string.Empty;
-            StatusText.Text = firstBuildError != null
-                ? $"No servers added: {firstBuildError}."
-                : $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped{collidedPart}).";
-            return;
+            foreach (var (_, server) in toAdd) server.CredentialProfileId = made.ProfileId;
         }
-
-        // (4) Create the ONE shared credential profile (SQL / SP only), now that ≥1 new row survives.
-        if (shared.CreateProfile)
+        else if (shared.CreateProfile && toAdd.Count > 0)
         {
             try
             {
@@ -419,6 +412,7 @@ public partial class AddMultipleServersDialog : Window
                     AzureTenantId = shared.AuthType == AuthenticationTypes.ServicePrincipal ? shared.AzureTenantId : null,
                 };
                 _profileManager.AddProfile(profile, shared.Username, shared.Secret);
+                _madeProfile = (credentials, profile.Id);
                 foreach (var (_, server) in toAdd) server.CredentialProfileId = profile.Id;
             }
             catch (Exception ex)
@@ -428,36 +422,69 @@ public partial class AddMultipleServersDialog : Window
             }
         }
 
-        // (5) Add each survivor; a per-row failure marks the row and continues the batch.
-        int added = 0;
+        // (4) Add each survivor; a per-row failure marks the row and continues the batch.
         foreach (var (line, server) in toAdd)
         {
             try
             {
                 _serverManager.AddServer(server, null, null);
-                added++;
+                AddedCount++;
             }
             catch (Exception ex)
             {
                 failed++;
-                MarkRow(line.LineNumber, "Failed: " + ex.Message);
+                notAdded[line.LineNumber] = "Failed: " + ex.Message;
             }
         }
 
-        AddedCount = added;
-        SkippedCount = skipped;
+        // Added and skipped lines leave the box, so they sum over every Add. The rest is counted again by the next Add.
+        SkippedCount += skipped;
         CollidedCount = collided;
         FailedCount = failed;
+        UnreadCount = result.Errors.Count;
 
-        if (added > 0)
+        if (notAdded.Count + result.Errors.Count > 0)
         {
-            DialogResult = true;
+            KeepNotAdded(result, notAdded);
+        }
+        else if (AddedCount > 0)
+        {
             Close();
-            return;
+        }
+        else
+        {
+            StatusText.Text = $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped).";
+        }
+    }
+
+    /// <summary>Leaves in the box only the lines that were not added (#12969), each marked with its reason. A line that could not be
+    /// read gets its reason from the preview.</summary>
+    private void KeepNotAdded(BulkServerParseResult result, Dictionary<int, string> notAdded)
+    {
+        var left = result.Servers.Where(s => notAdded.ContainsKey(s.LineNumber))
+            .Select(s => (s.LineNumber, s.RawText, Reason: notAdded[s.LineNumber]))
+            .Concat(result.Errors.Select(e => (e.LineNumber, e.RawText, Reason: "")))
+            .OrderBy(l => l.LineNumber)
+            .ToList();
+        PasteBox.Text = string.Join(Environment.NewLine, left.Select(l => l.RawText));
+        RefreshPreview();
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Reason.Length > 0) MarkRow(i + 1, left[i].Reason);
         }
 
-        var notAddedCollided = collided > 0 ? $", {collided} collided" : string.Empty;
-        StatusText.Text = $"No servers added ({CountText.Plural(skipped, "duplicate")}{notAddedCollided}, {failed} failed).";
+        StatusText.Text = CountsText() + ". The lines left in the box were not added.";
+    }
+
+    /// <summary>What this window has done, for its status line and the main window's.</summary>
+    internal string CountsText()
+    {
+        var text = AddedCount > 0 ? $"Added {CountText.Plural(AddedCount, "server")}" : "No servers added";
+        if (SkippedCount > 0) text += $", skipped {CountText.Plural(SkippedCount, "duplicate")}";
+        if (CollidedCount > 0) text += $", {CollidedCount} collided";
+        if (FailedCount > 0) text += $", {FailedCount} failed";
+        if (UnreadCount > 0) text += $", {CountText.Plural(UnreadCount, "line")} could not be read";
+        return text;
     }
 
     private void MarkRow(int lineNumber, string status)
@@ -594,17 +621,12 @@ public partial class AddMultipleServersDialog : Window
         _ => "Bulk credential"
     };
 
-    /// <summary>Maps one parsed row + the shared settings into a <see cref="ServerConnection"/> (the single
-    /// source of truth feeding BOTH the Test-All probes and the Add path). REJECTS any resolved
-    /// INTERACTIVE mode at this one choke point (the interactive belt) — no supported bulk path mints one,
-    /// but a hand-edited profiles.json could, and bulk would amplify it into a prompt storm.
+    /// <summary>Maps one parsed row plus shared settings into a <see cref="ServerConnection"/>, for both Test-All and
+    /// Add. Rejects interactive modes: a hand-edited profiles.json could mint one and bulk would make a prompt storm.
     ///
-    /// <para>The belt asks <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/> rather than testing
-    /// against <see cref="AuthenticationTypes.EntraMFA"/>, so a new interactive mode is rejected here on the
-    /// day it is added rather than on the day someone remembers to add it — the whitelist reasoning
-    /// <c>ServerStoreCredential.MapAuth</c> spells out, applied to the one gate bulk add has. Device code
-    /// makes the amplification worse than MFA does rather than the same: each row would mint its own code,
-    /// each code lives about three minutes, and they cannot be entered in parallel.</para></summary>
+    /// <para>Asks <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/>, not
+    /// <see cref="AuthenticationTypes.EntraMFA"/>, so a new interactive mode is rejected too (device code would need
+    /// a separate short-lived code per row).</para></summary>
     internal static (ServerConnection? Server, string? Error) BuildServerConnection(BulkServerParseLine row, BulkSharedSettings shared)
     {
         if (AuthenticationTypes.RequiresInteractiveSignIn(shared.AuthType))
@@ -653,16 +675,12 @@ public partial class AddMultipleServersDialog : Window
         IReadOnlyList<(BulkServerParseLine Line, ServerConnection Holder)> Collisions);
 
     /// <summary>
-    /// Decides a built batch against the servers already monitored (#4789). The dedupe gate is seeded from the
-    /// existing servers' REAL (name, db, ro) keys, and each candidate's key derives FROM THE BUILT row (one
-    /// composition feeds the gate AND the stored identity); candidates are always read-write. First occurrence in
-    /// the paste wins.
+    /// Decides a built batch against monitored servers (#4789). The dedupe gate is seeded from their (name, db, ro)
+    /// keys, and each candidate's key comes from the built row. Candidates are read-write. First occurrence wins.
     ///
-    /// <para>A row whose storage name is already there, or already in the batch, is a duplicate (the same server
-    /// again). Otherwise its id is derived, and when a DIFFERENT server (an existing one, or a row accepted earlier
-    /// in this paste) already holds it the row collides: adding it would make both collect into one history. A
-    /// collided row's key stays out of the gate, so a repeat of the same line collides again instead of reading as
-    /// a duplicate of a server that was never added. Pure, so the batch decision pins without a window.</para>
+    /// <para>A storage name already there or in the batch is a duplicate. Otherwise, if a different server holds the
+    /// derived id, the row collides, and its key stays out of the gate so a repeat collides again. Pure, so it is
+    /// testable without a window.</para>
     /// </summary>
     internal static AdditionPlan PlanAdditions(
         IEnumerable<(BulkServerParseLine Line, ServerConnection Server)> built,
@@ -697,10 +715,9 @@ public partial class AddMultipleServersDialog : Window
     }
 
     /// <summary>
-    /// The server a batch row must not be added beside (#4789): one, among the servers already monitored and the
-    /// rows accepted so far, that holds the id the row would derive but is a DIFFERENT server (a different
-    /// storage name). <c>null</c> when the id is free, or held only by the same server, which the dedupe gate
-    /// reports as a duplicate before this is asked.
+    /// The server a batch row must not be added beside (#4789): one, among the monitored servers and the rows accepted so
+    /// far, that holds the id the row would derive but is a different server. <c>null</c> when the id is free or held only by
+    /// the same server, which the dedupe gate reports as a duplicate first.
     /// </summary>
     internal static ServerConnection? FindIdCollision(
         ServerConnection row, IEnumerable<ServerConnection> existing, IEnumerable<ServerConnection> acceptedRows)

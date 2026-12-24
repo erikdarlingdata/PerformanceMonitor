@@ -14,10 +14,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class CustomViewValidation
 {
     /// <summary>
-    /// The declared parameters of every read a v1 read panel may name (#6390 S5): read name to its parameters (name, and whether it is
-    /// required), in the order the Service's catalog (<c>DarlingWebEndpoints.CatalogDescriptors</c>) gives them. The Service validates
-    /// against its catalog through the <c>readParams</c> delegate; the Viewer has no catalog, so it validates against this table, and
-    /// a test pins every entry equal to the catalog's, so both surfaces give one refusal text.
+    /// The declared parameters of every read a v1 read panel may name (#6390 S5): read name to its parameters (name, and whether
+    /// required), in the order the Service's catalog (<c>DarlingWebEndpoints.CatalogDescriptors</c>) gives them. The Viewer has no catalog,
+    /// so it validates against this table, and a test pins every entry equal to the catalog's.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<ReadPanelParam>> SharedReadParams =
         new Dictionary<string, IReadOnlyList<ReadPanelParam>>(StringComparer.Ordinal)
@@ -69,7 +68,7 @@ public static partial class CustomViewValidation
             ["get_memory_clerks"] = new ReadPanelParam[] { new("server", false) },
             ["get_memory_stats"] = new ReadPanelParam[] { new("server", false) },
             ["get_perfmon_stats"] = new ReadPanelParam[] { new("server", false), new("counter_name", false), new("instance_name", false) },
-            ["get_query_heatmap"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("metric", false), new("database_name", false), new("bucket_minutes", false), new("limit", false), new("as_of", false) },
+            ["get_query_heatmap"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("metric", false), new("database_name", false), new("bucket_minutes", false), new("limit", false), new("as_of", false), new("texts_on_demand", false) },
             ["get_query_store_regressions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_query_store_clutter"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("include_fleet_median", false), new("as_of", false), new("database_name", false) },
             ["get_resource_use_by_tag"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("tag", false), new("limit", false), new("as_of", false) },
@@ -87,7 +86,7 @@ public static partial class CustomViewValidation
             ["get_tempdb_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_top_procedures_by_cpu"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("top", false), new("database_name", false), new("order_by", false), new("as_of", false), new("detail", false), new("tag", false) },
             ["get_top_queries_by_cpu"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("top", false), new("database_name", false), new("parallel_only", false), new("min_dop", false), new("order_by", false), new("as_of", false), new("detail", false), new("tag", false) },
-            ["get_pg_top_queries"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false) },
+            ["get_pg_top_queries"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false), new("group_by", false), new("window_start", false), new("window_end", false) },
             ["get_pg_plans"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("query_id", false), new("full_text", false), new("as_of", false) },
             ["get_pg_plan_capture_readiness"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_logging_audit"] = new ReadPanelParam[] { new("server", false) },
@@ -102,22 +101,43 @@ public static partial class CustomViewValidation
             ["get_pg_kernel_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_pg_predicate_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_pg_index_bloat"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("answered_only", false), new("as_of", false) },
+            ["get_pg_cron_jobs"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("failed_only", false), new("limit", false), new("as_of", false) },
+            ["get_pg_index_gaps"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("kind", false), new("limit", false), new("as_of", false) },
+            ["get_pg_top_functions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("order", false), new("limit", false), new("as_of", false) },
+            ["get_pg_index_candidates"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("as_of", false) },
+            ["get_pg_subscriptions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("subscription_name", false), new("limit", false), new("as_of", false) },
+            ["get_pg_wraparound_tables"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("limit", false), new("as_of", false) },
+            ["get_pg_disk_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
+            ["get_pg_autovacuum_workers"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
+            ["get_pg_progress"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_pg_capacity_forecast"] = new ReadPanelParam[] { new("server", false), new("as_of", false) },
+            ["get_pg_sequence_capacity"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("min_percent_used", false), new("database_name", false), new("limit", false), new("as_of", false) },
             ["get_pg_column_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_buffer_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_extensions"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("database_name", false), new("as_of", false) },
             ["get_pg_lock_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_pg_connections"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("group_by", false), new("limit", false), new("as_of", false) },
+            ["get_pg_connection_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_host_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_write_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_server_config"] = new ReadPanelParam[] { new("server", false), new("limit", false), new("include_defaults", false) },
             ["get_pg_server_config_changes"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_deadlocks"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_deadlock_detail"] = new ReadPanelParam[] { new("server", false), new("deadlock_hash", false), new("limit", false) },
+            ["get_pg_instance_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("event_kind", false), new("limit", false), new("as_of", false) },
             ["get_pg_log_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("family", false), new("min_severity", false), new("limit", false), new("as_of", false) },
             ["get_pg_wait_trend"] = new ReadPanelParam[] { new("server", false), new("wait_event", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_wait_load_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_query_duration_trend"] = new ReadPanelParam[] { new("server", false), new("queryid", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_query_detail"] = new ReadPanelParam[] { new("server", false), new("queryid", false), new("database", false), new("hours", false), new("as_of", false) },
             ["get_pg_io_trend"] = new ReadPanelParam[] { new("server", false), new("backend_type", false), new("context", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_server_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_checkpoint_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_database_trend"] = new ReadPanelParam[] { new("server", false), new("database", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_standby_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_replication_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_blocking"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_pg_blocking_tree"] = new ReadPanelParam[] { new("server", false), new("captured_at", true) },
             ["get_pg_database_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_index_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_table_bloat"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },

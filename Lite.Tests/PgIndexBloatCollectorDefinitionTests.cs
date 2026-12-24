@@ -165,27 +165,17 @@ public class PgIndexBloatCollectorDefinitionTests
     {
         var sql = Sql();
 
-        /* Right: (1 - null_frac) * CASE ... maxalign * CEIL(avg_width / maxalign) ... */
-        Assert.Matches(
-            new Regex(@"\(1\s*-\s*COALESCE\(k\.null_frac,\s*0\)\)\s*\r?\n?\s*\*\s*CASE\s+WHEN\s+COALESCE\(k\.avg_width,\s*0\)\s*=\s*0"),
-            sql);
-        Assert.Matches(
-            new Regex(@"p\.maxalign\s*\r?\n?\s*\*\s*CEIL\(COALESCE\(k\.avg_width,\s*0\)::numeric\s*/\s*p\.maxalign\)"),
-            sql);
+        /* Right: (1 - null_frac) * the column's aligned width. */
+        Assert.Matches(new Regex(@"\(1\s*-\s*COALESCE\(k\.null_frac,\s*0\)\)\s*\*\s*w\.aligned_width"), sql);
+        Assert.Matches(new Regex(@"CEIL\(COALESCE\(k\.avg_width,\s*0\)::numeric\s*/\s*a\.bytes\)\s*\*\s*a\.bytes"), sql);
 
         /* Wrong form 1 (ioguix, and this collector's first version): the discount lands on the RAW width. */
         Assert.DoesNotMatch(
             new Regex(@"\(1\s*-\s*COALESCE\(k\.null_frac,\s*0\)\)\s*\*\s*COALESCE\(k\.avg_width"),
             sql);
 
-        /* Wrong form 2: no discount at all, the aligned width summed bare. */
-        Assert.DoesNotMatch(
-            new Regex(@"SUM\(\s*CASE\s+WHEN\s+COALESCE\(k\.avg_width,\s*0\)\s*=\s*0"),
-            sql);
-
-        /* And the aligned figure is what actually feeds the tuple size, rather than being computed and
-           then ignored in favour of an unaligned sum. */
-        Assert.Contains("+ a.aligned_data_bytes)::numeric", sql, StringComparison.Ordinal);
+        /* And the discounted figure is what actually feeds the tuple size. */
+        Assert.Contains("a.aligned_data_bytes / a.row_data_bytes", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

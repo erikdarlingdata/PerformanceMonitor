@@ -19,10 +19,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The pieces that keep a task's caller the caller who made it (#9563). A task runs after its HTTP request has ended, and the request's
-/// <c>HttpContext</c> is recycled then. Darling reads the caller's token (named token, data detail level, front door header) through
-/// <see cref="IHttpContextAccessor"/> when a tool call resolves its services, so a task that ran with no context would be served at the
-/// service's level, not its caller's: a token narrowed to metadata only would read a full-detail result as a task.
+/// Keeps a task's caller the caller who made it (#9563). A task runs after its HTTP request ended and the request's <c>HttpContext</c>
+/// is recycled. Darling reads the caller's token, data detail level and front door header through <see cref="IHttpContextAccessor"/>,
+/// so a task with no context would be served at the service's level: a metadata-only token would read a full-detail result.
 /// </summary>
 internal static class DarlingMcpTaskContext
 {
@@ -36,11 +35,10 @@ internal static class DarlingMcpTaskContext
         "analyze_procedure_plan",
     };
 
-    /// <summary>The caller a task belongs to: the named token that made the call (a name is unique among the served tokens), or one shared
-    /// identity for the legacy single token and for a host that serves no token, each with the data detail level the request is served at.
-    /// The level is part of the key because a front door narrows it per request (<see cref="DarlingMcpTokenSet.DataDetailHeader"/>): a task made
-    /// at full detail must not be read back by a request served at metadata only, which would return the full result (#9563). A request at
-    /// another level reads the id as an unknown task. Two requests of the same token at the same level are the same caller.</summary>
+    /// <summary>The caller a task belongs to: the named token that made the call (names are unique among served tokens), or one shared
+    /// identity for the legacy token and for a host serving no token, each with the data detail level the request is served at.
+    /// The level is part of the key because a front door narrows it per request (<see cref="DarlingMcpTokenSet.DataDetailHeader"/>), and a
+    /// task made at full detail must not be read back at metadata only (#9563). A request at another level reads the id as unknown.</summary>
     internal static string CallerOf(MessageContext context)
     {
         var level = context.Services?.GetService<McpDataDetailSetting>()?.Mode;

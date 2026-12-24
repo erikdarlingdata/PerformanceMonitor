@@ -32,10 +32,9 @@ public enum ViewerRunItemKind
 public sealed record ViewerRunItem(ViewerRunItemKind Kind, string Title, string? Text, string? Viz, JsonObject? Body);
 
 /// <summary>
-/// #6390 S6: turns a stored Custom View definition into the items the viewer runs, and a run payload into what it draws. The run
-/// body is built the way the web's <c>compose.js</c> builds it (<c>buildRunBody</c> / <c>toRunPanel</c>: the compose fields only, the
-/// view's variables and default values, the scoped server, the view or panel window), so the same panel gets the same
-/// <c>/api/compose/run</c> payload from <see cref="ViewerDataService.RunComposedPanelAsync"/> and from the web.
+/// #6390 S6: turns a stored Custom View definition into the items the viewer runs, and a run payload into what it draws. The
+/// run body is built as the web's <c>compose.js</c> builds it (<c>buildRunBody</c> / <c>toRunPanel</c>), so the same panel gets
+/// the same <c>/api/compose/run</c> payload from <see cref="ViewerDataService.RunComposedPanelAsync"/> and from the web.
 /// </summary>
 public static class ViewerCustomViewRun
 {

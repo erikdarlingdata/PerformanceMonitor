@@ -11,32 +11,23 @@ using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Alerting;
 
-/// <summary>
-/// One alert firing as the log writes it: the line, and whether it is a recovery (#10047).
-/// </summary>
+/// <summary>One alert firing as the log writes it (#10047).</summary>
 /// <param name="Line">The text to log.</param>
-/// <param name="IsRecovery">
-/// True when the firing is a recovery notice ("Server Restored", "Capture Restored"). The caller logs it at
-/// Information. Every other firing is a condition that went wrong and is logged at Warning.
-/// </param>
+/// <param name="IsRecovery">True for a recovery notice ("Server Restored", "Capture Restored"), logged at Information. Any other firing is logged at Warning.</param>
 public readonly record struct AlertFiringLogEntry(string Line, bool IsRecovery);
 
 /// <summary>
-/// The one place that decides how a FIRING reads in the log (#10047). A recovery delivered as an alert of its own
-/// ("Server Restored" is fired with no severity, and the shared map renders it as RESOLVED) used to be logged as
-/// <c>ALERT TRIGGERED [Warning]</c> at Warning level like a real fault. That put a clear in the Windows event log
-/// and in the start's warning count, which <see cref="AlertFiringLog"/> (#1681, #6215) keeps for a condition that
-/// went wrong. The log lines stay in <see cref="AlertFiringLog"/>. This picks which one, and returns the answer
-/// as data because the callers log through two stacks (<c>ILogger</c> in the engine and Darling, Lite's
-/// <c>AppLogger</c>). Delivery is not touched.
+/// Decides how a firing reads in the log (#10047). A recovery ("Server Restored" fires with no severity) must not log as
+/// <c>ALERT TRIGGERED [Warning]</c>, which would count in the Windows event log and the start's warning count
+/// (<see cref="AlertFiringLog"/>, #1681, #6215). Returns data because the callers log through two stacks
+/// (<c>ILogger</c> in the engine and Darling, Lite's <c>AppLogger</c>).
 /// </summary>
 public static class AlertFiringLine
 {
     /// <summary>
     /// The log entry for an alert that just fired. A metric name <see cref="AlertMetricClassifier.IsResolution"/>
-    /// accepts is a recovery: its line is <see cref="AlertFiringLog.Resolved"/>, with <paramref name="recoveryMessage"/>
-    /// when the caller has a better one than <paramref name="shortMessage"/>. Any other name gets
-    /// <see cref="AlertFiringLog.Fired"/> exactly as before.
+    /// accepts is a recovery: its line is <see cref="AlertFiringLog.Resolved"/>, using <paramref name="recoveryMessage"/>
+    /// when given. Any other name gets <see cref="AlertFiringLog.Fired"/>.
     /// </summary>
     public static AlertFiringLogEntry For(
         string serverName, string metricName, string severity, string? shortMessage, bool muted, bool held = false,

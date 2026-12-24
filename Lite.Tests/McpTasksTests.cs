@@ -22,6 +22,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -75,7 +76,9 @@ public sealed class McpTasksTests : IClassFixture<SharedDuckDbFixture>, IDisposa
 
     private static Task<McpClient> ClientAsync(WebApplication app, string token, bool withTasks)
     {
-        var options = new McpClientOptions();
+        /* The default 5 s discover probe falls back to initialize on a busy machine, and that protocol version has no tasks:
+           the call then answers in place, with no task handle. */
+        var options = new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan };
         if (withTasks)
         {
             options.Capabilities = new ClientCapabilities
@@ -122,6 +125,7 @@ public sealed class McpTasksTests : IClassFixture<SharedDuckDbFixture>, IDisposa
 
         var answer = await tasks.CallToolAsTaskAsync(new CallToolRequestParams { Name = "analyze_server" }, TestContext.Current.CancellationToken);
         Assert.True(answer.IsTask, "a client that sent the Tasks extension gets a task handle");
+        Assert.Equal((int)McpTasks.PollInterval.TotalMilliseconds, answer.TaskCreated!.PollIntervalMs);
 
         var finished = Assert.IsType<CompletedTaskResult>(await UntilFinishedAsync(tasks, answer.TaskCreated!.TaskId));
         Assert.Equal(synchronous, TextOf(finished.Result.Deserialize<CallToolResult>(McpJsonUtilities.DefaultOptions)!));

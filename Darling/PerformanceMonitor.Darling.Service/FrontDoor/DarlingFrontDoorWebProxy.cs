@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -29,34 +30,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The front door's web routes (#6840): they replace the dashboard's own endpoint map when the service runs as a front door, so one
-/// web address serves the pages and sends each <c>/api/*</c> call to the store it belongs to. The sign-in, the OIDC leg, the role gate,
-/// the Host guard and the session cookie are the web host's own and run before any route here: a request reaches this class only
-/// after it has passed them, and a read-only role never gets a change through.
-///
-/// <para><b>Routes.</b> <c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door</c> and <c>GET /api/front-door/locate</c> are
-/// answered here, and every <c>/api/mcp-tokens</c> path is answered with a 404 (#8737). Every other <c>/api/*</c> call is forwarded to one store. <c>/auth/*</c> and the static pages are never forwarded.</para>
-///
-/// <para><b>Which store.</b> The <c>X-Darling-Store</c> header (a configured name, else 400), then <c>?server=</c> through the
-/// directory, then the only configured store. A name found in more than one store is refused with 409 and nothing is sent. A change
-/// (anything but GET) needs the header or a server name that matches exactly, and never falls back to the only store. A call with no
-/// store gets 400 <c>store_required</c> and the list.</para>
-///
-/// <para><b>What crosses.</b> Out: <c>Accept</c>, <c>Accept-Language</c>, <c>Content-Type</c>, the body, and the store's own session
-/// cookie from <see cref="DarlingFrontDoorWebSession"/>. Nothing else is copied, so the browser's cookie, <c>Authorization</c>,
-/// <c>Origin</c>, <c>Referer</c>, <c>X-Forwarded-*</c> and <c>X-Darling-Store</c> never reach a store, and <c>Host</c> is the store's
-/// own. Back: the status, <c>Content-Type</c>, <c>Retry-After</c> and the body, streamed. A store's <c>Set-Cookie</c> and its security
-/// headers are dropped: a browser never holds a store's session, and the front door's own headers are the ones on every answer. An
-/// answer whose type is not JSON is sent as a download (<see cref="CopyContentType"/>), so it never opens as a page on the front
-/// door's address.</para>
-///
-/// <para><b>A viewer's role at the store.</b> The store's session is the shared token's, which can edit. For a person whose seat cannot
-/// edit, every forwarded request carries <see cref="DarlingWebSeat.FrontDoorRoleHeader"/>, and the store answers it as a reads-only
-/// caller (<see cref="DarlingWebSeat.ApplyFrontDoorRole"/>): its own handlers refuse what they refuse a viewer and report a viewer's
-/// flags. A successful (2xx) answer without <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is refused with 502, because a
-/// store on a build without this support would have answered as the shared-token seat. An answer that is not successful carries the
-/// store's own refusal and no data, and a store sends some of those before its sign-in gate runs (its Host check, a rate limit, a
-/// throttle), so it passes on as it is.</para>
+/// The front door's web routes (#6840). They run after sign-in, OIDC, role gate, Host guard and session cookie, so a read-only
+/// role never gets a change through.
+/// <para><c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door[/locate]</c> are answered here,
+/// <c>/api/mcp-tokens</c> is a 404 (#8737), other <c>/api/*</c> calls go to one store, <c>/auth/*</c> and static pages never.</para>
+/// <para>Store: the <c>X-Darling-Store</c> header (unknown is 400), then <c>?server=</c>, then the only store. An ambiguous name is
+/// 409. A change needs the header or an exact server name. No store is 400 <c>store_required</c>.</para>
+/// <para>Of the caller's request, only an allowlist of headers, the body and the store's own session cookie go to a store.
+/// A store's <c>Set-Cookie</c> and security headers are dropped, and a non-JSON answer is sent as a download so it never
+/// opens as a page on this address.</para>
+/// <para>The store session is the shared token's, which can edit. For a seat that cannot, requests carry
+/// <see cref="DarlingWebSeat.FrontDoorRoleHeader"/>, and a 2xx without <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is
+/// refused with 502 (that build would answer as the shared seat). Non-success answers pass on, some precede the store's
+/// sign-in.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorWebProxy
 {
@@ -250,7 +236,8 @@ internal sealed class DarlingFrontDoorWebProxy
     /// <summary>The store list with each store's health, and, where the store said so, its <c>admin_writes_off</c> and <c>managed_store</c>: the
     /// page takes both from the store in use, as it does from the store's own <c>/api/session</c> when it is not behind a front door, so a
     /// store running with Admin writes off draws no Admin write controls and names the right switch. Each entry also carries the store's
-    /// <c>service_build</c> (#9203) when it said one. A store that is down or did not say has no such key.</summary>
+    /// <c>service_build</c> (#9203) when it said one. A store that is down or did not say has no such key. <c>postgres_count</c> is how many of the
+    /// store's <c>server_count</c> servers it lists as PostgreSQL, which the Fleet page sizes a section's loading strip by (#12567).</summary>
     private async Task StoresAsync(HttpContext context)
     {
         var states = _directory.Stores;
@@ -264,6 +251,7 @@ internal sealed class DarlingFrontDoorWebProxy
                 ["name"] = state.Store.Name,
                 ["health"] = HealthWord(state.Health),
                 ["server_count"] = state.Servers.Count,
+                ["postgres_count"] = state.PostgresServers,
                 ["last_ok_utc"] = state.LastOkUtc is { } last
                     ? DateTime.SpecifyKind(last, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
                     : null,
@@ -511,6 +499,16 @@ internal sealed class DarlingFrontDoorWebProxy
                     context.Response.Headers.RetryAfter = retryAfter.ToArray();
                 }
 
+                /* #11931: a store writes Server-Timing on its /api/read/* answers (#11848). It goes to the browser as the store wrote it,
+                   plus fd: the time from just before the call to the store (after the store is resolved and the body is read, and counting a sign-in
+                   and the one 401 retry) to the store's answer headers, so the hop shows beside the store's own total. A store that wrote none (a page before sign-in, another route, an older build) adds nothing. */
+                if (response.Headers.TryGetValues("Server-Timing", out var serverTiming))
+                {
+                    var fdMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    context.Response.Headers["Server-Timing"] =
+                        string.Join(", ", serverTiming) + ", fd;dur=" + fdMs.ToString("0.0", CultureInfo.InvariantCulture);
+                }
+
                 await response.Content.CopyToAsync(context.Response.Body, ct);
                 return;
             }
@@ -568,11 +566,9 @@ internal sealed class DarlingFrontDoorWebProxy
     }
 
     /// <summary>
-    /// Copies a store's <c>Content-Type</c> (#6840). JSON passes as it is: it is what every dashboard read answers, and the front door's
-    /// own <c>X-Content-Type-Options: nosniff</c> keeps a browser from reading it as anything else. Any other type, or none, is sent as
-    /// a download (<c>Content-Disposition: attachment</c>, plus <c>nosniff</c> on the answer itself): a page's own fetch reads the body
-    /// the same either way, but an answer that was changed on a plain http link to a store, to <c>text/html</c> or a script, never runs
-    /// on the front door's address, which holds a session for every store.
+    /// Copies a store's <c>Content-Type</c> (#6840). JSON passes as is, with <c>X-Content-Type-Options: nosniff</c>. Any other type,
+    /// or none, is sent as a download (<c>Content-Disposition: attachment</c> plus <c>nosniff</c>), so an answer altered on a plain
+    /// http link to <c>text/html</c> or a script never runs on the front door's address, which holds a session for every store.
     /// </summary>
     internal static void CopyContentType(MediaTypeHeaderValue? contentType, HttpResponse response)
     {

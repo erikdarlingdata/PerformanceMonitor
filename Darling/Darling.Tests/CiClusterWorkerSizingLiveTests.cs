@@ -41,8 +41,8 @@ namespace Darling.Tests;
 /// from our bundled runtime and should be shaped like a managed store".</para>
 ///
 /// <para>Asserted as a FLOOR, not equality: over-provisioning costs a few MB of idle worker slots and races
-/// nothing, while under-provisioning is the defect. The exact-equality pin belongs on the workflow file, where
-/// <see cref="CiClusterWorkerSizingTests"/> keeps it.</para>
+/// nothing, while under-provisioning is the defect. <see cref="CiClusterWorkerSizingTests"/> holds the workflow files to
+/// the same floor.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class CiClusterWorkerSizingLiveTests

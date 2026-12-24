@@ -51,7 +51,7 @@ public sealed class AgPrimaryReplicaRungTests
         {
             /* Fresh: the generated table already carries the column (from the collector's payload) and the rung's ALTER no-ops. */
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             var freshColumns = await ColumnOrderAsync(connection, ct);
             Assert.Equal("primary_replica", freshColumns[^1]);
             Assert.Equal("group_id", freshColumns[^2]);
@@ -69,7 +69,7 @@ public sealed class AgPrimaryReplicaRungTests
                 + "VALUES (" + CollectionIdGenerator.Next() + ", timestamp '2026-10-19 10:00:00', " + TestServerId + ", 'primary-test', 'AG1', 'NODE2', 'SECONDARY')", ct);
 
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(freshColumns, await ColumnOrderAsync(connection, ct));
 
             /* The row collected before the rung reads NULL, not an empty name and not a default. */

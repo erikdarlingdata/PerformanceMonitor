@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One per-snapshot CPU-scheduler trend point the pressure chart plots (Runnable / Blocked / Queued task
-/// counts over the window). Implemented by both apps' trend types — Lite's <c>class</c> and Darling's
-/// positional <c>record</c> — so the shared <c>CpuSchedulerChartRenderer</c> reads them uniformly.
+/// One per-snapshot CPU-scheduler trend point the pressure chart plots. Lite's class and Darling's record both
+/// implement it so the shared <c>CpuSchedulerChartRenderer</c> reads them uniformly.
 /// </summary>
 public interface ICpuSchedulerTrendPoint
 {

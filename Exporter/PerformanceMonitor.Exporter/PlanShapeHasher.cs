@@ -8,10 +8,9 @@ namespace PerformanceMonitor.Exporter;
 
 /// <summary>
 /// Computes the procedure_plan shape hash: a hash of a module plan's ordered statement <c>QueryPlanHash</c> values.
-/// Forward-only <see cref="XmlReader"/>, no DOM — this only needs one attribute value per statement, and module plans
-/// can run to tens of statements over hundreds of KB of XML. Never throws: a malformed document returns whatever
-/// hashes were collected before the reader hit the error, because a truncated plan must not stop the export run that
-/// carries it.
+/// Forward-only <see cref="XmlReader"/>, no DOM, because it needs one attribute per statement and module plans can run to
+/// hundreds of KB. Never throws: a malformed document returns the hashes collected before the error, because a truncated
+/// plan must not stop the export run.
 /// </summary>
 public static class PlanShapeHasher
 {

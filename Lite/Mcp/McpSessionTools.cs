@@ -109,11 +109,11 @@ public sealed class McpSessionTools
             /* #10350: query_snapshots.tran_start_time is MIN(transaction_begin_time) in the monitored server's own wall clock,
                so convert it to naive UTC through the server's ServerClock, matching DarlingSessionReader (#4793). */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
-            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString("o") : null;
+            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null;
 
             var result = shown.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 session_id = r.SessionId,
                 database_name = r.DatabaseName,
                 status = r.Status,
@@ -289,7 +289,7 @@ public sealed class McpSessionTools
                 server = resolved.DisplayName,
                 /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                    McpServerInfoTools.GetServerProperties for why it is a cut-over and not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 summary = new
                 {
                     total_connections = totalConnections,

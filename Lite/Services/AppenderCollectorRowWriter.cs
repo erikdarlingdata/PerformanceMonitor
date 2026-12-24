@@ -13,9 +13,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Adapts a DuckDB appender row to the shared <see cref="ICollectorRowWriter"/> contract so
-/// extracted collector definitions write Lite's store without knowing DuckDB exists. Reused
-/// across rows via <see cref="CurrentRow"/>; the host runner owns row begin/end.
+/// Adapts a DuckDB appender row to the shared <see cref="ICollectorRowWriter"/> contract so extracted collector definitions
+/// write Lite's store without knowing DuckDB exists. Reused across rows via <see cref="CurrentRow"/>. The host runner owns row begin/end.
 /// </summary>
 internal sealed class AppenderCollectorRowWriter : ICollectorRowWriter
 {

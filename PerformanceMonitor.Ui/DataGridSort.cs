@@ -16,9 +16,9 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #10091: keeps the user's column sort across a grid's refresh. Assigning a new list as a grid's ItemsSource drops its sort descriptions and
-/// leaves the header arrows where they were. <see cref="DataGridFilterManager{T}"/> keeps the sort for the grids it manages with these two
-/// steps, and a grid with no manager (Store Health) calls <see cref="ReplaceItems"/>.
+/// #10091: keeps the user's column sort across a grid's refresh. Assigning a new list as ItemsSource drops the sort descriptions
+/// and leaves the header arrows where they were. <see cref="DataGridFilterManager{T}"/> keeps the sort for its grids with these
+/// two steps, and a grid with no manager (Store Health) calls <see cref="ReplaceItems"/>.
 /// </summary>
 public static class DataGridSort
 {

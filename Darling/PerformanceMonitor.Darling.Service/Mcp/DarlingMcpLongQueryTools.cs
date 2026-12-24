@@ -25,11 +25,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The long-query completion MCP tool — get_long_query_completions — served over Darling's Postgres store
-/// (#1496). Returns the longest completed queries (rpc/batch over the trace's duration threshold) plus
-/// attentions (cancels/timeouts) captured by the opt-in PerformanceMonitor_Darling_{id}_LongQueryCompletions XE
-/// session this install makes, ordered by duration DESC. Mirrors Lite's <c>McpLongQueryTools</c> field-for-field; reads flow through
-/// <see cref="DarlingLongQueryReader"/> — a STORED read (no live monitored-server hit).
+/// <c>get_long_query_completions</c> (#1496): the longest completed queries (rpc/batch over the trace's duration threshold)
+/// plus attentions (cancels/timeouts) captured by the opt-in PerformanceMonitor_Darling_{id}_LongQueryCompletions XE session,
+/// ordered by duration DESC. Mirrors Lite's <c>McpLongQueryTools</c>. A stored read through <see cref="DarlingLongQueryReader"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpLongQueryTools
@@ -63,12 +61,10 @@ public sealed class DarlingMcpLongQueryTools
     public const string IncludeMonitorDescription = "Include the monitor's own statements (program name starts PerformanceMonitor). Default false: left out. Set true to see a slow collector run.";
 
     /// <summary>
-    /// #5244: the get_long_query_completions read over a LIST of databases. The MCP tool passes
-    /// <c>DatabaseFilter.One(database_name)</c> and the web dispatch passes the repeated keys. The cap applies after the
-    /// filter, so the page is the slowest N of the chosen databases, and the empty path says "for the database X" (one name) or
-    /// "for the chosen databases" (two or more), never a verdict on a database it did not read.
-    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, completions left off the end whole (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>); null keeps every row, as the web viewer's mirror does.
+    /// #5244: get_long_query_completions over a LIST of databases. The cap applies after the filter, and the empty path says
+    /// "for the database X" (one name) or "for the chosen databases" (two or more).
+    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, completions left off the end whole; null keeps
+    /// every row, as the web viewer's mirror does.
     /// </summary>
     internal static async Task<string> GetLongQueryCompletions(
         NpgsqlDataSource postgres,
@@ -127,9 +123,16 @@ public sealed class DarlingMcpLongQueryTools
                 }
 
                 /* #4966: the window keys ride on an empty answer under hints; not_collected and the precondition stay bare. */
+                /* The probe's own floor, because the watched-range rule can clear the notice's start while the store holds rows (#12948). */
+                (bool Read, DateTime? Floor) probed = default;
                 var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
-                    () => DarlingMcpWindowNotice.Probe(postgres, "long_query_completions", resolved.ServerName, windowStart, now, cancellationToken),
-                    null, windowStart, now, "long_query_completions", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+                    async () =>
+                    {
+                        probed = (true, await DarlingMcpWindowNotice.Probe(postgres, "long_query_completions", resolved.ServerName, windowStart, now, cancellationToken));
+                        return probed.Floor;
+                    },
+                    null, windowStart, now, "long_query_completions", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                    watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "long_query_completions", resolved.ServerName, windowStart, now, logger, cancellationToken));
                 /* #7684 item 1: the schedule's own resolution (a server's row, else the fleet's, else the shipped default OFF); a failed read of
                    the rows gives no overrides, so the default answers. Read once: the never-ran answer and the empty answer's opt-in sentence both use it. */
                 var scheduleOverrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, resolved.ServerId, cancellationToken);
@@ -140,7 +143,7 @@ public sealed class DarlingMcpLongQueryTools
                    as get_schema_changes answers it: not_collected, with the enable step when the schedule has the collector off and without it when
                    the schedule has it on (just enabled, before its first pass). The chosen query tag rides on the answer. A failed probe gives no
                    verdict, so the empty answer stands. */
-                if (!emptyNotice.IsUnavailable && emptyNotice.EffectiveStart is null
+                if (probed is (true, null)
                     && !await DarlingDataReader.CollectorEverRanAsync(postgres, resolved.ServerId, LongQueryCompletionsCollector.Instance.Name, cancellationToken))
                 {
                     return McpHelpers.StatusForDatabase("not_collected",
@@ -154,11 +157,13 @@ public sealed class DarlingMcpLongQueryTools
                    filtered answer leaves the sentence off. */
                 /* #7684 item 1: and only when the schedule says it is off (read above). */
                 var collectorMayBeOff = !collectorEnabled
-                    && ((databaseFilter.IsAll && !tagFilter.Active) || (!emptyNotice.IsUnavailable && emptyNotice.EffectiveStart is null));
+                    && ((databaseFilter.IsAll && !tagFilter.Active) || probed is (true, null));
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
-                    "No long-running query completions found in the specified time range" + DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)
-                        + (tagFilter.Active ? $" for query tag '{tagFilter.Requested}'" : "")
-                        + (collectorMayBeOff ? ". The long_query_completions collector is opt-in (default OFF): enable it in the collector schedule to capture data." : ".")
+                    emptyNotice.QuietUnlessCut(
+                        factual: "No long-running query completions found in the specified time range" + DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)
+                            + (tagFilter.Active ? $" for query tag '{tagFilter.Requested}'" : ""),
+                        coveredClaim: ".")
+                        + (collectorMayBeOff ? " The long_query_completions collector is opt-in (default OFF): enable it in the collector schedule to capture data." : "")
                         + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."),
                     databaseFilter.Describe(), /* #5244 review L2: the echo rides on an empty answer too */
                     /* #8146: the long-query session's ring-buffer loss rides beside the window keys. */
@@ -180,7 +185,7 @@ public sealed class DarlingMcpLongQueryTools
 
             var result = page.Select(r => new
             {
-                event_time = r.EventTime?.ToString("o"),
+                event_time = McpHelpers.FormatUtcInstant(r.EventTime),
                 event_type = r.EventType,
                 duration_ms = r.DurationMicroseconds.HasValue ? r.DurationMicroseconds.Value / 1000.0 : (double?)null,
                 cpu_ms = r.CpuTimeMicroseconds.HasValue ? r.CpuTimeMicroseconds.Value / 1000.0 : (double?)null,

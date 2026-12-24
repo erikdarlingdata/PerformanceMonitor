@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -252,10 +254,9 @@ public sealed class RdsLogEventIngestorCsvlogTests
         Assert.False(p2.Next.StartKnown);
     }
 
-    /// <summary>After a portion that ends at the file's end, the next portion's start is known, so a
-    /// straddling statement whose quoted field holds look-alike record lines is walked FORWARD with exact
-    /// parity across both later portions: the look-alikes stay inside their one record, with no extra
-    /// entries at any step.</summary>
+    /// <summary>The portion read from offset 0 has a known start and the portion after it an unknown one: a
+    /// straddling statement whose quoted field holds look-alike record lines keeps them inside its one
+    /// record across both, with no extra entries at any step.</summary>
     [Fact]
     public void AKnownStart_KeepsLookAlikeLinesInsideTheStraddlingRecord()
     {
@@ -272,7 +273,7 @@ public sealed class RdsLogEventIngestorCsvlogTests
         var p1 = Step(knownStart, straddler[..cut], pending: true);
         Assert.Empty(p1.Entries);
         Assert.Equal(0, p1.RecordsDiscarded);
-        Assert.True(p1.Next.StartKnown);
+        Assert.False(p1.Next.StartKnown);
 
         var p2 = Step(p1.Next, straddler[cut..] + Record("UTC", "after"), pending: false);
         Assert.Equal(new[] { "nosuchuser", "after" }, p2.Entries.ConvertAll(e => e.UserName ?? ""));
@@ -334,7 +335,7 @@ public sealed class RdsLogEventIngestorCsvlogTests
         var only1 = Assert.Single(p1.Entries);
         Assert.Equal("first", only1.UserName);
         Assert.Equal(half[..cut], p1.Next.Partial);
-        Assert.True(p1.Next.StartKnown);
+        Assert.False(p1.Next.StartKnown);
 
         var p2 = Step(p1.Next, half[cut..], pending: false);
         var only2 = Assert.Single(p2.Entries);
@@ -399,32 +400,26 @@ public sealed class RdsLogEventIngestorCsvlogTests
         Assert.False(step.Next.StartKnown);
     }
 
-    /// <summary>The forward-mode bound: a record over 1 MiB is skipped by PARITY, not dropped outright —
-    /// the next record still parses with the start known, and exactly one discard is counted for the whole
-    /// skipped record, not one per portion that skipped through it.</summary>
+    /// <summary>The bound on the portion read from offset 0: an unfinished record over 1 MiB at its end is
+    /// dropped and counted once, the carry handed on is empty with an unknown start, and the complete
+    /// records of the next read come out (#12335).</summary>
     [Fact]
-    public void ForwardModeBound_SkipsByParity_NextRecordStartsKnown_CountsOne()
+    public void AFileStartRead_EndingInAnUnfinishedRecordOverTheBound_CountsOneDiscard_AndTheNextReadStoresItsRecords()
     {
         var knownStart = new RdsCsvlogCarry.CsvCarry(string.Empty, true);
+        var oversized = Record("UTC", "first") + "2026-09-24 01:54:43.008 UTC,\"" + new string('x', RdsCsvlogCarry.MaxCarryLength + 10);
 
-        /* An oversized "record": an open quote followed by well over 1 MiB of body text with no closing
-           quote in this portion — forward mode carries it whole until the bound trips. */
-        var oversized = "2026-09-24 01:54:43.008 UTC,\"" + new string('x', 1_200_000);
         var p1 = Step(knownStart, oversized, pending: true);
-        Assert.Empty(p1.Entries);
+
+        var only = Assert.Single(p1.Entries);
+        Assert.Equal("first", only.UserName);
+        Assert.Equal(1, p1.RecordsDiscarded);
         Assert.Equal(string.Empty, p1.Next.Partial);
-        Assert.True(p1.Next.Skipping);
+        Assert.False(p1.Next.StartKnown);
 
-        /* The record's true end (the closing quote, then the rest of its row, then the newline) plus one
-           genuine record after it — the skip must land exactly at that boundary, not one line early or
-           late, and the record after must parse with a known start. */
-        var closeAndRest = "\",\"postgres\",83,\"::1:35192\",6ab482e3.53,1,\"startup\",2026-09-24 01:54:43 UTC,3/3,0,"
-            + "FATAL,28000,\"role does not exist\",,,,,,,,\"\",\"client backend\",,0\n";
-        var p2 = Step(p1.Next, closeAndRest + Record("UTC", "after"), pending: false);
-
-        Assert.Equal(1, p2.RecordsDiscarded);
-        var only = Assert.Single(p2.Entries);
-        Assert.Equal("after", only.UserName);
+        var p2 = Step(p1.Next, Record("UTC", "second") + Record("UTC", "third"), pending: false);
+        Assert.Equal(new[] { "second", "third" }, p2.Entries.ConvertAll(e => e.UserName ?? ""));
+        Assert.Equal(0, p2.RecordsDiscarded);
     }
 
     /* --- #4053 review round 2: item 1, the RDS truncation notice ------------------------------------------ */
@@ -447,7 +442,6 @@ public sealed class RdsLogEventIngestorCsvlogTests
         Assert.Equal(1, step.RecordsDiscarded);
         Assert.Equal(string.Empty, step.Next.Partial);
         Assert.False(step.Next.StartKnown);
-        Assert.False(step.Next.Skipping);
     }
 
     /// <summary>The notice text planted inside a quoted field (not at the portion's own end) must not force
@@ -514,8 +508,8 @@ public sealed class RdsLogEventIngestorCsvlogTests
     /// <summary>A rotation through the whole ingestor. The first contact with file A reads its tail
     /// (a cut head, no events). File B then appears: the next cycle finishes A from its marker (#4708, nothing
     /// more in A here) and, in the same call, reads B from Marker "0", with a known start. B's first
-    /// portion holds only a straddling record's head, and its second, in the following cycle, the tail. Walked
-    /// forward, the two glue into one complete record, which reaches the write (and throws on the dead store).</summary>
+    /// portion holds only a straddling record's head, and its second, in the following cycle, the tail. Joined,
+    /// the two make one complete record, which reaches the write (and throws on the dead store).</summary>
     [Fact]
     public async Task ARotation_ReadsTheNewFileFromItsStart_AndWalksItForward()
     {
@@ -554,10 +548,10 @@ public sealed class RdsLogEventIngestorCsvlogTests
         Assert.IsNotType<RdsLogUnavailableException>(third);
     }
 
-    /// <summary>Review round 2 (item 4): a rotation that drops a record being skipped over the 1 MiB bound counts
-    /// it as one discard.</summary>
+    /// <summary>Review round 2 (item 4): a record dropped over the 1 MiB bound counts as one discard when it is
+    /// dropped, and the rotation that follows counts nothing more for it (#12335).</summary>
     [Fact]
-    public async Task ARotationMidSkip_CountsTheDroppedRecordOnce()
+    public async Task ARotationAfterAnOverBoundDrop_CountsTheDroppedRecordOnceInTotal()
     {
         await using var store = NpgsqlDataSource.Create(DeadStore);
         const string fileA = "error/postgresql.log.2026-09-24-05.csv";
@@ -571,7 +565,7 @@ public sealed class RdsLogEventIngestorCsvlogTests
             Script = new Queue<(string, bool, string?)>(new (string, bool, string?)[]
             {
                 /* An empty first read: A gets a committed marker and no carry at all, so the only record a later
-                   rotation can drop is B's skipped one. */
+                   rotation can drop is B's over-bound one. */
                 (string.Empty, false, "A-1"),
                 /* The reads that finish A and B on their rotations (#4708): nothing more in either. */
                 (string.Empty, false, "A-2"),
@@ -584,15 +578,191 @@ public sealed class RdsLogEventIngestorCsvlogTests
 
         await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
 
-        /* One call finishes A and opens B, whose oversized record starts a skip. */
+        /* One call finishes A and opens B, whose oversized unfinished record is dropped and counted. */
         client.Files = Listing(fileA, fileB);
-        var intoSkip = await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
-        Assert.Equal(0, intoSkip.CsvRecordsDiscarded);
+        var overTheBound = await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
+        Assert.Equal(1, overTheBound.CsvRecordsDiscarded);
 
-        /* The next call finishes B and opens C from its first line: the rotation drops B's skipped record, once. */
+        /* The next call finishes B and opens C from its first line: nothing is held for B, so nothing more is counted. */
         client.Files = Listing(fileA, fileB, fileC);
         var rotated = await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
         Assert.Equal("0", client.Downloads[^1].Marker);
-        Assert.Equal(1, rotated.CsvRecordsDiscarded);
+        Assert.Equal(0, rotated.CsvRecordsDiscarded);
+    }
+
+    /* --- #12335: a marker read starts with an unknown record start ---------------------------------------- */
+
+    /* A record whose log_time second is unique to it, so the events a read stores name the records they came from. */
+    private static string Numbered(int second, string message = "role does not exist") =>
+        RecordWithMultiLineMessage(message).Replace(
+            "01:54:43.008", "01:54:" + second.ToString("D2", CultureInfo.InvariantCulture) + ".008", StringComparison.Ordinal);
+
+    /* The text of a read that begins a few dozen characters before the previous read's end, inside the quoted
+       message field of that read's last record. */
+    private static string RepeatOfTheEnd(string previousRead) =>
+        previousRead[previousRead.LastIndexOf("exist\"", StringComparison.Ordinal)..];
+
+    /* A record without its first characters: the text begins inside its quoted user_name field. */
+    private static string FromInsideTheFirstField(string record) =>
+        record[(record.IndexOf("\"nosuchuser", StringComparison.Ordinal) + 2)..];
+
+    /// <summary>Reads of ONE file through the ingestor: a rotation opens the file, so its first read is a read
+    /// from offset 0 and every later read is a marker read. Returns the events each read stored.</summary>
+    private static async Task<List<PgLogEvent[]>> EventsOfOneFileAsync(params (string Body, bool Pending)[] reads)
+    {
+        const string fileA = "error/postgresql.log.2026-09-24-05.csv";
+        const string fileB = "error/postgresql.log.2026-09-24-06.csv";
+        var script = new List<(string, bool, string?)> { (string.Empty, false, "A-1"), (string.Empty, false, "A-2") };
+        for (var i = 0; i < reads.Length; i++)
+        {
+            script.Add((reads[i].Body, reads[i].Pending, "B-" + (i + 1).ToString(CultureInfo.InvariantCulture)));
+        }
+
+        var client = new FakeRds { Files = Listing(fileA), Script = new Queue<(string, bool, string?)>(script) };
+        var stored = new List<PgLogEvent>();
+        await using var store = NpgsqlDataSource.Create(DeadStore);
+        var ingestor = new RdsLogEventIngestor(store, TestLogHashKeys.Fixed, new RdsLogSource(_ => client))
+        {
+            RowWriter = (rows, _) =>
+            {
+                stored.AddRange(rows);
+                return Task.FromResult(rows.Count);
+            },
+        };
+
+        await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
+        client.Files = Listing(fileA, fileB);
+
+        var perRead = new List<PgLogEvent[]>();
+        for (var i = 0; i < reads.Length; i++)
+        {
+            stored.Clear();
+            await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
+            perRead.Add(stored.ToArray());
+        }
+
+        Assert.Equal(reads.Length + 2, client.Downloads.Count);
+        Assert.Equal("0", client.Downloads[2].Marker);
+        return perRead;
+    }
+
+    /// <summary>The seconds of the events each read of <c>EventsOfOneFileAsync</c> stored.</summary>
+    private static async Task<List<int[]>> ReadsOfOneFileAsync(params (string Body, bool Pending)[] reads) =>
+        (await EventsOfOneFileAsync(reads)).ConvertAll(events => events.Select(e => e.OccurredAtUtc.Second).ToArray());
+
+    /// <summary>Marker reads whose text starts with the end of the previous read's text, inside a quoted field of
+    /// that read's last record, still store every complete record of each read.</summary>
+    [Fact]
+    public async Task AMarkerReadThatRepeatsTheEndOfTheLastRead_StoresItsCompleteRecords()
+    {
+        var read1 = Numbered(1) + Numbered(2, "line one\nline two") + Numbered(3);
+        var read2 = RepeatOfTheEnd(read1) + Numbered(4) + Numbered(5, "line one\nline two") + Numbered(6);
+        var read3 = RepeatOfTheEnd(read2) + Numbered(7, "line one\nline two") + Numbered(8);
+        var read4 = RepeatOfTheEnd(read3) + Numbered(9) + Numbered(10, "line one\nline two") + Numbered(11);
+
+        var stored = await ReadsOfOneFileAsync((read1, true), (read2, true), (read3, true), (read4, true));
+
+        Assert.Equal(new[] { 1, 2, 3 }, stored[0]);
+        Assert.Equal(new[] { 4, 5, 6 }, stored[1]);
+        Assert.Equal(new[] { 7, 8 }, stored[2]);
+        Assert.Equal(new[] { 9, 10, 11 }, stored[3]);
+    }
+
+    /// <summary>Marker reads whose text is missing its first characters, so it starts inside a quoted field of its
+    /// own first record, still store every record that is whole in the read. The cut first record does not come out.</summary>
+    [Fact]
+    public async Task AMarkerReadThatStartsInsideAQuotedField_StoresItsCompleteRecords()
+    {
+        var read1 = Numbered(1) + Numbered(2, "line one\nline two") + Numbered(3);
+        var read2 = FromInsideTheFirstField(Numbered(4)) + Numbered(5, "line one\nline two") + Numbered(6);
+        var read3 = FromInsideTheFirstField(Numbered(7)) + Numbered(8) + Numbered(9, "line one\nline two");
+        var read4 = FromInsideTheFirstField(Numbered(10)) + Numbered(11, "line one\nline two") + Numbered(12);
+
+        var stored = await ReadsOfOneFileAsync((read1, true), (read2, true), (read3, true), (read4, true));
+
+        Assert.Equal(new[] { 1, 2, 3 }, stored[0]);
+        Assert.Equal(new[] { 5, 6 }, stored[1]);
+        Assert.Equal(new[] { 8, 9 }, stored[2]);
+        Assert.Equal(new[] { 11, 12 }, stored[3]);
+    }
+
+    /// <summary>Marker reads that each start exactly where the previous one ended, one of them ending inside a
+    /// multi-line record that the next read completes, store every record once.</summary>
+    [Fact]
+    public async Task AMarkerReadThatStartsWhereTheLastEnded_StoresEveryRecordOnce()
+    {
+        var straddler = Numbered(5, "line one\nline two");
+        var cut = straddler.IndexOf("line one\n", StringComparison.Ordinal) + "line one\n".Length;
+        var read1 = Numbered(1) + Numbered(2, "line one\nline two") + Numbered(3);
+        var read2 = Numbered(4) + straddler[..cut];
+        var read3 = straddler[cut..] + Numbered(6) + Numbered(7);
+        var read4 = Numbered(8) + Numbered(9, "line one\nline two");
+
+        var stored = await ReadsOfOneFileAsync((read1, true), (read2, true), (read3, true), (read4, true));
+
+        Assert.Equal(new[] { 1, 2, 3 }, stored[0]);
+        Assert.Equal(new[] { 4 }, stored[1]);
+        Assert.Equal(new[] { 5, 6, 7 }, stored[2]);
+        Assert.Equal(new[] { 8, 9 }, stored[3]);
+    }
+
+    /// <summary>A read from offset 0 that returns no text leaves no known start behind: the marker read after it is
+    /// parsed with an unknown start, so a text that begins inside a quoted field still yields its complete records.</summary>
+    [Fact]
+    public async Task AMarkerReadAfterAnEmptyFileStartRead_IsParsedWithAnUnknownStart()
+    {
+        var marker = FromInsideTheFirstField(Numbered(1)) + Numbered(2) + Numbered(3, "line one\nline two");
+
+        var stored = await ReadsOfOneFileAsync((string.Empty, false), (marker, true));
+
+        Assert.Empty(stored[0]);
+        Assert.Equal(new[] { 2, 3 }, stored[1]);
+    }
+
+    /// <summary>A marker read has no known start, so this read is decided from its stated end, as on the first reads
+    /// after a service start (#12335).</summary>
+    [Fact]
+    public void AMarkerRead_EndingInsideAnOpenQuotedField_RightAfterALookAlike_ReadsTheLookAlikeAsItsLastRecord()
+    {
+        var lookAlikeBody = Record("UTC", "planted").TrimEnd('\n').Replace("\"", "\"\"", StringComparison.Ordinal);
+        var straddler = RecordWithMultiLineMessage("line one\n" + lookAlikeBody + "\nline four");
+        var cut = straddler.IndexOf("line four", StringComparison.Ordinal);
+
+        var p1 = Step(RdsCsvlogCarry.CsvCarry.Empty, straddler[..cut], pending: false);
+        var lookAlike = Assert.Single(p1.Entries);
+        Assert.Contains("planted", lookAlike.RawText, StringComparison.Ordinal);
+        Assert.Equal(0, p1.RecordsDiscarded);
+        Assert.Equal(string.Empty, p1.Next.Partial);
+        Assert.False(p1.Next.StartKnown);
+
+        var p2 = Step(p1.Next, straddler[cut..] + Record("UTC", "after"), pending: false);
+        Assert.Equal(new[] { "after" }, p2.Entries.ConvertAll(e => e.UserName ?? ""));
+        Assert.Equal(0, p2.RecordsDiscarded);
+    }
+
+    /* --- #12344: a long quoted field of short lines that each look like a whole record -------------------- */
+
+    /// <summary>A marker read holds real records, then one record whose quoted message is many short lines that each
+    /// look like a whole record, then more real records, then an unfinished record. It stores the long record as one
+    /// event with its whole message and every real record, and no look-alike line as an event of its own.</summary>
+    [Fact]
+    public async Task AMarkerReadWithALongQuotedFieldOfShortLines_StoresItAsOneEvent_AndTheRecordsAroundIt()
+    {
+        /* The look-alike lines carry second 59 and every real record its own number below it. */
+        var lookAlike = Numbered(59, "look-alike").TrimEnd('\n');
+        var longMessage = "first line\n" + string.Join("\n", Enumerable.Repeat(lookAlike, 8)) + "\nlast line";
+        var unfinished = Numbered(6, "still open");
+        var openRecord = unfinished[..(unfinished.IndexOf("still open", StringComparison.Ordinal) + "still open".Length)];
+        var marker = Numbered(1) + Numbered(2) + Numbered(3, longMessage.Replace("\"", "\"\"", StringComparison.Ordinal))
+            + Numbered(4) + Numbered(5) + openRecord;
+
+        var stored = await EventsOfOneFileAsync((Numbered(9), true), (marker, true));
+
+        Assert.Equal(new[] { 9 }, stored[0].Select(e => e.OccurredAtUtc.Second).ToArray());
+        var seconds = stored[1].Select(e => e.OccurredAtUtc.Second).ToArray();
+        Assert.DoesNotContain(59, seconds);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, seconds);
+        Assert.StartsWith("first line", stored[1][2].Message, StringComparison.Ordinal);
+        Assert.EndsWith("last line", stored[1][2].Message, StringComparison.Ordinal);
     }
 }

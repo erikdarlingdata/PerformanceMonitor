@@ -135,6 +135,9 @@ public partial class ServerTab : UserControl
 
     private void WaitStatsMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        /* #13074: the markup's SelectedIndex raises this while the tab is still loading, before the chart exists. The first load draws it. */
+        if (WaitStatsChart is null) return;
+
         _ = UpdateWaitStatsChartFromPickerAsync();
     }
 
@@ -173,7 +176,20 @@ public partial class ServerTab : UserControl
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
 
-            if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(WaitStatsChart, _waitTypeListLoaded, _waitTypeItems.Count, "Wait Stats", "wait types", ""); return; } // #8647
+            if (selected.Count == 0)
+            {
+                /* #13021: no type to pick means the range has no waits. Types with none ticked is the user's own choice. */
+                string? noTypes = null;
+                if (_waitTypeListLoaded && _waitTypeItems.Count == 0)
+                {
+                    noTypes = await WaitStatsUnwatchedAsync();
+                    if (gen != _waitStatsPickerGen || ReadScope.IsCancelled) return;
+                }
+
+                _chartHelper.RefreshNothingToPlotChart(WaitStatsChart, _waitTypeListLoaded, _waitTypeItems.Count, "Wait Stats", "wait types", ""); // #8647
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, noTypes);
+                return;
+            }
 
             bool useAvgPerWait = WaitStatsMetricCombo?.SelectedIndex == 1;
             if (_waitStatsHover != null) _waitStatsHover.Unit = useAvgPerWait ? "ms/wait" : "ms/sec";
@@ -206,7 +222,16 @@ public partial class ServerTab : UserControl
             }
 
             /* #8644: types are ticked but none has a row in the window: the empty look, not the default axes with no legend. */
-            if (drawn == 0) { RefreshEmptyChart(WaitStatsChart, "Wait Stats", ""); return; }
+            if (drawn == 0)
+            {
+                var unwatched = await WaitStatsUnwatchedAsync();
+                if (gen != _waitStatsPickerGen || ReadScope.IsCancelled) return;
+                RefreshEmptyChart(WaitStatsChart, "Wait Stats", "");
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, unwatched);
+                return;
+            }
+
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
 
             WaitStatsChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
             DateTime rangeStart, rangeEnd;
@@ -226,13 +251,25 @@ public partial class ServerTab : UserControl
             ShowChartLegend(WaitStatsChart);
             WaitStatsChart.Refresh();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
             if (status is not null)
+            {
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
                 ConnectionStatusText.Text = status;
+            }
         }
+    }
+
+    /// <summary>Why a Wait Stats chart with no series is not an all-clear, or null for a watched window (#13021).</summary>
+    private async System.Threading.Tasks.Task<string?> WaitStatsUnwatchedAsync()
+    {
+        if (NothingNote is { } nothing) return nothing;
+        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
+        var endUtc = toDate ?? DateTime.UtcNow;
+        return (await JudgeCollectorAsync("wait_stats", fromDate ?? endUtc.AddHours(-hoursBack), endUtc))?.Sentence;
     }
 
     /* ========== Memory Clerks Picker ========== */
@@ -421,7 +458,7 @@ public partial class ServerTab : UserControl
                 MemoryClerksTopText.Text = "--";
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
@@ -574,22 +611,12 @@ public partial class ServerTab : UserControl
     private int _perfmonPickerGen;
 
     /// <summary>
-    /// Redraws the picker's selected counters. Each series goes through the shared
-    /// <see cref="DeltaSeriesShaping"/> before it reaches ScottPlot (#3653 A7; the Darling viewer's
-    /// <c>ViewerServerTab.Perfmon.cs</c> is the twin): the reader has fetched <c>MAX(sample_interval_seconds)</c>
-    /// onto every row since #2234 and this chart plotted the raw delta beside it under a Y axis that said
-    /// "Value" — <c>Batch Requests/sec</c> drew batches-per-sweep, not per second, and a restart's fabricated
-    /// (0, 0) drew as a real trough. Each series is classified by its STORED <c>cntr_type</c> (v62, #3653 A7):
-    /// a rate counter plots delta / interval; a gauge plots its raw value as the level it is (the store held it
-    /// all along; only the type was missing); everything else plots its raw delta with " (Δ/interval)" on its
-    /// legend entry. The #3702 name-suffix proxy (<c>/sec</c> = rate) is the fallback for a series with no
-    /// stored type — rows written before the rung, or a counter whose instances mix types — and never says
-    /// "gauge", so history renders as it did before the rung until a row carries the type. A counter's type
-    /// does not change, so the series takes ANY point's non-null type: a gauge's whole window plots as a level
-    /// the morning after the upgrade. A stored interval of 0 plots NaN on a delta series, which ScottPlot
-    /// draws as a line break — the restart reads as absence, composing with #1944's cadence gap rule that
-    /// <c>Add.TimeSeries</c> already applies on X; a level ignores the interval. The Y label is composed from
-    /// the bases actually plotted; the Y ceiling ignores the NaNs.
+    /// Redraws the picker's selected counters through <see cref="DeltaSeriesShaping"/> (#3653 A7, twin of the viewer's
+    /// <c>ViewerServerTab.Perfmon.cs</c>), by STORED <c>cntr_type</c> (v62): a rate plots delta / interval, a gauge its raw value, anything
+    /// else its raw delta with " (Δ/interval)" in the legend. A series with no stored type (older rows, mixed instances) falls back to the
+    /// name suffix <c>/sec</c> (#3702) and never says "gauge". A type does not change, so ANY point's non-null type counts. A stored
+    /// interval of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y
+    /// ceiling ignores NaNs.
     /// </summary>
     private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
     {
@@ -677,7 +704,7 @@ public partial class ServerTab : UserControl
 
             PerfmonChart.Refresh();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("perfmon", ex, gen, _perfmonPickerGen);

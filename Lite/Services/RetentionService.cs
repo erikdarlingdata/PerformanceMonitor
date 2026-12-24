@@ -21,29 +21,16 @@ namespace PerformanceMonitorLite.Services;
 public class RetentionService
 {
     /// <summary>
-    /// How long an archived Parquet file is kept, in months — Lite's ONE retention horizon (#3541 A9).
-    ///
-    /// <para>Lite does not purge per collector: hot rows leave DuckDB for Parquet after the archive service's
-    /// hot-data week, the <c>v_*</c> views union live and archive so every read sees both, and this is the
-    /// age at which an archive file is deleted. Because every table — the signal tables, the collection log
-    /// and the alert log alike — shares it, a day older than this is gone from every source at once, which is
-    /// why the daily summary's retention horizon on Lite is this single number rather than the shortest of
-    /// several. Named so the horizon the daily-summary reader publishes and the horizon the cleanup enforces
-    /// are the same constant, not two literals that happen to agree.</para>
+    /// How long an archived Parquet file is kept, in months: Lite's one retention horizon for every table (#3541). The reader
+    /// (the daily summary's horizon) and the cleanup share this constant.
     /// </summary>
     public const int ArchiveRetentionMonths = 3;
 
     /// <summary>
-    /// The oldest instant whose rows Lite is certain to still hold at <paramref name="utcNow"/>: what a read
-    /// with no window can still see, and the <c>searchedFromUtc</c> the Overview card's freshness band is
-    /// handed so a server whose whole history has aged out reads Offline rather than never collected (#3967).
-    ///
-    /// <para><b>Why a month start and not the cutoff itself.</b> An archive file is named for the month (or
-    /// the day) it was WRITTEN, and <see cref="CleanupOldArchives"/> deletes a file once that date is before
-    /// the cutoff, <see cref="ArchiveRetentionMonths"/> back. A month's file therefore goes whole, holding rows
-    /// up to a month younger than the cutoff. A row is written into a file of its own month or a later one,
-    /// because archival never runs before the row is collected, so it is certain to survive only from the
-    /// first month start at or after the cutoff.</para>
+    /// The oldest instant whose rows Lite is certain to still hold at <paramref name="utcNow"/>: the Overview card's
+    /// <c>searchedFromUtc</c>, so aged-out history reads Offline, not never collected (#3967).
+    /// <para>A month start, not the cutoff: <see cref="CleanupOldArchives"/> deletes a file whole once the date in its name is before
+    /// the cutoff, and a row lands in a file of its own month or later.</para>
     /// </summary>
     public static DateTime OldestRetainedInstant(DateTime utcNow)
     {
@@ -69,13 +56,8 @@ public class RetentionService
     }
 
     /// <summary>
-    /// Deletes Parquet files older than the specified retention period.
-    /// Supports naming formats:
-    ///   - Monthly compacted: "202602_wait_stats.parquet" (yyyyMM prefix)
-    ///   - Timestamped: "20260221_1328_wait_stats.parquet" (yyyyMMdd prefix)
-    ///   - Consolidated daily: "20260221_wait_stats.parquet" (yyyyMMdd prefix)
-    ///   - Legacy monthly: "2026-02_wait_stats.parquet" (yyyy-MM prefix)
-    ///   - Any of the above copied from a previous install: "imported_202602_wait_stats.parquet"
+    /// Deletes Parquet files older than the retention period. Names lead with yyyyMM, yyyyMMdd or the legacy yyyy-MM, optionally
+    /// after <c>imported_</c>.
     /// </summary>
     public int CleanupOldArchives(int retentionMonths = ArchiveRetentionMonths)
     {
@@ -137,9 +119,8 @@ public class RetentionService
     private static bool IsFileInUse(IOException ex) => (ex.HResult & 0xFFFF) is 32 or 33;
 
     /// <summary>
-    /// The date an archive file's name carries (#8788: shared by the cleanup and the Store Health read, so both read a name the same
-    /// way), or null when the name has none of the forms listed on <see cref="CleanupOldArchives"/>. A month form gives the first of the
-    /// month.
+    /// The date an archive file's name carries (#8788: shared by the cleanup and the Store Health read), or null when the
+    /// name has none of the forms listed on <see cref="CleanupOldArchives"/>. A month form gives the first of the month.
     /// </summary>
     internal static DateTime? TryParseArchiveFileDate(string path)
     {
@@ -194,16 +175,10 @@ public class RetentionService
     }
 
     /// <summary>
-    /// <see cref="CleanupOldArchives"/>, then a rebuild of the archive views when it deleted anything. A view
-    /// reads each table's files through globs baked in when the view was built, and DuckDB fails the whole read
-    /// at bind when one of them matches nothing. So deleting the last file behind a glob (a table's last
-    /// multi-part month, or its last single-file month while part files remain) left every read of that table's
-    /// <c>v_</c> view failing until the next archival refresh, up to an hour later. Both steps run under the
-    /// write lock, so a reader that respects it never sees the gap between the delete and the rebuild.
-    /// Returns the number of files deleted, or null when the write lock was not free within
-    /// <see cref="WriteLockBudget"/> (#5731): nothing ran, and the caller must not count the cleanup as done.
-    /// A waiting writer holds every new reader (every collector's log append) off the store, so the wait is
-    /// bounded like every other housekeeping write; the next housekeeping tick retries.
+    /// <see cref="CleanupOldArchives"/>, then a rebuild of the archive views if it deleted anything, both under the write lock: a view's
+    /// file globs are fixed at build and DuckDB fails the whole read when one matches nothing.
+    /// Returns the files deleted, or null when the write lock was not free within <see cref="WriteLockBudget"/> (#5731): nothing ran,
+    /// so the caller must not count the cleanup as done.
     /// </summary>
     public async Task<int?> CleanupOldArchivesAndRefreshViewsAsync(DuckDbInitializer duckDb, int retentionMonths = ArchiveRetentionMonths)
     {

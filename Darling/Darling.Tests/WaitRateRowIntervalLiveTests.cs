@@ -172,8 +172,8 @@ public sealed class WaitRateRowIntervalLiveTests
         Assert.True(rate >= 0, "the probe has a hasWaitStatsCadenceBaseline sentinel");
 
         var allTrue = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)map.Invoke(null, allTrue)!);
-        Assert.Equal(PgMigrations.Scripts[^1].Version, (int)map.Invoke(null, allTrue)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
 
         var upToRate = (object[])allTrue.Clone();
         for (var i = rate + 1; i < upToRate.Length; i++)

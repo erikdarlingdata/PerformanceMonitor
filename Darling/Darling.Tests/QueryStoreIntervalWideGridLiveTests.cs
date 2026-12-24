@@ -100,9 +100,15 @@ public sealed class QueryStoreIntervalWideGridLiveTests
 
         /* ---- the live gate: each refusal clause on a real connection, then the passing case restored ---- */
 
+        /* The minimum window holds only while raw's retention covers the start. This store has no raw chunk floor, so a start older than
+           that retention may read the table at any length (#12998). */
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         Assert.False((await QueryStoreIntervalWide.ReadsTableAsync(
+            connection, ServerId, now.AddHours(-1), now, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct)).UseTable,
+            "a recent window under 12 hours must read raw");
+        Assert.True((await QueryStoreIntervalWide.ReadsTableAsync(
             connection, ServerId, WindowEnd.AddHours(-1), WindowEnd, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct)).UseTable,
-            "a window under 12 hours must read raw");
+            "a window under 12 hours that starts before raw's retention must read the table");
 
         Assert.False((await QueryStoreIntervalWide.ReadsTableAsync(
             connection, ServerId, WindowStart, WindowEnd, appliedThrough.AddMinutes(-1), QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct)).UseTable,
@@ -181,18 +187,20 @@ public sealed class QueryStoreIntervalWideGridLiveTests
             await ForceStatsFlushAsync(setupFlush, ct);
         }
 
-        var shortWindowEnd = WindowStart.AddHours(6);
+        /* A recent window: raw's retention covers its start, so the minimum window applies. */
+        var shortWindowEnd = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var shortWindowStart = shortWindowEnd.AddHours(-6);
         var before = await ScanCountsAsync();
 
-        /* The gate itself, under the ruled minimum window (12h): must return "raw" with no round trip at all. */
+        /* The gate itself, under the ruled minimum window (12h): must return "raw" and never read the wide table. */
         var (useTable, _) = await QueryStoreIntervalWide.ReadsTableAsync(
-            connection, ServerId, WindowStart, shortWindowEnd, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct);
+            connection, ServerId, shortWindowStart, shortWindowEnd, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, ct);
         Assert.False(useTable, "a 6h window is under the grid's 12h minimum and must read raw");
 
         /* End to end through the viewer, the same surface the review named: no extra connection or transaction
            against the wide table for a short-window grid read. */
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        await viewer.GetQueryStoreTopQueriesAsync(ServerId, WindowStart, shortWindowEnd);
+        await viewer.GetQueryStoreTopQueriesAsync(ServerId, shortWindowStart, shortWindowEnd);
 
         /* The viewer reads through its OWN pooled NpgsqlDataSource, a backend this test cannot call
            pg_stat_force_next_flush() on directly, so a short settle stands in for it here (the same fallback wait

@@ -16,10 +16,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The store's pseudonym key (#6066): 32 random bytes that turn a login or host name into the same
-/// <c>login#3fa9c2d1</c> or <c>host#a06e9ea5</c> text in every <c>metadataOnly</c> answer from one store. It holds the bytes
-/// and says nothing about them: <see cref="ToString"/> prints the type name, and no member returns the bytes. It is never
-/// put in an answer, a log line, a journal row, a brief, a webhook, an export or an error.
+/// The store's pseudonym key (#6066): 32 random bytes that turn a login or host name into the same <c>login#3fa9c2d1</c> or
+/// <c>host#a06e9ea5</c> text in every <c>metadataOnly</c> answer from one store. <see cref="ToString"/> prints the type name and no
+/// member returns the bytes. It is never put in an answer, log line, journal row, brief, webhook, export or error.
 /// </summary>
 public sealed class PseudonymKey
 {
@@ -46,10 +45,9 @@ public sealed class PseudonymKey
     public override string ToString() => nameof(PseudonymKey);
 
     /// <summary>
-    /// The first 4 bytes, as 8 lowercase hex characters, of <c>HMAC-SHA256(key, "&lt;kind&gt;\n" + name)</c>, with
-    /// <paramref name="name"/> trimmed and lower-cased (<see cref="string.ToLowerInvariant"/>): logins and host names
-    /// compare case-insensitively on SQL Server by default, so <c>CORP\alice</c> and <c>corp\alice</c> are one name. The kind
-    /// (<c>login</c> or <c>host</c>) is part of the input, so a login and a host with the same text differ.
+    /// The first 4 bytes, as 8 lowercase hex characters, of <c>HMAC-SHA256(key, "&lt;kind&gt;\n" + name)</c> with <paramref name="name"/>
+    /// trimmed and lower-cased: logins and host names compare case-insensitively on SQL Server by default. The kind (<c>login</c> or
+    /// <c>host</c>) is in the input, so a login and a host with the same text differ.
     /// </summary>
     internal string Hex8(string kind, string name)
     {
@@ -64,10 +62,10 @@ public sealed class PseudonymKey
 }
 
 /// <summary>
-/// Where an app's <see cref="PseudonymKey"/> comes from (#6066). Darling reads it once from the store over the owner
-/// connection; Lite keeps it in Windows Credential Manager. <see cref="GetAsync"/> returns null while the key is not
-/// available (the read has not worked yet, or failed): the masker then numbers per answer, which still hides every
-/// name, and the source is asked again on the next answer. It never throws for an unavailable key, and it logs why once.
+/// Where an app's <see cref="PseudonymKey"/> comes from (#6066): Darling reads it once from the store over the owner connection, Lite
+/// keeps it in Windows Credential Manager. <see cref="GetAsync"/> returns null while the key is unavailable, and the masker then
+/// numbers per answer, which still hides every name. The source is asked again on the next answer. It never throws for an unavailable
+/// key and logs why once.
 /// </summary>
 public interface IPseudonymKeySource
 {

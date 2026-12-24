@@ -13,9 +13,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The binding of each Level 3 tool (#7109): the facts a proposal stores and a press compares. Both sides build them here from the prepare step's
-/// result, so they cannot drift apart. A press that read the same facts gets the same keys and values, and any real change shows as a changed key.
-/// What changes every minute and does not decide the change (evict's before image from collected statistics, the journal images) stays out.
+/// The binding of each Level 3 tool (#7109): the facts a proposal stores and a press compares, built here by both sides so they cannot drift. What changes
+/// every minute and does not decide the change (evict's before image, the journal images) stays out.
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -27,9 +26,9 @@ public sealed partial class DarlingMcpPlanForceTools
     internal const string ExpectedPlanHashKey = "expected_plan_hash";
 
     /// <summary>
-    /// A force proposal's stored target: the database, query and plan, and the plan's hash (<paramref name="namedPlanHash"/>) under <see cref="ExpectedPlanHashKey"/> when there
-    /// is one: the hash the call named, or with none named the live hash when the collected rows carry it (<c>ProposalPlanHashFor</c>). The press prepares the force again
-    /// from it, so it runs the same plan-hash check. With no hash (none named and none collected) the target stores the three values alone.
+    /// A force proposal's stored target: the database, query and plan, plus the plan hash under <see cref="ExpectedPlanHashKey"/> when there is one: the hash the
+    /// call named, or the live hash when the collected rows carry it (<c>ProposalPlanHashFor</c>). The press prepares the force again from it, so it runs the same
+    /// plan-hash check.
     /// </summary>
     internal static object ForceProposalTarget(string database, long queryId, long planId, string? namedPlanHash) =>
         namedPlanHash is null
@@ -51,10 +50,9 @@ public sealed partial class DarlingMcpPlanForceTools
         BindingObject(new { guide = GuideImage(facts.Guide), disabled = facts.Disabled, statement = facts.Statement });
 
     /// <summary>
-    /// SQL Server and Azure kill: the session, its login time and <c>last_request_end_time</c> (UTC, with the server-local values the kill batch
-    /// compares), its status, open transaction count and the database it is in. A session that ran a new batch since the proposal has a new last end
-    /// time, and one that moved to another database has a new database id, so the press ends the proposal <c>superseded</c>. A batch or a move
-    /// between the confirming press and the write is refused by the kill batch itself.
+    /// SQL Server and Azure kill: the session, its login time and <c>last_request_end_time</c> (UTC, with the server-local values the kill batch compares), its
+    /// status, open transaction count and database. A new batch or a move to another database since the proposal ends it <c>superseded</c>. A change between the
+    /// confirming press and the write is refused by the kill batch itself.
     /// </summary>
     internal static JsonObject SqlKillBindingObject(SqlKillBinding binding) => BindingObject(new
     {

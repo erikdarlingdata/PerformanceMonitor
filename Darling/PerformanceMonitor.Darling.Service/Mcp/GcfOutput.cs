@@ -6,14 +6,9 @@ using BlackwellSystems.Gcf;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
-// Optional GCF (Graph Compact Format, https://gcformat.com) output for the MCP tool
-// results. When DARLING_OUTPUT_FORMAT=gcf, a call-tool filter (GcfCallToolFilter)
-// re-encodes each tool's JSON result as a GCF generic wire: the repeated field names of
-// the record arrays these tools return (blocking events, alerts, wait stats, config, ...)
-// are factored into a single header, cutting the token cost of a record-heavy result by
-// roughly a quarter to a half of the server's compact JSON depending on shape (uniform
-// numeric records win most; mostly-text results win least). Opt-in, lossless, and never
-// larger than the JSON.
+// Optional GCF (Graph Compact Format, https://gcformat.com) output for the MCP tool results. When
+// DARLING_OUTPUT_FORMAT=gcf, GcfCallToolFilter re-encodes each tool's JSON result as a GCF generic wire, which
+// factors the repeated field names of record arrays into one header. Opt-in, lossless, never larger than the JSON.
 public static class GcfOutput
 {
     // True when GCF output is requested. Read from the environment on each call so it can
@@ -27,11 +22,9 @@ public static class GcfOutput
             StringComparison.OrdinalIgnoreCase
         );
 
-    // Returns a GCF wire for the given JSON, or null to keep the JSON. Null is returned
-    // whenever the JSON does not parse, contains a number GCF cannot carry exactly (a
-    // non-integer beyond double precision, e.g. a high-precision decimal), GCF is not
-    // smaller than the JSON (never-grow guard), or the decoded wire does not equal the input
-    // (fail-safe), so enabling GCF never grows, drops, or garbles a tool result.
+    // Returns a GCF wire for the JSON, or null to keep the JSON: the JSON does not parse, holds a number GCF cannot carry
+    // exactly (a non-integer beyond double precision), GCF is not smaller (never-grow guard), or the decoded wire does
+    // not equal the input (fail-safe).
     public static string? TryEncode(string json)
     {
         if (string.IsNullOrEmpty(json))
@@ -63,12 +56,9 @@ public static class GcfOutput
         if (wire.Length >= json.Length)
             return null;
 
-        // Fail-safe: verify the wire against the INPUT, not against itself. Decode the wire
-        // back to a value and require it to equal the model the tool's JSON parsed to
-        // (`native`). FromJson has already declined any number the wire could not carry
-        // exactly, so a match here means the JSON survives the full JSON -> GCF -> value
-        // round-trip. Object key order may normalize to header order (semantically equal for
-        // JSON objects), so the key comparison is order-insensitive.
+        // Fail-safe: decode the wire and require it to equal the model the tool's JSON parsed to (`native`), so the
+        // JSON survives the full round trip. Object key order may normalize to header order, so the key comparison is
+        // order-insensitive.
         try
         {
             if (!ValuesEqual(Gcf.DecodeGeneric(wire), native))
@@ -180,11 +170,8 @@ public static class GcfOutput
             case JsonValueKind.Number:
                 if (e.TryGetInt64(out var l))
                     return l;
-                // A non-integer is carried on the wire as an IEEE-754 double (SPEC 2.3.2).
-                // Keep it only when the double holds the JSON token exactly; otherwise
-                // decline the whole payload (this throw is caught in TryEncode and the tool
-                // result stays JSON) rather than emit a wire that has silently dropped
-                // precision. A token outside the decimal range is inherently double-domain.
+                // A non-integer travels as an IEEE-754 double (SPEC 2.3.2). Keep it only when the double holds the
+                // token exactly, otherwise decline the payload (TryEncode catches this throw and the result stays JSON).
                 var d = e.GetDouble();
                 if (!NumberSurvivesAsDouble(e, d))
                     throw new NotSupportedException("number not exactly representable as a double");
@@ -201,14 +188,10 @@ public static class GcfOutput
         }
     }
 
-    // Reports whether a double holds the JSON number token exactly, so a non-integer can
-    // be carried on the wire without silently dropping precision. A non-finite double (a
-    // token that overflowed to +/-Infinity, e.g. 1e400) never represents a finite token and
-    // is declined. Otherwise the double is exact when its shortest round-trip form
-    // reproduces the token, or, for a token in the decimal range, when the decimal it parsed
-    // to is unchanged. The shortest round-trip comparison is what makes a 16-significant-digit
-    // value such as 0.5029000043869019 (exactly representable, but 16 digits) survive: a
-    // (decimal)d cast keeps only 15 digits and would wrongly reject it.
+    // Whether a double holds the JSON number token exactly. A non-finite double (1e400 overflowed) never does. Otherwise
+    // it is exact when its shortest round-trip form reproduces the token or, in the decimal range, the parsed decimal is
+    // unchanged. The round-trip comparison keeps a 16-digit value such as 0.5029000043869019, which a (decimal)d cast
+    // (15 digits) would wrongly reject.
     private static bool NumberSurvivesAsDouble(JsonElement e, double d)
     {
         if (!double.IsFinite(d))

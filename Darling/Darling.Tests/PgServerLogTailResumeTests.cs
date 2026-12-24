@@ -146,7 +146,9 @@ public sealed class PgServerLogTailResumeTests
         Assert.Equal(
             stderr
                 .Replace("AND name !~* '\\.(csv|json)$'", "AND name ~* '\\." + ext + "$'", StringComparison.Ordinal)
-                .Replace("AND 'stderr' = ANY", "AND '" + format + "' = ANY", StringComparison.Ordinal),
+                .Replace("AND 'stderr' = ANY", "AND '" + format + "' = ANY", StringComparison.Ordinal)
+                /* #12102: the current-file pick asks the server for the same format. */
+                .Replace("pg_current_logfile('stderr')", "pg_current_logfile('" + format + "')", StringComparison.Ordinal),
             twin);
     }
 

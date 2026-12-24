@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
@@ -209,7 +210,233 @@ public sealed class RetentionArmGateOldestRowLiveTests
         });
     }
 
+    /// <summary>#11494: the superseded-rollup coverage read (<see cref="TimescaleSupport.ReadBaselineCoverageOldestAsync"/>) gives the
+    /// plain <c>min(bucket)</c> through the aggregate's view in every shape: an empty relation, one uncompressed chunk, a partly
+    /// compressed chunk with a row below its compressed batches, a fully compressed chunk whose compression order does not lead with
+    /// <c>bucket</c>, and a real-time aggregate whose materialization is empty with raw rows above its watermark (the read answers
+    /// what the view answers).</summary>
+    [Fact]
+    public async Task BaselineCoverageOldest_MatchesThePlainMinThroughTheView_InEveryShape()
+    {
+        await RunAsync(async connection =>
+        {
+            Assert.True(await ScalarAsync(connection, TimescaleSupport.BatchMetadataCatalogSql) is true,
+                "this TimescaleDB's catalog lacks what the walk reads");
+
+            await CreateAggregateAsync(connection, "cov_empty");
+            await AssertCoverageSameAsync(connection, "cov_empty", null, "an empty relation");
+
+            await CreateAggregateAsync(connection, "cov_one");
+            await FillRawAsync(connection, "cov_one", "2026-04-01 06:00", "2026-04-03 23:00");
+            await RefreshAsync(connection, "cov_one");
+            await AssertCoverageSameAsync(connection, "cov_one", new DateTime(2026, 4, 1, 6, 0, 0), "one uncompressed chunk");
+
+            await CreateAggregateAsync(connection, "cov_part");
+            await FillRawAsync(connection, "cov_part", "2026-04-01 06:00", "2026-04-03 23:00");
+            await RefreshAsync(connection, "cov_part");
+            await CompressAggregateAsync(connection, "cov_part");
+            await ExecuteAsync(connection, "INSERT INTO collect.cov_part_raw VALUES ('2026-04-01 02:00', 1, 7919)");
+            await RefreshAsync(connection, "cov_part");
+            await AssertCoverageSameAsync(connection, "cov_part", new DateTime(2026, 4, 1, 2, 0, 0), "a partly compressed chunk with a row below its compressed batches");
+
+            await CreateAggregateAsync(connection, "cov_full");
+            await FillRawAsync(connection, "cov_full", "2026-04-01 06:00", "2026-04-12 23:00");
+            await RefreshAsync(connection, "cov_full");
+            await CompressAggregateAsync(connection, "cov_full");
+            await AssertCoverageSameAsync(connection, "cov_full", new DateTime(2026, 4, 1, 6, 0, 0), "fully compressed chunks whose order does not lead with bucket");
+
+            await CreateAggregateAsync(connection, "cov_tail");
+            await ExecuteAsync(connection, "INSERT INTO collect.cov_tail_raw VALUES ('2026-04-02 05:30', 1, 7919), ('2026-04-03 07:10', 1, 7919)");
+            await AssertCoverageSameAsync(connection, "cov_tail", new DateTime(2026, 4, 2, 5, 0, 0), "an empty materialization with raw rows above the watermark");
+        });
+    }
+
+    /// <summary>#11494: the materialized span (<see cref="TimescaleSupport.ReadMaterializationSpanAsync"/>) and its oldest bucket alone
+    /// (<see cref="TimescaleSupport.ReadMaterializationFloorAsync"/>) equal the plain <c>min</c> and <c>max</c> over the materialization
+    /// hypertable in the same shapes, plus a newest chunk emptied of rows (the newest bucket is then the plain <c>max</c>'s) and an
+    /// empty materialization (both NULL).</summary>
+    [Fact]
+    public async Task MaterializationSpan_MatchesThePlainMinAndMax_InEveryShape()
+    {
+        await RunAsync(async connection =>
+        {
+            Assert.True(await ScalarAsync(connection, TimescaleSupport.BatchMetadataCatalogSql) is true,
+                "this TimescaleDB's catalog lacks what the walk reads");
+
+            await CreateAggregateAsync(connection, "span_empty");
+            await AssertSpanSameAsync(connection, "span_empty", null, null, "an empty relation");
+
+            await CreateAggregateAsync(connection, "span_one");
+            await FillRawAsync(connection, "span_one", "2026-04-01 06:00", "2026-04-03 23:00");
+            await RefreshAsync(connection, "span_one");
+            await AssertSpanSameAsync(connection, "span_one", new DateTime(2026, 4, 1, 6, 0, 0), new DateTime(2026, 4, 3, 23, 0, 0), "one uncompressed chunk");
+
+            await CreateAggregateAsync(connection, "span_part");
+            await FillRawAsync(connection, "span_part", "2026-04-01 06:00", "2026-04-03 23:00");
+            await RefreshAsync(connection, "span_part");
+            await CompressAggregateAsync(connection, "span_part");
+            await ExecuteAsync(connection, "INSERT INTO collect.span_part_raw VALUES ('2026-04-01 02:00', 1, 7919)");
+            await RefreshAsync(connection, "span_part");
+            await AssertSpanSameAsync(connection, "span_part", new DateTime(2026, 4, 1, 2, 0, 0), new DateTime(2026, 4, 3, 23, 0, 0), "a partly compressed chunk with a row below its compressed batches");
+
+            await CreateAggregateAsync(connection, "span_full");
+            await FillRawAsync(connection, "span_full", "2026-04-01 06:00", "2026-04-12 23:00");
+            await RefreshAsync(connection, "span_full");
+            await CompressAggregateAsync(connection, "span_full");
+            await AssertSpanSameAsync(connection, "span_full", new DateTime(2026, 4, 1, 6, 0, 0), new DateTime(2026, 4, 12, 23, 0, 0), "fully compressed chunks whose order does not lead with bucket");
+
+            await CreateAggregateAsync(connection, "span_hollow");
+            await FillRawAsync(connection, "span_hollow", "2026-04-01 06:00", "2026-04-12 23:00");
+            await RefreshAsync(connection, "span_hollow");
+            var hollow = (await TimescaleSupport.ResolveMaterializationAsync(connection, "span_hollow"))!.Value;
+            await ExecuteAsync(connection, $"DELETE FROM {TimescaleSupport.MaterializationQualifiedName(hollow)} WHERE bucket >= '2026-04-07'");
+            await AssertSpanSameAsync(connection, "span_hollow", new DateTime(2026, 4, 1, 6, 0, 0), new DateTime(2026, 4, 6, 23, 0, 0), "a newest chunk emptied of its rows");
+
+            await CreateAggregateAsync(connection, "span_tail");
+            await ExecuteAsync(connection, "INSERT INTO collect.span_tail_raw VALUES ('2026-04-02 05:30', 1, 7919)");
+            await AssertSpanSameAsync(connection, "span_tail", null, null, "an empty materialization with raw rows above the watermark");
+        });
+    }
+
+    /// <summary>#11494: on a compressed real-time aggregate with a raw tail above its watermark, the coverage read executes no
+    /// decompression node and never reads the raw table, which the plain <c>min(bucket)</c> through the view does. The plan is read
+    /// from <c>EXPLAIN (ANALYZE, FORMAT JSON)</c>: only nodes that ran (<c>Actual Loops</c> above 0) count.</summary>
+    [Fact]
+    public async Task BaselineCoverageOldest_OnACompressedRealtimeAggregate_DecompressesNothingAndLeavesTheRawTableAlone()
+    {
+        await RunAsync(async connection =>
+        {
+            Assert.True(await ScalarAsync(connection, TimescaleSupport.BatchMetadataCatalogSql) is true,
+                "this TimescaleDB's catalog lacks what the walk reads");
+
+            await CreateAggregateAsync(connection, "plan_cov");
+            await FillRawAsync(connection, "plan_cov", "2026-04-01 06:00", "2026-04-12 23:00");
+            await RefreshAsync(connection, "plan_cov");
+            await CompressAggregateAsync(connection, "plan_cov");
+            await ExecuteAsync(connection, "INSERT INTO collect.plan_cov_raw VALUES ('2026-04-20 03:00', 1, 7919), ('2026-04-21 04:00', 2, 7919)");
+
+            var rawRelations = new HashSet<string>(StringComparer.Ordinal) { "plan_cov_raw" };
+            await using (var chunks = new NpgsqlCommand("SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'plan_cov_raw'", connection) { CommandTimeout = SetupTimeoutSeconds })
+            await using (var reader = await chunks.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    rawRelations.Add(reader.GetString(0));
+                }
+            }
+
+            Assert.True(rawRelations.Count > 1, "the raw table has no chunk, so the plan cannot show a read of it");
+
+            var ran = await ExecutedNodesAsync(connection, TimescaleSupport.BaselineCoverageOldestSql("plan_cov", batchMetadata: true));
+            var decompress = ran.Where(n => n.Provider == "DecompressChunk").ToList();
+            var rawReads = ran.Where(n => n.Relation is not null && rawRelations.Contains(n.Relation)).ToList();
+            Assert.True(decompress.Count == 0, $"the coverage read executed {decompress.Count} decompression node(s)");
+            Assert.True(rawReads.Count == 0, $"the coverage read executed {rawReads.Count} read(s) of the raw table");
+
+            // The read the checks call, not only its statement: the raw table's chunks gain no scan while it runs. The counters
+            // are read before and after inside one transaction because the transaction view also carries earlier pending counts.
+            var rawNames = rawRelations.ToArray();
+            await ExecuteAsync(connection, "BEGIN");
+            try
+            {
+                var before = await RawScansAsync(connection, rawNames);
+                Assert.Equal(new DateTime(2026, 4, 1, 6, 0, 0), await TimescaleSupport.ReadBaselineCoverageOldestAsync(connection, "plan_cov"));
+                var gained = await RawScansAsync(connection, rawNames) - before;
+                Assert.True(gained <= 0, $"the coverage read scanned the raw table's chunks {gained} time(s)");
+            }
+            finally
+            {
+                await ExecuteAsync(connection, "ROLLBACK");
+            }
+        });
+    }
+
+    /// <summary>The scans the current transaction view counts on the named relations (<c>pg_stat_xact_all_tables</c>).</summary>
+    private static async Task<long> RawScansAsync(NpgsqlConnection connection, string[] relations)
+    {
+        await using var scans = new NpgsqlCommand(
+            "SELECT COALESCE(sum(COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)), 0)::bigint FROM pg_stat_xact_all_tables WHERE relname = ANY(@names)", connection)
+        { CommandTimeout = SetupTimeoutSeconds };
+        scans.Parameters.AddWithValue("names", relations);
+        return (long)(await scans.ExecuteScalarAsync())!;
+    }
+
     private const string RealtimeView = "rt_baseline";
+
+    /// <summary>A real-time continuous aggregate <c>collect.<paramref name="name"/></c> over the raw hypertable <c>collect.<paramref name="name"/>_raw</c> (one-day chunks), with nothing materialized.</summary>
+    private static async Task CreateAggregateAsync(NpgsqlConnection connection, string name)
+    {
+        await ExecuteAsync(connection, $"CREATE TABLE collect.{name}_raw (collection_time timestamp NOT NULL, server_id int NOT NULL, query_hash bigint NOT NULL)");
+        await ExecuteAsync(connection, $"SELECT create_hypertable('collect.{name}_raw', 'collection_time', chunk_time_interval => INTERVAL '1 day')");
+        await ExecuteAsync(connection, $"CREATE MATERIALIZED VIEW collect.{name} WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS SELECT time_bucket('1 hour', collection_time) AS bucket, server_id, query_hash, count(*) AS n FROM collect.{name}_raw GROUP BY 1, 2, 3 WITH NO DATA");
+    }
+
+    /// <summary>One raw row an hour from <paramref name="from"/> to <paramref name="to"/> for each of three servers and twenty query hashes.</summary>
+    private static Task FillRawAsync(NpgsqlConnection connection, string name, string from, string to)
+        => ExecuteAsync(connection,
+            $"INSERT INTO collect.{name}_raw SELECT g, s, q * 7919 FROM generate_series(timestamp '{from}', timestamp '{to}', INTERVAL '1 hour') AS g, generate_series(1, 3) AS s, generate_series(1, 20) AS q");
+
+    private static Task RefreshAsync(NpgsqlConnection connection, string name)
+        => ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{name}', '2026-03-25', '2026-04-14')");
+
+    /// <summary>Compresses the aggregate's materialization the query store rollups' way: segmentby server_id, orderby query_hash then bucket.</summary>
+    private static async Task CompressAggregateAsync(NpgsqlConnection connection, string name)
+    {
+        await ExecuteAsync(connection, $"ALTER MATERIALIZED VIEW collect.{name} SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', timescaledb.compress_orderby = 'query_hash ASC, bucket DESC NULLS FIRST')");
+        await CompressAllAsync(connection, name);
+    }
+
+    private static async Task AssertCoverageSameAsync(NpgsqlConnection connection, string view, DateTime? expected, string shape)
+    {
+        var plain = await ReadAsync(connection, $"(SELECT min(bucket) FROM collect.{view})");
+        var walked = await TimescaleSupport.ReadBaselineCoverageOldestAsync(connection, view);
+        Assert.True(plain == expected, $"{shape}: expected the plain min to read {expected?.ToString("O") ?? "NULL"}, it read {plain?.ToString("O") ?? "NULL"}");
+        Assert.True(walked == plain, $"{shape}: the coverage read gave {walked?.ToString("O") ?? "NULL"}, the plain min through the view {plain?.ToString("O") ?? "NULL"}");
+    }
+
+    private static async Task AssertSpanSameAsync(NpgsqlConnection connection, string view, DateTime? oldest, DateTime? newest, string shape)
+    {
+        var materialization = (await TimescaleSupport.ResolveMaterializationAsync(connection, view))!.Value;
+        var plain = await ReadRowAsync(connection, $"SELECT min(bucket), max(bucket) FROM {TimescaleSupport.MaterializationQualifiedName(materialization)}");
+        var span = await TimescaleSupport.ReadMaterializationSpanAsync(connection, materialization, default);
+        var floor = await TimescaleSupport.ReadMaterializationFloorAsync(connection, materialization, default);
+        Assert.True(plain[0] == oldest && plain[1] == newest,
+            $"{shape}: expected the plain span {oldest?.ToString("O") ?? "NULL"} to {newest?.ToString("O") ?? "NULL"}, it read {plain[0]?.ToString("O") ?? "NULL"} to {plain[1]?.ToString("O") ?? "NULL"}");
+        Assert.True(span.Oldest == plain[0], $"{shape}: the span's oldest was {span.Oldest?.ToString("O") ?? "NULL"}, the plain min {plain[0]?.ToString("O") ?? "NULL"}");
+        Assert.True(span.Newest == plain[1], $"{shape}: the span's newest was {span.Newest?.ToString("O") ?? "NULL"}, the plain max {plain[1]?.ToString("O") ?? "NULL"}");
+        Assert.True(floor == plain[0], $"{shape}: the floor read gave {floor?.ToString("O") ?? "NULL"}, the plain min {plain[0]?.ToString("O") ?? "NULL"}");
+    }
+
+    private sealed record ExecutedNode(string? Provider, string? Relation);
+
+    /// <summary>Every plan node of <c>EXPLAIN (ANALYZE, FORMAT JSON) sql</c> that ran at least once.</summary>
+    private static async Task<List<ExecutedNode>> ExecutedNodesAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand($"EXPLAIN (ANALYZE, FORMAT JSON) {sql}", connection) { CommandTimeout = SetupTimeoutSeconds };
+        var json = (await command.ExecuteScalarAsync())!.ToString()!;
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        var nodes = new List<ExecutedNode>();
+        void Visit(System.Text.Json.JsonElement plan)
+        {
+            if (plan.TryGetProperty("Actual Loops", out var loops) && loops.GetDouble() > 0)
+            {
+                nodes.Add(new ExecutedNode(
+                    plan.TryGetProperty("Custom Plan Provider", out var provider) ? provider.GetString() : null,
+                    plan.TryGetProperty("Relation Name", out var relation) ? relation.GetString() : null));
+            }
+
+            if (plan.TryGetProperty("Plans", out var children))
+            {
+                foreach (var child in children.EnumerateArray())
+                {
+                    Visit(child);
+                }
+            }
+        }
+
+        Visit(document.RootElement[0].GetProperty("Plan"));
+        return nodes;
+    }
 
     /// <summary>The oldest-row expression and the whole leaf-slot statement each read the same value the plain
     /// <c>min</c> through the view reads, and that value is <paramref name="expected"/>.</summary>

@@ -9,12 +9,8 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Read-only view of the settings the alert/notification services consume.
-/// Implemented per-app by an adapter over that app's settings store
-/// (Lite: App.* statics; Dashboard: UserPreferences + CredentialService).
-/// All members are pass-through reads of live values — callers must see the
-/// current setting on every access (no caching), so a settings reload is
-/// reflected immediately, matching today's direct App.* reads.
+/// Read-only view of the settings the alert and notification services consume, implemented per-app by an adapter over that
+/// app's settings store. Members are live reads: callers see the current setting on every access (no caching).
 /// </summary>
 public interface IAlertSettings
 {
@@ -52,16 +48,14 @@ public interface IAlertSettings
 
     /// <summary>
     /// A JSON object of request headers, e.g. <c>{"Authorization":"Bearer ghp_...","Accept":"application/vnd.github+json"}</c>.
-    /// Carries bearer tokens, so every app stores this alongside the URL as a SECRET (Lite/Dashboard:
-    /// Credential Manager; Darling: a column-REVOKEd control-plane column). Malformed JSON fails the
-    /// send with a logged error rather than throwing into the alert loop.
+    /// Carries bearer tokens, so every app stores it as a secret (Lite/Dashboard: Credential Manager, Darling: a column-REVOKEd
+    /// control-plane column). Malformed JSON fails the send with a logged error rather than throwing into the alert loop.
     /// </summary>
     string GenericWebhookHeadersJson { get; }
 
     /// <summary>
-    /// The signing keys of the generic URL on the settings row (#5998), opened. A send to that URL is signed while a key
-    /// is set; a route with its own generic URL signs with its own keys (<see cref="NotificationRoute.GenericSigning"/>).
-    /// Defaults to none, so an app that has no signing (Lite) sends exactly what it sent before.
+    /// The signing keys of the generic URL on the settings row (#5998), opened. A send to that URL is signed while a key is set. A
+    /// route with its own generic URL signs with its own keys (<see cref="NotificationRoute.GenericSigning"/>). Defaults to none.
     /// </summary>
     WebhookSigningKeys GenericWebhookSigning => WebhookSigningKeys.None;
 
@@ -70,15 +64,10 @@ public interface IAlertSettings
     bool GenericSigningKeyUnreadable => false;
 
     /// <summary>
-    /// The JSON request body, with <c>{{metric}}</c>, <c>{{server}}</c>, <c>{{value}}</c>,
-    /// <c>{{threshold}}</c>, <c>{{severity}}</c>, <c>{{context}}</c> and <c>{{timestamp}}</c>
-    /// placeholders substituted per alert, plus the #2302 automation tokens:
-    /// <c>{{context_json}}</c> / <c>{{incidents_json}}</c> (raw JSON values, substituted unquoted)
-    /// and <c>{{dedup_key}}</c> (the PagerDuty-shape correlation key), the #2710 tag tokens
-    /// <c>{{resource_name}}</c> / <c>{{database}}</c>, and <c>{{triage_url}}</c> (the computed triage-page
-    /// link, empty when <see cref="TriageBaseUrl"/> is unset), and the #5821 <c>{{investigation_json}}</c> (Darling and, since #5820, Lite: the
-    /// investigation request the alert opened or joined, empty when it opened none). Empty falls back to
-    /// <see cref="WebhookAlertService.DefaultGenericBodyTemplate"/>.
+    /// The JSON request body, with per-alert substitutions such as <c>{{metric}}</c> and <c>{{server}}</c>. The #2302 tokens
+    /// <c>{{context_json}}</c> and <c>{{incidents_json}}</c> are raw JSON, substituted unquoted. <c>{{triage_url}}</c> is empty
+    /// when <see cref="TriageBaseUrl"/> is unset, and <c>{{investigation_json}}</c> (#5821, #5820) when there is none. Empty
+    /// falls back to <see cref="WebhookAlertService.DefaultGenericBodyTemplate"/>.
     /// </summary>
     string GenericWebhookBodyTemplate { get; }
 
@@ -99,21 +88,9 @@ public interface IAlertSettings
     string PagerDutyProxyAddress { get; }
 
     /// <summary>
-    /// Opt-in, PagerDuty-only: when true, the CLOSING edge of an edge-type alert pair
-    /// (<see cref="AlertFamily.RecoveryPairs"/> — a connection's "Server Restored", a replica's
-    /// "AG Replica Reconnected") is sent as a <c>resolve</c> event on the SAME dedup_key its firing edge's
-    /// trigger opened, closing the PagerDuty incident as part of the tool's own incident lifecycle. Default
-    /// false — the tool does not auto-resolve incidents with third parties unless the operator asks it to,
-    /// and the closing edge is delivered as an info-severity <c>trigger</c> on ITS OWN key (correlated
-    /// into the open incident ONLY when the flag is on — the paired keying below is part of the opt-in,
-    /// not the default: see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>). No other channel,
-    /// and no other alert type, is affected.
-    ///
-    /// <para>Defaulted on the interface rather than declared abstract, on
-    /// <see cref="UncorroboratedFindingRoute"/>'s precedent and for the same reason: the default IS the
-    /// ruling, so an adapter that does not implement this member has opted into nothing but the shipped
-    /// behaviour. Darling reads it from the store (<c>config_notification.pagerduty_auto_resolve</c>);
-    /// Lite from its settings file; the deprecated Dashboard keeps the interface default.</para>
+    /// Opt-in, PagerDuty-only: the closing edge of an alert pair (<see cref="AlertFamily.RecoveryPairs"/>) is a <c>resolve</c> on
+    /// the firing edge's dedup_key instead of an info <c>trigger</c> (see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>).
+    /// Teams, Slack and the generic webhook share PagerDuty's cooldown, so a delivered close re-arms them too (#12577).
     /// </summary>
     bool PagerDutyAutoResolve => false;
 
@@ -122,61 +99,38 @@ public interface IAlertSettings
     int    AnalysisNotifyCooldownMinutes { get; }
 
     /// <summary>
-    /// The most analysis PAGE incidents one hold-back window may deliver as individual messages (#3916). A
-    /// window holding more collapses into ONE summary naming every incident — so a restart or install burst
-    /// (every story re-paging at once across the fleet) arrives as one message, not dozens. Each SKU maps its
-    /// existing per-event cap: Darling <c>alerts.perEventMax</c>, Lite <c>App.AlertPerEventMaxPerCycle</c>; both
-    /// default to <see cref="PerformanceMonitor.Common.AlertDefaults.PerEventMax"/>. Clamped 1–100 at each adapter.
+    /// The most analysis page incidents one hold-back window may deliver as individual messages (#3916). A window holding more
+    /// collapses into one summary naming every incident, so a restart or install burst arrives as one message. Darling maps
+    /// <c>alerts.perEventMax</c>, Lite <c>App.AlertPerEventMaxPerCycle</c>, both defaulting to
+    /// <see cref="PerformanceMonitor.Common.AlertDefaults.PerEventMax"/>. Clamped at each adapter.
     /// </summary>
     int    AnalysisPageCap { get; }
 
     /// <summary>
-    /// Where an UNCORROBORATED analysis finding goes (#3712) — <c>analysis.uncorroborated_route</c>: a lone
-    /// fact with no second fact in its chain and no matched co-fire check. <see cref="FindingRoute.Digest"/>
-    /// (shipped) keeps it off the paging channels and puts it in the daily digest and the web/MCP surfaces;
-    /// <see cref="FindingRoute.Page"/> restores the pre-#3712 behaviour where every notify-worthy finding
-    /// pages. A CORROBORATED finding pages under either value — the knob moves only the uncorroborated arm.
-    /// See <see cref="FindingRouting.Classify(PerformanceMonitor.Analysis.AnalysisFinding, FindingRoute, double)"/>.
-    ///
-    /// <para>Defaulted on the interface rather than declared abstract, on <see cref="NotificationRoutes"/>'
-    /// precedent and for the same reason: the default IS the ruling, so an adapter that does not implement
-    /// this member has opted into nothing but the shipped behaviour. Darling reads it from darling.json
-    /// (<c>analysis.uncorroboratedRoute</c>); Lite from its settings file.</para>
+    /// Where an uncorroborated analysis finding goes (#3712), <c>analysis.uncorroborated_route</c>: a lone fact with no second
+    /// fact in its chain and no co-fire match. <see cref="FindingRoute.Digest"/> (shipped) keeps it off paging channels, in the
+    /// digest, web and MCP. <see cref="FindingRoute.Page"/> pages every notify-worthy finding. Corroborated findings always page.
     /// </summary>
     FindingRoute UncorroboratedFindingRoute => FindingRoute.Digest;
 
     /// <summary>
-    /// The externally reachable base URL of the app's own web dashboard (#2710) — e.g.
-    /// <c>http://10.0.0.5:5153</c> — used ONLY to build the per-alert triage-page link every webhook channel
-    /// carries (<see cref="TriageLink.Build"/>). Empty means "no link" and every payload renders exactly as it
-    /// did before the link existed; alerts must never fail because this is unset. The service cannot discover
-    /// this itself (its bind address is not necessarily the address recipients can reach), so it is
-    /// configuration: Darling reads <c>web.publicBaseUrl</c> from darling.json (file-authoritative, beside the
-    /// web host's own binding config — deployment plumbing, not an alert-tuning knob, so it is deliberately
-    /// NOT a store column and survives store config reloads); Lite serves no web page and always returns empty.
+    /// The externally reachable base URL of the web dashboard (#2710), only for the triage link. Empty means no link, and alerts
+    /// must never fail for it. The service cannot discover it (its bind address may be unreachable), so Darling reads
+    /// <c>web.publicBaseUrl</c> from darling.json. Lite returns empty.
     /// </summary>
     string TriageBaseUrl { get; }
 
     /// <summary>
-    /// The sparse notification routes layered over the per-channel destinations above (#3598): a family or
-    /// exact-metric match with a destination per channel type, empty meaning "inherit the member above".
-    /// Resolved by <see cref="NotificationRouter.Resolve"/> once per firing, after the cooldown decision, in
-    /// both the email path and the webhook fan-out. A live read like every other member, so a store reload
-    /// that swaps the route list is honored on the next firing with no restart.
-    ///
-    /// <para>Defaulted to EMPTY on the interface rather than declared abstract, deliberately: an empty list
-    /// resolves every channel to the parent default and the fan-out is byte-identical to the pre-routes
-    /// one, so an adapter that does not implement this member has opted out of nothing. Both products' store-backed
-    /// adapters override it (Darling's from its routes table, Lite's, since #5750, from the expanded-routes cache); an
-    /// adapter that takes this default serves no routes.</para>
+    /// The sparse notification routes over the per-channel destinations above (#3598): a family or exact-metric match, empty
+    /// meaning "inherit". A live read, so a reload applies on the next firing. Empty by default, which resolves every channel to
+    /// the parent. Both store-backed adapters override it (#5750).
     /// </summary>
     System.Collections.Generic.IReadOnlyList<NotificationRoute> NotificationRoutes => System.Array.Empty<NotificationRoute>();
 
     /// <summary>
-    /// The settings one webhook delivery reads from (#5366): every webhook URL, routing key, header, body template and
-    /// proxy the delivery uses comes from this one view, so a saved setting that changes while the delivery is in flight
-    /// does not move a later channel of the same delivery. Defaulted to the live settings: an adapter whose values are
-    /// plain fields (Lite) is unchanged. Darling's adapter overrides it with a frozen copy.
+    /// The settings one webhook delivery reads from (#5366): every URL, routing key, header, body template and proxy comes from this
+    /// one view, so a setting saved mid-delivery does not move a later channel of the same delivery. Defaults to the live settings.
+    /// Darling's adapter overrides it with a frozen copy.
     /// </summary>
     IAlertSettings SnapshotForDelivery() => this;
 }

@@ -13,11 +13,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The three <c>config.config_service</c> settings that darling.json only seeds on the first start (#9638): how many days plan XML
-/// is kept (<c>plan_content_retention_days</c>), the statement timeout of the composed reads (<c>compose_statement_timeout_seconds</c>)
-/// and how plan XML is stored (<c>plan_xml_compression</c>). The Settings window reads and checks them here, so what a typed value may
-/// be is one definition a test can run without a window. The allowed values are <see cref="ServiceFlagLimits"/>, the same ones the
-/// <c>update_service_flags</c> MCP tool refuses on and the service applies when it reads the columns.
+/// The three <c>config.config_service</c> settings darling.json only seeds on the first start (#9638): plan XML retention days,
+/// the composed reads' statement timeout and plan XML compression. Allowed values are <see cref="ServiceFlagLimits"/>, shared
+/// with the <c>update_service_flags</c> MCP tool and the service.
 /// </summary>
 internal static class ServiceSeedSettings
 {

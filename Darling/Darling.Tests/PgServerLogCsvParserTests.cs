@@ -516,4 +516,32 @@ public sealed class PgServerLogCsvParserTests
         Assert.Single(whole, e => e.Message.StartsWith("first line", System.StringComparison.Ordinal));
         Assert.Equal(4, whole.Count);
     }
+
+    /* --- #12344: the two readings are chosen by the text their parseable records cover ------------------ */
+
+    private static string LookAlikeLine(string message) =>
+        "2026-09-24 00:00:00.000 UTC,\"a\",\"b\",1,\"c\",1.1,1,\"d\",2026-09-24 00:00:00 UTC,"
+        + "1/1,0,LOG,00000," + message + ",,,,,,,,,,backend,,0";
+
+    [Fact]
+    public void ALongQuotedFieldOfShortLines_ReadsAsOneRecord_AndTheRecordsAroundItAreKept()
+    {
+        /* One record's quoted message is eight short lines that each look like a whole record, so the reading
+           that ends the body outside quotes finds eight parseable records and the right reading five. The body
+           ends inside a still-open quoted field, so neither end is stated. */
+        var lines = string.Join("\n", Enumerable.Range(0, 8).Select(i => LookAlikeLine("fake" + i)));
+        var longMessage = "first line\n" + lines + "\nlast line";
+        var openRecord = "2026-09-24 01:54:43.008 UTC,\"nosuchuser\",\"postgres\",83,\"::1:35192\",6ab482e3.53,1,"
+            + "\"startup\",2026-09-24 01:54:43 UTC,3/3,0,FATAL,28000,\"still open"; // no closing quote, no newline
+        var body = RecordWithMessage("before one") + RecordWithMessage("before two") + RecordWithMessage(longMessage)
+            + RecordWithMessage("after one") + RecordWithMessage("after two") + openRecord;
+
+        var entries = PgServerLogCsvParser.Parse(body, out var recordsDiscarded);
+
+        Assert.DoesNotContain(entries, e => e.Message.StartsWith("fake", System.StringComparison.Ordinal));
+        Assert.Equal(
+            new[] { "before one", "before two", longMessage, "after one", "after two" },
+            entries.Select(e => e.Message).ToArray());
+        Assert.Equal(0, recordsDiscarded);
+    }
 }

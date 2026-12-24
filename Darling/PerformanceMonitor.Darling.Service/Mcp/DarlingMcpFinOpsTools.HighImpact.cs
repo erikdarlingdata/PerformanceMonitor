@@ -47,7 +47,11 @@ public sealed partial class DarlingMcpFinOpsTools
 
         Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, sources, resolved.ServerName, start, now, ct),
-            start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct);
+            start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct,
+            watched: !emptyAnswer ? null
+                /* #12948: the hourly rollup holds what raw lost, so the runs alone decide. */
+                : route is not null ? () => DarlingMcpWindowNotice.JudgeHeldAsync(postgres, resolved.ServerId, "query_stats", start, now, heldElsewhere: true, ct)
+                : DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, now, logger, ct, "query_stats"));
 
         if (rows.Count == 0)
         {
@@ -55,8 +59,15 @@ public sealed partial class DarlingMcpFinOpsTools
             if (unmet is not null) return unmet;
 
             var noRows = await NoticeAsync(emptyAnswer: true);
+            if (await DarlingMcpWindowNotice.NotHeldAsync(
+                postgres, resolved.ServerId, "query_stats", start, now, () => Task.FromResult(noRows), "query stats", "no query can be ranked", ct) is { } notHeld)
+            {
+                return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
+            }
+
             return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty",
-                $"No query statistics were collected for this server {McpHelpers.InTheLast($"{hoursBack} hours")}, so there is nothing to rank.", noRows.AsHints()), noRows, ct, start);
+                noRows.AfterText($"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank."),
+                noRows.AsHints()), noRows, ct, start);
         }
 
         var notice = await NoticeAsync(emptyAnswer: false);
@@ -70,11 +81,19 @@ public sealed partial class DarlingMcpFinOpsTools
             effective_start = notice.EffectiveStart,
             window_truncated = notice.WindowTruncated,
             truncation_note = notice.TruncationNote,
+            limit_note = HighImpactLimitNote(limit, rows.Count, hourly: route is not null),
             rows = rows.Select(HighImpactRow).ToList(),
         }, McpHelpers.JsonOptions)!.AsObject();
         DroppedDatabaseRows.MarkByName(payload, dropped, "rows");
         return DarlingMcpWindowNotice.Finish(payload.ToJsonString(McpHelpers.JsonOptions), notice);
     }
+
+    /// <summary>#11473: says what <c>limit</c> counts and which table answered. The limit caps each of the six measures, the rows are
+    /// the union of those lists with a hash that leads more than one measure merged into one row, so a limit of 1 returns up to six
+    /// rows and fewer when hashes repeat. Without the sentence a reader takes the extra rows for a limit that was ignored.</summary>
+    internal static string HighImpactLimitNote(int limit, int rowCount, bool hourly) =>
+        $"limit {limit} applies to each of the six measures (CPU, duration, reads, writes, memory, executions), and the rows are the union of those six lists with a hash that leads more than one measure merged into one row, so the reply holds at most {limit * 6} rows (here {rowCount}). " +
+        (hourly ? "Read from the hourly query rollup." : "Read from the raw query-stats rows.");
 
     /// <summary>One high-impact row in the wire shape: snake_case keys, the band decided here, no query text beyond
     /// the short sample and no plan XML.</summary>

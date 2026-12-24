@@ -96,6 +96,162 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>App statics the alert Save neither sets nor writes: other writers own them. Every other settable static is an alert
+    /// setting and must come back from the file, so a new one is covered without a change here.</summary>
+    private static bool SavedElsewhere(string name) =>
+        name is nameof(App.AnalyzerConfig) or nameof(App.DefaultTimeRangeHours) or nameof(App.DefaultTimeRangeId)
+            or nameof(App.AutoRefreshEnabled) or nameof(App.AutoRefreshIntervalSeconds) or nameof(App.AccuracyRatioDivergenceLimit)
+            or nameof(App.AnalysisTimeoutSeconds) or nameof(App.ConnectionTimeoutSeconds) or nameof(App.XeRingBufferMaxEvents)
+            or nameof(App.CsvSeparator) or nameof(App.TimeDisplayMode) or nameof(App.ColorTheme)
+            or nameof(App.AlertDetailWindowWidth) or nameof(App.AlertDetailWindowHeight) or nameof(App.OverviewSortMode)
+            or nameof(App.SettingsWindowTab) or nameof(App.CollapsedFleetGroups) or nameof(App.CheckForUpdatesOnStartup)
+        || new[] { "Smtp", "TeamsWebhook", "TeamsProxy", "SlackWebhook", "SlackProxy", "GenericWebhook", "GenericSigning", "PagerDuty" }
+            .Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
+
+    private static object OtherThan(PropertyInfo setting, object? current) => current switch
+    {
+        bool value => !value,
+        int value => value + 1,
+        long value => value + 1,
+        double value => value - 0.5,   // the severity box holds one decimal
+        Enum value => Enum.GetValues(value.GetType()).Cast<object>().First(other => !other.Equals(value)),
+        List<string> => new List<string> { setting.Name == nameof(App.AlertExcludedVolumes) ? "T:\\" : "kept_" + setting.Name },
+        string when setting.Name == nameof(App.MuteRuleDefaultExpiration) => "7 days",
+        _ => throw new InvalidOperationException($"App.{setting.Name}: give this setting type a second value here."),
+    };
+
+    /// <summary>#1840: the Save copies each control into an <c>App</c> static and then writes the statics to settings.json. A static
+    /// it sets and does not write applies for the session and reverts at the next launch. Every alert setting is given a value that is
+    /// not its current one, saved through the window, loaded over the old values and compared.</summary>
+    [Fact]
+    public void EveryAlertSetting_SavedThroughTheWindow_LoadsBackFromTheFile()
+    {
+        StaTestThread.Run(() =>
+        {
+            var all = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToList();
+            var before = all.ToDictionary(p => p, p => p.GetValue(null));
+            var alertSettings = all.Where(p => !SavedElsewhere(p.Name)).ToList();
+            var chosen = alertSettings.ToDictionary(p => p, p => OtherThan(p, before[p]));
+            try
+            {
+                foreach (var (setting, value) in chosen)
+                {
+                    setting.SetValue(null, value);
+                }
+
+                var window = NewWindow();
+                var root = new JsonObject();
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(root, errors);
+                Assert.Equal(0, errors.Count);
+                File.WriteAllText(Path.Combine(_configDir, "settings.json"), root.ToJsonString());
+
+                foreach (var setting in alertSettings)
+                {
+                    setting.SetValue(null, before[setting]);
+                }
+
+                App.LoadAlertSettings(_configDir, key => "stored:" + key, (key, url) => Assert.Fail($"LoadAlertSettings wrote credential '{key}'."));
+
+                var reverted = alertSettings
+                    .Where(p => Show(p.GetValue(null)) != Show(chosen[p]))
+                    .Select(p => $"{p.Name}: saved {Show(chosen[p])}, loaded {Show(p.GetValue(null))}")
+                    .ToList();
+                Assert.Empty(reverted);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+
+        static string Show(object? value) => value is List<string> list ? string.Join(", ", list) : Convert.ToString(value) ?? "";
+    }
+
+    /// <summary>#12944: each number box, with a value it accepts, one it refuses, words from its error and the setting it writes.</summary>
+    private static readonly (string Box, string Good, string Bad, string Label, string Setting)[] NumberBoxes =
+    {
+        ("ConnectionRefireMinutesBox", "7", "1441", "Re-alert while a problem lasts", "ConnectionRefireMinutes"),
+        ("AgLagAlertSecondsBox", "301", "86401", "secondary is behind", "AgLagAlertSeconds"),
+        ("AgRedoQueueAlertKbBox", "11", "abc", "Redo queue", "AgRedoQueueAlertKb"),
+        ("AgDisconnectRefireMinutesBox", "9", "-1", "replica is still disconnected", "AgDisconnectRefireMinutes"),
+        ("AlertCpuThresholdBox", "91", "101", "CPU above", "AlertCpuThreshold"),
+        ("AlertBlockingThresholdBox", "4", "0", "Blocking events", "AlertBlockingThreshold"),
+        ("AlertBlockingWaitSecondsBox", "31", "-1", "Long blocking wait", "AlertBlockingWaitSecondsThreshold"),
+        ("AlertDeadlockThresholdBox", "3", "0", "Deadlocks", "AlertDeadlockThreshold"),
+        ("AlertLongRunningQueryThresholdBox", "41", "0", "queries over", "AlertLongRunningQueryThresholdMinutes"),
+        ("AlertLongRunningQueryMaxResultsBox", "12", "1001", "return up to", "AlertLongRunningQueryMaxResults"),
+        ("AlertTempDbSpaceThresholdBox", "81", "101", "tempdb space usage", "AlertTempDbSpaceThresholdPercent"),
+        ("AlertTempDbLogSpaceThresholdBox", "82", "0", "tempdb log used", "AlertTempDbLogSpaceThresholdPercent"),
+        ("AlertLowDiskThresholdPercentBox", "13", "101", "Volume free space under (%)", "AlertLowDiskThresholdPercent"),
+        ("AlertLowDiskThresholdGbBox", "14", "-1", "Volume free space under (GB)", "AlertLowDiskThresholdGb"),
+        ("AlertPvsThresholdPercentBox", "42", "101", "% of database", "AlertPvsThresholdPercent"),
+        ("AlertPvsFloorGbBox", "19", "-1", "(PVS) at least", "AlertPvsFloorGb"),
+        ("AlertFileGrowthRiseMbBox", "2048", "-1", "growing over", "AlertFileGrowthRiseMb"),
+        ("AlertFileGrowthVolumePercentBox", "61", "101", "of its volume", "AlertFileGrowthVolumePercent"),
+        ("AlertFileGrowthLookbackMinutesBox", "62", "4", "growth averaged over", "AlertFileGrowthLookbackMinutes"),
+        ("AlertLongRunningJobMultiplierBox", "4", "1", "Agent jobs running over", "AlertLongRunningJobMultiplier"),
+        ("AlertLongRunningJobMaxMinutesBox", "63", "10081", "Job limit", "AlertLongRunningJobMaxMinutes"),
+        ("AlertFailedJobLookbackBox", "64", "1441", "Agent job failed", "AlertFailedJobLookbackMinutes"),
+    };
+
+    [Fact]
+    public void ARefusedNumberBox_IsNamed_AndKeepsTheStoredValue()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                TextBox Box(string name) => (TextBox)window.FindName(name);
+                foreach (var box in NumberBoxes)
+                {
+                    Box(box.Box).Text = box.Good;
+                }
+
+                var clean = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), clean);
+                Assert.Empty(clean.Messages);
+
+                var wrong = new List<string>();
+                foreach (var box in NumberBoxes)
+                {
+                    var setting = typeof(App).GetProperty(box.Setting)!;
+                    Box(box.Box).Text = box.Bad;
+                    var errors = new SettingsValidationErrors();
+                    window.ApplyAlertSettings(new JsonObject(), errors);
+                    var kept = Convert.ToString(setting.GetValue(null), System.Globalization.CultureInfo.InvariantCulture);
+                    if (errors.Count != 1 || !errors.Messages.Single().Contains(box.Label, StringComparison.Ordinal)
+                        || !ReferenceEquals(errors.Sources.Single(), Box(box.Box)) || kept != box.Good)
+                    {
+                        wrong.Add($"{box.Box}={box.Bad}: kept {kept}; {string.Join(" / ", errors.Messages)}");
+                    }
+
+                    Box(box.Box).Text = box.Good;
+                }
+
+                Assert.Empty(wrong);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
     [Fact]
     public void AValueOnATabThatIsNotShowing_IsStillSaved()
     {
@@ -225,6 +381,32 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             {
                 stop.Set();
                 hammer.Join();
+            }
+        });
+    }
+
+    /// <summary>#12646: a stored severity with three decimals is still that value after the window is filled and saved.</summary>
+    [Fact]
+    public void ASeverityWithThreeDecimals_SurvivesFillingTheWindowAndSaving()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = App.AnalysisNotifySeverity;
+            try
+            {
+                App.AnalysisNotifySeverity = 1.125;
+                var window = NewWindow();
+                var root = new JsonObject();
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(root, errors);
+
+                Assert.Equal(0, errors.Count);
+                Assert.Equal(1.125, App.AnalysisNotifySeverity);
+                Assert.Equal(1.125, root["analysis_notify_severity"]!.GetValue<double>());
+            }
+            finally
+            {
+                App.AnalysisNotifySeverity = before;
             }
         });
     }

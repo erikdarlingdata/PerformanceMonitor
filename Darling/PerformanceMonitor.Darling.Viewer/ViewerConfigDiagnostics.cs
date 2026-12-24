@@ -16,28 +16,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's startup self-description (#1954): where darling.json came from, and what the viewer
-/// actually parsed out of it — everything except credentials.
-///
-/// <para><b>Why this exists.</b> Field reports of "the viewer will not connect" were undiagnosable from the
-/// log, because the viewer said neither which of its four candidate config paths it read nor what it got.
-/// Two very different faults — reading the WRONG file, and reading the RIGHT file with a wrong value —
-/// produced the identical generic failure. The certificate is the sharpest case: the documented
-/// bring-your-own connection string carries a bare <c>Root Certificate=server.crt</c>, and a viewer launched
-/// from a shortcut and one launched from a shell used to look for that cert in different places, with
-/// neither one saying where. #1970 removed the divergence — a relative certificate is anchored to
-/// darling.json's own directory — and this block reports the anchored result, through the SAME
-/// <see cref="ViewerCertificateAnchor"/> the connection string is rewritten by, so the path it names is the
-/// path Npgsql opens rather than a second opinion about it.</para>
-///
-/// <para><b>Redaction is structural, not careful.</b> The summary is built from an ALLOWLIST of connection-string
-/// properties (host, port, username, database, SSL mode, search path, root certificate) read off a parsed
-/// <see cref="NpgsqlConnectionStringBuilder"/>. There is no path through this class that copies the caller's
-/// connection string into its output, so no key an operator adds later — <c>Password</c>, <c>Passfile</c>, a
-/// future credential keyword — can leak by being forgotten. A string that will not parse reports only the
-/// exception TYPE for the same reason: an Npgsql parse message can quote the offending fragment.
-/// <c>ViewerConfigDiagnosticsTests</c> pins this by feeding a live password through and asserting it never
-/// appears in the output.</para>
+/// The viewer's startup self-description (#1954): where darling.json came from and what was parsed from it, minus
+/// credentials, to tell a wrong file from a wrong value.
+/// <para>The certificate path comes from the same <see cref="ViewerCertificateAnchor"/> that rewrites the connection string
+/// (#1970), so it is the path Npgsql opens.</para>
+/// <para>Redaction is structural: an ALLOWLIST of properties from a parsed <see cref="NpgsqlConnectionStringBuilder"/>, never
+/// the caller's string, so no credential keyword can leak. A parse failure reports only the exception TYPE, because the
+/// message can quote the fragment. Tested by <c>ViewerConfigDiagnosticsTests</c>.</para>
 /// </summary>
 public static class ViewerConfigDiagnostics
 {
@@ -48,9 +33,8 @@ public static class ViewerConfigDiagnostics
     public const string LogSource = "Config";
 
     /// <summary>
-    /// The one hint for a missing darling.json (#6097), shared by the window and the headless self-test. It names
-    /// the places the viewer looked, then the two supported ways to get the file: the sample on the service
-    /// machine, or --export-viewer-config on the service host for a viewer on another machine.
+    /// The hint for a missing darling.json (#6097), shared by the window and the headless self-test: the places the viewer
+    /// looked, then the sample on the service machine or --export-viewer-config on the service host.
     /// </summary>
     public const string ConfigNotFoundMessage =
         "darling.json was not found beside the viewer, one folder up, in the installed Darling service's folder, or at DARLING_CONFIG / --config. "
@@ -59,9 +43,8 @@ public static class ViewerConfigDiagnostics
         + "and copy the folder it writes beside the viewer.";
 
     /// <summary>
-    /// Which darling.json the viewer resolved, by which rule, and whether it is there. Emitted BEFORE the
-    /// load attempt, so a file that does not exist or will not parse still tells the operator where the
-    /// viewer looked.
+    /// Which darling.json the viewer resolved, by which rule, and whether it exists. Emitted BEFORE the load, so a file that is
+    /// missing or will not parse still shows where the viewer looked.
     /// </summary>
     public static IReadOnlyList<string> DescribeConfigLocation(ViewerConfigLocation location)
     {
@@ -85,12 +68,10 @@ public static class ViewerConfigDiagnostics
     }
 
     /// <summary>
-    /// The non-secret parse summary: what the viewer will actually connect with. <paramref name="managed"/>
-    /// comes from the config rather than the connection string (in managed mode the string is derived, so
-    /// <c>postgres.connectionString</c> in the file is not consulted at all — worth saying out loud).
-    /// <paramref name="configDirectory"/> is darling.json's own directory — the anchor a relative
-    /// <c>Root Certificate</c> resolves against (#1970); null means the process working directory, the
-    /// unanchored fallback <see cref="ViewerCertificateAnchor.Resolve"/> and Npgsql both land on.
+    /// The non-secret parse summary of what the viewer connects with. <paramref name="managed"/> comes from the config, since in
+    /// managed mode the string is derived and <c>postgres.connectionString</c> in the file is not consulted.
+    /// <paramref name="configDirectory"/> is the anchor a relative <c>Root Certificate</c> resolves against (#1970). Null means the
+    /// process working directory, the fallback <see cref="ViewerCertificateAnchor.Resolve"/> and Npgsql both land on.
     /// </summary>
     public static IReadOnlyList<string> DescribeConnection(
         string? connectionString, bool managed, string? configDirectory = null)
@@ -146,9 +127,8 @@ public static class ViewerConfigDiagnostics
     }
 
     /// <summary>
-    /// The whole block, as it goes to the log and into the connection-failure overlay. Pass a null
-    /// <paramref name="connectionString"/> for the pre-load failures (missing / unreadable file), where the
-    /// location lines are the entire honest answer.
+    /// The whole block, for the log and the connection-failure overlay. A null <paramref name="connectionString"/> is for the
+    /// pre-load failures (missing or unreadable file), where the location lines are the whole answer.
     /// </summary>
     public static string BuildDetails(
         ViewerConfigLocation location, string? connectionString, bool managed, string? configDirectory = null)
@@ -159,9 +139,7 @@ public static class ViewerConfigDiagnostics
     }
 
     /// <summary>
-    /// The certificate half: the value as written, the absolute path Npgsql will actually open, and whether
-    /// that file is there. Verify-full against a cert that is not where the string says is one of the two
-    /// failures this whole feature exists to name.
+    /// The certificate half: the value as written, the absolute path Npgsql will open, and whether that file exists.
     /// </summary>
     private static IReadOnlyList<string> DescribeRootCertificate(string? rootCertificate, string? configDirectory)
     {

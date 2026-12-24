@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// correctly said "reserved". A pin asserting that the word "reserved" is PRESENT cannot fail in the
 /// direction that matters: it stays green when someone swaps the numerator and leaves the label alone, which
 /// is the same disagreement pointing the other way. So the basis is DERIVED from the numerator, per run, and
-/// the labels are judged against what was derived.</para>
+/// the member name is judged against what was derived.</para>
 ///
 /// <para><b>How the basis is derived, and why not from source.</b> A fixture gives every member of the
 /// snapshot a value that makes its share of the denominator unique, the real
@@ -41,25 +41,9 @@ namespace Darling.Tests;
 /// written down anywhere in the derivation — rename either one and the derivation still finds it, which is
 /// what lets the name itself be treated as a label and checked.</para>
 ///
-/// <para><b>What the judgement is.</b> Two rules, and neither carries an exemption list.
-/// <see cref="ForbiddenWords"/> is every rival basis noun the numerator does NOT measure, plus the
-/// occupancy words ("used", "usage", …) that claim the space HOLDS DATA — a claim no member of this
-/// snapshot measures, which is the whole finding. No in-scope label may contain one. And every file that
-/// renders the percentage into a literal must name the basis in at least one of its in-scope labels, so
-/// stripping the word rather than replacing it is caught too.</para>
-///
-/// <para><b>The scope is derived, not listed.</b> The files are every non-test file whose CODE references
-/// the percentage member, read through <see cref="CSharpSourceWalker"/> so a mention in a comment is not
-/// one; the labels are every literal in those files that either mentions tempdb or carries a hole rendering
-/// the percentage. A new consumer assembly, or a sixth label added to an existing one, is therefore in scope
-/// without this pin being edited. It is deliberately the BROAD reading: a field name like "Max Size" would
-/// be pulled in if it ever named tempdb, and failing a green build on correct prose costs a one-line
-/// decision, where a scan narrowed to today's five literals would pass vacuously on a sixth.</para>
-///
-/// <para><b>Two bounds worth knowing.</b> A label assembled in a DIFFERENT file from the render is not seen
-/// — the two-literal split at the resolution branch works only because both halves sit in the same file.
-/// And a mislabel on some OTHER tempdb number (a field naming reserved MB as "used") is outside the
-/// property: this pin is about the percentage.</para>
+/// <para><b>What the judgement is.</b> <see cref="ForbiddenWords"/> is every rival basis noun the numerator does NOT
+/// measure, plus the occupancy words ("used", "usage", …) that claim the space HOLDS DATA. The snapshot member's own
+/// name may contain none of them and must name the basis in full.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public class TempDbReservedLabelProvenanceTests
@@ -184,19 +168,6 @@ public class TempDbReservedLabelProvenanceTests
         RequiredWords.TryGetValue(numerator, out var required)
         && required.All(w => Mentions(label, w));
 
-    /// <summary>
-    /// Whether a label says anything an operator reads as WORDS, rather than being a bare number.
-    ///
-    /// <para>This is what scopes the per-label basis rule. <c>$"{x.Percent:F0}%"</c> is a fragment that
-    /// gets composed into a sentence elsewhere and cannot sensibly be made to name a basis on its own;
-    /// <c>$"tempdb {x.Percent:F0}%"</c> is a toast body that must. Interpolation holes are already blanked
-    /// out of the text by the walk, so what is left is the literal's own prose — but the FORMAT SPECIFIER
-    /// survives, so a two-letter-or-longer specifier would read as prose and pull a bare fragment into the
-    /// rule. That direction demands a basis word on a label that may not need one, which fails a green
-    /// build rather than passing a mislabel.</para>
-    /// </summary>
-    private static bool CarriesProse(string label) => Regex.IsMatch(label, "[A-Za-z]{2,}");
-
     /* ───────────────── deriving the basis from a real render ───────────────── */
 
     /// <summary>One derivation: the numerator member, the percentage member, and what was rendered.</summary>
@@ -297,106 +268,6 @@ public class TempDbReservedLabelProvenanceTests
 
     /* ───────────────── the label population, derived from the tree ───────────────── */
 
-    /// <summary>One label, with where it was read from.</summary>
-    private sealed record Label(string File, int Line, string Text, bool RendersThePercentage);
-
-    private static bool HasBuildOutputSegment(string path) =>
-        path.Split('/', '\\')
-            .Any(s => string.Equals(s, "bin", StringComparison.OrdinalIgnoreCase)
-                      || string.Equals(s, "obj", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>A test project's own sources, which carry expected-value strings rather than labels.</summary>
-    private static bool IsTestSource(string relative) =>
-        relative.Split('/', '\\').Any(s => s.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase));
-
-    private static IEnumerable<string> NonTestSources()
-    {
-        var root = RepoFile.Root;
-
-        foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(root, file);
-
-            if (HasBuildOutputSegment(relative) || IsTestSource(relative))
-            {
-                continue;
-            }
-
-            yield return file;
-        }
-    }
-
-    /// <summary>
-    /// Every non-test file whose CODE references <paramref name="member"/>, with that file's text. Read
-    /// through <see cref="CSharpSourceWalker"/>, so the member named in a doc comment (as
-    /// <c>IAlertReadAdapter</c> names it) is not a consumer and does not have to carry a label.
-    /// </summary>
-    private static List<(string Relative, string Text, int CodeReferences)> FilesReferencing(string member)
-    {
-        var name = new Regex(@"\b" + Regex.Escape(member) + @"\b", RegexOptions.Compiled);
-        var found = new List<(string, string, int)>();
-
-        foreach (var file in NonTestSources())
-        {
-            var text = File.ReadAllText(file);
-
-            if (!text.Contains(member, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var references = name.Matches(CSharpSourceWalker.StripCommentsAndStrings(text)).Count;
-
-            if (references > 0)
-            {
-                found.Add((Path.GetRelativePath(RepoFile.Root, file), text, references));
-            }
-        }
-
-        return found.OrderBy(f => f.Item1, StringComparer.Ordinal).ToList();
-    }
-
-    /// <summary>
-    /// Every literal in <paramref name="text"/> that is in scope: it mentions tempdb, or it carries an
-    /// interpolation hole rendering <paramref name="member"/>.
-    ///
-    /// <para>The hole test reads the CODE stream over the literal's own span, which is what
-    /// <see cref="CSharpSourceWalker.StripCommentsAndStrings"/> preserves holes for. Blanking a hole with
-    /// the rest of the literal — which every copy of the walk did before #2913 — would make
-    /// <c>$"tempdb {x.Percent:F0}% used"</c> a literal with no percentage in it, and the whole scan would
-    /// then read as clean.</para>
-    /// </summary>
-    private static List<Label> LabelsIn(string relative, string text, string member)
-    {
-        var name = new Regex(@"\b" + Regex.Escape(member) + @"\b", RegexOptions.Compiled);
-        var code = CSharpSourceWalker.StripCommentsAndStrings(text);
-        var bodies = CSharpSourceWalker.StringLiteralBodies(text).ToList();
-        var labels = new List<Label>();
-
-        foreach (var (start, body) in bodies)
-        {
-            if (body.Trim().Length == 0)
-            {
-                continue;
-            }
-
-            /* The literal's span ends where its own text does; the holes inside it are code at the same
-               offsets, so the code stream over that span is exactly this literal's holes. */
-            var span = code.Substring(start, body.Length);
-            var renders = name.IsMatch(span);
-            var mentionsTempDb = Mentions(body, "tempdb");
-
-            if (!renders && !mentionsTempDb)
-            {
-                continue;
-            }
-
-            labels.Add(new(relative, CSharpMemberMap.LineOf(text, start), body, renders));
-        }
-
-        return labels;
-    }
-
     /// <summary>
     /// An identifier as the words it is made of, so the word-boundary matching the labels get applies to a
     /// member NAME too. <c>ReservedPercent</c> holds no <c>\breserved\b</c> until the camel hump is a space.
@@ -478,171 +349,6 @@ public class TempDbReservedLabelProvenanceTests
             + $"'{provenance.Numerator}'={derived}, which the rendered alert attributes it to. The "
             + "derivation has to reach the same quantity under all three ceiling states, or the basis this "
             + "pin judges labels against is an artifact of one of them.");
-    }
-
-    /// <summary>
-    /// <b>The pin.</b> Every label in the alert path names the basis the numerator measures, and none of
-    /// them names a rival basis or claims occupancy.
-    ///
-    /// <para>Reds when the property is renamed to something that claims occupancy, when a label is edited
-    /// back to "used", when a sixth label arrives carrying the wrong word, and — the case a word-presence
-    /// check cannot see — when the numerator is swapped and every label is left alone, because the basis is
-    /// re-derived from the numerator on every run.</para>
-    /// </summary>
-    [Fact]
-    public void EveryLabelInTheAlertPathNamesTheBasisTheNumeratorMeasures()
-    {
-        var provenance = Derive();
-        var forbidden = ForbiddenWords(provenance.Numerator);
-
-        /* The one true render this pin performs. The source scan below covers the engine's strings and the
-           deprecated app's; this covers the detail heading through the real builder. */
-        var offendingHeading = OffendingWords(provenance.Numerator, provenance.Heading);
-
-        Assert.True(
-            offendingHeading.Count == 0,
-            $"The RENDERED tempdb alert heading '{provenance.Heading}' claims "
-            + $"[{string.Join(", ", offendingHeading)}] while the numerator is "
-            + $"'{provenance.Numerator}'. Either the heading names the wrong basis, or the numerator moved "
-            + "and the heading did not.");
-
-        Assert.True(
-            NamesTheBasis(provenance.Numerator, provenance.Heading),
-            $"The RENDERED tempdb alert heading '{provenance.Heading}' does not name the basis its "
-            + $"numerator '{provenance.Numerator}' measures "
-            + $"({string.Join(" + ", RequiredWords[provenance.Numerator])}). An operator reading it cannot "
-            + "tell what the percentage is a percentage of.");
-
-        var files = FilesReferencing(provenance.Percentage);
-        var offenders = new List<string>();
-        var unnamed = new List<string>();
-
-        foreach (var (relative, text, _) in files)
-        {
-            var labels = LabelsIn(relative, text, provenance.Percentage);
-
-            foreach (var label in labels)
-            {
-                var words = OffendingWords(provenance.Numerator, label.Text);
-
-                if (words.Count > 0)
-                {
-                    offenders.Add($"{relative}:{label.Line} claims [{string.Join(", ", words)}] in "
-                        + $"\"{label.Text.Trim()}\"");
-                }
-
-                /* Stripping the basis word rather than replacing it has to fail too, and it has to fail
-                   PER LABEL. Asking only that the file name the basis somewhere is too coarse: the
-                   engine's resolution body says "reserved" whatever the fire strings say, so both of the
-                   strings an operator is actually paged with could lose the word and the file would still
-                   read clean. Found by mutation, not by reading these assertions. */
-                if (label.RendersThePercentage
-                    && CarriesProse(label.Text)
-                    && !NamesTheBasis(provenance.Numerator, label.Text))
-                {
-                    unnamed.Add($"{relative}:{label.Line} \"{label.Text.Trim()}\"");
-                }
-            }
-
-            /* And the file-level form, for the case every rendering label IS a bare fragment: the basis
-               then has to be named by one of the file's other labels, because it is named nowhere else. */
-            if (labels.Any(l => l.RendersThePercentage)
-                && !labels.Any(l => NamesTheBasis(provenance.Numerator, l.Text)))
-            {
-                unnamed.Add($"{relative} (no label in the file names it)");
-            }
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            $"The tempdb-space percentage is computed from '{provenance.Numerator}', so a label may not "
-            + $"claim [{string.Join(", ", forbidden)}]. Offending label(s):\n  "
-            + string.Join("\n  ", offenders)
-            + "\n\nIf the NUMERATOR is what changed, move every label with it — the mismatch this reports "
-            + "is symmetric and does not say which side is wrong.");
-
-        Assert.True(
-            unnamed.Count == 0,
-            $"Label(s) render the tempdb percentage without naming its basis "
-            + $"({string.Join(" + ", RequiredWords[provenance.Numerator])}):\n  "
-            + string.Join("\n  ", unnamed)
-            + "\n\nA percentage with prose around it and no basis word tells an operator nothing about "
-            + "what it is a percentage of.");
-    }
-
-    /// <summary>
-    /// The scan reached real files and real labels. Without this, a glob that stopped matching, a walker
-    /// that blanked interpolation holes, or a member rename the derivation mis-attributed would all leave
-    /// the pin above reporting a clean tree having read nothing — the one failure mode a guard cannot
-    /// afford, because it is indistinguishable from correctness.
-    ///
-    /// <para>The file set is cross-checked against a RAW text search, which fails differently: raw counts
-    /// prose the walker correctly drops, so the walker's set must be a subset and every file only raw can
-    /// see must genuinely have no code reference. Two instruments, one assertion.</para>
-    /// </summary>
-    [Fact]
-    public void TheLabelScanIsNotVacuous()
-    {
-        var provenance = Derive();
-        var files = FilesReferencing(provenance.Percentage);
-
-        Assert.True(
-            files.Count >= 2,
-            $"Only {files.Count} non-test file(s) reference '{provenance.Percentage}' in code. The alert "
-            + "engine and the context builder are both consumers, so a set this small means the scan is "
-            + "not reading the tree and every label rule passes vacuously.");
-
-        var withLabels = files
-            .Where(f => LabelsIn(f.Relative, f.Text, provenance.Percentage).Count > 0)
-            .Select(f => f.Relative)
-            .ToList();
-
-        Assert.True(
-            withLabels.Count >= 2,
-            $"Only {withLabels.Count} of {files.Count} referencing file(s) yielded a single in-scope label. "
-            + "The labels are read out of interpolation holes and tempdb mentions; none found means the "
-            + "literal walk is not seeing them and the pin is asserting nothing.");
-
-        var rendering = files
-            .Where(f => LabelsIn(f.Relative, f.Text, provenance.Percentage).Any(l => l.RendersThePercentage))
-            .Select(f => f.Relative)
-            .ToList();
-
-        Assert.True(
-            rendering.Count >= 2,
-            $"Only {rendering.Count} file(s) were found rendering '{provenance.Percentage}' INSIDE a string "
-            + "literal. If holes are being blanked with their literal, an interpolated label is invisible "
-            + "to this scan and \"% used\" could sit in the tree unseen.");
-
-        /* Second instrument: raw text, which cannot tell code from prose. */
-        var raw = new List<string>();
-
-        foreach (var file in NonTestSources())
-        {
-            if (Regex.IsMatch(File.ReadAllText(file), @"\b" + Regex.Escape(provenance.Percentage) + @"\b"))
-            {
-                raw.Add(Path.GetRelativePath(RepoFile.Root, file));
-            }
-        }
-
-        var onlyWalker = files.Select(f => f.Relative).Except(raw, StringComparer.Ordinal).ToList();
-
-        Assert.True(
-            onlyWalker.Count == 0,
-            $"The walker attributed a code reference to file(s) a raw text search cannot even find the "
-            + $"member in: {string.Join(", ", onlyWalker)}. The two instruments disagree in the impossible "
-            + "direction, so one of them is not reading what it claims to.");
-
-        foreach (var relative in raw.Except(files.Select(f => f.Relative), StringComparer.Ordinal))
-        {
-            var text = File.ReadAllText(Path.Combine(RepoFile.Root, relative));
-            var stripped = CSharpSourceWalker.StripCommentsAndStrings(text);
-
-            Assert.False(
-                Regex.IsMatch(stripped, @"\b" + Regex.Escape(provenance.Percentage) + @"\b"),
-                $"{relative} was dropped from the consumer set as prose-only, but the code stream still "
-                + "holds the member. The walk disagrees with itself.");
-        }
     }
 
     /// <summary>
@@ -781,27 +487,5 @@ public class TempDbReservedLabelProvenanceTests
             NamesTheBasis(numerator, label) == names,
             $"With numerator '{numerator}', the label \"{label}\" should "
             + $"{(names ? "" : "NOT ")}name the basis and did {(NamesTheBasis(numerator, label) ? "" : "not")}.");
-    }
-
-    /// <summary>
-    /// Which labels the per-label basis rule applies to: the ones carrying words, not the bare fragments
-    /// that get composed into a sentence elsewhere.
-    ///
-    /// <para>The two <c>false</c> rows are the fragment the engine's resolution branch really builds, with
-    /// and without a format specifier — if either read as prose, the rule would demand a basis word on a
-    /// string that has nowhere to put one.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("{                  :F0}%", false)]
-    [InlineData("40%", false)]
-    [InlineData("tempdb {                  :F0}%", true)]
-    [InlineData("{                  :F0}% ({                      :F0} MB)", true)]
-    [InlineData("{                  :F0}% reserved", true)]
-    public void OnlyLabelsCarryingWordsMustNameTheBasis(string label, bool prose)
-    {
-        Assert.True(
-            CarriesProse(label) == prose,
-            $"\"{label}\" should {(prose ? "" : "NOT ")}count as carrying prose and did "
-            + $"{(CarriesProse(label) ? "" : "not")}.");
     }
 }

@@ -79,7 +79,10 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
     public async Task NothingEverStored_AfterACleanCollectorRun_IsEmptyNotUnavailable()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedCollectionLogAsync("query_stats", "SUCCESS", DateTime.UtcNow.AddMinutes(-2));
+        for (var hour = 0; hour <= 25; hour++)
+        {
+            await SeedCollectionLogAsync("query_stats", "SUCCESS", DateTime.UtcNow.AddMinutes(-2).AddHours(-hour));
+        }
 
         var root = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
 
@@ -120,6 +123,11 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
         */
         await SeedAsync(baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
 
+        /* #13021: with no run in the window the same rows are no true negative. */
+        var unwatched = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
+        Assert.Equal("unavailable", unwatched.GetProperty("status").GetString());
+
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 24);
         var idle = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
         Assert.Equal("empty", idle.GetProperty("status").GetString());
         var idleText = idle.GetProperty("message").GetString()!;
@@ -190,6 +198,11 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
             System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.RoundtripKind)).ToArray();
         Assert.Equal(times.OrderBy(t => t).ToArray(), times);
+
+        /* #11913: the bins sit on the UTC clock, so each one and the first and last bin end in Z beside window_start. */
+        Assert.All(cells, c => Assert.EndsWith("Z", c.GetProperty("time_bucket").GetString(), StringComparison.Ordinal));
+        Assert.EndsWith("Z", grid.GetProperty("first_time_bin").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith("Z", grid.GetProperty("last_time_bin").GetString(), StringComparison.Ordinal);
 
         /*
             The reported window has to be the window the read USED. It spans exactly hours_back and brackets
@@ -304,6 +317,26 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Contains("Invalid as_of", badAnchor, StringComparison.Ordinal);
     }
 
+    /// <summary>#11775: a full day of 5-minute bins by the seven magnitude rows is 2,016 cells, above the shared 1,000 row ceiling, and Darling's
+    /// twin serves it. Lite takes the same ceiling and refuses one past it naming 2016.</summary>
+    [Fact]
+    public async Task LimitUpTo2016_IsServed_AndOneMoreIsRefusedNaming2016()
+    {
+        var service = new LocalDataService(_duckDb);
+        await SeedAsync(Truncate(DateTime.UtcNow).AddMinutes(-30), "0xANY", deltaExec: 3, deltaElapsed: 60_000);
+
+        var served = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 1500));
+        Assert.Equal(JsonValueKind.Array, served.GetProperty("cells").ValueKind);
+        Assert.True(served.GetProperty("cells").GetArrayLength() > 0);
+
+        var top = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 2016));
+        Assert.Equal(JsonValueKind.Array, top.GetProperty("cells").ValueKind);
+
+        var refused = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 2017);
+        Assert.True(McpHelpers.IsRefusalEnvelope(refused));
+        Assert.Contains("exceeds maximum of 2016", McpHelpers.ErrorMessageOf(refused), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task OutOfRangeKnobs_AreRefused_NotSilentlyClamped()
     {
@@ -312,7 +345,7 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
 
         var tooManyCells = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 5, 5000);
         Assert.Contains("exceeds maximum of", tooManyCells, StringComparison.Ordinal);
-        Assert.Contains("1000", tooManyCells, StringComparison.Ordinal);
+        Assert.Contains("2016", tooManyCells, StringComparison.Ordinal);
 
         /* #3897: the shared refusal envelope — `invalid`, naming the parameter — not a bare sentence. */
         var zeroBucket = await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24, null, null, 0);

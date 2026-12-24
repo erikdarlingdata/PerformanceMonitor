@@ -27,27 +27,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet sweep MCP tool (#3466 lane 4) — <c>get_sweep_reports</c>, the read the spec's non-goals
-/// section designed the whole feature around: the product publishes evidence at cadence and an
-/// operator's agent layers judgment on top, and this tool is the interface between the two. It serves
-/// the SAME <see cref="FleetSweepPresentation"/> builders the web feed's <c>/api/sweeps</c> routes
-/// serve, over the SAME <see cref="FleetSweepStore"/> presentation reads, so an agent and a browser
-/// cannot disagree about what a sweep looks like — the zero-drift rule <c>DarlingMcpFleetTools</c>
-/// and <c>/api/fleet</c> established, applied to the sweep rows.
-///
-/// <para><b>The span discipline is the shared one.</b> The timeline half validates its window through
-/// <see cref="McpHelpers.ValidateWindow"/> — the authority every windowed read on both SKUs applies —
-/// and REFUSES an out-of-range span rather than clamping it. The watch-state filter goes through
-/// <see cref="DarlingFleetSweepEndpoints.ValidateWatchState"/>, the web feed's own validator, so the
-/// two surfaces refuse in one vocabulary.</para>
-///
-/// <para><b><c>sweep_id</c> is TEXT, deliberately (#2548's rule).</b> Sweep ids are tick-scale
-/// integers, far past the 2^53 boundary where a JSON number silently loses low-order digits in any
-/// double-based client — an id that made that round trip matches nothing, and the store would answer
-/// the honest-looking "no such sweep". The tool takes the id as a string and rejects one it cannot
-/// parse EXACTLY, rather than silently querying a rounded neighbor. Since #3487 the shared builders
-/// EMIT every sweep id as a string too — the output side had been handing consumers a value already
-/// through the double, which is how the web drill-down fetched sweeps that were "never recorded".</para>
+/// <c>get_sweep_reports</c> (#3466): the same <see cref="FleetSweepPresentation"/> builders and <see cref="FleetSweepStore"/> reads as
+/// the web <c>/api/sweeps</c>, so an agent and a browser cannot disagree. The timeline window goes through
+/// <see cref="McpHelpers.ValidateWindow"/> (out of range is refused, not clamped) and the watch state through
+/// <see cref="DarlingFleetSweepEndpoints.ValidateWatchState"/>.
+/// <para><c>sweep_id</c> is TEXT (#2548, #3487): ids exceed 2^53, where a JSON number loses digits. Builders emit it as a string.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFleetSweepTools
@@ -94,7 +78,7 @@ public sealed class DarlingMcpFleetSweepTools
         "worklist view is open plus carried, because open lasts exactly one sweep by design - ask for a named " +
         "state (pending, open, carried, closed) with watch_state. A stored read over the monitoring store; no " +
         "monitored server is touched.")]
-    public static async Task<string> GetSweepReports(
+    public static Task<string> GetSweepReports(
         NpgsqlDataSource postgres,
         /* DI-resolved like postgres (no [Description], so it never reaches the advertised schema): the
            MCP host registers ITS logger — the service host's, with real providers — so a child-read
@@ -111,7 +95,19 @@ public sealed class DarlingMcpFleetSweepTools
             "sweep in full and nothing else; unparseable or unknown ids are refused/reported, never rounded.")] string? sweep_id = null,
         [Description("Watch-item state filter: pending, open, carried, or closed. Omit for the default view " +
             "(open + carried - what is standing right now).")] string? watch_state = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetSweepReports(postgres, logger, hours_back, as_of, sweep_id, watch_state, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
+    internal static async Task<string> GetSweepReports(
+        NpgsqlDataSource postgres,
+        ILogger? logger,
+        int hours_back,
+        string? as_of,
+        string? sweep_id,
+        string? watch_state,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -285,6 +281,11 @@ public sealed class DarlingMcpFleetSweepTools
                standing (itemKeepOrder). count and watch_items.count still count the whole window and the whole
                worklist. latest is never cut, so a reply can be over the budget at the floor, and then the note
                says so rather than claiming a fit. */
+            if (responseByteBudget is null)
+            {
+                return Serialize(entries.Count, itemNodes.Count, overAtFloor: false);
+            }
+
             var sweepsFit = McpResponseBudget.FitPrefix(entries.Count, kept => Serialize(kept, itemNodes.Count, overAtFloor: false));
             if (FitsBudget(sweepsFit.Json))
             {
@@ -332,11 +333,10 @@ public sealed class DarlingMcpFleetSweepTools
         _ => 4,
     };
 
-    /// <summary>#8318: the <c>budget_note</c> for a reply, null when nothing was cut and the reply is under the
-    /// budget. It names what was cut (sweeps, watch items, or both) and the reads that reach the rest, and when
-    /// the reply at its floor is still over the budget it says OVER BUDGET and names the pieces that are never
-    /// cut with their sizes: latest, and the window's newest timeline entry (slim when it is the newest sweep's,
-    /// a full document when as_of puts the newest sweep outside the window), never that the reply fit.</summary>
+    /// <summary>#8318: the <c>budget_note</c> for a reply, null when nothing was cut. It names what was cut (sweeps, watch items, or both)
+    /// and the reads that reach the rest. When the reply at its floor is still over the budget it says OVER BUDGET and names the pieces that
+    /// are never cut with their sizes: latest, and the window's newest timeline entry (slim when it is the newest sweep's, a full document
+    /// when as_of puts the newest sweep outside the window).</summary>
     private static string? BudgetNote(int sweepsInWindow, int sweepsKept, int itemsStanding, int itemsKept, bool overAtFloor, int latestBytes, int newestEntryBytes, bool newestEntryIsLatest)
     {
         var sweepsCut = sweepsKept < sweepsInWindow;
@@ -373,12 +373,9 @@ public sealed class DarlingMcpFleetSweepTools
         return null;
     }
 
-    /// <summary>One sweep's full document — the web feed's <c>BuildDetailAsync</c> twin over the same
-    /// builders and the same presentation reads. THROWS on a store fault (#4315): a verdicts or
-    /// would-have-paged fault now fails the whole answer rather than costing only its section, caught
-    /// by <see cref="GetSweepReports"/>'s outer try, which logs and answers the tool's usual error
-    /// envelope. The ledger is read only for a master-off sweep, because the engine writes none
-    /// otherwise and the builder OMITS the key on an alerts-on sweep by contract.</summary>
+    /// <summary>One sweep's full document, the web feed's <c>BuildDetailAsync</c> twin. THROWS on a store fault (#4315), so a verdicts or
+    /// would-have-paged fault fails the whole answer, caught by <see cref="GetSweepReports"/>'s outer try, which answers the tool's usual error
+    /// envelope. The ledger is read only for a master-off sweep: the engine writes none otherwise and the builder omits the key by contract.</summary>
     private static async Task<JsonObject> BuildDetailAsync(NpgsqlDataSource postgres, FleetSweepRun run, CancellationToken cancellationToken = default)
     {
         var verdicts = await FleetSweepStore.GetServerVerdictsAsync(

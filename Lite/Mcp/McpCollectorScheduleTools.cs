@@ -18,15 +18,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9640: Lite's twins of Darling's <c>get_collector_schedules</c> and <c>reset_collector_schedules</c>. Both go through the one
-/// <see cref="ScheduleManager"/> the schedule editor and the collection loop use, so a change is saved to
-/// collection_schedule.json and read by the running collection loop the way a Save in the editor is.
-///
-/// <para><b>Lite's schedule is not Darling's.</b> Darling stores override rows per column and a server's value wins column by column.
-/// Lite stores one full list for the fleet (the default schedule) and, for a server that has its own schedule, one full
-/// list that replaces it whole. So an "override" here is a collector whose enabled flag, frequency, retention or run time differs
-/// from the level beneath it (the shipped defaults for the default schedule, the default schedule for a server's own schedule),
-/// and Lite has no per-collector database scope to report.</para>
+/// #9640: Lite's twins of Darling's <c>get_collector_schedules</c> and <c>reset_collector_schedules</c>, through the same
+/// <see cref="ScheduleManager"/> as the editor and the loop.
+/// <para>Unlike Darling, Lite stores a full list for the fleet and one that replaces it whole per overriding server, so an
+/// "override" is a collector whose enabled, frequency, retention or run time differs from the level beneath. No database
+/// scope.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpCollectorScheduleTools

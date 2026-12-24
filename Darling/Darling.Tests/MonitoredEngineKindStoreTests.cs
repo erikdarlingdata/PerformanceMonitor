@@ -347,6 +347,10 @@ public sealed class MonitoredEngineKindStoreTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteTestRowsAsync(connection, ct);
 
+        /* #11307: the climb replays every migration from V82, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -402,6 +406,7 @@ public sealed class MonitoredEngineKindStoreTests
                 /* Re-migrate FIRST: a body that failed between the DROP and the MigrateAsync would otherwise
                    leave the shared store one rung short for every test after it. */
                 await PgMigrations.MigrateAsync(cleanup, cleanupCt);
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteTestRowsAsync(cleanup, cleanupCt);
             });
         }
@@ -477,22 +482,5 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = EX
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM servers WHERE server_id IN ({SqlServerRowId}, {AuroraRowId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
-    }
-
-    private static string ReadViewerSource() =>
-        System.IO.File.ReadAllText(System.IO.Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs"));
-
-    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            if (System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.Common")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new System.IO.DirectoryNotFoundException($"Could not locate the repo root walking up from {thisFile}");
     }
 }

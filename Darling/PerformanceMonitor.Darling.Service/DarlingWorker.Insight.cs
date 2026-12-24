@@ -40,54 +40,15 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// Whether a finished analysis pass may route its findings to the notification channels: the master
-    /// alerts switch AND the analysis family toggle, the exact idiom the connection-change gate
-    /// established (<c>!_settings.AlertsEnabled || !_notifyConnectionChanges()</c> —
-    /// DarlingSelfAlertEvaluator.ApplyConnectionOutcomeAsync). #3464's first measured bypass was this
-    /// decision made from the family toggle ALONE: an Analysis INFO card reached a live paging channel
-    /// 38 minutes into a fleet-wide mute, because "delivery gated on analysis_notifications_enabled"
-    /// had quietly REPLACED the master consult rather than adding to it. The split itself is unchanged
-    /// and deliberate (Lite's D0): the pass runs and persists findings whatever this returns — the
-    /// master switch's own contract (Darling/README.md, the alerts section) promises exactly that,
-    /// "turns off all alert evaluation and analysis finding notifications (the analysis itself
-    /// still runs and persists findings)" — so the Recommendations tab keeps filling while the channels
-    /// stay silent, and the toggle remains the narrower knob for fleets that want alerting without
-    /// analysis mail. One predicate, called by BOTH analysis entry points (the scheduled tick and
-    /// analyze_now), so a third entry point has one right thing to call and the census test one shape to
-    /// pin. Static and pure so the truth table is testable without a worker.
+    /// Whether a finished analysis pass may notify the channels: the master alerts switch AND the analysis family toggle
+    /// (#3464: the toggle alone let an INFO card through a fleet-wide mute). The pass runs and persists findings either way.
     /// </summary>
     internal static bool ShouldNotifyAnalysisFindings(DarlingConfig config) =>
         config.Alerts.Enabled && config.Analysis.NotificationsEnabled;
 
-    /// <summary>
-    /// #3467: one same-statement-pileup evaluation for one server — the collection-cadence analysis
-    /// finding. Reads the newest active-query snapshot window (query_snapshots alone — the #2296
-    /// deployments have no Query Store to read, so nothing here may key on one), hands it to the
-    /// shared detector, and routes any detection through the SAME finding machinery the scheduled
-    /// pass uses: mute-filter → materialize → drill-down → persist → notify-if-delivering. Riding
-    /// PgFindingStore means the finding inherits everything the scheduled findings already have —
-    /// the mute registry, the (story_path_hash, incident_id) occurrence folding that makes episode
-    /// two of the same statement a recurrence on episode one's trail, the notification service's
-    /// severity gate (notify_severity), its incident-keyed cooldown, and the #2054
-    /// worsening-re-notify — and adds no delivery SEMANTICS of its own. It is a new delivery call
-    /// site, which is a different thing and is accounted for as one: the single NotifyAsync below sits
-    /// under ShouldNotifyAnalysisFindings(config), carries its own #3465 census entry (Inline), and is
-    /// pinned in both directions by AlertMasterSwitchSurfaceTests.
-    ///
-    /// <para><b>Achieved latency for the measured incident</b>: the pileup snapshot landed 20:10:31Z;
-    /// this evaluation runs within the 30-second sweep stamp of the collector write, so the finding —
-    /// severity 2.0 against the 1.5 gate — exists and notifies by ~20:11Z, while the episode (which
-    /// self-cleared around 20:11) is still alive. The scheduled anomalies arrived 20:31:48Z capped at
-    /// 1.0; the query_store-fed PLAN_REGRESSION could not exist before ~20:38Z.</para>
-    ///
-    /// <para>Failure containment: a store fault costs one log line and this cycle's evaluation — never
-    /// the sweep body's remaining passes. InsertFindingsAsync throws by design on a rolled-back batch
-    /// (#2448); that throw is contained here because the per-instant dedup stamp advances only after a
-    /// successful persist, so the next sweep re-derives the SAME instant rather than waiting for a
-    /// fresh one — occurrence folding absorbs the re-persist, the incident-keyed cooldown absorbs the
-    /// re-notify — which is precisely what a live-signature finding can afford that a scheduled pass
-    /// cannot.</para>
-    /// </summary>
+    /// <summary>One same-statement-pileup evaluation for a server, from the newest query_snapshots window alone (#3467,
+    /// #2296 deployments have no Query Store). The single NotifyAsync sits under ShouldNotifyAnalysisFindings (#3465). A
+    /// store fault costs this cycle only, and the dedup stamp advances only after a successful persist (#2448).</summary>
     private async Task EvaluateSameStatementPileupAsync(
         ServerLoopState server,
         DarlingConfig config,
@@ -208,19 +169,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs the AN3 analysis pipeline for one connected server and routes the findings to the
-    /// shared notification path — Lite's CollectionBackgroundService.RunAnalysisIfDueAsync
-    /// per-server body transplanted: the in-flight guard skips a server whose previous
-    /// (possibly hung) pass has not finished; a FRESH DarlingAnalysisService per run
-    /// (IsAnalyzing is a single instance flag, so a shared instance whose task is abandoned on
-    /// timeout would block analysis for every other server); the 120-second timeout moves the
-    /// loop on without clearing the in-flight marker (the continuation clears it only when the
-    /// task truly finishes, so a hung server is not relaunched); findings are persisted inside
-    /// AnalyzeAsync and only routed to the notification channels when delivery is on. The
-    /// finding identity is the STORAGE name + its hash id — the same identity the collectors
-    /// stamp on every row (Lite's GetServerNameForStorage semantics), so findings join the
-    /// collected data; the alert engine's DisplayName snapshot identity is deliberately not
-    /// used here.
+    /// Runs the analysis pipeline for one connected server and routes findings to the notification channels when delivery is on.
+    /// A fresh DarlingAnalysisService per run (IsAnalyzing is one instance flag). The 120-second timeout moves on without
+    /// clearing the in-flight marker: the continuation clears it when the task truly finishes. Findings carry the STORAGE name
+    /// plus its hash id, like collector rows.
     /// </summary>
     private async Task RunScheduledAnalysisAsync(
         ServerLoopState server,
@@ -252,8 +204,8 @@ public sealed partial class DarlingWorker
         var started = Stopwatch.GetTimestamp();
         var result = await RunAnalysisPassAsync(
             runtime.ServerId, runtime.StorageName, server.Config.DisplayName,
-            planFetcher, notificationService, notifyFindings, postPassHook, stoppingToken,
-            AnalysisSeparatelyMonitoredDatabases(runtime), (service, task) => (passService, passTask) = (service, task));
+            planFetcher, notificationService, notifyFindings, postPassHook,
+            AnalysisSeparatelyMonitoredDatabases(runtime), stoppingToken, (service, task) => (passService, passTask) = (service, task));
         var elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
         if (stoppingToken.IsCancellationRequested)
@@ -269,10 +221,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5824: the status word and the detail of a scheduled analysis pass's <c>collection_log</c> row. Never <c>SUCCESS</c>
-    /// (see <see cref="AnalysisPassRow"/>). The detail is one line, read per server through <c>get_collection_log</c>: the
-    /// outcome, the findings count, the PLAN_REGRESSION read's time, and whether the pass ran inside the server's fleet
-    /// collection slot. Pure, so a unit test pins the wording.
+    /// #5824: the status word and detail of a scheduled pass's <c>collection_log</c> row. Never <c>SUCCESS</c>
+    /// (see <see cref="AnalysisPassRow"/>). The detail is one line: outcome, findings count, PLAN_REGRESSION read time,
+    /// and whether the pass ran inside the fleet collection slot.
     /// </summary>
     internal static (string Status, string Detail) DescribeAnalysisPass(
         AnalysisPassStatus status, int findingCount, string? message, long elapsedMs, long? planRegressionMs, bool insideFleetSlot)
@@ -307,11 +258,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5824: the PLAN_REGRESSION read time of a pass, read only once the pass's task has finished, because the service stamps
-    /// it in <c>AnalyzeAsync</c>'s <c>finally</c>. Keyed on the task, not on the status word: a pass that ran past its budget,
-    /// unwound and came back (status TimedOut, <c>EndedEarlyAs</c> Timeout) has finished and keeps its real figure; a pass the
-    /// sweep stopped waiting for may still be running, so its figure is null rather than whatever the pass has stamped so
-    /// far. A pass that never started (no task) is null too.
+    /// #5824: the PLAN_REGRESSION read time of a pass, read only once the pass's task has finished (the service stamps it in
+    /// <c>AnalyzeAsync</c>'s <c>finally</c>). Null for a task still running or never started.
     /// </summary>
     internal static long? PlanRegressionReadOfFinishedPass(Task? passTask, Func<long?> read) =>
         passTask is not null && passTask.IsCompleted ? read() : null;
@@ -321,16 +269,15 @@ public sealed partial class DarlingWorker
 
     private sealed record AnalysisPassResult(AnalysisPassStatus Status, int FindingCount, string? Message);
 
+    /// <summary>The state marker's message for a pass that ran: why its empty result is not an all-clear (#12948), or null.</summary>
+    internal static string? ZeroFindingNote(int findingCount, WindowCoverage? coverage, string? collectionCaveat) =>
+        findingCount > 0 ? null : WindowCoverage.NotAllClearNote(coverage, collectionCaveat);
+
     /// <summary>
-    /// One analysis pass for a server — the shared core of the scheduled sweep and the <c>analyze_now</c>
-    /// command. Lite's per-server body: the in-flight guard skips a server whose previous (possibly hung)
-    /// pass has not finished; a FRESH <see cref="DarlingAnalysisService"/> per run (IsAnalyzing is a single
-    /// instance flag); the 120-second timeout moves on without clearing the in-flight marker (the
-    /// continuation clears it only when the task truly finishes, so a hung server is not relaunched);
-    /// findings persist inside AnalyzeAsync and route to the notification channels only when delivery is on
-    /// (Lite's D0 split). Returns the terminal state so the command path can report it; the scheduled caller
-    /// ignores the return. Analyzes the STORAGE identity (Lite's GetServerNameForStorage), so a disconnected
-    /// but previously-collected server can still be analyzed on demand (its stored data drives the pass).
+    /// One analysis pass for a server, shared by the scheduled sweep and <c>analyze_now</c>. A fresh
+    /// <see cref="DarlingAnalysisService"/> per run, and the 120-second timeout leaves the in-flight marker set until the task
+    /// truly finishes, so a hung server is not relaunched. Analyzes the STORAGE identity, so a disconnected server with stored
+    /// data can still be analyzed on demand.
     /// </summary>
     private async Task<AnalysisPassResult> RunAnalysisPassAsync(
         int serverId,
@@ -340,8 +287,8 @@ public sealed partial class DarlingWorker
         AnalysisNotificationService notificationService,
         bool notifyFindings,
         Func<IReadOnlyList<AnalysisFinding>, Task>? postPassHook,
+        IReadOnlyList<string>? separatelyMonitoredDatabases, // no default: a caller that leaves the list out does not compile
         CancellationToken stoppingToken,
-        IReadOnlyList<string>? separatelyMonitoredDatabases = null,
         Action<DarlingAnalysisService, Task>? onPassStarted = null)
     {
         if (!_analysisInFlight.TryAdd(serverId, new AnalysisPassState(DateTime.UtcNow)))
@@ -499,8 +446,8 @@ public sealed partial class DarlingWorker
                engine's message when the pass hit the 24h data-span gate ("still collecting"); false +
                the engine's message when the pass cleared the gate but the window itself collected zero
                facts (#3524/#3551 — a dead-collector shape, "collection appears broken"; false-with-a-
-               message is a shape only this arm writes, so the viewer distinguishes it without a schema
-               change); cleared (false + null) when a real pass completed on measured facts, which is
+               message is how the viewer tells it apart without a schema change, and a partly watched pass
+               writes it too, #12948); cleared (false + null) when a real pass completed on measured facts, which is
                how both miss markers self-heal. Failure-isolated like the other observability writes.
                Only the REAL terminal states write it — a Skipped/TimedOut/Error pass (handled above /
                in the catch) leaves the last known marker untouched. */
@@ -525,8 +472,11 @@ public sealed partial class DarlingWorker
                 return new AnalysisPassResult(AnalysisPassStatus.Ran, 0, CollectionCaveats.Compose(windowEmpty, collectionCaveat));
             }
 
+            /* #12948: a pass with no finding that saw only part of its window, or could not read some facts, is not an
+               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place. */
             await DarlingObservability.WriteAnalysisStateAsync(
-                _postgres!, serverId, insufficientData: false, null, _logger, stoppingToken);
+                _postgres!, serverId, insufficientData: false, ZeroFindingNote(findings.Count, analysisService.LastWindowCoverage, collectionCaveat),
+                _logger, stoppingToken);
             return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -561,17 +511,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #2430: reports a server whose analysis pass is still in flight from an earlier cycle. The
-    /// in-flight guard is deliberately released only on true completion — that is what stops a hung
-    /// server piling up passes — but it also means a pass that never completes leaves the marker set
-    /// for the life of the service, and every later cycle skipped that server with nothing said at all.
-    /// The cancellation now raised at the budget clears the great majority of those; what remains is
-    /// the pass wedged in a store read that takes no token, and this is what makes THAT visible rather
-    /// than silent.
-    ///
-    /// <para>A permanently-skipped server that is loudly skipped is a far smaller bug than one silently
-    /// skipped: the first costs findings and says so, the second looks exactly like a server with
-    /// nothing wrong with it.</para>
+    /// #2430: reports a server whose analysis pass is still in flight from an earlier cycle. The in-flight guard is released
+    /// only on true completion, so a pass wedged in a store read that takes no token would otherwise skip that server silently
+    /// for the life of the service.
     /// </summary>
     private void ReportStuckAnalysis(int serverId, string displayName)
     {
@@ -602,10 +544,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The <c>analyze_now</c> command handler (Recommendations "Generate now", control-plane form): forces
-    /// an immediate analysis pass for one monitored server, bypassing its NextAnalysisDue wait, and maps the
-    /// terminal outcome to a command result. Shares the in-flight guard with the scheduled sweep, so it
-    /// no-ops (reported "already running") rather than racing a pass in flight for the same server.
+    /// The <c>analyze_now</c> handler: forces an analysis pass for one server, bypassing NextAnalysisDue. Shares the in-flight
+    /// guard with the scheduled sweep, so it reports "already running" rather than racing a pass.
     /// </summary>
     private async Task<CommandOutcome> RunAnalyzeNowAsync(
         List<ServerLoopState> servers,
@@ -639,8 +579,8 @@ public sealed partial class DarlingWorker
            not be the one analysis entry point that can page through a mute. */
         var result = await RunAnalysisPassAsync(
             serverId, server.Config.StorageName, server.Config.DisplayName,
-            planFetcher, notificationService, ShouldNotifyAnalysisFindings(config), postPassHook: null, cancellationToken,
-            AnalysisSeparatelyMonitoredDatabases(server.Runtime));
+            planFetcher, notificationService, ShouldNotifyAnalysisFindings(config), postPassHook: null,
+            AnalysisSeparatelyMonitoredDatabases(server.Runtime), cancellationToken);
 
         return result.Status switch
         {

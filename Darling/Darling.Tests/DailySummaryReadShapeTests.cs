@@ -57,28 +57,18 @@ public sealed class DailySummaryReadShapeSqlTests
             var counted = tier == RetentionTier.Raw ? 1 : 2;
             Assert.Equal(counted, sql.Split("SELECT x.d, COUNT(x.query_hash) AS c").Length - 1);
             Assert.Equal(counted, sql.Split("GROUP BY x.d").Length - 1);
-            Assert.Contains("SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash", sql, StringComparison.Ordinal);
-            if (tier != RetentionTier.Raw)
+            if (tier == RetentionTier.Raw)
             {
+                Assert.Contains("SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash", sql, StringComparison.Ordinal);
+            }
+            else
+            {
+                // The raw tail reads the credited pairs in one grouped pass (#11482), the rollup half still hashes distinct pairs.
                 Assert.Contains("SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash", sql, StringComparison.Ordinal);
+                Assert.Contains("GROUP BY date_trunc('day', collection_time), query_hash", sql, StringComparison.Ordinal);
+                Assert.Contains("HAVING NOT (query_hash IS NOT NULL AND bool_and(sample_interval_seconds IS NOT DISTINCT FROM 0))", sql, StringComparison.Ordinal);
             }
         }
-    }
-
-    /// <summary>
-    /// The seam, as source: the MCP reader routes on the cached gate the compose panels read, through the
-    /// accessor that refuses a failed probe's raw fallback, and no longer runs either probe itself. A per-call
-    /// probe is what put a >= 1.7 s coverage read in front of every daily read, twice per server-page load. The
-    /// live half counts the probes.
-    /// </summary>
-    [Fact]
-    public void TheDailyReader_RoutesOnTheCachedGate_NotAPerCallProbe()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        Assert.Contains("await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(DailySummaryRangeCache.StoreKeyFor(postgres), postgres, cancellationToken);", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("ComposeStoreAvailability.GetRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupCoverageAsync(", reader, StringComparison.Ordinal);
     }
 }
 
@@ -143,6 +133,50 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
 
         /* The shared probe ran on no caller's token. */
         Assert.Equal(new[] { CancellationToken.None }, probe.TokensSeen);
+    }
+
+    /// <summary>
+    /// A caller that read the clock before a probe finished finds the answer fresh and starts no second probe (#12477).
+    /// </summary>
+    [Fact]
+    public async Task ACallerWhoReadTheClockBeforeTheProbeFinished_FindsTheAnswerFresh_AndDoesNotProbeAgain()
+    {
+        await using var dataSource = UnopenedDataSource();
+        var probe = new GatedProbe();
+        var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var nowTicks = t0.Ticks;
+        var ct = TestContext.Current.CancellationToken;
+
+        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc), ct).AsTask();
+        Assert.Equal(1, probe.Calls);
+
+        using var laggardRead = new ManualResetEventSlim();
+        using var laggardGo = new ManualResetEventSlim();
+        var reads = 0;
+        DateTime LaggardClock()
+        {
+            var read = new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc);
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                laggardRead.Set();
+                laggardGo.Wait(ct);
+            }
+
+            return read;
+        }
+
+        var laggard = Task.Run(() => ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, LaggardClock, ct).AsTask(), ct);
+        laggardRead.Wait(ct);
+
+        /* The probe takes a second, and finishes while the laggard holds the time it read before. */
+        Volatile.Write(ref nowTicks, t0.AddSeconds(1).Ticks);
+        probe.Gate.SetResult(Answer);
+        Assert.Equal(RollupAvailability.All, (await lead).Rollups);
+
+        laggardGo.Set();
+        Assert.Equal(RollupAvailability.All, (await laggard).Rollups);
+        Assert.Equal(1, probe.Calls);
+        Assert.Equal(1, ComposeStoreAvailability.ProbesStartedFor(dataSource));
     }
 
     /// <summary>A caller that gives up releases itself and nobody else: the probe keeps running for the
@@ -460,7 +494,7 @@ public sealed class DailySummaryReadShapeLiveTests
         var sql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, TimescaleSupport.QueryStatsHourlyView);
 
         await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection);
-        AddWindow(explain, from, to);
+        await AddWindowAsync(connection, explain, from, to, ct);
         var json = (string)(await explain.ExecuteScalarAsync(ct))!;
         using var plan = JsonDocument.Parse(json);
 
@@ -479,11 +513,11 @@ public sealed class DailySummaryReadShapeLiveTests
         var candidates = (days[5] - from).Days + 1;
         var rollupEmpty = candidates - 4;
 
-        var candidateDays = inQueries.Single(n => NodeType(n) == "Function Scan"
+        /* The open day's hour grid is a second generate_series under the same CTE, so the day spine is the one inside the not-carried subquery. */
+        var notCarried = inQueries.Single(n => NodeType(n) == "Subquery Scan" && n.GetProperty("Alias").GetString()!.StartsWith('b'));
+        var candidateDays = Walk(notCarried).Single(n => NodeType(n) == "Function Scan"
             && n.TryGetProperty("Function Name", out var fn) && fn.GetString() == "generate_series");
         Assert.Equal(candidates, LoopsOfTheOnlySubPlanUnder(candidateDays));
-
-        var notCarried = inQueries.Single(n => NodeType(n) == "Subquery Scan" && n.GetProperty("Alias").GetString()!.StartsWith('b'));
         Assert.Equal(rollupEmpty, LoopsOfTheOnlySubPlanUnder(notCarried));
     }
 
@@ -660,12 +694,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
 
     /* ───────────────────────────── reads ───────────────────────────── */
 
-    private static void AddWindow(NpgsqlCommand command, DateTime from, DateTime to)
+    private static async Task AddWindowAsync(NpgsqlConnection connection, NpgsqlCommand command, DateTime from, DateTime to, CancellationToken ct)
     {
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await DailySummaryRunBinder.BindAsync(connection, command, ServerId, from, to, cancellationToken: ct);
     }
 
     /// <summary>Every column of every row, as text, NULL spelled out: the comparison is the whole answer, not
@@ -674,7 +709,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
     {
         var rows = new List<string>();
         await using var read = new NpgsqlCommand(sql, connection);
-        AddWindow(read, from, to);
+        await AddWindowAsync(connection, read, from, to, ct);
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

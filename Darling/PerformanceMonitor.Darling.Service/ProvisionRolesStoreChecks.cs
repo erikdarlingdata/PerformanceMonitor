@@ -15,14 +15,14 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The two checks <c>--prepare-provision-roles</c> makes against the store before it renders <c>provision-roles.sql</c>
-/// (#8779): the store has reached this build's schema version (a post-upgrade hook can start before the new pod has
-/// migrated), and no object in the <c>collect</c> and <c>config</c> schemas belongs to another role (the script runs as
-/// the owner and could not alter it).
+/// The two checks <c>--prepare-provision-roles</c> makes before it renders <c>provision-roles.sql</c> (#8779): the store
+/// has reached this build's schema version (a post-upgrade hook can start before the new pod migrates), and no object
+/// in the <c>collect</c> and <c>config</c> schemas belongs to another role (the script runs as the owner).
 /// </summary>
 internal static class ProvisionRolesStoreChecks
 {
@@ -42,9 +42,16 @@ internal static class ProvisionRolesStoreChecks
             }
         }
 
-        await using var read = new NpgsqlCommand("SELECT max(version) FROM darling_schema_version", c);
-        var value = await read.ExecuteScalarAsync(ct);
-        return value is null or DBNull ? null : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+        /* #12180: the set of stamped ids, not their maximum. A store that holds a rung above the build's top and lacks a lower one has not reached this build's schema. */
+        var stamped = new List<int>();
+        await using var read = new NpgsqlCommand("SELECT version FROM darling_schema_version", c);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            stamped.Add(reader.GetInt32(0));
+        }
+
+        return stamped.Count == 0 ? null : PgMigrations.EffectiveStoreVersion(stamped);
     }
 
     internal static bool SchemaReached(int? stored, int required) => stored >= required;

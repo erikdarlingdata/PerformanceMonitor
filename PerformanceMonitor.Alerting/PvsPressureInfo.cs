@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One ADR database's latest persistent version store snapshot, as
-/// <see cref="IAlertReadAdapter.GetPvsPressureAsync"/> returns it for the PVS-pressure alert
-/// (#1984). Rows come only from databases with ADR ON — a database that cannot have a PVS cannot
-/// breach — and only from the newest pvs_stats collection, matching the low-disk alert's
-/// latest-snapshot convention. Threshold evaluation stays engine-side
-/// (<see cref="AlertContextBuilders.GetBreachedPvsDatabases"/>).
+/// One ADR database's latest persistent version store snapshot for the PVS-pressure alert (#1984).
+/// Rows come only from databases with ADR ON and the newest pvs_stats collection. Threshold evaluation
+/// stays in <see cref="AlertContextBuilders.GetBreachedPvsDatabases"/>.
 /// </summary>
 public class PvsPressureInfo
 {
@@ -43,22 +40,18 @@ public class PvsPressureInfo
     public System.DateTime? NewestSampleUtc { get; set; }
 
     /// <summary>
-    /// PVS as a share of the database's online data files — the ratio MS's troubleshooting guide
-    /// reads first ("close to 50% of the database size" = large). Same guarded formula as both
-    /// FinOps grids' PvsPercentOfDatabase; 0 when the denominator is missing rather than a divide
-    /// error on a database with no online data files.
+    /// PVS as a share of the online data files, the ratio MS's troubleshooting guide reads first.
+    /// 0 when the denominator is missing.
     /// </summary>
     public double PvsPercent => DatabaseDataSizeMb > 0 ? PvsSizeMb / DatabaseDataSizeMb * 100 : 0;
 
     public double PvsGb => PvsSizeMb / 1024.0;
 
     /// <summary>
-    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's internal
-    /// sequence numbers — the input to MS's "old aborted transaction is preventing cleanup" read.
-    /// Deliberately NOT a verdict and never a trigger: "much lower" has no documented threshold
-    /// (the same reasoning as the FinOps grids' AbortedTransactionLag). Null unless BOTH ids are
-    /// non-zero — zero is the DMV's "none tracked" sentinel, and subtracting through it would
-    /// manufacture a huge fake gap on an idle database.
+    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, the input to MS's "old aborted
+    /// transaction is preventing cleanup" read. Never a trigger: "much lower" has no documented threshold.
+    /// Null unless BOTH ids are non-zero, because zero is the DMV's "none tracked" sentinel and subtracting
+    /// through it fakes a huge gap on an idle database.
     /// </summary>
     public long? AbortedTransactionLag =>
         OldestAbortedTransactionId > 0 && OldestActiveTransactionId > 0

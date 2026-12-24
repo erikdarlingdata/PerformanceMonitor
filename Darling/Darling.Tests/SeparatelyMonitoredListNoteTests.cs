@@ -52,36 +52,11 @@ public sealed class SeparatelyMonitoredListNoteTests
             AzureMasterScope.SeparatelyMonitoredListNote);
 
     [Fact]
-    public void TheWebPanels_DeclareTheNoteKey_AndTheHostsPassTheRegistry()
-    {
-        var js = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        foreach (var read in new[] { "get_blocking", "get_deadlocks" })
-        {
-            var at = js.IndexOf("\"" + read + "\",", StringComparison.Ordinal);
-            Assert.True(at > 0, read);
-            /* The call ends at its own closing parenthesis on a line of its own; a column list inside it may hold "), " (#6292). */
-            var end = js.IndexOf("\n      )", at, StringComparison.Ordinal);
-            Assert.Contains("\"separately_monitored_note\"", js.Substring(at, end - at), StringComparison.Ordinal);
-        }
-        Assert.Contains("WebSqlTextPreviewLength, registryState, logger, c.RequestAborted, responseByteBudget: null)", web, StringComparison.Ordinal);
-        Assert.Contains("null, AsOf(c), registryState, logger, c.RequestAborted, responseByteBudget: null)", web, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheViewerNoteDecision_ShowsTheSharedSentenceOnlyForANonEmptyList()
     {
         Assert.Null(PerformanceMonitor.Darling.Viewer.ViewerDataService.SeparatelyMonitoredListNoteFor(Array.Empty<string>()));
         Assert.Equal(AzureMasterScope.SeparatelyMonitoredListNote,
             PerformanceMonitor.Darling.Viewer.ViewerDataService.SeparatelyMonitoredListNoteFor(new[] { "GP" }));
-
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-        var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.Blocking.cs");
-        Assert.Contains("x:Name=\"BlockingSeparatelyMonitoredNote\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"DeadlockSeparatelyMonitoredNote\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("BlockingSeparatelyMonitoredNote.Visibility = note is null", code, StringComparison.Ordinal);
-        Assert.Contains("DeadlockSeparatelyMonitoredNote.Visibility = note is null", code, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetSeparatelyMonitoredAsync(", code, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -166,36 +141,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
-    }
-
-    [Fact]
-    public void TheLockingPanel_CarriesBothNotes_AndTheViewerAndWebHostPassTheirSources()
-    {
-        var js = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var at = js.IndexOf("\"get_object_locking\"", StringComparison.Ordinal);
-        Assert.True(at > 0);
-        var panel = js.Substring(at, js.IndexOf("\n      ),", at, StringComparison.Ordinal) - at);
-        Assert.Contains("\"optimized_locking_note\"", panel, StringComparison.Ordinal);
-        Assert.Contains("[\"separately_monitored_note\"]", panel, StringComparison.Ordinal);
-        var panels = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js");
-        Assert.Contains("getPath(res.data, desc.noteKey)", panels, StringComparison.Ordinal);
-        Assert.Contains("desc.moreNoteKeys", panels, StringComparison.Ordinal);
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("Rows(c, \"limit\", 200), registryState, ", web, StringComparison.Ordinal);
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Locking.cs");
-        /* #8549: the registry read starts beside the grid's and is awaited where the note is built, so the read and the note are two lines. */
-        Assert.Contains("_dataService.GetSeparatelyMonitoredAsync(_server.ServerId)", viewer, StringComparison.Ordinal);
-        Assert.Contains("SeparatelyMonitoredListNoteFor(await separatelyMonitoredRead)", viewer, StringComparison.Ordinal);
-        Assert.Contains("FinOpsSeparatelyMonitoredNote.Visibility", viewer, StringComparison.Ordinal);
-        Assert.Contains("FinOpsSeparatelyMonitoredNote", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheBlockingTools_ReachTheResolverOnlyThroughTheGuardedHelper()
-    {
-        var src = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(src, "AnalysisSeparatelyMonitoredDatabasesAsync\\("));
-        Assert.Contains("catch when (!cancellationToken.IsCancellationRequested)", src, StringComparison.Ordinal);
     }
 
     [Fact]

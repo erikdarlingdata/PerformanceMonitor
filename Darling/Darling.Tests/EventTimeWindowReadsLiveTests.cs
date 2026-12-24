@@ -206,9 +206,9 @@ VALUES ($1,$2,$3,$4,$5,7000,60,444,'AppDb')",
         read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
-        // The event-window floor rides along as $4 once the statement carries one.
-        if (DailySummarySql.RangeSql.Contains("$4", StringComparison.Ordinal))
-            read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        // The event-window floor rides along as $4, then $5 to $8 (the stored run).
+        read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, from, to, cancellationToken: ct);
 
         var byDay = new System.Collections.Generic.Dictionary<DateTime, (long Deadlocks, long Blocking)>();
         await using (var reader = await read.ExecuteReaderAsync(ct))

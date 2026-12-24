@@ -61,7 +61,7 @@ public sealed class ObjectReferencesLiveTests
         var armIndex = Array.FindIndex(parameters, p => p.Name == "hasObjectReferences");
         Assert.True(armIndex >= 0, "the probe has no hasObjectReferences parameter");
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
         /* Arms are newest first, so turning off this rung and every rung after it leaves a store at the rung before. */
         for (var i = armIndex; i < all.Length; i++)
         {

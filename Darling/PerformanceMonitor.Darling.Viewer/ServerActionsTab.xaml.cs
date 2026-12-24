@@ -14,10 +14,9 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Server actions tab of the Investigations window (#6269): each server's agent action switches, with who changed each and when.
-/// A read-only seat sees the list and none of the write controls. Turning a switch ON asks first, in plain words, what it lets an agent
-/// do; the change goes through the service and the list is read again from the store. The sentence of every command goes to
-/// <see cref="Status"/>, which the window shows in its status line.
+/// The Server actions tab of the Investigations window (#6269): each server's agent action switches, with who changed each and
+/// when. A read-only seat sees no write controls. Turning a switch ON asks first, in plain words, what it lets an agent do. The
+/// change goes through the service and the list is re-read from the store. Every command's sentence goes to <see cref="Status"/>.
 /// </summary>
 public partial class ServerActionsTab : UserControl
 {

@@ -82,14 +82,43 @@ public sealed class PgCopyWriterTests
         }
     }
 
-    [Fact]
-    public void StripEmbeddedNuls_RemovesNulsPostgresRejects_LeavesCleanTextAlone()
+    /* The cases are built in the test: a lone surrogate does not survive xunit's theory data serialization. */
+    /// <summary>Text Postgres can store: NUL removed (#1614), a lone surrogate replaced (#12893), clean text the same instance.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void StorableText_RemovesNulsAndReplacesLoneSurrogates(int number)
     {
-        /* SQL Server NVARCHAR allows embedded NUL; Postgres text rejects it with 22021 (#1614). */
-        Assert.Equal("SELECT 1;", PgCollectorRowWriter.StripEmbeddedNuls("SELECT 1;"));
-        Assert.Equal("SELECT 1;", PgCollectorRowWriter.StripEmbeddedNuls("SELECT\0 1;\0"));
-        Assert.Equal(string.Empty, PgCollectorRowWriter.StripEmbeddedNuls("\0\0"));
-        Assert.Equal(string.Empty, PgCollectorRowWriter.StripEmbeddedNuls(string.Empty));
+        const char High = '\uD83D';
+        const char Low = '\uDE00';
+        const char Bad = '\uFFFD';
+        var (raw, expected) = number switch
+        {
+            0 => ("SELECT 1;", "SELECT 1;"),
+            1 => (string.Empty, string.Empty),
+            2 => ($"a{High}{Low}b", $"a{High}{Low}b"),
+            3 => ("SELECT\0 1;\0", "SELECT 1;"),
+            4 => ($"ab{High}", $"ab{Bad}"),
+            5 => ($"{Low}ab", $"{Bad}ab"),
+            6 => ($"{High}{High}{Low}", $"{Bad}{High}{Low}"),
+            7 => ($"\0x{High}\0", $"x{Bad}"),
+            _ => ($"{High}\0{Low}", $"{Bad}{Bad}"),
+        };
+
+        var stored = PgCollectorRowWriter.StorableText(raw);
+
+        Assert.Equal(expected, stored);
+        if (raw == expected)
+        {
+            Assert.Same(raw, stored);
+        }
     }
 
     [Fact]
@@ -114,7 +143,7 @@ public sealed class PgCopyWriterTests
         {
             DeadlockTime = collectionTime,
             VictimProcessId = "process-e2e",
-            VictimSqlText = "UPDATE t SET x = 1;\0",
+            VictimSqlText = "UPDATE t SET x = 1;\0\uD83D",
             GraphXml = "<deadlock/>",
         };
 
@@ -135,7 +164,7 @@ public sealed class PgCopyWriterTests
         using (var read = new NpgsqlCommand(
             "SELECT victim_sql_text FROM deadlocks WHERE server_name = 'e2e-server' ORDER BY collection_time DESC LIMIT 1", connection))
         {
-            Assert.Equal("UPDATE t SET x = 1;", await read.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+            Assert.Equal("UPDATE t SET x = 1;\uFFFD", await read.ExecuteScalarAsync(TestContext.Current.CancellationToken));
         }
 
         using (var cleanup = new NpgsqlCommand("DELETE FROM deadlocks WHERE server_name = 'e2e-server'", connection))

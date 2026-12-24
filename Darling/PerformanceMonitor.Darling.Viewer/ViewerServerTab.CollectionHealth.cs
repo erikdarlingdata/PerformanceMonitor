@@ -23,28 +23,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Collection Health inner tab — a COPY of Lite's 3-sub-tab Collection Health surface
-/// (ServerTab.xaml + the <c>RefreshCollectionHealthAsync</c> load, the
-/// <c>CollectionHealthGrid_MouseDoubleClick</c> drill, and <c>UpdateCollectorDurationChart</c>), reads
-/// rewired to Postgres. It REPLACES the shell's single latest-run-per-collector grid. Health Summary =
-/// the 7-day per-collector aggregate (double-click opens the per-collector CollectionLogWindow drill);
-/// Collection Log = the recent run log (the newest <see cref="ViewerDataService.CollectionLogRowCap"/> runs of the range);
-/// Duration Trends = the per-collector success-duration lines, drawn from their own bucketed read over the whole range (#4966), not
-/// from the grid's page: a page of the newest 500 runs ends wherever the 500th falls, and the chart's axis spans the range.
-/// The chart's only render-body change from Lite is the time axis: where Lite shifts the raw stored
-/// time by its per-server <c>UtcOffsetMinutes</c>, the viewer plots every point at its naive-UTC instant
-/// and draws the labels in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (the convention every Darling
-/// chart uses), and line polish flows through the shared <see cref="ChartStyle"/> like the other viewer
-/// charts. Lite's per-chart context menu / "Open Log File" button are intentionally not ported.
+/// The Collection Health inner tab, a copy of Lite's three-sub-tab surface with reads on Postgres. The chart plots each point at its
+/// naive-UTC instant and labels it in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> where Lite shifts by <c>UtcOffsetMinutes</c>.
+/// Duration Trends draws from its own bucketed read over the whole range, not the grid's newest-500 page (#4966).
 /// </summary>
 public partial class ViewerServerTab
 {
     private ChartHoverHelper? _collectorDurationHover;
 
     /// <summary>
-    /// Applies the shared chrome to the Duration Trends chart and wires its hover tooltip. Called from
-    /// the constructor after <c>InitializeComponent</c> so it doesn't flash white before its first load,
-    /// matching Lite's ServerTab (and the viewer's other chart inits).
+    /// Applies the shared chrome to the Duration Trends chart and wires its hover, before its first load so it does not flash white.
     /// </summary>
     private void InitializeCollectionHealthChart()
     {
@@ -54,15 +42,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Collection Health tab load: the 7-day per-collector health aggregate, the recent collection
-    /// log and the Duration Trends chart's own bucketed read (#4966) concurrently (NpgsqlDataSource pools a
-    /// connection for each), then each grid goes through
-    /// its filter manager's UpdateData so active column filters survive the refresh, and the chart draws its read's
-    /// buckets over the whole range rather than the log's page. Mirrors Lite's <c>RefreshCollectionHealthAsync</c> — but the
-    /// reads are genuinely async, so there is no Task.Run wrap. LoadInnerTabAsync owns the try/catch that
-    /// surfaces failures on the status bar. The chart's read is the one a failure does not fail the load: it is wrapped as Lite's
-    /// <c>SafeQueryAsync</c> wraps a read (<see cref="ReadOrEmptyAsync{T}"/>), so it blanks the chart and nothing else. What the
-    /// tab draws once its reads are in, and in which order, is <see cref="ShowCollectionHealthAsync"/>.
+    /// Collection Health load: the 7-day health aggregate, the collection log and the Duration Trends buckets (#4966) read
+    /// concurrently, each grid through its filter manager's UpdateData so column filters survive. The chart's read is wrapped
+    /// (<see cref="ReadOrEmptyAsync{T}"/>) so its failure blanks the chart only. What draws, and in which order, is
+    /// <see cref="ShowCollectionHealthAsync"/>.
     /// </summary>
     private async Task LoadHealthAsync(ViewerLoadTimer? timer = null)
     {
@@ -98,8 +81,14 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         _extensionsNotOffered = notOfferedTask.Result;
+        /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
+        var roleTask = ReadPostgresRoleAsync();
+        _ = timer?.Track("postgres role read", roleTask);
+        _postgresIsInRecovery = await roleTask;
 
-        ApplyEngineGate(healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0);
+        ApplyEngineGate(
+            healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
+            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
@@ -111,9 +100,19 @@ public partial class ViewerServerTab
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
     }
 
+    /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>
+    private bool? _postgresIsInRecovery;
+
+    /// <summary>#12027: the stored role of a PostgreSQL target, which a failover changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
+    private Task<bool?> ReadPostgresRoleAsync() =>
+        PostgresRoleReadOverride is { } read ? read()
+        : _server.IsPostgres ? _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : Task.FromResult<bool?>(null);
+
+    /// <summary>A test's stand-in for the stored role read, so a test sets the role a load sees; null in the product.</summary>
+    internal Func<Task<bool?>>? PostgresRoleReadOverride { get; set; }
+
     /// <summary>
-    /// #8101: one connection failure that reached several collectors in one cycle is worded once above the grid, in the display
-    /// zone the rows print their instants in, rather than left as one ERROR on each of their rows with nothing to join them.
+    /// #8101: one connection failure that hit several collectors in a cycle is worded once above the grid, in the display zone.
     /// Collapsed when the rows' newest errors hold no such event.
     /// </summary>
     private void ShowConnectionFailures(List<CollectorHealthRow> health)
@@ -129,9 +128,8 @@ public partial class ViewerServerTab
     internal const string OfflineRunTip = "This server is offline: the service has no connection to it, so a collector run would be skipped. Collection resumes on its own when the server is reachable again.";
 
     /// <summary>
-    /// #7590: while the service's connect to this server has failed, the Collection Health tab says collection is waiting on the connection
-    /// (since when, the last error, the next retry) and "Run all collectors now" is off with the offline tip, since a run would be skipped.
-    /// The collector rows are not relabelled. A reachable server shows neither. The button's state comes from
+    /// #7590: while the service's connect to this server has failed, the tab says collection is waiting on the connection and
+    /// "Run all collectors now" is off with the offline tip. A reachable server shows neither. The button's state comes from
     /// <see cref="ViewerCollectorRun.RunAllState"/>, which says a read-only seat first (#8103).
     /// </summary>
     internal void ShowServerConnectionState()
@@ -145,11 +143,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #8103: a read-only seat sees "Purge Now..." and "Run all collectors now" off from the moment the tab is built, with the reason as the
-    /// tooltip of the disabled button, as Alert History's Dismiss buttons are. Called from the constructor after <c>InitializeComponent</c>.
-    /// A writable seat's buttons are as the XAML draws them. The Health Summary rows' "Run now" take theirs as each is built
-    /// (<see cref="RunCollectorNowButton_Initialized"/>). The click handlers' own read of the seat stays as the backstop for grants that
-    /// change while the tab is open.
+    /// #8103: a read-only seat sees "Purge Now..." and "Run all collectors now" off from construction, with the reason as the
+    /// tooltip. The Health Summary rows' "Run now" take theirs in <see cref="RunCollectorNowButton_Initialized"/>. The click
+    /// handlers' seat check stays as the backstop for grants that change while the tab is open.
     /// </summary>
     private void InitializeCollectionHealthSeat()
     {
@@ -176,17 +172,16 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #6912: marks the rows of the collectors this server's engine does not run, so the Status column reads <c>not_collected</c> and the
-    /// Note column carries the engine's sentence, as <c>get_collection_health</c> lists them. What such a collector logged before the gate
-    /// existed (an Amazon RDS Web or Express server's SESSION_MISSING runs for <c>attention</c>) stays in the seven-day window and bands
-    /// FAILING, and a collector that does not run can never replace it. The set is <see cref="FleetEngineGatedCollectors.For"/>, the gate
-    /// the status bar, the Overview card and the fleet card count with. An engine not read yet makes no claim, so those rows stand.
+    /// #6912: marks the rows of collectors this engine does not run as <c>not_collected</c> with the engine's note, as
+    /// <c>get_collection_health</c> lists them. Their old runs (an Amazon RDS Web or Express server's SESSION_MISSING for
+    /// <c>attention</c>) stay in the window and band FAILING, and a collector that does not run never replaces them. The set is
+    /// <see cref="FleetEngineGatedCollectors.For"/>. An engine not read yet makes no claim.
     /// </summary>
     internal static void ApplyEngineGate(
         List<CollectorHealthRow> health, string serverName, int engineEdition, string? engineKind, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         if (gated.Count == 0)
         {
             return;
@@ -197,22 +192,21 @@ public partial class ViewerServerTab
             if (gated.Contains(row.CollectorName))
             {
                 row.EngineGated = true;
-                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion);
+                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
             }
         }
     }
 
     /// <summary>
-    /// #6384: the Sweep Pressure and Heaviest Collectors panels. Its own read after the tab has drawn, as the skipped-slot line is, so it is
-    /// not one of the reads the tab's declared width counts and its failure costs these two panels alone (they say "could not be completed",
-    /// which is not the all-clear); a cancellation still throws.
+    /// #6384: the Sweep Pressure and Heaviest Collectors panels. Its own read after the tab has drawn, so its failure costs
+    /// these two panels alone (they say "could not be completed", not the all-clear). A cancellation still throws.
     /// </summary>
     private async Task ShowSweepPressureAsync()
     {
         try
         {
             /* #6912: the same gate get_collection_health leaves the gated collectors' runs out with, so the panel and the tool name the same peak collector. */
-            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0);
+            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
             ShowSweepPressure(await _dataService.GetSweepPressureAsync(_server.ServerId, engineGated: engineGated));
         }
         catch (OperationCanceledException)
@@ -227,8 +221,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Draws both panels from the report: the roll-up lines and the heaviest-collector rows, or, when there is no report (the server has no
-    /// collection log rows in the window, which the web answers as unavailable) or the read failed, the one sentence in place of the grids' rows.
+    /// Draws both panels from the report, or one sentence in place of the rows when there is no report or the read failed.
     /// </summary>
     /// <param name="report">The report, or null.</param>
     /// <param name="emptyText">What to say when there is no report.</param>
@@ -251,9 +244,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #5735: the skipped-slot line above the Collection Health sub-tabs. Its own read after the tab has drawn, so it is not one of
-    /// the reads the tab's declared width counts and its failure costs the line alone: a failed read words "could not be read"
-    /// rather than the all-clear, and a cancelled one still throws.
+    /// #5735: the skipped-slot line above the sub-tabs. Its own read after the tab has drawn, so its failure costs the line alone
+    /// ("could not be read", not the all-clear). A cancellation still throws.
     /// </summary>
     private async Task ShowSkippedCyclesAsync()
     {
@@ -273,24 +265,21 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// What the Collection Health load does once its reads are in (#4966), in the order it does it: the two grids, then the chart and
-    /// the caveats, then the Collection Log grid's "Showing since" note LAST. The note is the one step that can wait: it awaits the
-    /// data-start probe (<see cref="ShowCollectionLogDataStartAsync"/>), and a probe on a slow store must not hold back a chart and a
-    /// caveats list whose reads are already in. A step of its own, with the drawing handed in, so a test drives the tab's own order on
-    /// real controls and a probe that never answers.
+    /// Draws the reads (#4966): grids, chart and caveats, then the "Showing since" note LAST, since it awaits the data-start
+    /// probe. The drawing is handed in so a test can drive the order.
     /// </summary>
     /// <param name="health">The Health Summary rows.</param>
     /// <param name="log">The Collection Log grid's page.</param>
-    /// <param name="trend">The Duration Trends chart's buckets (empty when its read failed, <see cref="ReadOrEmptyAsync{T}"/>).</param>
+    /// <param name="trend">The Duration Trends buckets (empty when its read failed).</param>
     /// <param name="caveats">The analysis caveats.</param>
-    /// <param name="probe">The data-start probe the tab started beside its reads.</param>
-    /// <param name="startUtc">The start of the range the grid just drew.</param>
+    /// <param name="probe">The data-start probe.</param>
+    /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="banner">The Collection Log grid's banner.</param>
-    /// <param name="showHealth">Gives the Health Summary grid its rows.</param>
-    /// <param name="showLog">Gives the Collection Log grid its page.</param>
+    /// <param name="showHealth">Fills the Health Summary grid.</param>
+    /// <param name="showLog">Fills the Collection Log grid.</param>
     /// <param name="drawChart">Draws the Duration Trends chart.</param>
     /// <param name="showCaveats">Shows the caveats section.</param>
-    /// <param name="warn">Takes the log source and message of a failed probe; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static async Task ShowCollectionHealthAsync(
         List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket> trend, List<CollectionCaveatRow> caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
@@ -315,10 +304,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A read whose failure costs only what it feeds, as Lite's <c>ServerTab.SafeQueryAsync</c> wraps a trend read: the failure is
-    /// logged (<paramref name="warn"/> takes the log source and the message, <see cref="ViewerLogger.Warn"/> by default) and the read
-    /// answers an empty list, so the part of the tab it feeds draws empty and the reads beside it in the same join still draw. A
-    /// cancelled read is not a failure and still throws.
+    /// A failed read is logged and returns an empty list, so the reads beside it still draw. Cancellation still throws.
     /// </summary>
     /// <param name="read">The read, started by the call.</param>
     /// <param name="surface">The part of the tab the read feeds, for the log line.</param>
@@ -339,20 +325,15 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Collection Log grid's "Showing since" note (#4966): the grid says where the log starts when the range reaches before it.
-    /// The read keeps the newest <see cref="ViewerDataService.CollectionLogRowCap"/> runs, so a full page names its oldest run,
-    /// whatever the store covers, with no slack; a page under the cap names the earlier of the probe's answer (the later of the
-    /// server's first collection and the log's retention edge, never a collector's first run) and its earliest run. A step of its
-    /// own so a test drives the tab's banner call on a real store.
-    /// <para>A full page does not wait for the probe: its note names its oldest run whatever the probe answers
-    /// (<see cref="ViewerEventDataStart.Of"/>), so a probe still running on a slow store would hold back a note that needs nothing
-    /// from it. The probe is still watched, so one that fails is logged as any other (<see cref="DataStartAnswerAsync"/>).</para>
+    /// The Collection Log's "Showing since" note (#4966). A full page (<see cref="ViewerDataService.CollectionLogRowCap"/>)
+    /// names its oldest run without waiting for the probe, which is still watched so a failure is logged. A page under the
+    /// cap names the earlier of the probe's answer and its earliest run.
     /// </summary>
     /// <param name="banner">The grid's banner.</param>
-    /// <param name="probe">The data-start probe the tab started beside its read.</param>
-    /// <param name="startUtc">The start of the range the grid just drew.</param>
+    /// <param name="probe">The data-start probe.</param>
+    /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="shown">The runs the read returned.</param>
-    /// <param name="warn">Takes the log source and message of a failed probe; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static Task ShowCollectionLogDataStartAsync(
         TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null)
     {
@@ -367,16 +348,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "Purge Now" (Collection Health): runs the daily retention purge on demand via the fleet-wide
-    /// <c>purge_now</c> control command, after a confirm — it permanently deletes collected data older than the
-    /// configured retention horizons across ALL monitored servers (the purge is fleet-wide over the shared
-    /// store). A read-only viewer seat can't enqueue commands: its button is off with the reason (#8103,
-    /// <see cref="InitializeCollectionHealthSeat"/>), and the seat check here is the backstop for grants that changed while the tab
-    /// is open. #4825: a current service starts the purge in the background, paced, and answers
-    /// at once, with the time it started; this then watches the collection log for the purge's totals
-    /// (<see cref="StartPurgeWatch"/>) and reloads the tab when they turn up. "Already running" shows as it is and
-    /// starts no watch. An older service still runs the purge inline and answers with its totals, which are shown,
-    /// and the tab is reloaded so the grids/chart reflect the purge.
+    /// "Purge Now": after a confirm, <c>purge_now</c> deletes data past retention across ALL monitored servers. A read-only
+    /// seat's button is off (#8103) and the check here is the backstop. #4825: a current service answers at once and the tab
+    /// watches the collection log (<see cref="StartPurgeWatch"/>). "Already running" starts no watch. An older service purges
+    /// inline and answers with its totals.
     /// </summary>
     private async void PurgeNow_Click(object sender, RoutedEventArgs e)
     {
@@ -454,12 +429,9 @@ public partial class ViewerServerTab
         "Purge started. It runs in the background, paced; when it finishes, its totals are written to the collection log under (fleet)";
 
     /// <summary>
-    /// Starts watching the collection log for the totals of the purge the service started at
-    /// <paramref name="startedAtUtc"/>. Never two at once: a purge started while an earlier one is still being
-    /// watched (the earlier one's wait for its raw-table record can outlive the purge itself) takes the indicator
-    /// over, so the earlier watch is cancelled first and, having been cancelled, writes nothing more. The
-    /// watch ends when the tab is closed (<see cref="DisposeCollectionHealthHelpers"/>) or unloaded
-    /// (<see cref="OnPurgeWatchTabUnloaded"/>).
+    /// Watches the collection log for the totals of the purge the service started at <paramref name="startedAtUtc"/>. A new
+    /// purge cancels an earlier watch first, since that watch's wait for its raw-table record can outlive its purge. The watch ends on
+    /// close (<see cref="DisposeCollectionHealthHelpers"/>) or unload (<see cref="OnPurgeWatchTabUnloaded"/>).
     /// </summary>
     private void StartPurgeWatch(DateTime startedAtUtc)
     {
@@ -474,10 +446,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Runs <see cref="PurgeNowWatch.WatchAsync"/> against the real read, delay and clock, and owns its
-    /// <paramref name="cts"/>. The viewer's clock is only used for how long the watch has been going; the read's
-    /// lower bound is the service's own <paramref name="startedAtUtc"/>. Nothing awaits this task, so nothing is
-    /// allowed to escape it.
+    /// Runs <see cref="PurgeNowWatch.WatchAsync"/> against the real read, delay and clock, and owns <paramref name="cts"/>.
+    /// The read's lower bound is the service's <paramref name="startedAtUtc"/>. Nothing awaits this task, so nothing may escape it.
     /// </summary>
     private async Task RunPurgeWatchAsync(DateTime startedAtUtc, CancellationTokenSource cts)
     {
@@ -533,11 +503,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Formats the <c>purge_now</c> result_json into the one-line summary the indicator shows. #4825: a current
-    /// service answers <c>{ started: true }</c> (the purge is running in the background, so
-    /// <paramref name="purgeFinished"/> is false) or <c>{ started: false, alreadyRunning: true }</c>; an older
-    /// service answers the totals, <c>{ tablesPurged, rowsPurged, ... }</c>, once the purge is done. Degrades to a
-    /// plain "Purge complete" if the JSON is missing/unparseable.
+    /// Formats the <c>purge_now</c> result_json into the indicator's one-line summary. A current service answers
+    /// <c>{ started: true }</c> (#4825, so <paramref name="purgeFinished"/> is false) or <c>{ started: false, alreadyRunning: true }</c>,
+    /// an older one the totals. Missing or unparseable JSON gives "Purge complete".
     /// </summary>
     internal static string FormatPurgeSummary(string? resultJson, out bool purgeFinished)
     {
@@ -589,11 +557,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Sends the <c>snapshot_now</c> command for this server (<see cref="ViewerDataService.RequestCollectorRunAsync"/>), the command
-    /// the Active Queries "Latest Snapshot" button and the web's run route send, and says the web's words about the result
-    /// (<see cref="ViewerCollectorRun"/>). A finished run reloads the tab so its grids show the new rows. A read-only seat cannot send
-    /// commands: its buttons are off with the reason (#8103), and the seat check here, which says so on the status line, is the backstop
-    /// for grants that changed while the tab is open.
+    /// Sends the <c>snapshot_now</c> command for this server (<see cref="ViewerDataService.RequestCollectorRunAsync"/>) and says the
+    /// web's words about the result (<see cref="ViewerCollectorRun"/>). A finished run reloads the tab. A read-only seat's buttons are
+    /// off (#8103), and the seat check here is the backstop for grants that change while the tab is open.
     /// </summary>
     private async Task RunCollectorsNowAsync(IReadOnlyList<string>? collectors)
     {
@@ -649,9 +615,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Double-click a Health Summary row to open that collector's full collection history. Copied from
-    /// Lite's <c>CollectionHealthGrid_MouseDoubleClick</c>, repointed to the viewer's CollectionLogWindow.
-    /// A double-click that lands on the row's "Run now" button (#6382) is two clicks on that button, not a drill.
+    /// Double-click a Health Summary row to open that collector's collection history. A double-click that lands on the row's
+    /// "Run now" button (#6382) is two clicks on that button, not a drill.
     /// </summary>
     private void CollectionHealthGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -673,17 +638,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Per-collector success-duration lines over the window. Copied from Lite's
-    /// <c>UpdateCollectorDurationChart</c>: one line per collector (SUCCESS runs with a duration, needing
-    /// at least two points), cycling the shared palette. Two changes. The time axis: every point's X
-    /// is the naive-UTC instant itself, drawn in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (Lite
-    /// shifts by its per-server UtcOffsetMinutes) — and line polish uses the shared <see cref="ChartStyle.StyleScatter"/>.
-    /// And the feed (#4966): the buckets of <see cref="ViewerDataService.GetCollectorDurationTrendAsync"/> over the whole range,
-    /// not the Collection Log grid's page of the newest runs, so the lines reach across the axis the range pins. A point is a
-    /// bucket and draws its MAXIMUM, so a slow run still shows however wide the bucket is (a minute for 24 hours, ten for 7 days);
-    /// a point's hover names the collector, that maximum and the bucket's start, and a fourth line says how many runs the maximum
-    /// is the slowest of and what the bucket's average took (<see cref="CollectorDurationSeries.DetailsByX"/>, the words Lite's chart
-    /// uses). The lines are drawn by <see cref="PlotCollectorDurationSeries"/>.
+    /// One success-duration line per collector with at least two points, X in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>.
+    /// A point draws its bucket's MAXIMUM (#4966) so a slow run shows however wide the bucket is.
     /// </summary>
     private void RenderCollectorDurationChart(List<CollectorDurationBucket> data)
     {
@@ -723,15 +679,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Draws the series on <paramref name="chart"/> (the lines only: the axes, the legend and the refresh stay with the render) and
-    /// registers each with <paramref name="hover"/> when there is one, with the line that says what stands behind each point
-    /// (<see cref="CollectorDurationSeries.DetailsByX"/>, #4966). The details are keyed by X because the line breaks at every collection
-    /// gap by inserting a point of its own, so a hover counted by position would say the next bucket's runs after the first break.
-    /// <c>internal static</c> so the tests draw the real lines on a real chart and ask the hover what it says.
+    /// Draws the series' lines and registers each with <paramref name="hover"/>. Details are keyed by X because the line
+    /// breaks at every collection gap with a point of its own, so a hover counted by position would name the wrong bucket (#4966).
     /// </summary>
     /// <param name="chart">The Duration Trends chart.</param>
-    /// <param name="hover">The chart's hover helper; null draws the lines without a hover.</param>
-    /// <param name="series">The lines, one per collector, in collector order (which sets the palette).</param>
+    /// <param name="hover">The chart's hover helper; null draws without a hover.</param>
+    /// <param name="series">One line per collector, in collector order (which sets the palette).</param>
     internal static void PlotCollectorDurationSeries(ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, IReadOnlyList<CollectorDurationSeries> series)
     {
         int colorIdx = 0;

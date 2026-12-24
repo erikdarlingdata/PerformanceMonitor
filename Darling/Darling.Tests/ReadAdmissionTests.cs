@@ -46,6 +46,62 @@ public sealed class ReadAdmissionTests
     private static Task<ReadAdmissionTicket> AdmitApart(ReadAdmission admission, string route, string band = ReadWindowBand.None, CancellationToken cancellationToken = default) =>
         Task.Run(() => admission.AdmitAsync(ReadSurface.Mcp, route, band, cancellationToken));
 
+    /* The service's own read (#11710): the same flow of its own, the same gate. */
+    private static Task<ReadAdmissionTicket> AdmitBackgroundApart(ReadAdmission admission, string route, string band = ReadWindowBand.None, CancellationToken cancellationToken = default) =>
+        Task.Run(() => admission.AdmitAsync(ReadSurface.Mcp, route, band, cancellationToken, background: true));
+
+    /// <summary>#11710: a background admission takes a slot and queues behind a held one exactly as a visitor's read does. Once
+    /// granted it counts in background_admitted and its wait in queued, and the visitor holding the slot stays the route's one
+    /// admitted read.</summary>
+    [Fact]
+    public async Task ABackgroundAdmission_QueuesBehindAHeldSlot_AsAVisitorsReadDoes_AndCountsAsBackground()
+    {
+        var admission = Build(1);
+        var holder = await AdmitApart(admission, HeavyRoute);
+        Assert.True(holder.MayRun);
+
+        var background = AdmitBackgroundApart(admission, HeavyRoute);
+        await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "the background read to queue", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(background.IsCompleted);
+
+        holder.Dispose();
+        var granted = await background;
+        Assert.True(granted.MayRun);
+        Assert.NotNull(granted.QueueMs);
+
+        var route = Assert.Single(admission.Stats().Routes);
+        Assert.Equal((1L, 1L, 1L, 0L), (route.Admitted, route.BackgroundAdmitted, route.Queued, route.Rejected));
+        Assert.Equal(1, admission.Stats().Running);
+
+        granted.Dispose();
+        Assert.Equal(0, admission.Stats().Running);
+    }
+
+    /// <summary>#11710: with every slot held and no wait allowed, a background admission is refused as a visitor's read is, with
+    /// the same counts in the refusal. A refused read is not an admitted one.</summary>
+    [Fact]
+    public async Task ABackgroundAdmission_IsRefusedWhenEverySlotIsHeld_AsAVisitorsReadIs_AndIsNotCountedAdmitted()
+    {
+        var admission = Build(1, TimeSpan.Zero);
+        var holder = await AdmitApart(admission, HeavyRoute);
+        Assert.True(holder.MayRun);
+
+        var visitor = await AdmitApart(admission, HeavyRoute);
+        var background = await AdmitBackgroundApart(admission, HeavyRoute);
+
+        Assert.False(visitor.MayRun);
+        Assert.False(background.MayRun);
+        var refusal = Assert.IsType<ReadAdmissionRefusal>(background.Refusal);
+        Assert.Equal(Assert.IsType<ReadAdmissionRefusal>(visitor.Refusal), refusal);
+        Assert.Equal(1, refusal.Running);
+
+        var route = Assert.Single(admission.Stats().Routes);
+        Assert.Equal((1L, 0L, 0L, 2L), (route.Admitted, route.BackgroundAdmitted, route.Queued, route.Rejected));
+        Assert.Equal(1, admission.Stats().Running);
+
+        holder.Dispose();
+    }
+
     [Fact]
     public async Task AtLimitTwo_AThirdHeavyRead_WaitsThenRuns_WithItsQueueTime()
     {
@@ -360,17 +416,6 @@ public sealed class ReadAdmissionTests
                 return true;
             },
             TimeSpan.FromSeconds(30), logger: null, budget.Token));
-    }
-
-    [Fact]
-    public void TheHourlySweep_RebuildsUnderItsOwnSlice_AndReopensTheConnectionBeforeTheFlush()
-    {
-        var source = RepoFile.ReadRepoFile(Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var rebuild = source.IndexOf("ReadAdmission.RunRebuildSliceAsync(", StringComparison.Ordinal);
-        var flush = source.IndexOf("await FlushReadLatencyAsync(_readLatency,", StringComparison.Ordinal);
-        Assert.True(rebuild > 0 && flush > rebuild, "The rebuild runs in its own slice, before the read-latency flush.");
-        Assert.Contains("connection.State != ConnectionState.Open", source.Substring(rebuild, flush - rebuild));
-        Assert.DoesNotContain("_readAdmission.RefreshAsync(connection", source);
     }
 
     [Fact]

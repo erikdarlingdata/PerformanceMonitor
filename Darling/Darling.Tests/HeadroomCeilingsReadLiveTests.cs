@@ -43,7 +43,12 @@ public sealed class HeadroomCeilingsReadLiveTests
     /// <summary>The first Wednesday 14:00 after as_of, where the 95% hour of the week is first projected.</summary>
     private static readonly DateTime Crossing = new(2026, 12, 2, 14, 0, 0, DateTimeKind.Utc);
 
-    internal static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    internal static Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body) =>
+        WithStoreAsync(seed, (postgres, _, ct) => body(postgres, ct));
+
+    /// <summary>The same store, with its connection string handed to <paramref name="body"/> (#11235), for a test that reaches the store
+    /// through a listener of its own.</summary>
+    internal static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, string, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom ceilings live tests (they mint their own scratch database).");
@@ -66,7 +71,7 @@ public sealed class HeadroomCeilingsReadLiveTests
         {
             await seed(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await body(postgres, ct);
+            await body(postgres, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
         finally

@@ -437,7 +437,7 @@ VALUES (TIMESTAMP '{Hour(tied)}', 1, 'db', {id}, {id}, 'Regular', TIMESTAMP '{Ho
         await ComposeStampLiveSupport.ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 239", ct);
         Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'collect' AND table_name = 'query_store_compose_fleet'", ct));
 
-        Assert.Equal(StorageVersion.SchemaVersion - 238, await PgMigrations.MigrateAsync(connection, ct));
+        Assert.Equal(LadderCounts.Above(238), await PgMigrations.MigrateAsync(connection, ct));
         Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'collect' AND table_name = 'query_store_compose_fleet'", ct));
         Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'query_store_compose_stamp_built' AND column_name = 'fleet_built_seq'", ct));
 

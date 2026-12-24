@@ -458,6 +458,50 @@ VALUES (9798, $1, $2, $3, 'onlybase', 'dbo', 'p_base', '0x0e', 5000000, 1000, 10
     }
 
     [Fact]
+    public async Task With_tenants_to_add_the_storage_read_starts_after_the_cpu_read_began_and_takes_the_host_databases_name()
+    {
+        /* #11404: with no tenants_to_add the storage read starts with the call. With tenants_to_add the database it reads depends on the
+           tenants read, so it starts at the fan-out, after the CPU read began, and reads the host database as the tenants name it ("app"
+           for a database_name of APP): the file series is app's, with the schemas' 4,000 MB added, as without the early start. */
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, null, ct);
+            var cpuReadBegan = false;
+            var storageAfterCpuRead = false;
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = (sql, _) =>
+            {
+                if (string.Equals(sql, DarlingHeadroomReader.CpuHoursSql, StringComparison.Ordinal))
+                {
+                    Volatile.Write(ref cpuReadBegan, true);
+                }
+
+                return Task.CompletedTask;
+            };
+            DarlingMcpHeadroomTools.TestOnlyBeforeStorageRead.Value = _ =>
+            {
+                storageAfterCpuRead = Volatile.Read(ref cpuReadBegan);
+                return Task.CompletedTask;
+            };
+            string reply;
+            try
+            {
+                reply = await ToolAsync(postgres, 2, "schema", ct, database: "APP");
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
+                DarlingMcpHeadroomTools.TestOnlyBeforeStorageRead.Value = null;
+            }
+
+            var root = Parse(reply);
+            Assert.False(root.TryGetProperty("status", out _), reply);
+            Assert.True(storageAfterCpuRead, "the storage read started before the CPU read did, with tenants_to_add asked");
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.Equal(4000, FileValue(root, "app", "used_mb") - FileValue(today, "app", "used_mb"), 0);
+        });
+    }
+
+    [Fact]
     public async Task A_template_over_257_characters_is_refused_and_a_padded_one_is_echoed_trimmed()
     {
         await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>

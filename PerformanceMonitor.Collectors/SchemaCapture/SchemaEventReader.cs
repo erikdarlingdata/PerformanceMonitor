@@ -16,19 +16,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: one event of the schema-changes session. <see cref="Sequence"/> is the session's <c>event_sequence</c>.
-/// <see cref="ObjectId"/> is the object the event names (for an index event, the table), <see cref="RelatedObjectId"/> the parent
-/// table of a trigger event. There is no statement text: the session records none.
+/// #7643: one event of the schema-changes session. <see cref="ObjectId"/> is the object the event names (for an index event,
+/// the table), <see cref="RelatedObjectId"/> the parent table of a trigger event. There is no statement text.
 /// </summary>
 public sealed record SchemaEvent(
     string EventName, long Sequence, DateTime TimeUtc, string DatabaseName, int? ObjectId, int? ObjectType, int? IndexId,
     string? ObjectName, string? Login, string? App, string? Host, int? RelatedObjectId);
 
 /// <summary>
-/// #7643: what one read of the ring buffer returned. <see cref="SessionCreateTimeUtc"/> is null when the session does not run,
-/// <see cref="TotalEventsProcessed"/> is the target's own count of every event it took, and <see cref="XmlTruncated"/> says SQL Server
-/// cut the buffer's XML, keeping the oldest events. <see cref="DroppedEventCount"/> is the session's count of events it lost before they
-/// reached the buffer (null when it was not read).
+/// #7643: what one read of the ring buffer returned. <see cref="SessionCreateTimeUtc"/> is null when the session does not run.
+/// <see cref="XmlTruncated"/> says SQL Server cut the XML, keeping the oldest events. <see cref="DroppedEventCount"/> is null when
+/// not read.
 /// </summary>
 public sealed record SchemaEventBatch(
     DateTime? SessionCreateTimeUtc, long TotalEventsProcessed, bool XmlTruncated, IReadOnlyList<SchemaEvent> Events, long? DroppedEventCount = null);

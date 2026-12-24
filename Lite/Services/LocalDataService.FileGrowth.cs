@@ -17,38 +17,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's half of the file-growth read (#2349) — the DuckDB twin of
-/// <c>DarlingAlertReadAdapter.DatabaseFileGrowthSql</c>, so the alert behaves identically in both SKUs.
-///
-/// <para>Same shape as the Postgres side and for the same reasons: newest row per (database, file), a baseline
-/// from the oldest sample inside the window, and growth as the difference — 0 when the window holds one sample,
-/// which reads as "no rise observed" rather than as a rise of the whole file.</para>
-///
-/// <para>DuckDB has no <c>DISTINCT ON</c>, so the same selection is expressed with <c>ROW_NUMBER()</c>
-/// partitioned by the file key — the idiom the rest of Lite's store SQL already uses where Postgres would use
-/// <c>DISTINCT ON</c>.</para>
-///
-/// <para>The newest sample's <c>collection_time</c> rides along as <c>observed_at</c>, the last column (#3636):
-/// the growth is a fact about two collections that reads identically on every alert pass until the next one
-/// lands — hourly, for this collector, against a 5-minute cooldown — and the engine needs the observation's
-/// identity to fire the rise gate once per collection rather than up to twelve times. Appended so the fourteen
-/// ordinals already bound do not move; Darling's twin carries the same column at the same position, and the
-/// Lite.Tests pin holds both texts to it. #3579's <c>observed_at</c> on the forced-plan read is the same
-/// column for the same reason.</para>
+/// Lite's file-growth read (#2349), the DuckDB twin of <c>DarlingAlertReadAdapter.DatabaseFileGrowthSql</c>.
+/// <para>Growth is the newest row per (database, file) minus the oldest in the window, so one sample reads as 0.</para>
+/// <para>The newest <c>collection_time</c> is appended last as <c>observed_at</c> (#3636), so bound ordinals do not move and
+/// the rise gate fires once per collection. Darling's twin carries it at the same position (pinned in Lite.Tests).</para>
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>The file-growth read's text, exposed like <see cref="ForcePlanFailuresSql"/> so the tests can
-    /// pin its shape against Darling's twin without a DuckDB round trip. $1 server_id, $2 window start.
-    ///
-    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds
-    /// that database's USED space as its total, where every later row holds the ALLOCATED size
-    /// (<see cref="AzureSiblingDatabaseSize"/>). Set beside a later row, it would read as a rise of the whole
-    /// allocation: 10,121 MB for a Hyperscale database that did not grow. The window leaves those rows out, at read
-    /// time, so the read covers history collected before the change without rewriting it. The database then reads
-    /// like one with a single sample in the window, growth 0, until a second sample in the new shape is inside it.
-    /// Until the first collection after the upgrade the window holds only old-shape rows, so the database is not
-    /// listed at all.</para></summary>
+    /// <summary>The file-growth read's text, exposed like <see cref="ForcePlanFailuresSql"/> so tests can pin it against
+    /// Darling's twin. $1 server_id, $2 window start.
+    /// <para>Older-shape Azure SQL Database rows hold a sibling's USED space as total, not ALLOCATED
+    /// (<see cref="AzureSiblingDatabaseSize"/>), and would read as a rise of the whole allocation. The window leaves them out:
+    /// growth 0 until two new-shape samples are inside it, and no row while it holds only old ones.</para></summary>
     public const string DatabaseFileGrowthSql = @"
 WITH windowed AS (
     SELECT
@@ -99,9 +79,9 @@ ORDER BY c.database_name, c.file_name";
     }
 
     /// <summary>
-    /// #8882: the tempdb files (database_id 2) of the newest database_size_stats collection, with each file's growth settings and the
-    /// volume's free space from the same collection, for the TempDB Growth Won't Fit alert. The hot table holds the newest collection of
-    /// any server still being collected, so the view is read only for a server with no hot row.
+    /// #8882: the tempdb files (database_id 2) of the newest database_size_stats collection, with each file's growth settings and the volume's
+    /// free space from the same collection, for the TempDB Growth Won't Fit alert. The hot table holds the newest collection of any server still
+    /// being collected, so the view is read only for a server with no hot row.
     /// </summary>
     public async Task<List<TempDbFileInfo>> GetTempDbFilesAsync(int serverId)
     {

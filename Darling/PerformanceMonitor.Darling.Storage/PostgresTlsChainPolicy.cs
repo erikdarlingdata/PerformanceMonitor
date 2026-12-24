@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Npgsql;
@@ -16,55 +17,25 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one place a product PostgreSQL connection, data source or data source builder is constructed (#10270). The
-/// build bans the Npgsql constructors and factories everywhere else, so every TLS handshake the product starts runs
-/// through <see cref="ApplyChainPolicy"/>. The Exporter compiles this file by link, so it reads no other type of the
-/// Storage project.
+/// The one place a product PostgreSQL connection or data source (builder) is constructed (#10270). The build bans the
+/// Npgsql constructors elsewhere, so every TLS handshake runs through <see cref="ApplyChainPolicy"/>. The Exporter links
+/// this file (<c>PM_EXPORTER_LINKED_POLICY</c>), so it reads no other Storage type.
 ///
-/// <para><b>Why a chain policy.</b> SslStream builds the server certificate's chain on this machine before it calls
-/// Npgsql's validation callback. The default policy fetches every issuer, CRL and OCSP address the certificate names, and
-/// an address that never answers holds the handshake until the connect budget ends. For Prefer and Require the fetch
-/// decides nothing, because Npgsql's validation callback for those modes returns true whatever the chain says.</para>
+/// <para>SslStream builds the chain before Npgsql's callback, fetching issuer, CRL and OCSP addresses, so an address that
+/// never answers holds the handshake until the connect budget ends. For Prefer and Require the fetch decides nothing.</para>
 ///
-/// <para><b>What the callback sets.</b> Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/>. For a
-/// handshake whose validation callback accepts a chain with every policy error (Npgsql's choice for Prefer, for Require and
-/// for the Require retry that Allow makes, the only way a chain failure cannot end the open) the policy has downloads off and
-/// no revocation check, so the build fetches nothing. A verifying handshake (VerifyCA and VerifyFull) keeps SslStream's own
-/// policy, with downloads and the operator's Check Certificate Revocation as they are, because a download can be the one
-/// thing that completes the chain. When Npgsql validates against one configured root certificate, the policy sets custom root
-/// trust and carries that root in the extra store as a candidate issuer, so SslStream's first chain build runs against the roots
-/// of this policy and not against this machine's stores. Downloads stay on there, so a fetch point that never answers still costs that
-/// handshake one URL retrieval timeout. A verifying handshake with no configured root (the system trust path), or with a root file that
-/// holds more than one certificate, keeps SslStream's policy untouched, so a fetch point that never answers can hold that handshake
-/// until the connect timeout. No retrieval timeout is set for either: one short enough to prevent that wait also rejects a slow fetch
-/// point that does answer, and turning downloads off would reject a chain that needs a download to complete.</para>
+/// <para>Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/> is set. An accept-all callback gets
+/// downloads off and no revocation check. A verifying handshake keeps SslStream's policy, as a download can complete the
+/// chain. With exactly one configured root: custom root trust, that root in the extra store, downloads on. No retrieval
+/// timeout: one short enough to help also rejects a slow fetch point that answers.</para>
 ///
-/// <para><b>What a verifying handshake trusts.</b> Exactly the roots Npgsql loads when it validates, as without this class.
-/// SslStream hands its first build's policy errors to Npgsql's root validation, which ignores them (it checks for a missing
-/// certificate or chain, and for a name mismatch under VerifyFull), loads the root file again, adds what it loaded to the custom
-/// trust store and the extra store of the very policy object it was handed, and returns the result of its own second build
-/// (NpgsqlConnector.cs, v11.0.0, 1872-1907; SslStream.Protocol.cs, v10.0.0, 1083 and 1122-1125). The verdict is one build whose
-/// trust anchors are the custom trust store at that moment. A root named in this policy's custom trust store would stay an anchor
-/// there, so a root file replaced between the probe and the handshake would leave the old root trusted for that handshake next to
-/// the new one (an OR). The probed root is carried in the extra store instead, where it can complete a chain and never anchors one,
-/// so the old root is refused and the new root accepted by the first handshake that reads the new file, which is the verdict without
-/// this class. No code of this class runs at the verdict: Npgsql throws when a verifying mode's validation callback is replaced
-/// (NpgsqlConnector.cs 1190-1196) and the policy object has no hook.</para>
+/// <para>The root goes in the extra store, never the custom trust store: Npgsql adds the reloaded root file to the policy
+/// it was handed, so a file replaced after the probe would leave the old root trusted beside the new (NpgsqlConnector.cs
+/// v11.0.0, SslStream.Protocol.cs v10.0.0). Npgsql throws if a verifying mode's callback is replaced, so no code here runs
+/// at the verdict.</para>
 ///
-/// <para><b>How the mode and the root are read.</b> The callback asks the validation callback Npgsql installed for this very
-/// handshake, the one that already folds in the connection string, every later edit of it, the root certificate settings Npgsql
-/// reads from its environment and the Require retry after Allow. Nothing here parses the connection string, so the policy cannot
-/// disagree with the mode the handshake runs in. The root is read the same way (see <see cref="ConfiguredRoot"/>). A validation
-/// callback that throws, or that is missing, counts as one that verifies, and a root that cannot be read, or that is not exactly
-/// one certificate, counts as no root: the options stay as Npgsql built them.</para>
-///
-/// <para><b>What it never sets.</b> The validation callback (Npgsql throws for a verifying mode that changes it), downloads or
-/// the retrieval timeout for a verifying handshake, the custom trust store, the revocation flag, the application policy and the
-/// verification flags (SslStream and Npgsql's root validation own them). Its revocation mode is copied from the options, so it
-/// carries the operator's Check Certificate Revocation.</para>
-///
-/// <para>Public in Storage and internal in the Exporter, which compiles this file by link and defines
-/// <c>PM_EXPORTER_LINKED_POLICY</c>, so the Exporter's copy is not a second public type of the same name.</para>
+/// <para>Mode and root come from Npgsql's installed callback (<see cref="ConfiguredRoot"/>), never the connection string.
+/// A missing or throwing callback counts as verifying. An unreadable root, or not exactly one certificate, counts as none.</para>
 /// </summary>
 #if PM_EXPORTER_LINKED_POLICY
 internal static class PostgresTlsChainPolicy
@@ -82,7 +53,8 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlConnection CreateConnection(string connectionString)
     {
         var connection = new NpgsqlConnection(connectionString);
-        connection.SslClientAuthenticationOptionsCallback = ApplyChainPolicy;
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        connection.SslClientAuthenticationOptionsCallback = options => ApplyChainPolicy(options, settings);
         return connection;
     }
 
@@ -98,19 +70,18 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlDataSourceBuilder CreateDataSourceBuilder(string connectionString)
     {
         var builder = new NpgsqlDataSourceBuilder(connectionString);
-        builder.UseSslClientAuthenticationOptionsCallback(ApplyChainPolicy);
+        /* The builder's own settings object, read at the handshake, so an edit made after this call reaches the observer's key and its root certificate check (#12189). */
+        builder.UseSslClientAuthenticationOptionsCallback(options => ApplyChainPolicy(options, builder.ConnectionStringBuilder));
         return builder;
     }
 
     /// <summary>
-    /// Sets a fresh chain policy with downloads off and no revocation check when Npgsql's validation callback for this
-    /// handshake accepts any chain, and a fresh policy with custom root trust and the configured root in its extra store
-    /// (revocation mode as in the options, nothing else set) when that callback validates against exactly one root
-    /// certificate. Otherwise leaves
-    /// <paramref name="options"/> as Npgsql built it. A new policy per handshake, because SslStream adds the server's
-    /// certificates to the policy it is handed and disposes them after the validation.
+    /// Sets a fresh chain policy with downloads off and no revocation check when Npgsql's validation callback accepts any
+    /// chain, and one with custom root trust and the configured root in its extra store (revocation mode as in the options)
+    /// when that callback validates against exactly one root. Otherwise leaves <paramref name="options"/> as Npgsql built it.
+    /// A new policy per handshake, because SslStream adds the server's certificates to it and disposes them after validation.
     /// </summary>
-    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options)
+    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options, NpgsqlConnectionStringBuilder? settings = null)
     {
         var validation = options.RemoteCertificateValidationCallback;
         if (validation is null)
@@ -125,6 +96,31 @@ public static class PostgresTlsChainPolicy
                 DisableCertificateDownloads = true,
                 RevocationMode = X509RevocationMode.NoCheck,
             };
+
+            /* #12189: the server certificate the handshake received, kept for the expiry warning. Only here, because Npgsql throws when a
+               verifying mode's validation callback is replaced (NpgsqlConnector.cs, v11.0.0, 1190-1196), and when any mode has a Root
+               Certificate set and the callback is replaced (1197-1198). The wrapper records and then returns the callback's own verdict, so the
+               handshake ends as it would without it, with the chain good, bad or missing. */
+            if (settings is not null && string.IsNullOrEmpty(settings.RootCertificate))
+            {
+                var inner = validation;
+                options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+                {
+                    /* The capture is best effort and the verdict is the callback's own: a certificate that cannot be copied or read (one SslStream
+                       already disposed, a handle that will not parse) must not turn an accepted Prefer or Require handshake into a failed one. */
+                    try
+                    {
+                        PostgresServerCertificateObserver.Record(settings.Host, settings.Port, certificate);
+                    }
+                    catch (System.Exception ex) when (ex is not System.OperationCanceledException)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"TLS certificate capture failed and was skipped (#12189): {ex.GetType().Name}: {ex.Message}");
+                    }
+
+                    return inner(sender, certificate, chain, errors);
+                };
+            }
+
             return;
         }
 
@@ -148,23 +144,16 @@ public static class PostgresTlsChainPolicy
     }
 
     /// <summary>
-    /// A test seam: runs between the probe that read the root and the point where the policy is handed to the handshake, so a test can
-    /// replace the root file at the one moment the two reads of the file could disagree. Null in production, and flowing with the async
-    /// context of the open that set it, so a test cannot reach another test's handshake.
+    /// A test seam that runs between the root probe and the handoff of the policy, so a test can replace the root file there.
+    /// Null in production and async-local, so a test cannot reach another test's handshake.
     /// </summary>
     internal static readonly System.Threading.AsyncLocal<System.Action?> AfterRootProbe = new();
 
     /// <summary>
-    /// The one root certificate Npgsql validates this handshake against, or null when there is none or it cannot be known for
-    /// certain. Npgsql chooses the root itself when it builds the validation callback: the data source's root certificate callback,
-    /// then the connection string's Root Certificate, then PGSSLROOTCERT, then the default root.crt, and it loads the file inside
-    /// the callback (NpgsqlConnector.cs, v11.0.0, 1138-1143 and 1869-1908). This calls that callback twice, each time with a scratch
-    /// chain and a throwaway certificate, with downloads off and no revocation check, and reads back the roots it put in the scratch
-    /// chain's custom trust store. The second call only tells the certificates loaded from a file apart from the caller's (see
-    /// <see cref="DisposeLoadedFromFile"/>). The choice and the load are Npgsql's, so a root set after the builder was created, an environment root, a
-    /// default root and a path that changed since the build are all read as the handshake will read them. A callback that checks the
-    /// chain without a root leaves the store empty. An unreadable file makes the callback throw, and a file with several certificates
-    /// leaves several in the store, and both count as doubt.
+    /// The one root Npgsql validates this handshake against, or null when none or uncertain. Npgsql picks and loads the root
+    /// inside its callback (NpgsqlConnector.cs v11.0.0), so this calls it twice with a scratch chain and throwaway
+    /// certificate and reads the custom trust store back. The second call tells file-loaded certificates from the caller's
+    /// (see <see cref="DisposeLoadedFromFile"/>). A throw or several certificates counts as doubt.
     /// </summary>
     private static X509Certificate2? ConfiguredRoot(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options)
     {
@@ -192,11 +181,9 @@ public static class PostgresTlsChainPolicy
     }
 
     /// <summary>
-    /// One copy of each probed root, keyed by its SHA-256 thumbprint, shared by every handshake that probes that root. The copy goes in the
-    /// policy's extra store before the handshake starts, and SslStream reads it during the chain build, after <see cref="ApplyChainPolicy"/>
-    /// has returned, and no code of this class runs after the verdict, so a copy made for one handshake could not be disposed once it was
-    /// judged. SslStream disposes only the extra store certificates added after the ones it was handed, so a shared copy stays usable. A root
-    /// file that is replaced adds one entry for the new root, so the cache holds one certificate per distinct root this process has probed.
+    /// One copy of each probed root, keyed by SHA-256 thumbprint, shared by every handshake that probes that root. SslStream
+    /// reads the extra store after <see cref="ApplyChainPolicy"/> has returned and no code here runs after the verdict, so a
+    /// per-handshake copy could not be disposed. SslStream disposes only certificates it added, so a shared copy stays usable.
     /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, X509Certificate2> RootCopies = new(System.StringComparer.Ordinal);
 
@@ -235,11 +222,9 @@ public static class PostgresTlsChainPolicy
     }
 
     /// <summary>
-    /// Disposes the certificates the two probes loaded from a root file and never the caller's. Npgsql reads a root file again at every
-    /// call, so each probe gets new instances, while a root given to the data source builder as certificates (UseRootCertificate and the
-    /// root certificate callbacks) is the same instance at every call of one handshake's validation, and Npgsql validates the verdict
-    /// against it. A certificate both probes returned is therefore the caller's and stays as it is. Without both probes nothing is
-    /// disposed, because an instance cannot be told apart from the caller's.
+    /// Disposes the certificates the two probes loaded from a root file and never the caller's. Npgsql rereads a root file at
+    /// every call, so each probe gets new instances, while a root given to the builder as certificates is the same instance at
+    /// every call. A certificate both probes returned is the caller's. Without both probes nothing is disposed.
     /// </summary>
     private static void DisposeLoadedFromFile(X509Certificate2Collection? first, X509Certificate2Collection? second)
     {
@@ -303,5 +288,111 @@ public static class PostgresTlsChainPolicy
         {
             return false;
         }
+    }
+}
+
+/// <summary>
+/// #12189: the leaf certificate a monitored PostgreSQL server presented at the newest TLS handshake this process made to it,
+/// keyed by host and port. <see cref="PostgresTlsChainPolicy"/> records it from the callback of a handshake that accepts
+/// every chain (Prefer and Require). A verifying mode or a Root Certificate is not recorded: Npgsql refuses a replaced
+/// validation callback there, so the service probes those servers once a day instead.
+/// </summary>
+#if PM_EXPORTER_LINKED_POLICY
+internal static class PostgresServerCertificateObserver
+#else
+public static class PostgresServerCertificateObserver
+#endif
+{
+    /// <summary>What was read from the certificate. The times are UTC.</summary>
+    public sealed record Snapshot(
+        DateTime NotBeforeUtc, DateTime NotAfterUtc, string Subject, string Issuer, string Thumbprint, DateTime SeenUtc);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Snapshot> Seen = new(System.StringComparer.OrdinalIgnoreCase);
+
+    /* Servers whose newest connection this process opened without TLS (SSL Mode Prefer or Allow, and the server did not offer it). Set by NotePlaintext, cleared by Record. */
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.DateTime> Plain = new(System.StringComparer.OrdinalIgnoreCase);
+
+    private static string Key(string? host, int port) => $"{host}:{port}";
+
+    internal static void Record(string? host, int port, X509Certificate? certificate)
+    {
+        if (Read(certificate) is not { } snapshot)
+        {
+            return;
+        }
+
+        var key = Key(host, port);
+        Seen[key] = snapshot;
+        Plain.TryRemove(key, out _);
+    }
+
+    /// <summary>
+    /// What <paramref name="certificate"/> says, or null for none. The callback's certificate is SslStream's own object: this reads it and keeps nothing
+    /// of it but text and dates. Public for the once-a-day probe of a server whose handshake the connection does not expose (#12189).
+    /// </summary>
+    public static Snapshot? Read(X509Certificate? certificate)
+    {
+        if (certificate is null)
+        {
+            return null;
+        }
+
+        var leaf = certificate as X509Certificate2;
+        var copy = leaf is null ? new X509Certificate2(certificate) : null;
+        try
+        {
+            var read = leaf ?? copy!;
+            return new Snapshot(
+                read.NotBefore.ToUniversalTime(), read.NotAfter.ToUniversalTime(), read.Subject, read.Issuer, read.Thumbprint, System.DateTime.UtcNow);
+        }
+        finally
+        {
+            copy?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A connection to <paramref name="host"/> and <paramref name="port"/> opened without TLS: forgets the certificate recorded for it, so a server that
+    /// stopped offering TLS stops showing the certificate it used to (#12189).
+    /// </summary>
+    public static void NotePlaintext(string? host, int port)
+    {
+        var key = Key(host, port);
+        Seen.TryRemove(key, out _);
+        Plain[key] = System.DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// A collection tick found its (possibly pooled) session still encrypted, so the certificate recorded for
+    /// <paramref name="host"/> and <paramref name="port"/> is still the one served: moves its seen time to
+    /// <paramref name="nowUtc"/> and changes nothing else (#12189). A pooled connection handshakes once, so without this a
+    /// healthy server would read as stale. Nothing is recorded when none is held, and a newer handshake's record is kept.
+    /// </summary>
+    public static void ConfirmStillPresented(string? host, int port, System.DateTime nowUtc)
+    {
+        var key = Key(host, port);
+        while (Seen.TryGetValue(key, out var current) && nowUtc > current.SeenUtc)
+        {
+            if (Seen.TryUpdate(key, current with { SeenUtc = nowUtc }, current))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Whether the newest connection this process opened to <paramref name="host"/> and <paramref name="port"/> used no TLS.</summary>
+    public static bool WasPlaintext(string? host, int port) => Plain.ContainsKey(Key(host, port));
+
+    /// <summary>The newest certificate recorded for <paramref name="host"/> and <paramref name="port"/>, or null when this process has seen none.</summary>
+    public static Snapshot? Get(string? host, int port) => Seen.TryGetValue(Key(host, port), out var snapshot) ? snapshot : null;
+
+    /// <summary>Records <paramref name="snapshot"/> as if a handshake had seen it (a test seam, so a snapshot can be older than the test).</summary>
+    internal static void Plant(string? host, int port, Snapshot snapshot) => Seen[Key(host, port)] = snapshot;
+
+    /// <summary>Forgets every recorded certificate (a test seam).</summary>
+    internal static void Clear()
+    {
+        Seen.Clear();
+        Plain.Clear();
     }
 }

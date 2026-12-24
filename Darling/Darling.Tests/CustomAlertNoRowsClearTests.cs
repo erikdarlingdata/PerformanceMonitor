@@ -167,6 +167,24 @@ public sealed class CustomAlertNoRowsClearTests
         Assert.False(CustomAlertBacktest.CollectorRanIn(Array.Empty<DateTime>(), TimeSpan.FromMinutes(15))(Start));
     }
 
+    /// <summary>#12594: pg_session_states stores rows only while an old transaction exists, so the rule clears once it ends and the
+    /// collector keeps running.</summary>
+    [Fact]
+    public async Task ASessionStateRule_ClearsAfterTheTransactionEnds()
+    {
+        const string Rule =
+            "{\"metric\":{\"source\":\"pg_session_states\",\"measure\":\"pg_sess_xact_duration_ms\",\"aggregate\":\"max\",\"hours\":0.25}," +
+            "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":100}," +
+            "\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":3}," +
+            "\"scope\":{\"mode\":\"all\"}}";
+
+        await RunAsync(
+            Rule, "pg_session_states",
+            @"INSERT INTO pg_session_states (collection_id, collection_time, server_id, server_name, xact_duration_ms)
+              VALUES (1, (now() AT TIME ZONE 'UTC') - interval '1 minute', $1, $2, 60000)",
+            expectClear: true, serverId: -125941, TestContext.Current.CancellationToken, collectorName: "pg_session_states");
+    }
+
     // ---- The sweep half: the real evaluator and state store ---------------------------------------------------
 
     private sealed class CapturingDeliverer : IAlertDeliverer
@@ -236,7 +254,7 @@ public sealed class CustomAlertNoRowsClearTests
     }
 
     private static async Task RunAsync(
-        string ruleJson, string table, string seedSql, bool expectClear, int serverId, CancellationToken ct, bool logCollectorRun = true)
+        string ruleJson, string table, string seedSql, bool expectClear, int serverId, CancellationToken ct, bool logCollectorRun = true, string collectorName = "running_jobs")
     {
         var connectionString = RequireLivePostgres();
         await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
@@ -267,8 +285,8 @@ public sealed class CustomAlertNoRowsClearTests
                 await ExecAsync(
                     dataSource,
                     @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-                      VALUES ($1, $2, $3, 'running_jobs', (now() AT TIME ZONE 'UTC') - interval '1 minute', 'SUCCESS')",
-                    ct, CollectionIdGenerator.Next(), serverId, storage);
+                      VALUES ($1, $2, $3, $4, (now() AT TIME ZONE 'UTC') - interval '1 minute', 'SUCCESS')",
+                    ct, CollectionIdGenerator.Next(), serverId, storage, collectorName);
             }
 
             var fired = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
@@ -321,7 +339,7 @@ public sealed class CustomAlertNoRowsClearTests
                     await rule.ExecuteNonQueryAsync(cleanupCt);
                 }
 
-                foreach (var table in new[] { "running_jobs", "cpu_utilization_stats", "collection_log", "servers" })
+                foreach (var table in new[] { "running_jobs", "cpu_utilization_stats", "pg_session_states", "collection_log", "servers" })
                 {
                     using var delete = new NpgsqlCommand("DELETE FROM " + table + " WHERE server_id = $1", cleanup);
                     delete.Parameters.AddWithValue(serverId);

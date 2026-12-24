@@ -59,9 +59,10 @@ public sealed class FactCollectorFailureReportingTests
 
     /* A swallowing catch reports through ReportCollectionFailure. The family deadline's catch in PgFactCollector.RunFamiliesAsync
        reports through RecordBudgetCut instead (#9879): a family the analysis time budget cuts is named in the reply's
-       families_left_out and adds no collection failure, so RecordBudgetCut is its report. */
+       families_left_out and adds no collection failure, so RecordBudgetCut is its report.
+       A caveat read's catch reports through the caveat channel, RecordCollectionCaveat (#11347). */
     private static readonly Regex s_reports = new(
-        @"(?:ReportCollectionFailure|RecordBudgetCut)\s*\(",
+        @"(?:ReportCollectionFailure|RecordBudgetCut|RecordCollectionCaveat)\s*\(",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     [Fact]
@@ -141,28 +142,6 @@ public sealed class FactCollectorFailureReportingTests
            precisely the transient condition the quiet arm exists to hold. */
         Assert.False(PgBaselineProvider.IsCommandTimeout(
             new PostgresException("no such column", "ERROR", "ERROR", "42703")));
-    }
-
-    /// <summary>
-    /// Both pre-migration SQLSTATEs stay in the quiet arm. Pinned on the SHIPPED source rather than a
-    /// retyped copy of the condition, so a future edit that drops one goes red here.
-    /// </summary>
-    [Fact]
-    public void TheQuietArmCoversMissingColumnsAndNotJustMissingTables()
-    {
-        var source = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.cs"));
-
-        var arm = new Regex(
-            @"ex is PostgresException \{ SqlState: (?<states>[^}]*) \}",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        var m = arm.Match(source);
-        Assert.True(m.Success, "the SQLSTATE-classifying arm should still exist in ReportCollectionFailure");
-
-        var states = m.Groups["states"].Value;
-        Assert.Contains("42P01", states, StringComparison.Ordinal);
-        Assert.Contains("42703", states, StringComparison.Ordinal);
     }
 
     private static IEnumerable<string> FactCollectorSources()

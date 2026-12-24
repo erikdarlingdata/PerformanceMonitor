@@ -20,10 +20,9 @@ public partial class LocalDataService
 {
     /// <summary>
     /// The Client Timeouts alert's window read (#5640), the DuckDB twin of <c>DarlingAlertReadAdapter.GetAttentionWindowAsync</c>:
-    /// the same five statements from the one shared <see cref="AttentionWindowSql"/> text over <c>v_collection_log</c> and
-    /// <c>v_attention_events</c> (the archive views, so a floor that reaches into parquet still reads). $1 server_id, $2 the
-    /// naive-UTC floor, bound as a full-precision <see cref="DateTime"/> like the Runnable Queue read. Dumb by contract: no
-    /// span, threshold or rule is applied here.
+    /// the five statements of <see cref="AttentionWindowSql"/> over the archive views <c>v_collection_log</c> and
+    /// <c>v_attention_events</c>. $1 server_id, $2 the naive-UTC floor as a full-precision <see cref="DateTime"/>. No span,
+    /// threshold or rule is applied here.
     /// </summary>
     public async Task<AttentionWindow> GetAttentionWindowAsync(int serverId, int lookbackMinutes)
     {
@@ -63,11 +62,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The <c>get_client_timeouts</c> read (#5640): the same six shared statements as <see cref="GetAttentionWindowAsync"/> with the
-    /// ceiling on (<c>$3</c> = <paramref name="windowEnd"/>, naive UTC, so an as_of read does not count what came after it), plus the
-    /// newest <paramref name="sampleLimit"/> sampled events (one more is fetched, as the truncation signal). The runs, counts and sample
-    /// groups are read first; the top lists and the sampled events then cover exactly the span the evaluator counts
-    /// (<see cref="ClientTimeoutsRead.DetailSpan"/>), so they never hold rows outside it. Dumb by contract:
+    /// The <c>get_client_timeouts</c> read (#5640): the shared statements of <see cref="GetAttentionWindowAsync"/> with a
+    /// ceiling (<c>$3</c> = <paramref name="windowEnd"/>, naive UTC, so an as_of read ignores later events), plus the newest
+    /// <paramref name="sampleLimit"/> sampled events (one more is fetched as the truncation signal). The top lists and
+    /// sampled events cover exactly the span the evaluator counts (<see cref="ClientTimeoutsRead.DetailSpan"/>).
     /// <see cref="ClientTimeoutsRead"/> judges.
     /// </summary>
     public async Task<(AttentionWindow Window, List<ClientTimeoutSample> Samples)> GetAttentionRangeAsync(
@@ -144,9 +142,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The server's Client Timeouts baseline (#5736), the DuckDB twin of <c>DarlingAlertReadAdapter.GetAttentionBaselineAsync</c>: the same
-    /// per-minute bucket statement over <c>v_collection_log</c> and <c>v_attention_events</c> (the archive views, so the 7 days read through
-    /// parquet when the live table holds fewer), then the shared <see cref="AttentionBaselineMath.Compute"/>.
+    /// The server's Client Timeouts baseline (#5736), the DuckDB twin of <c>DarlingAlertReadAdapter.GetAttentionBaselineAsync</c>:
+    /// a per-minute bucket statement over the archive views <c>v_collection_log</c> and <c>v_attention_events</c>, then
+    /// <see cref="AttentionBaselineMath.Compute"/>.
     /// </summary>
     public async Task<AttentionBaseline?> GetAttentionBaselineAsync(int serverId, DateTime nowUtc)
     {
@@ -154,7 +152,7 @@ public partial class LocalDataService
         var from = nowUtc.AddDays(-AttentionBaselineMath.LookbackDays);
         var minutes = await QueryAttentionAsync(connection, AttentionWindowSql.BaselineMinutes("v_collection_log", "v_attention_events"), serverId, from, nowUtc,
             r => new AttentionMinute(r.GetDateTime(0), r.GetInt64(1)));
-        return AttentionBaselineMath.Compute(minutes);
+        return AttentionBaselineMath.ComputeOrExplain(minutes);
     }
 
     private static async Task<List<T>> QueryAttentionAsync<T>(

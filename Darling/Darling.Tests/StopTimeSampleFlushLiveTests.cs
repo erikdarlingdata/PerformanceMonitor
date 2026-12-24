@@ -180,6 +180,68 @@ public sealed class StopTimeSampleFlushLiveTests
         Assert.Contains("did not finish within", logger.Joined, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #11529: a collector-cost flush that fails with an XX-class error closes the session, and the read-latency flush reopens it. The
+    /// reopen starts from the pool's name, so the sample flush names it again. The read-latency insert records the
+    /// <c>application_name</c> it ran under, read back from the server.
+    /// </summary>
+    [Fact]
+    public async Task TheSessionReopenedAfterAFailedCollectorCostFlush_KeepsTheSampleFlushName()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the stop-time flush pin.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        try
+        {
+            foreach (var sql in new[]
+            {
+                "CREATE TABLE public.zz_flush_sessions (name text)",
+                @"CREATE FUNCTION public.zz_cost_fails() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN RAISE EXCEPTION 'tuple concurrently updated' USING ERRCODE = 'XX000'; END $$",
+                @"CREATE FUNCTION public.zz_latency_notes() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN INSERT INTO public.zz_flush_sessions VALUES (current_setting('application_name')); RETURN NEW; END $$",
+                "CREATE TRIGGER zz_cost_fails BEFORE INSERT ON collect.collector_cost FOR EACH ROW EXECUTE FUNCTION public.zz_cost_fails()",
+                "CREATE TRIGGER zz_latency_notes BEFORE INSERT ON collect.read_latency FOR EACH ROW EXECUTE FUNCTION public.zz_latency_notes()",
+            })
+            {
+                await using var setup = new NpgsqlCommand(sql, connection);
+                await setup.ExecuteNonQueryAsync(ct);
+            }
+
+            var cost = new CollectorCostAccumulator();
+            var latency = new ReadLatencyAccumulator();
+            cost.Record(1, "wait_stats", rows: 10, sqlMs: 40, storageMs: 5);
+            latency.Record(ReadSurface.Web, "get_wait_stats", ReadOutcome.Ok, 50);
+            var logger = new CapturingTestLogger();
+
+            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { ApplicationName = StoreSessionNames.ServicePrefix };
+            await using var postgres = NpgsqlDataSource.Create(builder.ConnectionString);
+            await DarlingWorker.FlushSamplesOnStopAsync(postgres, cost, latency, TimeSpan.FromSeconds(30), logger);
+
+            Assert.Contains("Collector-cost flush at stop failed", logger.Joined, StringComparison.Ordinal);
+            await using var read = new NpgsqlCommand("SELECT name FROM public.zz_flush_sessions", connection);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal(StoreSessionNames.SampleFlush, reader.GetString(0));
+            Assert.False(await reader.ReadAsync(ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task WhenOnlyTheCollectorCostFlushFails_TheReadLatencyRowsStillLand_AndTheStopContinues()
     {

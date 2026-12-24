@@ -18,9 +18,9 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #6979: the report notice. An agent's report on an investigation request, posted to a Slack or Teams destination with the
-/// changes the agent made and links to the request and to the Admin agent-changes tab. Its own payloads, not the alert card:
-/// the card carries a title, a server, one value and one detail, and a report needs more rows than that.
+/// #6979: the report notice, an agent's report on an investigation request posted to a Slack or Teams destination with the
+/// changes the agent made and links to the request and the Admin agent-changes tab. It has its own payloads because a report
+/// needs more rows than the alert card's title, server, one value and one detail.
 /// </summary>
 public partial class WebhookAlertService : IReportNoticeSends
 {
@@ -95,10 +95,9 @@ public partial class WebhookAlertService : IReportNoticeSends
     }
 
     /// <summary>
-    /// #6979: a failed notice counts toward its destination's health as a failed alert send does (the consecutive-failure count
-    /// and the last error of every entry that names the destination, which <see cref="GetChannelFailureCounts"/> serves and the
-    /// "Notification Channel Failing" self-alert reads). A destination that no channel names has no entry, so nothing is counted
-    /// for it. It logs nothing: the caller logs a failed notice once, with the request id, the channel and the error.
+    /// #6979: a failed notice counts toward its destination's health as a failed alert send does (the failure count and last error
+    /// of every entry that names the destination, read by <see cref="GetChannelFailureCounts"/> and the "Notification Channel
+    /// Failing" self-alert). A destination no channel names has no entry. It logs nothing: the caller logs a failed notice once.
     /// </summary>
     private void RecordReportNoticeFailure(string channel, List<int?> entries, string error)
     {
@@ -112,8 +111,7 @@ public partial class WebhookAlertService : IReportNoticeSends
 
     /// <summary>
     /// PURE: the request link and the agent-changes link for a base URL, each null when the base is empty or not an absolute
-    /// http or https URL, as <see cref="TriageLink.Build"/> decides. The changes link is null as well when the notice lists no
-    /// change, because the tab then has nothing of this request to show.
+    /// http or https URL, as <see cref="TriageLink.Build"/> decides. The changes link is also null when the notice lists no change.
     /// </summary>
     internal static (string? Request, string? Changes) ReportNoticeLinks(ReportNoticeContent content)
     {
@@ -187,15 +185,16 @@ public partial class WebhookAlertService : IReportNoticeSends
 
         blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"Sent by {branding.EditionName}" } } });
         var color = content.Verdict == "needs_person" ? "#D13438" : "#0078D4";
-        return JsonSerializer.Serialize(new { attachments = new object[] { new { color, blocks } } }, s_jsonOptions);
+        var fallback = SlackEscape($"{ReportNoticeTitle(content)} on {content.ServerName}");
+        return JsonSerializer.Serialize(new { attachments = new object[] { new { color, fallback, blocks } } }, s_jsonOptions);
     }
 
     /// <summary>
-    /// The body of a report notice as Slack blocks: the root cause's first line in a section of its own, bounded after escaping to
-    /// <see cref="ReportNoticeRootCauseLimit"/>, and the changes in a second section, each part of a change line bounded after escaping
+    /// The body of a report notice as Slack blocks: the root cause's first line in its own section, bounded after escaping to
+    /// <see cref="ReportNoticeRootCauseLimit"/>, and the changes in a second section, each part of a line bounded after escaping
     /// (at most <see cref="ReportNoticeChangeLimit"/> lines, then a count of the rest). Each section stays inside
-    /// <see cref="SlackTextObjectLimit"/>. Empty when the content carries neither. The webhook notice and the bot's thread post both
-    /// build their body from here, so one bound holds for both.
+    /// <see cref="SlackTextObjectLimit"/>. Empty when the content carries neither. The webhook notice and the bot's thread post
+    /// both build from here.
     /// </summary>
     internal static List<object> ReportNoticeSlackBodyBlocks(ReportNoticeContent content)
     {
@@ -279,7 +278,8 @@ public partial class WebhookAlertService : IReportNoticeSends
         }
 
         blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"Sent by {branding.EditionName}" } } });
-        return JsonSerializer.Serialize(new { attachments = new object[] { new { color = "#F7630C", blocks } } }, s_jsonOptions);
+        var fallback = SlackEscape($"{CorrectionNoticeTitle(content)} on {content.ServerName}");
+        return JsonSerializer.Serialize(new { attachments = new object[] { new { color = "#F7630C", fallback, blocks } } }, s_jsonOptions);
     }
 
     /// <summary>The Teams MessageCard of a report correction notice (#10345), with the link as markdown in the text as the report notice has it.</summary>
@@ -308,15 +308,7 @@ public partial class WebhookAlertService : IReportNoticeSends
             sections.Add(new { text = $"[Open the request]({requestUrl})", markdown = true });
         }
 
-        var card = new
-        {
-            @type = "MessageCard",
-            @context = "http://schema.org/extensions",
-            themeColor = "F7630C",
-            summary = $"[SQL Monitor] {CorrectionNoticeTitle(content)} on {content.ServerName}",
-            sections,
-        };
-        return JsonSerializer.Serialize(card, s_jsonOptions);
+        return SerializeMessageCard("F7630C", $"[SQL Monitor] {CorrectionNoticeTitle(content)} on {content.ServerName}", sections);
     }
 
     /// <summary>A link target inside a mrkdwn <c>&lt;url|label&gt;</c>: escaped, and a pipe percent-encoded so it cannot end the target early.</summary>
@@ -383,14 +375,21 @@ public partial class WebhookAlertService : IReportNoticeSends
             sections.Add(new { text = string.Join(" | ", links), markdown = true });
         }
 
-        var card = new
-        {
-            @type = "MessageCard",
-            @context = "http://schema.org/extensions",
-            themeColor = content.Verdict == "needs_person" ? "D13438" : "0078D4",
-            summary = $"[SQL Monitor] {ReportNoticeTitle(content)} on {content.ServerName}",
-            sections,
-        };
-        return JsonSerializer.Serialize(card, s_jsonOptions);
+        return SerializeMessageCard(
+            content.Verdict == "needs_person" ? "D13438" : "0078D4", $"[SQL Monitor] {ReportNoticeTitle(content)} on {content.ServerName}", sections);
     }
+
+    /// <summary>A Teams MessageCard. A dictionary, because the card's marker keys are <c>@type</c> and <c>@context</c>: on a C#
+    /// member the <c>@</c> is not part of the name, so an anonymous type writes <c>type</c> and <c>context</c> (#12629).</summary>
+    private static string SerializeMessageCard(string themeColor, string summary, List<object> sections) =>
+        JsonSerializer.Serialize(
+            new Dictionary<string, object>
+            {
+                ["@type"] = "MessageCard",
+                ["@context"] = "http://schema.org/extensions",
+                ["themeColor"] = themeColor,
+                ["summary"] = summary,
+                ["sections"] = sections,
+            },
+            s_jsonOptions);
 }

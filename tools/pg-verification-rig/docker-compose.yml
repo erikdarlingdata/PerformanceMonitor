@@ -33,7 +33,7 @@ services:
       # from starting. Measured the hard way.
       - postgres
       - -c
-      - shared_preload_libraries=pg_stat_statements,pg_wait_sampling,pg_stat_kcache,pg_qualstats,auto_explain
+      - shared_preload_libraries=pg_stat_statements,pg_wait_sampling,pg_stat_kcache,pg_qualstats,auto_explain,pg_cron
       # auto_explain, configured the way plan capture requires. %Q is the one people miss: without the
       # query id in the prefix, captured plans join to nothing.
       - -c
@@ -49,6 +49,9 @@ services:
       # Sample every predicate rather than the default 1%, so a short verification run records something.
       - -c
       - pg_qualstats.sample_rate=1
+      # pg_cron (#12103) keeps its job tables in one database, the one the seed creates the extension in.
+      - -c
+      - cron.database_name=appdb
 
   # A SECOND target, pinned to the newest major, for the version-difference work. Some of what this
   # product reads is not stable across majors and the differences are silent: 17 gutted pg_stat_bgwriter

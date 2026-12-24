@@ -37,20 +37,13 @@ public sealed record RawObjectDependency(
     bool IsAmbiguous);
 
 /// <summary>
-/// Turns the rows of <c>sys.sql_expression_dependencies</c> into the edges the view usage read walks (#8784 part 2), leaving out the rows
-/// that are never a reference to a user object in the same database:
-/// <list type="bullet">
-/// <item>a reference on a linked server or into another database (the read is per database; the other database reads it as an inbound edge
-/// through <see cref="ToInboundEdge"/>);</item>
-/// <item>the bogus multi-part names that <c>xmlcol.value('...')</c> and the other XML type methods (<c>value</c>, <c>exist</c>,
-/// <c>query</c>, <c>nodes</c>, <c>modify</c>) leave, where the "database" part is really a table alias;</item>
-/// <item>references into <c>sys</c> and <c>INFORMATION_SCHEMA</c>;</item>
-/// <item><c>inserted</c> and <c>deleted</c> inside a trigger.</item>
-/// </list>
-///
-/// <para><b>Caller-dependent and ambiguous rows are kept</b>, unlike a broken-reference check, which skips them because it cannot tell
-/// whether they resolve. Here a kept row can only make a view look used, and a dropped one could make a used view look unused, so where the
-/// catalog cannot say, the edge stays and is matched by name.</para>
+/// Turns <c>sys.sql_expression_dependencies</c> rows into the edges the view usage read walks (#8784), leaving out what is never a
+/// reference to a user object in the same database: a reference on a linked server or into another database (the other database
+/// reads it as an inbound edge through <see cref="ToInboundEdge"/>), the bogus multi-part names XML type methods such as
+/// <c>xmlcol.value('...')</c> leave (the "database" is a table alias), <c>sys</c> and <c>INFORMATION_SCHEMA</c>, and <c>inserted</c> and
+/// <c>deleted</c> inside a trigger.
+/// <para>Caller-dependent and ambiguous rows are kept: a kept row only makes a view look used, a dropped one could make a used view
+/// look unused.</para>
 /// </summary>
 public static class ObjectDependencyFilter
 {
@@ -118,9 +111,9 @@ public static class ObjectDependencyFilter
     }
 
     /// <summary>
-    /// The inbound edge for a row of <paramref name="sourceDatabase"/>'s list that names an object of <paramref name="targetDatabase"/> by a
-    /// three-part name (#8784 review: <c>A.dbo.vReport</c> selecting from <c>B.dbo.vCustomer</c>), or null where it does not: no database
-    /// part, another database, a linked server, an XML type method artifact, or <c>sys</c> and <c>INFORMATION_SCHEMA</c>. The edge carries
+    /// The inbound edge for a row of <paramref name="sourceDatabase"/>'s list that names an object of
+    /// <paramref name="targetDatabase"/> by a three-part name (#8784), or null where it does not (no database part, another
+    /// database, a linked server, an XML type method artifact, <c>sys</c> or <c>INFORMATION_SCHEMA</c>). The edge carries
     /// <paramref name="sourceDatabase"/> as its <see cref="ObjectDependency.ReferencingDatabase"/>.
     /// </summary>
     public static ObjectDependency? ToInboundEdge(RawObjectDependency row, string sourceDatabase, string targetDatabase)

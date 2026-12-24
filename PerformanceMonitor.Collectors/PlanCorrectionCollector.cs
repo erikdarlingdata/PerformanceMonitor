@@ -17,35 +17,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Automatic plan correction (#1952): what the engine's own plan-regression detector is doing, per
-/// database. Two layers in one row — the FORCE_LAST_GOOD_PLAN enablement state from
-/// sys.database_automatic_tuning_options, and the live recommendation set from
-/// sys.dm_db_tuning_recommendations with its details JSON shredded into typed columns and the
-/// Query Store query text resolved at collection time.
-///
-/// <para>
-/// Collecting this at all is the point: the DMV is documented as "the database engine keeps
-/// recommendations only until it restarts". A restart erases the whole set, and a restart DURING a
-/// verification silently unforces the plan the engine had forced — so a cycle that captured a
-/// Verifying row is the only surviving record that any of it happened. That is also why this is not
-/// on the FrequencyMinutes 0 (on-load) tier the other config snapshots use.
-/// </para>
-///
-/// <para>
-/// Both objects are DATABASE-scoped, so this takes the enumeration path (list databases, then
-/// EXECUTE [db].sys.sp_executesql per database on one connection) exactly like
-/// database_scoped_config and query_store, with the Azure SQL DB per-database-connection branch
-/// those collectors also carry. Live-verified 2026-08-01 on SQL2022: the DMV binds and returns that
-/// database's rows through the three-part sp_executesql call.
-/// </para>
-///
-/// <para>
-/// Every database is enumerated, NOT just the Query-Store-enabled ones. The interesting diagnostic
-/// is precisely the database where someone asked for FORCE_LAST_GOOD_PLAN and did not get it:
-/// desired ON / actual OFF with reason QUERY_STORE_OFF (live-verified). Filtering the enumeration by
-/// Query Store would drop exactly those rows. The engine's own reason_desc is the answer to "is
-/// Query Store blocking this", which is why nothing here re-probes Query Store state.
-/// </para>
+/// Automatic plan correction (#1952): per database, the FORCE_LAST_GOOD_PLAN state and the live
+/// sys.dm_db_tuning_recommendations set, with Query Store text.
+/// <para>The DMV keeps recommendations only until a restart, and a restart during a verification silently unforces the plan,
+/// so a Verifying row is the only record. Hence this is not on the on-load tier.</para>
+/// <para>Both objects are database-scoped, so it enumerates with EXECUTE [db].sys.sp_executesql, with an Azure SQL DB
+/// per-connection branch. Every database is read: desired ON / actual OFF with QUERY_STORE_OFF is the case to catch.</para>
 /// </summary>
 public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrectionCollector.Row>
 {
@@ -109,86 +86,20 @@ public sealed class PlanCorrectionCollector : CollectorDefinitionBase<PlanCorrec
     }
 
     /// <summary>
-    /// The per-database read, shared by both branches: the enumeration path quote-doubles it into
-    /// <c>EXECUTE [db].sys.sp_executesql</c>, and the Azure per-database branch runs it as-is on a
-    /// connection already pointed at the database.
-    ///
-    /// <para>
-    /// #2673 tuning (the sp_QuickieStore rule — stage first, never naively join the Query Store views):
-    /// the recommendation set is materialised into a #temp BEFORE the Query Store views are touched.
-    /// sys.dm_db_tuning_recommendations is a DMV with no statistics, so the optimizer guesses its
-    /// cardinality high and then satisfies the joins to sys.query_store_plan / sys.query_store_query by
-    /// SCANNING the whole plan store — catastrophic on a bloated Query Store, where one prod database's
-    /// read tailed to 260s (avg ~4s). The recommendation set is invariably small (the engine keeps only
-    /// a handful of live recommendations and erases them on restart), so materialising it first — with
-    /// its details JSON already shredded — hands the optimizer a real row count. SET NOCOUNT ON so the
-    /// SELECT INTOs emit no result set and the caller's reader takes the final SELECT as the shipped
-    /// rows; every #temp is scoped to this sp_executesql and dropped explicitly.
-    /// </para>
-    ///
-    /// <para>
-    /// #2764 completes the sp_QuickieStore pattern: #2673 staged the DMV side but the final SELECT still
-    /// LEFT JOINed sys.query_store_query / sys.query_store_query_text / sys.query_store_plan LIVE. The
-    /// Query Store side is now staged too, the way sp_QuickieStore populates #query_store_plan then
-    /// #query_store_query then #query_store_query_text: each temp pulls ONLY the rows keyed by the
-    /// already-small recommendation set (plans by (query_id, last_good_plan_id), queries by query_id,
-    /// text by the queries' query_text_id), and the final SELECT joins the three temps rather than the
-    /// catalog views. The live views are therefore touched exactly once each, by one statement keyed off a
-    /// materialised row count, and never appear on the JOIN side of the shipping query at all.
-    /// </para>
-    ///
-    /// <para>
-    /// OPTION(RECOMPILE) on the staging SELECT INTO and the shipping SELECT is for PLAN CACHE HYGIENE,
-    /// not performance. This body runs once per database, per server, every cycle; caching a plan for
-    /// each of those would accumulate cache bulk across the fleet for a query whose plan nobody will
-    /// ever reuse. RECOMPILE keeps them out of cache entirely, and that costs effectively nothing:
-    /// measured post-#2764 with SET STATISTICS TIME ON, compile is ~84ms CPU TOTAL across all five
-    /// statements (50 + 13 + 6 + 4 + 11), and that number is a ceiling — it was taken on an emulated
-    /// container, so real hardware compiles faster. Do not remove these to "save" compile time.
-    /// </para>
-    ///
-    /// <para>
-    /// Correcting the record, because it was wrong once and cost a round trip: #2760 removed both hints
-    /// on the theory that ~4,237ms of avg CPU seen on &lt;host&gt;/&lt;database&gt; was compile cost. That
-    /// attribution was never verified — it was inferred from a CPU-heavy/low-read/low-row telemetry
-    /// signature. The cost was the LIVE Query Store catalog-view joins that #2764 then replaced with
-    /// staged temps. Removing RECOMPILE never addressed it; staging did.
-    /// </para>
-    ///
-    /// <para>
-    /// The details JSON is shredded with JSON_VALUE rather than the OPENJSON form Microsoft's own
-    /// examples use, and that is not a style preference: OPENJSON is only available at database
-    /// COMPATIBILITY LEVEL 130 or higher, and a compat-100 database on a 2017+ instance is perfectly
-    /// legal. Verified 2026-08-01 on SQL2022 against a compat-100 database — JSON_VALUE returned the
-    /// value, OPENJSON failed to parse at all ("Incorrect syntax near '$.queryId'"). The documented
-    /// query would take out the whole collection for that database. For the same reason the numeric
-    /// extractions use TRY_CAST, not TRY_CONVERT: TRY_CONVERT is not a recognized built-in below
-    /// COMPATIBILITY LEVEL 110 (raises Msg 195), while TRY_CAST binds at compat 100 — verified on the
-    /// SQL 2025 rig, TRY_CAST('123' AS bigint) returns 123 at compat 100 where TRY_CONVERT throws.
-    /// (House rule: always TRY_CAST over TRY_CONVERT unless a CONVERT style code is actually needed.)
-    /// </para>
-    ///
-    /// <para>
-    /// Both spellings of the aborted/error counts are read and COALESCEd. MS Learn's column table
-    /// documents <c>regressedPlanAbortedCount</c> while every example query on the same page (and on
-    /// the automatic-tuning overview page) shreds <c>regressedPlanErrorCount</c>; the two cannot both
-    /// be right, and picking the wrong one binds a silent NULL rather than raising anything. Reading
-    /// both costs one JSON_VALUE each and cannot be wrong.
-    /// </para>
-    ///
-    /// <para>
-    /// The Query Store joins are LEFT, deliberately. Microsoft's Example 3 INNER JOINs
-    /// sys.query_store_plan twice, which drops any recommendation whose regressed or recommended plan
-    /// has already aged out of Query Store — the recommendation is still live and still names a real
-    /// regression, so dropping it is exactly backwards for a monitoring tool. A recommendation with
-    /// no resolvable text lands with a null query_text instead of vanishing.
-    /// </para>
-    ///
-    /// <para>
-    /// The enablement half is a single no-GROUP-BY aggregate so it yields exactly one row even when
-    /// the view is empty, and the DMV is LEFT JOINed to it. That is what guarantees a database with
-    /// zero recommendations still reports its enablement state instead of collecting nothing.
-    /// </para>
+    /// The per-database read: the enumeration path quote-doubles it into <c>EXECUTE [db].sys.sp_executesql</c>, the Azure branch
+    /// runs it as is.
+    /// <para>#2673, #2764: sys.dm_db_tuning_recommendations has no statistics, so joins to the Query Store views scan the whole plan
+    /// store. Recommendations, plans, queries and texts are staged in #temps and the shipping SELECT joins only those.
+    /// SET NOCOUNT ON keeps the SELECT INTOs from emitting result sets.</para>
+    /// <para>Keep OPTION(RECOMPILE) on the staging and shipping SELECTs: the plan is never reused (#2760 removed them on a wrong
+    /// attribution).</para>
+    /// <para>JSON_VALUE, not OPENJSON (needs compatibility level 130), and TRY_CAST, not TRY_CONVERT (Msg 195 below 110), so
+    /// compat-100 databases work.</para>
+    /// <para>Both count spellings (<c>regressedPlanAbortedCount</c>, <c>regressedPlanErrorCount</c>) are COALESCEd: the wrong one
+    /// binds a silent NULL. The Query Store joins are LEFT, so a recommendation with an aged-out plan survives, with null
+    /// query_text.</para>
+    /// <para>The enablement half is a no-GROUP-BY aggregate LEFT JOINed to the DMV, so a database with no recommendations still
+    /// reports its state.</para>
     /// </summary>
     private const string PayloadBodyText = @"
 SET NOCOUNT ON;
@@ -566,12 +477,9 @@ DROP TABLE #pm_plan_correction_plans;
 DROP TABLE #pm_plan_correction_recs;";
 
     /// <summary>
-    /// The database list. The version predicate rides in the WHERE clause rather than an IF so the
-    /// batch always returns a result set (an empty one on an older instance) — the enumeration
-    /// contract's first result set must exist. <see cref="AppliesTo"/> already gates this statically;
-    /// this is the same gate re-evaluated on the server, which is what covers the unknown-version case
-    /// (SqlMajorVersion 0 = assume newest) that would otherwise build a query naming a DMV that is not
-    /// there until 2017.
+    /// The database list. The version predicate rides in the WHERE clause rather than an IF so the batch always returns a
+    /// result set (empty on an older instance), which the enumeration contract requires. <see cref="AppliesTo"/> gates this
+    /// statically. This re-evaluates it on the server to cover the unknown-version case (SqlMajorVersion 0 = assume newest).
     /// </summary>
     private const string OnPremDatabaseListQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -609,23 +517,18 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
     public override string TargetTable => "plan_correction";
 
     /// <summary>
-    /// 2017+ on box. Azure SQL Database and Managed Instance both carry automatic plan correction
-    /// (MI supports FORCE_LAST_GOOD_PLAN only — no automatic index management), so neither is
-    /// version-gated. SqlMajorVersion 0 = version unknown = assume newest, the house convention; the
-    /// enumeration query re-checks PRODUCTVERSION on the server for exactly that case.
+    /// 2017+ on box. Azure SQL Database and Managed Instance both carry automatic plan correction, so neither is
+    /// version-gated. SqlMajorVersion 0 = unknown = assume newest, and the enumeration query re-checks PRODUCTVERSION on the
+    /// server for that case.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target is null || target.MeetsMinimumVersion(14, unknownIsNewest: true);
 
     /// <summary>
-    /// #7813: the empty answer of get_plan_corrections on a server with no plan correction rows, in the one sentence that fits. A
-    /// version below SQL Server 2017 has no automatic tuning at all (the same gate <see cref="AppliesTo"/> applies, so Azure SQL
-    /// Database and Managed Instance are never taken for an old version and an unknown version is assumed newest), which is a fact
-    /// about the version, not about collection. On any other version an empty store means no successful cycle has been stored: every
-    /// cycle writes an enablement row for every database it reads, Query Store on or off (the one-row anchor in
-    /// <see cref="PayloadBodyText"/>), so a cycle that ran and found no recommendation still leaves rows. The sentence therefore points
-    /// at collection health and claims nothing about Query Store or about what the engine has recommended. Both products' tools say it
-    /// through here, and the web page prints the sentence as it is, so it names no store column, system view or tool.
+    /// #7813: the empty answer of get_plan_corrections. Below SQL Server 2017 there is no automatic tuning (the gate of
+    /// <see cref="AppliesTo"/>). Otherwise an empty store means no successful cycle was stored (each writes an enablement row per
+    /// database), so it points at collection health. Both products' tools and the web page print it as is, so it names no column,
+    /// view or tool.
     /// </summary>
     public static string NoRowsMessage(CollectorTargetInfo target) =>
         Instance.AppliesTo(target)
@@ -636,14 +539,10 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target is not null && target.IsAzureSqlDb;
 
     /// <summary>
-    /// #2673: bound the per-server wall-clock (execute + DRAIN). Measured the WORST single-collector tail in
-    /// the fleet — 260s on one prod server (avg ~4s) — because on a bloated Query Store the recommendation
-    /// read scanned the whole plan store off a statistics-free DMV cardinality guess (root cause since fixed by
-    /// staging the recommendation set to a #temp — see <see cref="PayloadBodyText"/>), and the 60s command
-    /// timeout covers only execution, not the drain. This budget stays as the backstop: server-scoped on
-    /// on-prem/RDS (where that tail is), per database on Azure SQL DB; a cycle that blows the budget ships
-    /// nothing and retries next, so this collector cannot run minutes on a monitored server even if a future
-    /// shape regresses.
+    /// #2673: bounds the per-server wall-clock (execute + DRAIN). On a bloated Query Store the recommendation read once scanned
+    /// the whole plan store (fixed by staging, see <see cref="PayloadBodyText"/>), and the 60s command timeout covers only
+    /// execution, not the drain. This stays as the backstop: server-scoped on on-prem/RDS, per database on Azure SQL DB. A cycle
+    /// that blows the budget ships nothing and retries next.
     /// </summary>
     public override TimeSpan? PerItemWallClockBudget => TimeSpan.FromSeconds(120);
 

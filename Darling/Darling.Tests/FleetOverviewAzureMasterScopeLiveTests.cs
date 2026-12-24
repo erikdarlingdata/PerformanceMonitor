@@ -71,6 +71,27 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
     }
 
     /// <summary>
+    /// #12020: the three groups of reads each hold one pooled connection at a time, the Azure master step included. A pool of one
+    /// connection shows it: a step that asked for a second while it held the first would wait out the pool timeout, and
+    /// the read would fail.
+    /// </summary>
+    [Fact]
+    public async Task EveryReadHoldsOneConnection_SoAPoolOfOneStillAnswersScoped()
+    {
+        var scoped = await RunAsync(async (_, registry, now, ct) =>
+        {
+            var single = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(
+                ConnectionString!)) { MaxPoolSize = 1, MinPoolSize = 0 };
+            await using var one = NpgsqlDataSource.Create(single.ConnectionString);
+            return await FleetAsync(one, registry, now, ct);
+        });
+
+        var master = Assert.Single(scoped.Cards, c => c.ServerId == MasterId);
+        Assert.Equal(3, master.BlockingCount);
+        Assert.Equal(1, master.DeadlockCount);
+    }
+
+    /// <summary>
     /// The max wait follows the count: master's own events top out at 12 s, a report for the separately monitored
     /// database waited 50 s, and the master's card reports the 12 s, not the 50 s. Unscoped it would be the 50 s.
     /// </summary>

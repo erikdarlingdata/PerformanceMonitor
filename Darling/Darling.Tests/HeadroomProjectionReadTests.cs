@@ -1095,17 +1095,26 @@ WHERE extract(minute FROM t) < 20",
                 var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: offset, cancellationToken: ct);
                 Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= 32 * 1024, $"page {page}:{System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
                 var root = Parse(json);
-                var storage = root.GetProperty("storage");
-                int sections = System.Text.Encoding.UTF8.GetByteCount(storage.GetRawText()) + System.Text.Encoding.UTF8.GetByteCount(root.GetProperty("limits").GetRawText());
-                Assert.True(sections <= DarlingMcpHeadroomTools.SectionsBytes, $"page {page}: storage and limits {sections} bytes");
+                if (page == 0)
+                {
+                    var storage = root.GetProperty("storage");
+                    int sections = System.Text.Encoding.UTF8.GetByteCount(storage.GetRawText()) + System.Text.Encoding.UTF8.GetByteCount(root.GetProperty("limits").GetRawText());
+                    Assert.True(sections <= DarlingMcpHeadroomTools.SectionsBytes, $"page {page}: storage and limits {sections} bytes");
 
-                /* Every reason keeps its count of 5, and the note says the names were cut. */
-                var leftOut = storage.GetProperty("left_out").EnumerateArray().ToList();
-                Assert.Equal(8, leftOut.Count);
-                Assert.All(leftOut, l => Assert.Equal(5, l.GetProperty("count").GetInt32()));
-                Assert.All(leftOut, l => Assert.True(l.GetProperty("first_files").GetArrayLength() < 5));
-                Assert.Contains("left_out names", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
-                Assert.Equal(5, storage.GetProperty("files_total").GetInt32());
+                    /* Every reason keeps its count of 5, and the note says the names were cut. */
+                    var leftOut = storage.GetProperty("left_out").EnumerateArray().ToList();
+                    Assert.Equal(8, leftOut.Count);
+                    Assert.All(leftOut, l => Assert.Equal(5, l.GetProperty("count").GetInt32()));
+                    Assert.All(leftOut, l => Assert.True(l.GetProperty("first_files").GetArrayLength() < 5));
+                    Assert.Contains("left_out names", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+                    Assert.Equal(5, storage.GetProperty("files_total").GetInt32());
+                }
+                else
+                {
+                    /* The sections that do not page are on the page at offset 0 only. */
+                    Assert.False(root.TryGetProperty("storage", out _), $"page {page}");
+                    Assert.False(root.TryGetProperty("limits", out _), $"page {page}");
+                }
 
                 if (!root.GetProperty("truncated").GetBoolean())
                     break;
@@ -1293,10 +1302,160 @@ CROSS JOIN LATERAL (SELECT (CASE WHEN d >= -13 THEN 2000 + 100 * d ELSE 700 END)
             Assert.Equal(new[] { "Db001", "Db002", "Db003", "Db004", "Db005" },
                 logs.GetProperty("first_files").EnumerateArray().Select(f => f.GetProperty("database").GetString()).ToArray());
 
-            /* The next page still carries the storage section. */
+            /* The next page leaves the storage section to the page at offset 0 and says so. */
             var second = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: next, cancellationToken: ct));
-            Assert.Equal(100, second.GetProperty("storage").GetProperty("files_total").GetInt32());
+            Assert.False(second.TryGetProperty("storage", out _));
+            Assert.Equal(JsonValueKind.String, second.GetProperty("sections_note").ValueKind);
             Assert.Equal(next, second.GetProperty("offset").GetInt32());
+        });
+    }
+
+    /// <summary>#11642: the top-level sections that do not page. The page at offset 0 carries them and a page past it leaves them off.</summary>
+    private static readonly string[] NonPagingSections =
+    [
+        "storage", "storage_note", "marks_note", "limits_status", "limits", "limits_note", "maintenance_status", "maintenance",
+        "maintenance_note", "ceilings", "tenants_status", "tenants", "tenants_note", "resize", "plan_risk",
+    ];
+
+    /// <summary>#11642: the cpu fields a page past offset 0 carries: what places and reads its hours, then its days and hours.</summary>
+    private static readonly string[] LaterPageCpuFields =
+        ["band_measured", "days", "days_total", "guardrail", "hours", "hours_total", "low_confidence", "state", "today_cpu_count"];
+
+    /* 14 days of minute CPU, a CPU count, 100 data files and 200 log files: the storage section is long, so the page at offset 0 spends
+       much of the reply budget on its sections, and 28 days of hours page over several pages. */
+    private static async Task SeedLongSectionsAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var from = AsOf.AddDays(-14);
+        await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 60);
+        await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+        for (var n = 1; n <= 200; n++)
+        {
+            var database = string.Create(CultureInfo.InvariantCulture, $"Db{n:000}");
+            if (n <= 100)
+            {
+                await FileDaysAsync(c, ct, BoxId, BoxServer, database, 1, "ROWS", (n % 3) switch { 0 => "D:\\", 1 => "E:\\", _ => "F:\\" }, 1000m + n, 10m, 150m + n);
+            }
+
+            await FileDaysAsync(c, ct, BoxId, BoxServer, database, 2, "LOG", "L:\\", 50m, 0m, 200m, days: 2);
+        }
+    }
+
+    private static async Task<(string Json, JsonElement Root)> ProjectPageAsync(NpgsqlDataSource postgres, int offset, CancellationToken ct)
+    {
+        var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, include_hours: true, as_of: AsOfText, offset: offset, cancellationToken: ct);
+        var root = Parse(json);
+        Assert.False(root.TryGetProperty("status", out _), root.ToString());
+        return (json, root);
+    }
+
+    /* A page past offset 0 carries the paging fields, its days and hours and what places them, and says where the other sections are.
+       Its hours join the first page's into every hour of the lookahead once each. */
+    [Fact]
+    public async Task APagePastOffsetZero_CarriesOnlyItsHoursAndWhatPlacesThem_AndItsHoursJoinTheFirstPagesIntoEveryHour()
+    {
+        await WithStoreAsync(SeedLongSectionsAsync, async (postgres, ct) =>
+        {
+            var (_, first) = await ProjectPageAsync(postgres, 0, ct);
+            Assert.True(first.GetProperty("truncated").GetBoolean());
+            var firstCpu = first.GetProperty("cpu");
+            var days = new System.Collections.Generic.List<string>();
+            var hours = new System.Collections.Generic.List<string>();
+            days.AddRange(firstCpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+            hours.AddRange(firstCpu.GetProperty("hours").EnumerateArray().Select(h => h.GetProperty("hour_utc").GetString()!));
+            int offset = first.GetProperty("next_offset").GetInt32();
+            int pages = 1;
+            while (true)
+            {
+                var (json, root) = await ProjectPageAsync(postgres, offset, ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"page at offset {offset} is {System.Text.Encoding.UTF8.GetByteCount(json)} bytes");
+                Assert.Equal(offset, root.GetProperty("offset").GetInt32());
+                foreach (var section in NonPagingSections)
+                    Assert.False(root.TryGetProperty(section, out _), $"{section} is on the page at offset {offset}");
+                Assert.Equal(JsonValueKind.String, root.GetProperty("sections_note").ValueKind);
+                foreach (var placing in new[] { "server", "database", "as_of", "lookback_days", "lookahead_days" })
+                    Assert.Equal(first.GetProperty(placing).GetRawText(), root.GetProperty(placing).GetRawText());
+
+                var cpu = root.GetProperty("cpu");
+                Assert.Equal(LaterPageCpuFields, cpu.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
+                foreach (var field in new[] { "state", "low_confidence", "band_measured", "today_cpu_count" })
+                    Assert.Equal(firstCpu.GetProperty(field).GetRawText(), cpu.GetProperty(field).GetRawText());
+                var guardrail = cpu.GetProperty("guardrail");
+                Assert.Equal(new[] { "band_shown", "tripped" }, guardrail.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
+                foreach (var field in new[] { "tripped", "band_shown" })
+                    Assert.Equal(firstCpu.GetProperty("guardrail").GetProperty(field).GetRawText(), guardrail.GetProperty(field).GetRawText());
+                Assert.Equal(28, cpu.GetProperty("days_total").GetInt32());
+                Assert.Equal(28 * 24, cpu.GetProperty("hours_total").GetInt32());
+                days.AddRange(cpu.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("day").GetString()!));
+                hours.AddRange(cpu.GetProperty("hours").EnumerateArray().Select(h => h.GetProperty("hour_utc").GetString()!));
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    Assert.Equal(JsonValueKind.Null, root.GetProperty("next_offset").ValueKind);
+                    break;
+                }
+
+                Assert.True(root.GetProperty("next_offset").GetInt32() > offset);
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 100, "paging does not end");
+            }
+
+            Assert.True(pages > 2, "28 days of hours fit two pages, so a page past the first is not exercised");
+            Assert.Equal(28, days.Count);
+            Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(28 * 24, hours.Count);
+            for (int i = 0; i < hours.Count; i++)
+            {
+                Assert.Equal(AsOf.AddHours(i), DateTime.Parse(hours[i], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime());
+            }
+        });
+    }
+
+    /* The page at offset 0 keeps every section and the whole cpu node, and has no sections_note. */
+    [Fact]
+    public async Task ThePageAtOffsetZero_StillCarriesEverySectionAndTheWholeCpuNode()
+    {
+        await WithStoreAsync(SeedLongSectionsAsync, async (postgres, ct) =>
+        {
+            var (_, root) = await ProjectPageAsync(postgres, 0, ct);
+            Assert.False(root.TryGetProperty("sections_note", out _));
+            foreach (var section in NonPagingSections)
+                Assert.True(root.TryGetProperty(section, out _), section);
+            Assert.Equal(100, root.GetProperty("storage").GetProperty("files_total").GetInt32());
+
+            var cpu = root.GetProperty("cpu");
+            foreach (var field in new[]
+            {
+                "state", "sentence", "quiet_sentence", "low_confidence", "guardrail", "band_measured", "today_use_percent", "today_cpu_count",
+                "cpu_count_source", "limit", "headroom", "problem_key", "highlighted", "mark", "queries_multiplier_requested",
+                "queries_multiplier_applied", "projected_weekly_peak_percent", "lookback_weeks_used", "counted_hours", "cpu_count_changes",
+                "cpu_count_changes_left_out", "cpu_count_sentence", "level_step", "multiplier_check", "assumptions", "days_total", "hours_total",
+                "days", "hours",
+            })
+                Assert.True(cpu.TryGetProperty(field, out _), field);
+            foreach (var field in new[] { "tripped", "missed_of_last_5", "checks", "tolerance_cpu_points", "band_shown", "sentence" })
+                Assert.True(cpu.GetProperty("guardrail").TryGetProperty(field, out _), field);
+        });
+    }
+
+    /* The page past offset 0 gives the room the sections took to more days and hours: its entries beat the page at offset 0's by what
+       those sections could hold, counted in the widest hour the page lists, with no entry count pinned. */
+    [Fact]
+    public async Task APagePastOffsetZero_HoldsMoreEntriesThanThePageWithEverySectionKept()
+    {
+        await WithStoreAsync(SeedLongSectionsAsync, async (postgres, ct) =>
+        {
+            var (_, first) = await ProjectPageAsync(postgres, 0, ct);
+            Assert.True(first.GetProperty("truncated").GetBoolean());
+            int firstEntries = first.GetProperty("next_offset").GetInt32();
+            var (_, second) = await ProjectPageAsync(postgres, firstEntries, ct);
+            Assert.True(second.GetProperty("truncated").GetBoolean());
+            int secondEntries = second.GetProperty("next_offset").GetInt32() - firstEntries;
+
+            int sectionBytes = NonPagingSections.Sum(s => System.Text.Encoding.UTF8.GetByteCount(first.GetProperty(s).GetRawText()));
+            int widestHour = second.GetProperty("cpu").GetProperty("hours").EnumerateArray().Max(h => h.GetRawText().Length);
+            Assert.True(sectionBytes > 4 * widestHour, $"the sections on the first page take {sectionBytes} bytes, too few to compare");
+            Assert.True(secondEntries - firstEntries >= sectionBytes / (2 * widestHour),
+                $"the first page lists {firstEntries} entries beside {sectionBytes} bytes of sections, the page past it {secondEntries}, widest hour {widestHour} bytes");
         });
     }
 }

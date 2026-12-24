@@ -277,6 +277,7 @@ public sealed class PlanSync4535NodeRulesATests
         NodeId = 0,
         PhysicalOp = "Hash Match",
         LogicalOp = "Inner Join",
+        Parallel = true,
         PerThreadStats =
         [
             new PerThreadRuntimeInfo { ThreadId = 1, ActualRows = 9999 },
@@ -351,6 +352,7 @@ public sealed class PlanSync4535NodeRulesATests
         NodeId = 0,
         PhysicalOp = "Table Scan",
         LogicalOp = "Table Scan",
+        SchemaName = "dbo",
         ObjectName = "dbo.t",
         HasActualStats = true,
         ActualExecutions = 1,

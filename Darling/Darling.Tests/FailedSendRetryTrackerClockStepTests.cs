@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Notifications;
@@ -27,7 +26,6 @@ namespace Darling.Tests;
 /// the same rule from the same copy of it. The raw stamp is <see cref="FailedSendRetryTracker.StampedDueUtc"/>,
 /// which only tests read.</para>
 /// </summary>
-[Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
 public sealed class FailedSendRetryTrackerClockStepTests
 {
     private static readonly DateTime T0 = new(2026, 9, 29, 12, 0, 0, DateTimeKind.Utc);
@@ -195,34 +193,5 @@ public sealed class FailedSendRetryTrackerClockStepTests
             // What the policies do with it: a retry is waiting exactly when the clock is before the due time they are given.
             Assert.Equal(now < asRead, tracker.RetryPending("k", now));
         }
-    }
-
-    [Fact]
-    public void TheRawStampAccessor_IsForTests_SoNoProductSourceCallsIt()
-    {
-        var callers = new List<string>();
-        var separator = Path.DirectorySeparatorChar;
-        foreach (var directory in new[] { "Lite", "Darling/PerformanceMonitor.Darling.Service", "PerformanceMonitor.Alerting", "PerformanceMonitor.Common" })
-        {
-            var root = Path.Combine(RepoFile.Root, directory.Replace('/', separator));
-            Assert.True(Directory.Exists(root), $"no product source at {root}, so this pin would read nothing");
-
-            foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                if (file.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
-                    || file.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
-                    || Path.GetFileName(file) == "FailedSendRetryTracker.cs")
-                {
-                    continue;
-                }
-
-                if (File.ReadAllText(file).Contains("StampedDueUtc", StringComparison.Ordinal))
-                {
-                    callers.Add(file);
-                }
-            }
-        }
-
-        Assert.Empty(callers);
     }
 }

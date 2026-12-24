@@ -15,24 +15,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Removal of EXACT duplicate rows already stored in the hot <c>deadlocks</c> table: an Azure SQL Database
-/// registered at master could store one deadlock twice, once from the database's own session and once from the
-/// server's telemetry. The write path now drops the second copy as it arrives; this removes the copies an older
-/// build already stored. It runs on every start with no marker: with no duplicates it deletes nothing.
-///
-/// <para><b>This is a DELETE path, so the identity is deliberately narrow.</b> A row goes only when an EARLIER row
-/// on the same server has the same <c>deadlock_time</c> and the byte-for-byte same <c>deadlock_graph_xml</c>.
-/// The earliest <c>collection_time</c> stays, the lowest <c>deadlock_id</c> breaking a tie. A row with a NULL
-/// <c>deadlock_time</c>, or a NULL or empty graph, is never touched. <c>deadlock_id</c> is the primary key, so the
-/// delete addresses exactly the rows chosen.</para>
-///
-/// <para><b>A graph the statement filter withheld whole</b> (#4348) is the marker text, the same for every such
-/// graph, so its identity adds the victim process id and the database the collector parsed before judging it. A
-/// marker row with no victim process id has nothing to tell it apart and is never touched. A row with real text keeps
-/// the identity above.</para>
-///
-/// <para><b>Only the hot table.</b> Rows already moved into archived Parquet behind the <c>v_deadlocks</c> view
-/// cannot be removed with a DELETE, so a copy that was archived stays until the archive ages out.</para>
+/// Removes exact duplicate rows from the hot <c>deadlocks</c> table (Azure SQL Database at master could store one deadlock
+/// twice). Runs on every start. The write path drops new duplicates.
+/// <para>A DELETE path, so identity is narrow: a row goes only if an earlier row on the same server has the same
+/// <c>deadlock_time</c> and byte-for-byte same <c>deadlock_graph_xml</c>. The earliest <c>collection_time</c> stays, lowest
+/// <c>deadlock_id</c> on a tie. A NULL <c>deadlock_time</c>, or a NULL or empty graph, is never touched.</para>
+/// <para>A graph withheld whole (#4348) is the same marker text every time, so identity adds victim process id and database.
+/// A marker row with no victim process id is never touched.</para>
+/// <para>Only the hot table: archived Parquet behind <c>v_deadlocks</c> keeps duplicates until it ages out.</para>
 /// </summary>
 internal static class DeadlockDuplicateCleanup
 {

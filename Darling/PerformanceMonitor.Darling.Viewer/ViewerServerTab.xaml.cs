@@ -19,15 +19,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One monitored server's detail surface (headless-plan W0 IA inversion): a closable per-server tab
-/// hosting an inner tab strip — Overview (CPU-utilization + wait-time-by-category trend charts),
-/// Queries (top-50 query stats), Blocking (XE blocked-process reports with the DMV-snapshot fallback),
-/// and Collection Health (per-collector last-run status). This is the per-server content relocated
-/// out of MainWindow's old flat tab list; the load/render bodies are unchanged (pure re-hosting).
-/// Loads are lazy per inner tab (Lite's visible-only rule): switching inner tabs loads the newly
-/// visible one, and <see cref="RefreshActiveInnerTabAsync"/> — driven by the per-server toolbar's
-/// auto-refresh timer (see ViewerServerTab.TimeRange.cs) only when this server tab is the visible
-/// top-level tab, plus MainWindow's tab-activation reload — reloads just the active inner tab.
+/// One monitored server's detail surface: a closable per-server tab hosting an inner tab strip (Overview, Queries, Blocking,
+/// Collection Health and the rest). Loads are lazy per inner tab: <see cref="RefreshActiveInnerTabAsync"/> reloads only the
+/// active tab, driven by the toolbar's auto-refresh timer (ViewerServerTab.TimeRange.cs) when this server tab is visible, and by
+/// MainWindow's tab-activation reload.
 /// </summary>
 public partial class ViewerServerTab : UserControl
 {
@@ -154,10 +149,8 @@ public partial class ViewerServerTab : UserControl
     internal int FirstOpenSlowThresholdMs { get; set; } = ViewerLoadTimer.SlowLoadThresholdMs;
 
     /// <param name="preferences">
-    /// The user's persisted viewer defaults (Settings window) that seed this tab's toolbar — default time
-    /// window and auto-refresh on/off + interval. Null (or omitted) uses a default-constructed
-    /// <see cref="ViewerPreferences"/>, which reproduces the toolbar's historical XAML defaults (24h / on / 1m)
-    /// exactly, so the tab is unchanged when no settings are supplied.
+    /// The user's persisted viewer defaults (Settings window) that seed the toolbar: default window and auto-refresh
+    /// on/off and interval. Null uses a default <see cref="ViewerPreferences"/> (24h / on / 1m).
     /// </param>
     public ViewerServerTab(ViewerDataService dataService, DarlingServer server, ViewerPreferences? preferences = null, ViewerServerStore? serverStore = null)
     {
@@ -325,6 +318,27 @@ public partial class ViewerServerTab : UserControl
         return timer;
     }
 
+    /// <summary>#11683: the time of the Queries sub-tab pick that asks for the refresh now starting, or 0 when no pick is waiting.</summary>
+    private long _subTabPickedAt;
+
+    /// <summary>#11683: the clock of a refresh a Queries sub-tab pick started. It starts at the pick, and the stretch between the pick and the
+    /// refresh is booked as the step "sub-tab selection", so a load's line counts the work the pick did before the refresh began. Null when
+    /// no pick is waiting. A pick is used once.</summary>
+    private ViewerLoadTimer? PickedSubTabTimer()
+    {
+        var pickedAt = _subTabPickedAt;
+        if (pickedAt == 0)
+        {
+            return null;
+        }
+
+        _subTabPickedAt = 0;
+        var waitedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(pickedAt).TotalMilliseconds;
+        var timer = new ViewerLoadTimer(ViewerLoadTimer.SlowLoadThresholdMs, waitedMs);
+        timer.BookStep("sub-tab selection", waitedMs);
+        return timer;
+    }
+
     /// <summary>The first open's clock for the load now starting, or null when this is not the tab's first load. Handed out once.</summary>
     private ViewerLoadTimer? TakeFirstOpenTimer()
     {
@@ -354,9 +368,8 @@ public partial class ViewerServerTab : UserControl
     public DarlingServer Server => _server;
 
     /// <summary>
-    /// Swaps in the reloaded server record after the operator renamed it (#7212), so the export file names and the Block Chain
-    /// and Deadlock window titles use the new display name without closing and reopening the tab. The id is the same, so
-    /// every read keeps its key.
+    /// Swaps in the reloaded server record after a rename (#7212), so export file names and the Block Chain and Deadlock
+    /// window titles use the new display name without reopening the tab. The id is unchanged, so every read keeps its key.
     /// </summary>
     public void UpdateServer(DarlingServer server)
     {
@@ -367,12 +380,9 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Lazy per-inner-tab load: switching inner tabs loads the newly visible one. SelectionChanged is
-    /// a bubbling routed event, so selections inside the tab content (a grid) reach here too — only
-    /// react to the inner TabControl's own. Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/>
-    /// so the selection raised while the TabControl is first built (before this tab is shown) is ignored:
-    /// MainWindow drives the initial load when it makes this server tab visible, and the toolbar's
-    /// auto-refresh timer keeps it fresh — so the control loads exactly once per event, not on construction too.
+    /// Lazy per-inner-tab load. SelectionChanged bubbles, so selections inside tab content (a grid) reach here: react only
+    /// to the inner TabControl's own. Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> so the selection raised
+    /// while the TabControl is first built is ignored. MainWindow drives the initial load when it shows this tab.
     /// </summary>
     private async void InnerTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -398,11 +408,10 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// #9194: a sub-tab pick while another sub-tab's load runs. That load's reads are cancelled, so the picked tab's own read starts as
-    /// soon as they unwind and the click does not wait for the whole load it left. The load unwinds with no slow-load line and no
-    /// error, and the tab loads again when the reader returns to it, because the pick back is a refresh like this one. A read that
-    /// runs without a token (a shared fetch, or a reader outside the Viewer's data service) is not cut short: the status line names
-    /// the refresh the pick waits for.
+    /// #9194: a sub-tab pick while another sub-tab's load runs. That load's reads are cancelled, so the picked tab's read
+    /// starts as soon as they unwind. The cancelled load ends with no slow-load line and no error, and reloads when the reader
+    /// returns to it. A read that runs without a token (a shared fetch, or a reader outside the Viewer's data service) is not cut
+    /// short: the status line names the refresh the pick waits for.
     /// </summary>
     private string SubTabSurface() =>
         $"{InnerTabs.SelectedIndex}/{QueriesSubTabControl.SelectedIndex}/{FileIoSubTabs.SelectedIndex}/{BlockingSubTabs.SelectedIndex}/{SystemEventsSubTabControl.SelectedIndex}";
@@ -421,17 +430,10 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Loads the ACTIVE inner tab, with the overlap guard mirroring MainWindow's aggregate-tab loop.
-    /// If the inner tab switches while a load is in flight, the triggering event bounces off the guard,
-    /// so after each load we loop when the selection moved on and load again — leaving no inner tab
-    /// stranded. A trigger that arrives mid-load (a range pick, an inner-tab switch, a filter change) sets
-    /// <see cref="_refreshRequested"/> instead of being dropped, so the running loop reloads once more. The auto-refresh tick is not
-    /// such a trigger: it is dropped before it gets here while a load runs (<see cref="AutoRefreshTickAsync"/>, #8810).
-    /// <para>The load runs through <see cref="Dispatcher.Invoke{TResult}(Func{TResult})"/>, which on this tab's own thread runs it at once
-    /// with the dispatcher's synchronization context installed, so the code after each of its awaits resumes on this thread whatever
-    /// context the caller's thread had. The app's UI thread has that context already, and the load runs as it would without the call. A
-    /// host that drives the tab on its dispatcher thread with no context installed would otherwise resume the load on the thread pool and
-    /// touch the time range picker from the wrong thread (#8506).</para>
+    /// Loads the active inner tab with an overlap guard: a trigger mid-load sets <see cref="_refreshRequested"/> so the loop
+    /// reloads. The auto-refresh tick is dropped instead (<see cref="AutoRefreshTickAsync"/>, #8810).
+    /// <para>Runs through <see cref="Dispatcher.Invoke{TResult}(Func{TResult})"/> so awaits resume on this thread even without a
+    /// synchronization context, or the load would touch the time range picker from the wrong thread (#8506).</para>
     /// </summary>
     public Task RefreshActiveInnerTabAsync() => Dispatcher.Invoke(RefreshActiveInnerTabUnderDispatcherContextAsync);
 
@@ -440,6 +442,8 @@ public partial class ViewerServerTab : UserControl
     {
         if (_refreshInFlight)
         {
+            /* The pick is served by the load queued below, which has its own clock. */
+            _subTabPickedAt = 0;
             if (!_refreshRequested)
             {
                 _refreshQueuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -455,7 +459,10 @@ public partial class ViewerServerTab : UserControl
         var open = TakeFirstOpenTimer();
         /* The clock of the load this refresh starts. A later refresh (a sub-tab pick, a range change, the auto-refresh tick) runs the same
            reads, so its clock starts here too: its slow-load line names them and its total counts the ones its sub-tab's load waits for. */
-        var timer = open ?? new ViewerLoadTimer();
+        var timer = open ?? PickedSubTabTimer() ?? new ViewerLoadTimer();
+        /* #11683: a pick this refresh serves is used up here, also when the first open's clock serves it, so a later refresh (the
+           auto-refresh tick, a range change) does not start its clock at a pick it did not answer. */
+        _subTabPickedAt = 0;
         try
         {
             /* The time from the tab's activation to this point: the shell's refresh slot was taken by another tab's refresh, or its own
@@ -469,11 +476,15 @@ public partial class ViewerServerTab : UserControl
 
             /* Point the process-wide time helper at THIS server's UTC offset before rendering — only the
                visible tab renders (the viewer's visible-only rule), so its offset wins. Loaded once, cached. */
-            await Timed(timer, "server clock read", RefreshServerClockAsync());
-            ClientStep(timer, "apply server clock", ApplyServerClockToHelper);
+            /* #7386: the server's data start, for the charts' X axis, is one cached read for the whole tab. It starts with the clock read. */
+            using (ViewerReadFanOut.Of(2))
+            {
+                var clockRead = Timed(timer, "server clock read", RefreshServerClockAsync());
+                var dataStartRead = Timed(timer, "server data start read", RefreshServerDataStartAsync());
+                await Task.WhenAll(clockRead, dataStartRead);
+            }
 
-            /* #7386: the server's data start, for the charts' X axis. One cached read for the whole tab. */
-            await Timed(timer, "server data start read", RefreshServerDataStartAsync());
+            ClientStep(timer, "apply server clock", ApplyServerClockToHelper);
 
             /* Refresh the toolbar freshness readout in the same pass (after the offset is applied so it renders
                in the active display mode). Non-critical chrome — its own try/catch keeps it off the load path.
@@ -571,12 +582,10 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// #1591, #7241: badges the Collection Health tab header with the number of collectors refused on their latest
-    /// attempt after their last success (<c>denied_since_last_success</c> in <c>get_collection_health</c>). Mirrors Lite's <c>RefreshPermissionDeniedBadgeAsync</c>. Best-effort chrome like the freshness readout
-    /// above — a read failure leaves the plain header rather than disturbing the tab load.
-    /// <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> reads this one server's rows of the collection-health
-    /// rollup (#4226, #10111), uncached: each open tab runs that read on every refresh (auto default 1 min, plus tab activation).
-    /// When the rollup is unusable it is a raw 7-day scan of this server's <c>collection_log</c> rows instead.
+    /// #1591, #7241: badges the Collection Health tab header with the number of collectors refused on their latest attempt after
+    /// their last success (<c>denied_since_last_success</c> in <c>get_collection_health</c>). Best-effort: a read failure leaves
+    /// the plain header. <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> is uncached and runs on every
+    /// refresh, from the collection-health rollup (#4226, #10111) or, when the rollup is unusable, a 7-day scan of <c>collection_log</c>.
     /// </summary>
     private async Task UpdatePermissionDeniedBadgeAsync()
     {
@@ -602,13 +611,9 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Fills the toolbar's freshness readout with this server's newest collection time (the shared
-    /// MAX(collection_time) read the sidebar dots use), rendered in the active Server/Local/UTC display mode
-    /// exactly like the Manage Servers "Last Collected" column. A server the service hasn't collected yet is
-    /// absent from the freshness map, shown as "no data collected yet"; so is a server whose whole history
-    /// retention has dropped, which reads "no collection retained" instead (#3967), by the same registration
-    /// rule the sidebar dot applies. Best-effort chrome: a read failure blanks the readout rather than
-    /// disturbing the tab load.
+    /// Fills the toolbar's freshness readout with this server's newest collection time, in the active display mode. A server
+    /// with no collection shows "no data collected yet", and one whose history retention dropped shows "no collection retained"
+    /// (#3967), by the sidebar dot's registration rule. Best-effort: a read failure blanks the readout.
     /// </summary>
     private async Task UpdateServerFreshnessLabelAsync()
     {
@@ -628,11 +633,10 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// The toolbar's freshness text (#6135): when the newest collection landed, and for a server the Overview card
-    /// calls Offline the same <see cref="FleetRollup.OfflineNote"/> sentence, so a red dot and an old time are not
-    /// all the header says. The offline rule is the card's own, <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>.
-    /// The time is written in <paramref name="zone"/>, the tab's own server clock, because the process-wide clock may belong to
-    /// another server's tab by the time this awaited read returns.
+    /// The toolbar's freshness text (#6135): when the newest collection landed, plus <see cref="FleetRollup.OfflineNote"/> for a server
+    /// the Overview card calls Offline (the card's rule, <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>).
+    /// The time is written in <paramref name="zone"/>, the tab's own server clock, because another server's tab may have set the
+    /// process-wide clock by the time the awaited read returns.
     /// </summary>
     internal static string FreshnessLabel(
         DateTime? lastCollectionUtc, DateTime? registeredAtUtc, DateTime nowUtc, TimeZoneInfo? zone = null,

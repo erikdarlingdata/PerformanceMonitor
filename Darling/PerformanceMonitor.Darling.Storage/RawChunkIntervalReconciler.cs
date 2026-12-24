@@ -16,28 +16,20 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The live half of #4211: reads every raw hypertable's ingest rate and current interval, calls
-/// <see cref="RawChunkIntervalPlanner.Plan"/>, applies every changing decision with
-/// <c>set_chunk_time_interval</c>, and records the rung history <see cref="ReconcileAsync"/> itself reads
-/// <see cref="RawChunkIntervalPlanner.TableInput.IntervalLastChangedUtc"/> back from
-/// (<c>collect.raw_chunk_interval_rung_history</c>, V144). The planner stays pure; this class is the only
-/// place that touches the store. Caller supplies <paramref name="budgetBytes"/> B ready-made — a managed
-/// store's RAM figure and a bring-your-own store's <c>pg_settings</c> read both live in the Service project,
-/// which this one does not reference (see <see cref="RawChunkIntervalPlanner.ManagedBudgetBytes"/>'s remarks).
+/// The live half of #4211: reads every raw hypertable's ingest rate and interval, calls <see cref="RawChunkIntervalPlanner.Plan"/>,
+/// applies each changing decision with <c>set_chunk_time_interval</c>, and records the rung history
+/// (<c>collect.raw_chunk_interval_rung_history</c>, V144) that feeds <see cref="RawChunkIntervalPlanner.TableInput.IntervalLastChangedUtc"/>.
+/// The caller supplies the budget: the RAM and <c>pg_settings</c> reads live in the Service project, which this one does not reference.
 /// </summary>
 public static class RawChunkIntervalReconciler
 {
-    /// <summary>Every raw hypertable's current interval, joined to its ingest rate (tables with no compressed
-    /// chunk yet drop out of the JOIN, matching the planner's "gets no decision" contract) and to when it last
-    /// moved under this rule, from <see cref="RungHistoryInsertSql"/>'s own table.
-    ///
-    /// <para><c>chunk_compression_stats()</c> has no time-range column of its own, so the rate is the
-    /// compressed chunks' total <c>before_compression_total_bytes</c> — heap AND index together, never the
-    /// 2.29-only <c>hypertable_compression_stats</c> catalog columns, which are not present on every supported
-    /// TimescaleDB version — divided by those SAME chunks' total wall-clock span from
-    /// <c>timescaledb_information.chunks</c>, joined back on <c>(chunk_schema, chunk_name)</c>. A weighted
-    /// average over every recent compressed chunk, not a single-chunk reading, so one short or long chunk near
-    /// a boundary cannot alone swing the rate.</para></summary>
+    /// <summary>Every raw hypertable's current interval, joined to its ingest rate and to when it last moved (the table behind
+    /// <see cref="RungHistoryInsertSql"/>). A table with no compressed chunk drops out of the JOIN, matching the planner's "gets no
+    /// decision" contract.
+    /// <para>The rate is the compressed chunks' total <c>before_compression_total_bytes</c> (heap and index) over their total wall-clock span
+    /// from <c>timescaledb_information.chunks</c>, joined on <c>(chunk_schema, chunk_name)</c>. <c>chunk_compression_stats()</c> has no time
+    /// range, and the 2.29-only <c>hypertable_compression_stats</c> columns are absent on older TimescaleDB. Averaging over every recent
+    /// chunk keeps one odd chunk from swinging the rate.</para></summary>
     internal const string TableInputsSql = @"
 WITH intervals AS (
     SELECT
@@ -87,11 +79,8 @@ ORDER BY i.hypertable_name";
     internal const string SetChunkTimeIntervalSql =
         "SELECT set_chunk_time_interval(format('%I.%I', 'collect', $1)::regclass, make_interval(hours => $2))";
 
-    /// <summary>One rung-change row (#4211 ruling decision 4's history obligation): table, when, from/to hours,
-    /// the reason text <see cref="RawChunkIntervalPlanner.Decision"/> already built, and the three inputs the
-    /// decision was made from. <c>store_total_bytes</c> is the store-wide open-chunk total as of the START of
-    /// this run, before any of the run's own changes — the number every decision this run was made against,
-    /// not a moving figure re-read per row.</summary>
+    /// <summary>One rung-change row (#4211 ruling decision 4): table, when, from and to hours, the planner's reason text and the inputs.
+    /// <c>store_total_bytes</c> is the open-chunk total at the start of the run, the figure every decision in the run used.</summary>
     internal const string RungHistoryInsertSql = @"
 INSERT INTO collect.raw_chunk_interval_rung_history
     (changed_at, table_name, from_interval_hours, to_interval_hours, reason, ingest_bytes_per_hour, budget_bytes, store_total_bytes)
@@ -105,13 +94,10 @@ INSERT INTO collect.raw_chunk_interval_reconcile_runs (run_at, wal_bytes)
 SELECT $1, wal_bytes FROM pg_stat_wal";
 
     /// <summary>
-    /// Runs one reconcile pass: gathers every raw hypertable's ingest rate, current interval and last-moved
-    /// stamp; calls <see cref="RawChunkIntervalPlanner.Plan"/>; applies every changing decision; records the
-    /// rung history and the WAL-bytes run row; logs. Returns the number of tables changed, for the caller and
-    /// for tests. A planning or apply failure on one table throws out of this method — there is no catch
-    /// in the per-table loop. That table's transaction rolls back; the tables already applied earlier in
-    /// the same pass stay applied and recorded; the remaining tables and the run row wait for the next
-    /// daily pass. The CALLER (the daily tick) catches the exception and logs it at Error.
+    /// Runs one reconcile pass: reads every raw hypertable's rate, interval and last-moved stamp, plans, applies each changing decision, and
+    /// records the rung history and the WAL-bytes run row. Returns the number of tables changed. A failure on one table throws out (no
+    /// per-table catch): its transaction rolls back, earlier tables stay applied, and the rest wait for the next daily pass. The daily tick
+    /// catches and logs it at Error.
     /// </summary>
     public static async Task<int> ReconcileAsync(
         NpgsqlConnection connection,

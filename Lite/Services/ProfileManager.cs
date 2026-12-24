@@ -18,25 +18,16 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Manages named, reusable credential profiles persisted to <c>profiles.json</c> in the SHARED config
-/// directory (alongside <c>servers.json</c>), mirroring <see cref="ServerManager"/>'s persistence
-/// discipline (System.Text.Json WriteIndented, <c>.bak</c> backup/restore-on-corruption, a lock, CRUD).
-///
-/// SECURITY: profile secrets live ONLY in Windows Credential Manager under the key
-/// <c>PerformanceMonitorLite_profile_{id}</c> via <see cref="CredentialService"/>; profiles.json holds
-/// no secret. ManagedIdentity profiles store no secret at all.
-///
-/// Implements <see cref="IProfileLookup"/> so <see cref="ServerManager"/> can resolve profile-backed
-/// servers through the same fail-closed logic without depending on this concrete class (§3.1).
-/// Holds a ONE-WAY reference to <see cref="ServerManager"/> for the referential-integrity (in-use)
-/// query only (§6); <see cref="ServerManager"/> never depends on <see cref="ProfileManager"/>.
+/// Named credential profiles in <c>profiles.json</c> beside <c>servers.json</c>, persisted like <see cref="ServerManager"/>.
+/// <para>SECURITY: secrets live ONLY in Windows Credential Manager (<c>PerformanceMonitorLite_profile_{id}</c>), never in
+/// profiles.json. ManagedIdentity stores none.</para>
+/// <para><see cref="IProfileLookup"/> lets <see cref="ServerManager"/> resolve profiles fail-closed without this class.</para>
 /// </summary>
 public class ProfileManager : IProfileLookup
 {
     /// <summary>
-    /// Credential Manager key prefix for profile secrets. Combined with the bare profile id this yields
-    /// <c>profile_{id}</c>; since servers pass a bare GUID and profiles a <c>profile_</c>-prefixed id,
-    /// the namespaces cannot collide (nor with the SMTP/webhook literals).
+    /// Credential Manager key prefix for profile secrets. Servers pass a bare GUID and profiles a <c>profile_</c>-prefixed id,
+    /// so the namespaces cannot collide (nor with the SMTP/webhook literals).
     /// </summary>
     public const string ProfileKeyPrefix = "profile_";
 
@@ -95,8 +86,7 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Adds a new profile. For SqlServer/ServicePrincipal the secret is stored in Credential Manager
-    /// under <c>profile_{id}</c>; ManagedIdentity stores no secret.
+    /// Adds a profile. SqlServer/ServicePrincipal secrets go to Credential Manager as <c>profile_{id}</c>.
     /// </summary>
     /// <param name="profile">The profile to add (auth type + non-secret fields).</param>
     /// <param name="username">SQL username or SP client id (the Credential Manager username).</param>
@@ -117,11 +107,24 @@ public class ProfileManager : IProfileLookup
                 throw new InvalidOperationException($"A profile named '{profile.Name}' already exists");
             }
 
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles.Add(profile);
-            SaveProfiles();
+            try
+            {
+                SaveProfiles();
+                fileWritten = true;
+                StoreSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* A failed add leaves nothing behind, so a second Save is not refused as a duplicate (#12972). */
+                _profiles.Remove(profile);
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
+            }
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
 
         _logger?.LogInformation("Added credential profile '{Name}' ({AuthType})", profile.Name, profile.AuthType);
     }
@@ -149,22 +152,22 @@ public class ProfileManager : IProfileLookup
             }
 
             var index = _profiles.IndexOf(existing);
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles[index] = profile;
-            SaveProfiles();
-        }
-
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
-        {
-            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
-            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret != null)
-        {
-            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
-            // a blank PasswordBox means "leave the stored secret unchanged").
-            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            try
             {
-                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+                SaveProfiles();
+                fileWritten = true;
+                UpdateSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* The file and the secret stay from the same save (#12972). */
+                _profiles[index] = existing;
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
             }
         }
 
@@ -172,10 +175,9 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Deletes a profile and its stored secret. Blocked (throws) while ANY server references it —
-    /// referential integrity is a delete-constraint, not a cascade (§6). Best-effort: it reads this
-    /// process's in-memory server list, so cross-user/in-process races may slip through; the §2
-    /// fail-closed resolution guard is the actual safety net.
+    /// Deletes a profile and its stored secret. Throws while ANY server references it, as a delete-constraint rather than a cascade.
+    /// It reads this process's in-memory server list, so cross-user races may slip through, and the fail-closed resolution guard is
+    /// the safety net.
     /// </summary>
     public void DeleteProfile(string id)
     {
@@ -194,8 +196,18 @@ public class ProfileManager : IProfileLookup
             profile = _profiles.FirstOrDefault(p => p.Id == id);
             if (profile != null)
             {
-                _profiles.Remove(profile);
-                SaveProfiles();
+                var index = _profiles.IndexOf(profile);
+                _profiles.RemoveAt(index);
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    /* Still in profiles.json, so still in the list (#12972). */
+                    _profiles.Insert(index, profile);
+                    throw;
+                }
             }
         }
 
@@ -227,6 +239,32 @@ public class ProfileManager : IProfileLookup
         return _credentialService.CredentialExists(ProfileCredentialId(profile.Id));
     }
 
+    /// <summary>Writes the earlier list and secret again after a save that failed once the file was written.</summary>
+    private void PutBack(Action undoSecret)
+    {
+        undoSecret();
+        try { SaveProfiles(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* SaveProfiles logged it; the save's own error is shown */ }
+    }
+
+    private void UpdateSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
+    {
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        {
+            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
+            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
+        }
+        else if (!string.IsNullOrEmpty(username) && secret != null)
+        {
+            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
+            // a blank PasswordBox means "leave the stored secret unchanged").
+            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            {
+                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+            }
+        }
+    }
+
     private void StoreSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
     {
         if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
@@ -242,12 +280,12 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Imports credential profiles from an external profiles.json file (mirrors
-    /// <see cref="ServerManager.ImportServersFromFile"/>). Upserts by Id; existing ids are skipped.
-    /// Secrets are NOT importable (Credential Manager is per-user/machine) — an imported profile needs
-    /// its secret entered once via the profile editor. Returns (imported, skipped).
+    /// Imports credential profiles from an external profiles.json file (mirrors <see cref="ServerManager.ImportServersFromFile"/>).
+    /// Existing ids are skipped. Secrets are not importable (Credential Manager is per-user/machine), so an imported profile needs its
+    /// secret entered once in the profile editor. An empty entry, or one whose sign-in type a profile cannot have, is refused. When the
+    /// save fails, the list is what it was before (#12973). Returns (imported, skipped, refused).
     /// </summary>
-    public (int Imported, int Skipped) ImportProfilesFromFile(string profilesJsonPath)
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string profilesJsonPath)
     {
         if (!File.Exists(profilesJsonPath))
             throw new FileNotFoundException("profiles.json not found", profilesJsonPath);
@@ -258,15 +296,18 @@ public class ProfileManager : IProfileLookup
 
         int imported = 0;
         int skipped = 0;
+        int refused = 0;
 
         lock (_profilesLock)
         {
+            var before = _profiles.Count;
             foreach (var profile in importedProfiles)
             {
                 // Skip a sign-in type a profile cannot have, as loading profiles.json does.
-                if (profile == null || !IsProfileAuthType(profile.AuthType))
+                if (profile == null || string.IsNullOrEmpty(profile.Id) || !IsProfileAuthType(profile.AuthType))
                 {
-                    skipped++;
+                    refused++;
+                    _logger?.LogWarning("Import Settings did not import credential profile '{Name}': it is empty, or its sign-in type is not one a profile can have", profile?.Name);
                     continue;
                 }
                 // Skip if the same id already exists (keep our local secret association intact).
@@ -287,11 +328,21 @@ public class ProfileManager : IProfileLookup
             }
 
             if (imported > 0)
-                SaveProfiles();
+            {
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    _profiles.RemoveRange(before, _profiles.Count - before);
+                    throw;
+                }
+            }
         }
 
-        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}", imported, skipped);
-        return (imported, skipped);
+        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}, refused {Refused}", imported, skipped, refused);
+        return (imported, skipped, refused);
     }
 
     private void LoadProfiles()
@@ -353,9 +404,9 @@ public class ProfileManager : IProfileLookup
         authType is AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.ManagedIdentity;
 
     /// <summary>
-    /// The profiles read from profiles.json, without any whose sign-in type a profile cannot have (Windows, the interactive
-    /// Entra modes, or an unknown value): the editor never writes one, so it is left out and a server that names it is asked
-    /// about before Lite connects, as for a profile that is not found.
+    /// The profiles read from profiles.json, without any whose sign-in type a profile cannot have (Windows, the interactive Entra modes,
+    /// or an unknown value). The editor never writes one, and a server that names it is asked about before Lite connects, as for a
+    /// profile that is not found.
     /// </summary>
     private List<CredentialProfile> ProfilesWithAValidAuthType(List<CredentialProfile>? profiles)
     {

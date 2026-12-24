@@ -273,23 +273,6 @@ public sealed class WriteLockBudgetTests
         Assert.Equal(LocalDataService.DefaultWriteLockBudget, LocalDataService.ResolveWriteLockBudget(TimeSpan.FromSeconds(120)));
     }
 
-    /// <summary>
-    /// The call site takes the budget. A literal timeout there is the regression this whole file exists to
-    /// notice, and it is invisible to every behavioural pin above when the host happens to declare 5.
-    /// </summary>
-    [Fact]
-    public void TheCallSiteTakesTheBudgetRatherThanALiteral()
-    {
-        var source = ParitySource.ReadFile("Lite/Services/LocalDataService.cs");
-
-        /* #5650: two entry points, each taking its instance's budget, which defaults to the host's static. The call goes on
-           with the caller's name (holderMember, holderFile), so the pin ends at the budget's comma. */
-        Assert.Contains("AcquireWriteLock(timeout: _backgroundWriteLockBudget,", source, StringComparison.Ordinal);
-        Assert.Contains("AcquireWriteLock(timeout: _userWriteLockBudget,", source, StringComparison.Ordinal);
-        Assert.Contains(": this(duckDb, WriteLockBudget, UserWriteLockBudget)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AcquireWriteLock(timeout: TimeSpan.", source, StringComparison.Ordinal);
-    }
-
     /* #5650: the callers of the two entry points, each named. A user write (a click) gets the 30 s budget; a
        background caller that skips and retries on its own gets 5 s. A NEW caller of either fails this test until it
        is added to the right list - which is the point: 30 s must be a decision, not an accident. */

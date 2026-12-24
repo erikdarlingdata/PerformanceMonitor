@@ -31,10 +31,9 @@ public sealed class S3Uploader : IUploader
     }
 
     /// <summary>
-    /// The client configuration for <paramref name="settings"/>. Without an endpoint this is the region only, as the
-    /// exporter has always built it. With an endpoint it sets the service URL, path-style addressing, the signing
-    /// region and checksums "when required": SDK v4 sends a checksum trailer by default and some S3-compatible stores
-    /// reject it.
+    /// The client configuration for <paramref name="settings"/>. Without an endpoint it is the region only.
+    /// With an endpoint it sets the service URL, path-style addressing, the signing region and checksums "when required",
+    /// because SDK v4 sends a checksum trailer by default and some S3-compatible stores reject it.
     /// </summary>
     public static AmazonS3Config BuildConfig(UploadSettings.S3 settings)
     {

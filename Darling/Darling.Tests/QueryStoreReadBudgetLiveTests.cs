@@ -97,6 +97,15 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>#7187: as <see cref="FailPlanIds"/>, for the statement-text fetch.</summary>
         public HashSet<long> FailTextIds { get; } = [];
 
+        /// <summary>#11334: every plan id a plan-fetch statement asked for, in order, across passes, whether or not the statement threw.</summary>
+        public List<long> AskedPlanIds { get; } = [];
+
+        /// <summary>#11365 follow-up: plan ids the target no longer has (Query Store cleanup took them): a plan-fetch statement ships no row for them.</summary>
+        public HashSet<long> GonePlanIds { get; } = [];
+
+        /// <summary>#11365 follow-up: when above zero, each plan ships this many characters of XML, so a pass can fill the byte budget.</summary>
+        public int PlanXmlChars { get; set; }
+
         /// <summary>Every plan id the plan fetch shipped, in order, across passes.</summary>
         public List<long> ShippedPlans { get; } = [];
 
@@ -201,7 +210,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         public CapturingLogger Log = new();
         public DarlingCollectorRunner Runner = null!;
 
-        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null)
+        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null, int? topN = null, int? textBudgetMb = null)
         {
             var rig = new Rig();
             rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
@@ -212,7 +221,7 @@ public sealed class QueryStoreReadBudgetLiveTests
             }
 
             rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).Build();
-            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log)
+            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log, textBudgetMb: textBudgetMb is { } mb ? () => mb : null, queryStoreFetchTopN: topN is { } n ? () => n : null)
             {
                 QueryStoreReadBudgetSpan = budget ?? Budget,
             };
@@ -927,6 +936,93 @@ public sealed class QueryStoreReadBudgetLiveTests
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
     }
 
+    /// <summary>
+    /// #11365 follow-up: a plan the target no longer has leaves the debt although every pass fills the byte budget. Plans 1 to 3 are gone and sort first, so the
+    /// carried debt puts them at the head of every attempt. Each pass ships about a dozen plans and is cut at the budget, so the end-of-pass cleanup never runs,
+    /// and without the in-chunk rule the three ids stay owed for good while the plans behind them are stored.
+    /// </summary>
+    [Fact]
+    public async Task APlanTheTargetNoLongerHas_LeavesTheDebt_WhileEveryPassIsCutOnTheByteBudget()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11365 plan fetch aging pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, textBudgetMb: 1);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        var target = new Target { PlanXmlChars = 40_000 };
+        target.Rows[Alpha] = Enumerable.Range(1, 60).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.GonePlanIds.UnionWith([1L, 2L, 3L]);
+
+        /* The backlog (60 plans, about a dozen per pass) outlasts the passes run here, as the field one does: the end-of-pass cleanup of an uncut final pass
+           would drop the gone ids once the backlog drained, which hides the defect. */
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await PassAsync(rig, target, token, Alpha);
+            var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+            Assert.True(owed.Length > 0, $"pass {pass}: the backlog is still being drained");
+            Assert.True(!owed.Intersect([1L, 2L, 3L]).Any(), $"pass {pass}: carried [{string.Join(",", owed)}]");
+        }
+
+        Assert.True((await StoredPlansAsync(rig, Alpha, token)).Count > 10, "plans behind the gone ids were stored");
+    }
+
+    /// <summary>
+    /// #11562: the debt rule of #11560 judges each chunk by what that chunk shipped. One attempt spans two chunks of about four ids (the second may come out three on a loaded machine, which
+    /// still holds 5, 6 and 7): the carried plans 101 to 104 (101 is gone), then the new plans 5 to 8. The byte budget runs out inside the second chunk, which ships 5 and 6 and leaves 7 and 8. The gone id leaves
+    /// the debt, and 7 and 8 stay owed although both sit below the highest plan the FIRST chunk shipped (104): only the highest plan of their own chunk counts.
+    /// </summary>
+    [Fact]
+    public async Task AnOwedIdAboveTheHighestPlanItsChunkShipped_StaysOwed_WhenAnEarlierChunkShippedAHigherPlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11562 chunk scope pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, textBudgetMb: 1);
+        var span = TimeSpan.FromMilliseconds(3200);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = span;
+        var collector = QueryStoreCollector.Instance.Name;
+
+        /* One plan at 500 ms plus the pass's real overhead leaves a measured time per plan. The width of a chunk is floor(span x 0.75 / measured), so a fixed
+           3200 ms span made the first chunk four wide only while measured stayed at or under 600 ms. On a loaded runner it passed that and the first chunk
+           came out three wide (the intermittent failure on #12105 and #12064, "Expected: 4, Actual: 3"). Three wide ships 101 to 103, so the owed 104 is no
+           longer in the first chunk and the test stops reaching #11562. The span is therefore set from the measured value below, not fixed. */
+        var now = WholeSecondNow();
+        var target = new Target { PlanXmlChars = 115_000, ShipPerPlan = TimeSpan.FromMilliseconds(500) };
+        target.Rows[Alpha] = [Row(100, now.AddMinutes(-20))];
+        await PassAsync(rig, target, token, Alpha);
+        target.ShipPerPlan = TimeSpan.Zero;
+        var measured = rig.Runner.PlanFetchMsPerPlanForTests(LiveServerId, Alpha, collector);
+        Assert.NotNull(measured);
+
+        /* Six times the measured time per plan gives a first chunk of floor(6 x 0.75) = 4 ids whatever the runner's speed (4.5, in the middle of the 4 to 5 band).
+           The second chunk is sized from the time left after the first, 4.5 less 0.75 x (that chunk's time / measured). It stays at 3 or more while the first chunk
+           takes under twice the measured time per plan, which a chunk that ships nothing slow does by a wide margin. Width 3 there holds 5, 6 and 7 (see below). */
+        span = TimeSpan.FromMilliseconds(measured.Value * 6);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = span;
+        Assert.Equal(4, QueryStoreReadBudget.PlanFetchWidth(span, measured, 400, firstChunk: true));
+
+        /* Plans 101 to 104 are owed after a pass whose read threw. */
+        target.Rows[Alpha].AddRange(Enumerable.Range(101, 4).Select(id => Row(id, now.AddMinutes(-14))));
+        target.FailPlanIds.Add(101);
+        await PassAsync(rig, target, token, Alpha);
+        Assert.Equal([101L, 102L, 103L, 104L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+
+        /* Each plan is about 230 KB against a 1 MB budget: the first chunk ships three, and the second ships two and runs the budget out. */
+        target.FailPlanIds.Clear();
+        target.GonePlanIds.Add(101);
+        target.Rows[Alpha].AddRange(Enumerable.Range(5, 4).Select(id => Row(id, now.AddMinutes(-8))));
+        await PassAsync(rig, target, token, Alpha);
+
+        /* The first chunk's width is fixed by the check above. The second is sized from the time left after the first, so a loaded machine can make it 3.
+           Width 3 still holds 5, 6 and 7, so the outcome is the same (#11562). Width 2 would leave 7 out and stop testing the defect. */
+        var widths = target.WidthsFor(Alpha).TakeLast(2).ToList();
+        Assert.Equal(4, widths[0]);
+        Assert.InRange(widths[1], 3, 4);
+        var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+        Assert.True(owed.SequenceEqual([7L, 8L]), $"carried [{string.Join(",", owed)}], 101 is gone and 7 and 8 were cut");
+        Assert.Equal([5L, 6L, 100L, 102L, 103L, 104L], await StoredPlansAsync(rig, Alpha, token));
+    }
+
     /// <summary>#7187: the statement-text fetch's twin of the plan fetch's keep-on-throw.</summary>
     [Fact]
     public async Task ATextFetchThatThrows_KeepsTheIdsItJustFoundMissing_ForTheNextPass()
@@ -1084,6 +1180,91 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         await PassAsync(rig, target, token, Alpha);
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+    }
+
+    /// <summary>One persistent plan as the tracker holds it after earlier runs: one start time per hour back, and the probe has reported the plan missing.</summary>
+    private static void SeedPersistentPlan(Rig rig, string database, long planId)
+    {
+        var tracker = rig.Runner.PersistentPlansFor(LiveServerId, database);
+        for (var i = 1; i <= QueryStoreFetchSelection.PersistentMinIntervals; i++)
+        {
+            tracker.Observe(
+            [
+                new QueryStoreCollector.Row
+                {
+                    DatabaseName = database, PlanId = planId, QueryId = planId, RuntimeStatsIntervalId = -i,
+                    IntervalStartTimeUtc = DateTime.UtcNow.AddHours(-i),
+                },
+            ], DateTime.UtcNow);
+        }
+
+        tracker.MarkProbedMissing(planId);
+    }
+
+    /// <summary>
+    /// #11334 review: a persistent plan whose target read throws every time counts its own throws and leaves the persistent rule at
+    /// <see cref="DarlingCollectorRunner.MaxFetchThrowAttempts"/>. It rides in a chunk of its own, so the ranked ids owed in the same run take
+    /// no blame: they stay carried every pass, are never dropped, and are stored once the persistent plan stops being admitted.
+    /// </summary>
+    [Fact]
+    public async Task APersistentPlanThatKeepsThrowing_IsDroppedAfterTheCap_AndTheRankedIdsBesideItAreNotBlamed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11334 persistent throw pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, topN: 2);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        SeedPersistentPlan(rig, Alpha, 50);
+        var target = new Target();
+        target.FailPlanIds.Add(50);
+
+        for (var pass = 0; pass < DarlingCollectorRunner.MaxFetchThrowAttempts; pass++)
+        {
+            /* One interval for the three plans, so the top 2 of it are plans 1 and 2 (ties on executions break on the lower id) and plan 50 never ranks.
+               Each pass reads rows newer than the last, as a live Query Store does, so plan 50 is referenced again and offered to the fetch again. */
+            target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-14 + pass)); row[53] = 7L; return row; }).ToList();
+            await PassAsync(rig, target, token, Alpha);
+            var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+            Assert.True(owed.SequenceEqual([1L, 2L]), $"pass {pass}: carried [{string.Join(",", owed)}], asked [{string.Join(",", target.AskedPlanIds)}]");
+        }
+
+        Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level == LogLevel.Warning && l.Text.Contains("dropped", StringComparison.Ordinal));
+        Assert.Single(rig.Log.Lines, static l => l.Level == LogLevel.Information && l.Text.Contains("persistent plan id", StringComparison.Ordinal));
+
+        /* Plan 50 is referenced again, and no longer admitted. */
+        var finalPass = DarlingCollectorRunner.MaxFetchThrowAttempts;
+        target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-14 + finalPass)); row[53] = 7L; return row; }).ToList();
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
+        Assert.Equal([1L, 2L], await StoredPlansAsync(rig, Alpha, token));
+        Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+    }
+
+    /// <summary>
+    /// #11334 review: a plan tracked as a qualifying persistent plan that then ranks leaves the tracker, so a pass the time budget cuts counts it once
+    /// in plan_fetch_pending (as carried debt) and not again as a qualifying persistent plan.
+    /// </summary>
+    [Fact]
+    public async Task ATrackedPlanThatThenRanksAndIsCutOnBudget_CountsOnceInPlanFetchPending()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11334 plan_fetch_pending pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, topN: 2);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = TimeSpan.FromSeconds(2);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        SeedPersistentPlan(rig, Alpha, 50);
+        var target = new Target { HoldPlanUntilCut = true };
+        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8))];
+
+        var result = await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal([1L, 50L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+        Assert.Equal(2, result.FetchPhases?.PlanPending?.Pending);
     }
 
     /// <summary>
@@ -1284,6 +1465,7 @@ public sealed class QueryStoreReadBudgetLiveTests
                 lock (target.RequestedWidths)
                 {
                     target.RequestedWidths.Add((owner.DatabaseName, ids.Length));
+                    target.AskedPlanIds.AddRange(ids);
                 }
 
                 if (target.FailPlanIds.Overlaps(ids))
@@ -1299,6 +1481,29 @@ public sealed class QueryStoreReadBudgetLiveTests
                 if (target.DecompressPerPlan > TimeSpan.Zero)
                 {
                     await Task.Delay(target.DecompressPerPlan * ids.Length, cancellationToken);
+                }
+
+                if (target.GonePlanIds.Count > 0 || target.PlanXmlChars > 0)
+                {
+                    /* #11365 follow-up: the real statement ships the plans that exist, in ascending plan_id order, as the prefix whose running
+                       total before each plan is still under the budget it was given. */
+                    var budgetBytes = long.Parse(
+                        System.Text.RegularExpressions.Regex.Match(query.Text, @"running_bytes - b\.plan_bytes < (\d+)").Groups[1].Value,
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    var shipped = new List<long>();
+                    var running = 0L;
+                    foreach (var id in ids.Where(id => !target.GonePlanIds.Contains(id)))
+                    {
+                        if (running >= budgetBytes)
+                        {
+                            break;
+                        }
+
+                        shipped.Add(id);
+                        running += PlanBytes(target);
+                    }
+
+                    ids = shipped.ToArray();
                 }
 
                 return new PlanReader(target, ids);
@@ -1361,6 +1566,13 @@ public sealed class QueryStoreReadBudgetLiveTests
         }
     }
 
+    private static string PlanXml(Target target) => target.PlanXmlChars > 0
+        ? "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\"><!--" + new string('x', target.PlanXmlChars) + "--></ShowPlanXML>"
+        : "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\" />";
+
+    /// <summary>What one plan counts against the byte budget: the runner counts nvarchar length times 2.</summary>
+    private static long PlanBytes(Target target) => (long)PlanXml(target).Length * 2;
+
     /// <summary>The plan fetch's rows (plan_id, plan hash, plan XML); each takes <see cref="Target.ShipPerPlan"/> to arrive.</summary>
     private sealed class PlanReader(Target target, long[] ids, bool text = false) : DbDataReader
     {
@@ -1396,7 +1608,7 @@ public sealed class QueryStoreReadBudgetLiveTests
             ? "0x" + ids[_row].ToString("X8", System.Globalization.CultureInfo.InvariantCulture)
             : text
                 ? "SELECT " + ids[_row].ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\" />";
+                : PlanXml(target);
         public override bool IsDBNull(int o) => false;
         public override object GetValue(int o) => o == 0 ? ids[_row] : GetString(o);
         public override int FieldCount => 3;

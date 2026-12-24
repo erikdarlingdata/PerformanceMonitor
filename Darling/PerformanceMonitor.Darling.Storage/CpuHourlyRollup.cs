@@ -13,41 +13,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V337 (#10530): the hourly CPU rollups kept 13 months, so a CPU lookback can reach past the 30 days of raw minute CPU.
-/// <c>collect.cpu_utilization_hourly</c> over <c>collect.cpu_utilization_stats</c> (SQL Server) and <c>collect.pg_cpu_utilization_hourly</c>
-/// over <c>collect.pg_cpu_utilization</c> (PostgreSQL).
-///
-/// <para><b>Key.</b> (server_id, bucket, sample_hour). Both raw tables are hypertables on <c>collection_time</c>, so the aggregate's
-/// <c>time_bucket</c> is on that column, while the minute a row measures is <c>sample_time_utc</c> (SQL Server) or <c>sample_time</c>
-/// (PostgreSQL). A poll that catches up after a gap writes earlier minutes under a later <c>collection_time</c>, and a five minute
-/// PostgreSQL poll carries minutes of the hour before. The third key, the sample's own hour, keeps each minute in the hour it measures.
-/// One sample hour can then sit in two or more bucket rows, and <see cref="CpuHourlyRollupReader"/> adds them back together.</para>
-///
-/// <para><b>Combinable pieces, not finished values.</b> Each row holds the count of sampled rows, the sum and the max of CPU, and a
-/// 130-slot per-value count, TimescaleDB's core <c>histogram(cpu, 0, 128, 128)</c>: slot 1 counts values below 0, slot k + 2 counts
-/// values in [k, k + 1) for k from 0 to 127, slot 130 counts values of 128 and above. The bounds are a power of two so the bucket
-/// arithmetic is exact for every whole percent: with bounds of 0 to 101 the double rounding puts 29, 57, 58 and 59 one bucket low.
-/// Counts and sums add, maxima take the max, and the
-/// histogram adds slot by slot, so the combined hour's mean, max and p95 are the same as one row over all its minutes. SQL Server CPU is a
-/// whole percent, so its p95 is exact. PostgreSQL CPU is fractional, so its p95 is the whole percent at or below the exact value. The
-/// histogram is one array column and is kept because #10524's hourly p95 projection reads it. The SQL Server rollup also keeps the
-/// other-process CPU's count of non-NULL values, sum and max, so its mean and max can be read beside the SQL Server CPU.</para>
-///
-/// <para><b>No CPU count inside.</b> The reader takes each hour's CPU count from <c>collect.server_properties</c>
-/// (<see cref="CpuHourlyRollupReader"/>), never stored here. The rung also moves <c>server_properties</c>' retention to the rollups'
-/// 396 days where it still holds the old 365 day default (<see cref="ServerPropertiesRetentionSql"/>).</para>
-///
-/// <para><b>A minute stored twice is counted twice.</b> The raw tables carry no key on the sample minute (<c>PgSchemaGenerator</c>). The
-/// SQL Server collector skips a re-read ring buffer record by a 20 s watermark tolerance, so a step of the monitored server's clock past
-/// that tolerance can store a minute again under a new stamp, and two writers for one server at once could do the same on either engine.
-/// Both are rare by construction. The reader flags a combined sample hour with more rows than its engine writes in an hour (one per
-/// sampled minute, and one per 15 seconds on Azure SQL Database, <see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
-///
-/// <para><b>Lifecycle.</b> A continuous aggregate (materialized only, created <c>WITH NO DATA</c>) where the raw table is a hypertable, a
-/// plain view over the same select elsewhere (<see cref="CreateSqlServerFallbackViewSql"/>), which the ensure sweep drops for the
-/// aggregate once the table is a hypertable. Off the hourly phase grid (<see cref="TimescaleSupport.OffGridAggregates"/>): the
-/// refresh policy is <c>wait_stats_hourly</c>'s, four days of window on the hourly cadence. Retention <see cref="RetentionInterval"/>
-/// through the registry's retention list, a leaf whose coverage is itself.</para>
+/// V337 (#10530): long-kept hourly CPU rollups, so a lookback can reach past the raw minute CPU. <c>collect.cpu_utilization_hourly</c> (SQL
+/// Server) and <c>collect.pg_cpu_utilization_hourly</c> (PostgreSQL).
+/// <para>Key (server_id, bucket, sample_hour): <c>time_bucket</c> is on <c>collection_time</c>, but a late or catch-up poll carries earlier
+/// hours' minutes, so one sample hour can sit in several bucket rows, which <see cref="CpuHourlyRollupReader"/> adds back together.</para>
+/// <para>Rows hold the count, sum, max and a <c>histogram(cpu, 0, 128, 128)</c> (slot 1 below 0, slot k + 2 for [k, k + 1), last slot 128
+/// and above). Power-of-two bounds keep bucket arithmetic exact, where 0 to 101 misplaces some whole percents. SQL
+/// Server's p95 is exact, PostgreSQL's is the whole percent at or below it (#10524). SQL Server also keeps the
+/// other-process CPU's non-NULL count, sum and max.</para>
+/// <para>No CPU count is stored: the reader takes it from <c>collect.server_properties</c>, whose default retention the rung raises to the
+/// rollups' (<see cref="ServerPropertiesRetentionSql"/>).</para>
+/// <para>A minute stored twice (no key on it in raw: a clock step past the watermark tolerance, or two writers) is counted twice. The
+/// reader flags such a sample hour (<see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
+/// <para>A continuous aggregate (materialized only, <c>WITH NO DATA</c>) over a hypertable, else a plain view
+/// (<see cref="CreateSqlServerFallbackViewSql"/>) the ensure sweep replaces once the table is a hypertable. Off the hourly phase grid
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with <c>wait_stats_hourly</c>'s refresh policy. Retention is
+/// <see cref="RetentionInterval"/> through the registry's retention list.</para>
 /// </summary>
 public static class CpuHourlyRollup
 {
@@ -64,11 +45,10 @@ public static class CpuHourlyRollup
     /// Written in days, as every retention horizon in the registry is: 396 days is the first whole day past 13 average months.</summary>
     public const string RetentionInterval = "396 days";
 
-    /// <summary>The materialization chunk width of both rollups, in days (#10585). The ensure sweep holds every other off-grid aggregate
-    /// at one day (#3893) so a short horizon is not over-held. These two keep 396 days, where one day left about 396 uncompressed chunks
-    /// each for a 13 month read to plan, so they take 30. A 30 day chunk holds data up to 426 days against the 396 day horizon, because
-    /// <c>drop_chunks</c> removes a chunk only once its whole range is past it. See
-    /// <see cref="TimescaleSupport.OffGridMaterializationChunkIntervalSpanFor"/>.</summary>
+    /// <summary>The materialization chunk width of both rollups, in days (#10585). Every other off-grid aggregate holds one day (#3893), which
+    /// left about 396 uncompressed chunks for a 13 month read to plan here. A 30 day chunk holds data up to 426 days against the 396 day
+    /// horizon, because <c>drop_chunks</c> removes a chunk only once its whole range is past it.
+    /// See <see cref="TimescaleSupport.OffGridMaterializationChunkIntervalSpanFor"/>.</summary>
     public const int MaterializationChunkDays = 30;
 
     /// <summary>The most rows one sample hour holds when no minute is stored twice, for a target that writes one row per sampled minute:
@@ -177,9 +157,8 @@ GROUP BY server_id, date_trunc('hour', collection_time), date_trunc('hour', samp
     };
 
     /// <summary>
-    /// The rung's text, V273's shape once per rollup: the continuous aggregate where the raw table is already a hypertable (catalog-only,
-    /// <c>WITH NO DATA</c>), else the plain view when the name is free. The ensure sweep that follows gives the aggregate its refresh policy
-    /// and retention, and replaces a plain view once the table is a hypertable. Idempotent.
+    /// The rung's text, V273's shape once per rollup: the continuous aggregate where the raw table is already a hypertable (<c>WITH NO DATA</c>),
+    /// else the plain view when the name is free. Idempotent.
     /// </summary>
     public static readonly string MigrationSql = BuildMigrationSql();
 
@@ -217,10 +196,9 @@ BEGIN{body}END $$;
     }
 
     /// <summary>
-    /// The #10320 refill marker for <paramref name="view"/>, the row <c>TimescaleSupport.MarkRebuiltRollupAsync</c> writes. The rung
-    /// writes it when it creates the aggregate <c>WITH NO DATA</c> over a raw table that holds rows: the ensure sweep that follows finds
-    /// the aggregate already there and writes none, and the refresh policy fills only its four day window, so without the marker the
-    /// raw history older than that is never rolled up and is lost once raw retention drops it. A marker already standing keeps its width.
+    /// The #10320 refill marker for <paramref name="view"/>, the row <c>TimescaleSupport.MarkRebuiltRollupAsync</c> writes. The ensure sweep
+    /// writes none for an aggregate this rung already created, and the refresh policy fills only its four day window, so without the
+    /// marker the raw history older than that is lost once raw retention drops it. A marker already standing keeps its width.
     /// </summary>
     private static string RefillMarkerSql(string view) => $@"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
             VALUES (0, '{TimescaleSupport.RebuiltRollupRefillOwner}', '{view}', '{TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets}', now() AT TIME ZONE 'UTC')

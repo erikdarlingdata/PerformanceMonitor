@@ -26,12 +26,9 @@ public sealed record StoreIndexHealth(
     DateTime? ReadAtUtc = null);
 
 /// <summary>
-/// #9374: Store Health's first open from the store's last measured relation sizes: the tables rows and when the sizes were measured. The
-/// tables read says the store answered it now (<c>ReadAtUtc</c> is the call's time): only the sizes are from <see cref="MeasuredAtUtc"/>.
-/// Rows of this read are never put in the held cache.
-/// <para>#10112: <see cref="Indexes"/> is the index half sized from the same measurement, with the partition coverage, so the first open
-/// paints both grids without sizing a relation. It is null when that half could not be read: the tables rows still show and the live
-/// indexes read fills the index grid.</para>
+/// #9374: Store Health's first open from the last measured sizes. <c>ReadAtUtc</c> is now, only sizes are from
+/// <see cref="MeasuredAtUtc"/>. Never put in the held cache. <see cref="Indexes"/> (#10112) is the index half, null if it
+/// could not be read, and the live indexes read fills the grid.
 /// </summary>
 public sealed record StoreLastSizesHealth(
     StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>> Tables,
@@ -39,16 +36,9 @@ public sealed record StoreLastSizesHealth(
     StoreIndexHealth? Indexes = null);
 
 /// <summary>
-/// The reads the Store Health tab makes (#8787): the store's own tables and indexes, whether now is a safe time for maintenance, and a
-/// measured page occupancy for one plain table. Each calls the Storage reader the web page and the MCP tools call, over the Viewer's own
-/// store connection, so the three surfaces show the same figures. Read only: nothing here writes to the store. The tables and indexes
-/// reads are separate calls on purpose (about 1.5 s and 1 s on a busy machine), so the tab can show the tables as soon as theirs returns.
-///
-/// <para>#8924: the tables and indexes reads go through the store's <see cref="DarlingStoreTableHealthCache"/>, which holds each for
-/// <see cref="DarlingStoreTableHealthCache.Lifetime"/>. The tab's refresh timer fires every 30 seconds while the tab is open, and each
-/// statement sizes every relation of the store, so a refresh inside the lifetime is answered from the held rows and sends the store
-/// nothing. <c>fresh</c> is the tab's Refresh button: it drops the held rows and reads the store. Each answer carries the time the store
-/// gave it, which the tab shows.</para>
+/// The Store Health reads (#8787), read only, through the Storage readers the web page and MCP tools also call.
+/// Tables and indexes are separate calls, so tables show first. Both are held by <see cref="DarlingStoreTableHealthCache"/>
+/// (#8924) as each statement sizes every relation. <c>fresh</c> (Refresh) drops the held rows.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -65,13 +55,13 @@ public sealed partial class ViewerDataService
     /// <summary>One row per store table, behind on autovacuum first (the reader's own order), with the time the store answered.</summary>
     public Task<StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>>> GetStoreTableHealthAsync(
         bool fresh = false, CancellationToken cancellationToken = default) =>
-        HeldStoreHealth().GetTablesAsync(_dataSource, fresh, cancellationToken);
+        HeldStoreHealth().GetTablesAsync(_dataSource, fresh, cancellationToken: cancellationToken);
 
     /// <summary>The store's autovacuum settings, the workers running and the cancels the store log holds in the last day, held like the
     /// tables read. A read past its limit throws <see cref="StoreTableHealthTimeoutException"/>.</summary>
     public Task<StoreHealthRead<DarlingStoreTableHealthReader.StoreAutovacuumSettings>> GetStoreAutovacuumSettingsAsync(
         bool fresh = false, CancellationToken cancellationToken = default) =>
-        HeldStoreHealth().GetAutovacuumSettingsAsync(_dataSource, fresh, cancellationToken);
+        HeldStoreHealth().GetAutovacuumSettingsAsync(_dataSource, fresh, cancellationToken: cancellationToken);
 
     /// <summary>One row per store index, and the leaf index coverage of each partitioned parent.</summary>
     public Task<StoreIndexHealth> GetStoreIndexHealthAsync(bool fresh = false, CancellationToken cancellationToken = default) =>
@@ -82,10 +72,10 @@ public sealed partial class ViewerDataService
     internal static async Task<StoreIndexHealth> ReadStoreIndexHealthAsync(
         DarlingStoreTableHealthCache held, NpgsqlDataSource store, bool fresh, CancellationToken cancellationToken)
     {
-        var indexes = await held.GetIndexesAsync(store, fresh, cancellationToken);
+        var indexes = await held.GetIndexesAsync(store, fresh, cancellationToken: cancellationToken);
         try
         {
-            var coverage = await held.GetIndexCoverageAsync(store, fresh, cancellationToken);
+            var coverage = await held.GetIndexCoverageAsync(store, fresh, cancellationToken: cancellationToken);
             var older = coverage.ReadAtUtc < indexes.ReadAtUtc ? coverage.ReadAtUtc : indexes.ReadAtUtc;
             return new StoreIndexHealth(indexes.Rows, coverage.Rows, ReadAtUtc: older);
         }

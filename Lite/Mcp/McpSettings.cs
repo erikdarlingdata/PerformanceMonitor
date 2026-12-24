@@ -7,40 +7,16 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The MCP endpoint's three settings (on/off, port, and whether the write tools are served), read out of the same
-/// settings.json every other Lite setting lives in.
-///
-/// <para><b>What a broken settings.json does to this endpoint, and why (#2431).</b> The endpoint stays
-/// OFF, Lite still starts, and every reader of this type is told which capability that cost. All three
-/// halves of that were decided rather than inherited from <c>new McpSettings()</c>.</para>
-///
-/// <para><i>Off rather than on.</i> These keys are consent, address and permissions for a TCP listener. A file we
-/// cannot read supplies neither, so starting anyway means opening a port nobody in this session asked
-/// for, at an address that is a guess — and Lite's firewall rule follows the configured port (#2414), so
-/// the guess is not even the port a client would be aimed at. Failing closed is the only defensible
-/// answer at a boundary whose configuration is unavailable.</para>
-///
-/// <para><i>But not by refusing to start.</i> The alternative the issue asks about — treat a
-/// present-but-broken file as fatal — trades a small outage for a larger one. Lite IS the collector: a
-/// process that will not start collects nothing, alerts on nothing, and leaves a hole in the history that
-/// fixing the JSON afterwards does not backfill. It also removes the window the person who has to repair
-/// the file would use to find out what is wrong with it. Repair needs that machine either way, so
-/// refusing to start shortens nobody's path to the fix; it only deletes every other capability while
-/// somebody walks it. #2425 made the same call for the other eighty-eight settings, and one file must not
-/// have two failure modes depending on which loader happened to read it first.</para>
-///
-/// <para><i>So the fix is saying so.</i> Off was never the defect — silence was. A disabled endpoint
-/// surfaces as a refused connection on a different machine, against an app that reports itself healthy,
-/// and nobody debugging that has a reason to suspect a comma in a JSON file on the monitored workstation.
-/// <see cref="Problem"/> therefore leaves this class instead of being swallowed, and each of the three
-/// call sites names the lost capability rather than the lost settings.</para>
+/// The MCP endpoint's settings (on/off, port, write tools), read from Lite's settings.json.
+/// <para>A broken settings.json leaves the endpoint off (consent, address and permissions come from it, and the firewall rule
+/// follows the port, #2414) while Lite still starts and collects (#2425, #2431).</para>
+/// <para><see cref="Problem"/> lets each of the three call sites name the lost capability.</para>
 /// </summary>
 internal sealed class McpSettings
 {
     /// <summary>
-    /// The port used when settings.json does not name one. Also the value <see cref="Port"/> carries when
-    /// the file could not be read — which is a fallback and not a reading of the file, so a caller that
-    /// displays it must check <see cref="DisabledByUnreadableSettings"/> first.
+    /// The port used when settings.json does not name one, and the value <see cref="Port"/> carries when the file could not be read.
+    /// A caller that displays it must check <see cref="DisabledByUnreadableSettings"/> first.
     /// </summary>
     public const int DefaultPort = 5151;
 
@@ -48,48 +24,40 @@ internal sealed class McpSettings
     public int Port { get; set; } = DefaultPort;
 
     /// <summary>
-    /// Whether the MCP write tools (<see cref="McpWritePolicy.WriteTools"/>) are served. Default OFF: the
-    /// endpoint answers reads only, and a call to a write tool fails as an unknown tool. Read from the
-    /// <c>mcp_allow_writes</c> key (<see cref="McpWritePolicy.WritesSetting"/>), at start, so a change needs a
-    /// restart, like <c>mcp_enabled</c>. There is no Settings window control for it: it is a file setting on
-    /// purpose, so it is turned on by someone who edited the file rather than by a click.
+    /// Whether the MCP write tools (<see cref="McpWritePolicy.WriteTools"/>) are served. Default OFF: a call to a write tool fails as an
+    /// unknown tool. Read from <c>mcp_allow_writes</c> (<see cref="McpWritePolicy.WritesSetting"/>) at start, so a change needs a restart.
+    /// There is no Settings window control on purpose: someone has to edit the file.
     /// </summary>
     public bool AllowWrites { get; set; } = false;
 
     /// <summary>
-    /// #9640: whether the server admin tools (<see cref="McpWritePolicy.ServerAdminTools"/>) are also
-    /// served. Default OFF. Read from <c>mcp_allow_server_admin</c> (<see cref="McpWritePolicy.ServerAdminSetting"/>) at start, so a
-    /// change needs a restart. It does nothing unless <see cref="AllowWrites"/> is on too and a usable token is held: the twin of
-    /// Darling's <c>mcp.allowServerAdmin</c>. A file setting only, no Settings window control, like <c>mcp_allow_writes</c>.
+    /// #9640: whether the server admin tools (<see cref="McpWritePolicy.ServerAdminTools"/>) are also served. Default OFF. Read from
+    /// <c>mcp_allow_server_admin</c> (<see cref="McpWritePolicy.ServerAdminSetting"/>) at start. It does nothing unless
+    /// <see cref="AllowWrites"/> is on and a usable token is held. The twin of Darling's <c>mcp.allowServerAdmin</c>. File setting only.
     /// </summary>
     public bool AllowServerAdmin { get; set; } = false;
 
     /// <summary>
-    /// #9640: whether <c>add_servers</c> and <c>edit_server</c> may save Windows authentication over a connection whose server identity is not
-    /// verified (<c>trust_server_certificate</c> true, or <c>encrypt_mode</c> Optional). Default OFF: they refuse it before any connection test, so the
-    /// Windows account Lite runs as is never presented to a host nothing confirms. Read from <c>mcp_allow_windows_auth_over_unverified_tls</c>
-    /// (<see cref="McpUnverifiedWindowsAuthScreen.Setting"/>) at start, so a change needs a restart. The twin of Darling's
-    /// <c>mcp.allowWindowsAuthOverUnverifiedTls</c>. A file setting only, no Settings window control, like <c>mcp_allow_server_admin</c>.
+    /// #9640: whether <c>add_servers</c> and <c>edit_server</c> may save Windows authentication over a connection whose server identity is
+    /// not verified (<c>trust_server_certificate</c> true, or <c>encrypt_mode</c> Optional). Default OFF: they refuse it before any
+    /// connection test. Read from <c>mcp_allow_windows_auth_over_unverified_tls</c> (<see cref="McpUnverifiedWindowsAuthScreen.Setting"/>)
+    /// at start. The twin of Darling's <c>mcp.allowWindowsAuthOverUnverifiedTls</c>. File setting only.
     /// </summary>
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; } = false;
 
     /// <summary>
-    /// Whether the state-changing investigation tools (<see cref="McpInvestigationPolicy.InvestigationTools"/>, #5820; the two
-    /// investigation reads are ordinary reads, #8461) are
-    /// offered. Default OFF. Read from <c>mcp_allow_investigations</c> (<see cref="McpInvestigationPolicy.InvestigationsSetting"/>)
-    /// at start, like <c>mcp_allow_writes</c>. They are served only when this is on AND <see cref="AllowWrites"/> is
-    /// off (<see cref="McpInvestigationPolicy.Served"/>): they also need a token, so with mcp_allow_tokenless_loopback on they are not served, and the mute
-    /// and route-disable tools are never served alongside them. A file setting only, no Settings window control.
+    /// Offers the state-changing investigation tools (<see cref="McpInvestigationPolicy.InvestigationTools"/>, #5820). The two
+    /// investigation reads are ordinary reads (#8461). Default OFF, file setting only (<c>mcp_allow_investigations</c>).
+    /// Served only when <see cref="AllowWrites"/> is off (<see cref="McpInvestigationPolicy.Served"/>), and they need a token,
+    /// so not with mcp_allow_tokenless_loopback on.
     /// </summary>
     public bool AllowInvestigations { get; set; } = false;
 
     /// <summary>
-    /// Default OFF: once the MCP server is on, every request needs the token (<see cref="McpTokenStore"/>), like Darling's.
-    /// On, the stored token is not read: there is no gate, the server answers local clients without a token, as earlier builds
-    /// did, and serves the read tools only, because the write and investigation tools need a token the gate compares against.
-    /// This differs from Darling, whose <c>mcp.allowTokenlessLoopback</c> applies only when no token is configured and leaves a
-    /// configured token gating every request. Import Settings never brings this value in from another folder. Read from <c>mcp_allow_tokenless_loopback</c>
-    /// (<see cref="AllowTokenlessLoopbackSetting"/>) at start, so a change needs a restart. File setting only, no Settings window control.
+    /// Default OFF: every request needs the token (<see cref="McpTokenStore"/>), like Darling's. On, the stored token is not
+    /// read and local clients get the read tools only, since write and investigation tools need a token to compare against.
+    /// Darling's <c>mcp.allowTokenlessLoopback</c> differs: it applies only when no token is configured.
+    /// File setting only (<c>mcp_allow_tokenless_loopback</c>), and Import Settings never brings it in.
     /// </summary>
     public bool AllowTokenlessLoopback { get; set; } = false;
 
@@ -97,9 +65,8 @@ internal sealed class McpSettings
     public const string AllowTokenlessLoopbackSetting = "mcp_allow_tokenless_loopback";
 
     /// <summary>
-    /// How much collected data the MCP answers hand out (#5632 on Darling, #5820 here): full (the default),
-    /// maskLiterals or metadataOnly. Read from <c>mcp_data_detail</c> (<see cref="DataDetailSetting"/>) at start;
-    /// a word that is not one of the three leaves the endpoint off with the accepted words named, as for the other keys.
+    /// How much collected data the MCP answers hand out (#5632 on Darling, #5820 here): full (default), maskLiterals or metadataOnly. Read
+    /// from <c>mcp_data_detail</c> (<see cref="DataDetailSetting"/>) at start. Any other word leaves the endpoint off and names the accepted words.
     /// </summary>
     public McpDataDetail DataDetail { get; set; } = McpDataDetail.Full;
 
@@ -109,18 +76,13 @@ internal sealed class McpSettings
     /// <summary>
     /// Why the MCP configuration could not be read, or null when it could.
     ///
-    /// <para>Non-null covers two shapes that produce the identical user-visible outcome: settings.json is
-    /// present and unparseable, or it parses and one of these keys holds a value of the wrong type.
-    /// Both end with the endpoint off through no decision of the operator's, which is the thing that has
-    /// to be said out loud. An ABSENT file is deliberately not one of them — a first run has no
-    /// settings.json, off is the correct answer, and there is no endpoint to have lost.</para>
+    /// <para>Non-null when settings.json is present and unparseable, or parses with a wrong-typed value. Both leave the endpoint off through
+    /// no decision of the operator's. An absent file is not one: a first run has no settings.json.</para>
     /// </summary>
     public string? Problem { get; private set; }
 
     /// <summary>
-    /// True when <see cref="Enabled"/> is false because the file could not be read rather than because
-    /// anyone turned the endpoint off. The distinction is the whole of #2431: the two states are identical
-    /// in behaviour and opposite in meaning.
+    /// True when <see cref="Enabled"/> is false because the file could not be read rather than because someone turned the endpoint off (#2431).
     /// </summary>
     public bool DisabledByUnreadableSettings => Problem is not null;
 

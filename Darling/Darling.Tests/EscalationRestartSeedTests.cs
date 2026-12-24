@@ -207,20 +207,28 @@ public sealed class EscalationRestartSeedTests
     }
 
     [Fact]
-    public void EveryResolutionTitleThePinNamesIsTheOneTheEngineEmits_NotAFreshLiteral()
+    public async Task TheEngineClearsADeadlockIncident_UnderTheTitleItsSeedAsksFor()
     {
-        var source = System.IO.File.ReadAllText(RepoFile("PerformanceMonitor.Alerting/AlertEngine.cs"));
+        /* A resolution row is stored under its title, so the seed only finds an incident's close while the engine
+           emits the same title it asks the history for. */
+        var h = new AlertEngineTests.Harness { Now = T0 };
+        h.Settings.DeadlockEnabled = true;
+        var asked = new List<EscalationSeedQuery>();
+        h.EscalationSeedReader = (query, _) =>
+        {
+            asked.Add(query);
+            return Task.FromResult<AlertSeverityLevel?>(null);
+        };
+        var engine = h.Build();
 
-        /* A resolution row is stored under its title, so a title edited at one site alone would make the seed
-           stop matching it. The engine names each through EscalationSeed; no bare literal may reappear. */
-        foreach (var title in new[]
-        {
-            "CPU Resolved", "Deadlocks Cleared", "Poison Waits Cleared", "Runnable Queue Cleared",
-            "Client Timeouts Cleared", "Volume Free Space Resolved",
-        })
-        {
-            Assert.DoesNotMatch(@"(?m)^\s*""" + System.Text.RegularExpressions.Regex.Escape(title) + @""",", source);
-        }
+        h.Adapter.Deadlocks.Add(AlertEngineTests.DeadlockRow());
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        h.Adapter.Deadlocks.Clear();
+        h.Now = T0.AddMinutes(6);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var query = asked.First(q => q.MetricName == "Deadlocks Detected");
+        Assert.Equal(query.ResolutionTitle, Assert.Single(h.Resolutions).Title);
     }
 
     [Fact]
@@ -534,28 +542,5 @@ public sealed class EscalationRestartSeedTests
         var index = Array.IndexOf(map.InterfaceMethods, method);
         Assert.True(index >= 0);
         Assert.Equal(type, map.TargetMethods[index].DeclaringType);
-    }
-
-    [Fact]
-    public void BothHostsWireTheSeedReaderToTheirHistoryStore_WhereTheEngineIsBuilt()
-    {
-        /* Lite builds the engine in MainWindow, Darling in DarlingWorker; deprecated/ is not wired and not touched. */
-        Assert.Contains(
-            "escalationSeedReader: PerformanceMonitor.Alerting.EscalationSeed.ReaderFor(_alertHistoryStore)",
-            System.IO.File.ReadAllText(RepoFile("Lite/MainWindow.xaml.cs")), StringComparison.Ordinal);
-        Assert.Contains(
-            "escalationSeedReader: EscalationSeed.ReaderFor(historyStore)",
-            Darling.Tests.RepoFile.ReadRepoFile(RepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs")), StringComparison.Ordinal);
-    }
-
-    private static string RepoFile(string relative, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return System.IO.Path.Combine(dir!.FullName, relative);
     }
 }

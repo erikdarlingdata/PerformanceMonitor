@@ -34,13 +34,10 @@ internal enum DarlingRefusalGate
     /// writes hide a genuine token refusal from the same address.</summary>
     ReadOnlySeat,
 
-    /// <summary>The OIDC sign-in flow (#2550) refused or could not complete a sign-in — a stale or
-    /// forged transaction, a failed code exchange, an ID token that did not validate, a missing subject
-    /// claim, or the IdP being unreachable. Rate-limited HERE because the flow endpoints are reachable
-    /// pre-credential by design (a sign-in has to start somewhere), so a scanner can drive them without
-    /// ever holding a token — exactly the log-flood this class exists to bound. A refusal that names a
-    /// SUCCESSFULLY authenticated subject (the role-mapping denial) stays a direct log line instead: it
-    /// is the audit trail, and reaching it costs the caller a real IdP handshake.</summary>
+    /// <summary>The OIDC sign-in flow (#2550) refused or could not complete a sign-in: a stale or forged transaction, a failed
+    /// code exchange, an invalid ID token, a missing subject claim or an unreachable IdP. It is rate-limited here because the flow
+    /// endpoints are reachable before any credential, so a scanner can drive them. A refusal that names a successfully
+    /// authenticated subject (the role-mapping denial) stays a direct log line as the audit trail.</summary>
     SignIn,
 
     /// <summary>A throw from response compression, the Host guard or the auth gate itself, before the request was let through
@@ -52,11 +49,10 @@ internal enum DarlingRefusalGate
     /// gate because the fix is on the client (send <c>application/json</c>), not a credential or an address.</summary>
     JsonContentType,
 
-    /// <summary>The same-site check on the shared-token sign-in form post (<c>/auth/login</c>): a post whose
-    /// Sec-Fetch-Site says cross-site, or whose Origin or Referer does not name the host the dashboard serves. 403.
-    /// It exists in every mode, with or without OIDC, so it is not <see cref="SignIn"/> (the OIDC flow). Its own
-    /// gate because the fix is usually <c>web.publicBaseUrl</c> behind a proxy that rewrites Host, and because
-    /// its (gate, source) fold key must not share a budget with the OIDC flow's refusals or with <see cref="Token"/>.</summary>
+    /// <summary>The same-site check on the shared-token sign-in form post (<c>/auth/login</c>): a post whose Sec-Fetch-Site says
+    /// cross-site, or whose Origin or Referer does not name the host the dashboard serves. 403. It applies with or without OIDC, so
+    /// it is not <see cref="SignIn"/>. It has its own gate because the fix is usually <c>web.publicBaseUrl</c> behind a proxy that
+    /// rewrites Host, and its fold key must not share a budget with <see cref="SignIn"/> or <see cref="Token"/>.</summary>
     TokenSignInSite,
 
     /// <summary>A dashboard that serves reads only refused a change. 403. Two starts serve reads only:
@@ -66,50 +62,22 @@ internal enum DarlingRefusalGate
 }
 
 /// <summary>
-/// One rate-limited WARN per refused request, saying which gate refused it (#2479, item 5).
-///
-/// <para><b>The gap.</b> A 401, 403 or 400 on either listener left NOTHING in the service log — every
-/// refusal site was a bare <c>StatusCode = …; return;</c>. So "is my token wrong, or my CIDR wrong?" was
-/// answerable only from the client, which sees one opaque status code and cannot tell a Host-allowlist 400
-/// from a malformed request, or a CIDR 403 from anything else. The person who can FIX either of those is
-/// on the server, and the server said nothing.</para>
-///
-/// <para><b>Why the rate limit is not optional.</b> These listeners are LAN-exposed on purpose. An exposed
-/// port meets a scanner eventually, and an unthrottled line per refusal turns that into a log-filling
-/// denial of service against the very file an operator debugs from — the log stops being readable exactly
-/// when it matters. So a refusal is logged at most once per <see cref="DefaultWindow"/> per
-/// (gate, source address), and the number suppressed since the last line rides along on the next one, so
-/// the volume is visible without being written.</para>
-///
-/// <para><b>Why per-SOURCE and not per-gate alone.</b> Per-gate is a smaller key set and it is wrong: one
-/// scanner's line would win the window and hide the tester's own refusal completely, which is the failure
-/// this exists to fix, reintroduced by the fix for it. Keyed per source, the tester's FIRST refusal is
-/// always logged immediately — first sighting never waits — and only their repeats are folded, which cost
-/// nothing to lose because a second identical refusal carries no information the first did not.</para>
-///
-/// <para><b>Why there is a cap, and what it costs.</b> A per-source map is unbounded by construction on an
-/// exposed port. Past <see cref="DefaultMaxTrackedSources"/> distinct sources in a window, further sources
-/// fold into one per-gate aggregate bucket that says so, which bounds both memory and log volume to
-/// (cap + gate count) entries and one line per gate per window. The accepted cost: under an active scan
-/// the per-source slots may be taken, and a tester arriving mid-scan lands in the aggregate. That is
-/// visible rather than silent — the line says the per-source budget is full — and if the port is being
-/// scanned, that IS the more urgent thing for the operator to know.</para>
-///
-/// <para><b>What is never logged.</b> The token, any prefix of it, and its length. A refusal reports
-/// whether a credential was PRESENTED, never anything about its value. Attacker-controlled text that does
-/// reach the log (the Host header) goes through <see cref="Sanitize"/> first: a log file is a text file,
-/// and a header carrying CR/LF would otherwise forge log lines.</para>
+/// One rate-limited WARN per refused request, saying which gate refused it (#2479): otherwise a 401, 403 or 400 leaves
+/// nothing in the service log.
+/// <para>The listeners are LAN-exposed, so lines are throttled against scanners: once per <see cref="DefaultWindow"/> per
+/// (gate, source address), with the suppressed count on the next. Keyed per source so a scanner cannot hide a tester's own
+/// refusal. Within that budget a first refusal logs at once.</para>
+/// <para>Past <see cref="DefaultMaxTrackedSources"/> sources in a window, further ones fold into one per-gate bucket
+/// (bounding memory and volume), and the line says the per-source budget is full.</para>
+/// <para>The token, any prefix of it and its length are never logged, only whether a credential was presented.
+/// Attacker-controlled text (the Host header) goes through <see cref="Sanitize"/> first: CR/LF would forge log lines.</para>
 /// </summary>
 internal sealed class DarlingHttpRefusalLog
 {
     /// <summary>
-    /// How long one (gate, source) stays folded after a line is written.
-    ///
-    /// <para>Long on purpose. The first sighting of a (gate, source) is ALWAYS logged immediately, so a
-    /// tester never waits for their answer; the window only governs REPEATS, and a second identical
-    /// refusal from the same address through the same gate tells nobody anything. A tester who fixes their
-    /// token and now fails the CIDR check instead trips a different gate, which is a different key, which
-    /// logs at once — so iterating stays responsive while a fixed fault stays quiet.</para>
+    /// How long one (gate, source) stays folded after a line is written. The first sighting is always logged at once, so the window
+    /// only governs repeats. A tester who fixes their token and then fails the CIDR check trips a different gate, a different key,
+    /// which logs at once.
     /// </summary>
     internal static readonly TimeSpan DefaultWindow = TimeSpan.FromMinutes(10);
 
@@ -142,16 +110,14 @@ internal sealed class DarlingHttpRefusalLog
 
     /// <summary>Whether this refusal should be written, and what the line owes the reader.</summary>
     /// <param name="Log">Write a line for this refusal.</param>
-    /// <param name="SuppressedSinceLastLog">Refusals folded into silence since the last line for this key.
-    /// Reported ON the next line, so the volume is visible without being written.</param>
-    /// <param name="Aggregated">This line speaks for the per-gate aggregate rather than one source,
-    /// because the per-source budget was full.</param>
+    /// <param name="SuppressedSinceLastLog">Refusals folded into silence since the last line for this key, reported on the next line.</param>
+    /// <param name="Aggregated">This line speaks for the per-gate aggregate rather than one source, because the per-source
+    /// budget was full.</param>
     internal readonly record struct Decision(bool Log, int SuppressedSinceLastLog, bool Aggregated);
 
     /// <summary>
-    /// Records one refusal and decides whether it earns a log line. Pure with respect to the clock — the
-    /// caller passes <paramref name="nowUtc"/> — so the whole policy is testable without a host, a socket
-    /// or a wait.
+    /// Records one refusal and decides whether it earns a log line. Pure with respect to the clock: the caller passes
+    /// <paramref name="nowUtc"/>.
     /// </summary>
     public Decision Observe(DarlingRefusalGate gate, string? source, DateTime nowUtc, string? state = null)
     {
@@ -271,13 +237,8 @@ internal sealed class DarlingHttpRefusalLog
     }
 
     /// <summary>
-    /// What actually happened, so the verb agrees with the status code (review catch on #2479).
-    ///
-    /// <para>Not every gate rejection ends in a 4xx. The web dashboard answers an in-CIDR request carrying
-    /// a WRONG token with a 200 and the login page — deliberately, and it is exactly the state an
-    /// operator asks about when a token they pasted did not work, which is why it is logged at all. But
-    /// "refused a request … with 200" is self-contradictory on its face, and it would mislead anyone
-    /// reading the log cold or filtering it for denials on status.</para>
+    /// What happened, so the verb agrees with the status code (#2479). The dashboard answers an in-CIDR request carrying a wrong
+    /// token with a 200 and the login page, and "refused ... with 200" would mislead anyone filtering the log for denials.
     /// </summary>
     internal static string DescribeOutcome(int statusCode) =>
         statusCode >= 400 ? "refused" : "did not authorize";
@@ -313,14 +274,9 @@ internal sealed class DarlingHttpRefusalLog
     internal static string Sanitize(string? value, int maxLength = MaxEchoedLength) => LogTextSanitizer.Sanitize(value, maxLength);
 
     /// <summary>
-    /// The "N more were suppressed" clause, or empty when this is the first or only line.
-    ///
-    /// <para>The wording branches on <see cref="Decision.Aggregated"/> because the two buckets fold
-    /// different things, and saying so wrongly is worse than saying nothing. A per-source entry folds
-    /// repeats from ONE address. The aggregate entry folds the cap overflow, which is by definition many
-    /// DIFFERENT addresses through one gate — so "N further refusals from this source" would be actively
-    /// false there, and false in the direction that matters: an operator reading it would go looking for
-    /// one busy client when what is happening is a broad scan. Review catch on #2479.</para>
+    /// The "N more were suppressed" clause, or empty when this is the first or only line. The wording branches on
+    /// <see cref="Decision.Aggregated"/>: the aggregate entry folds many different addresses through one gate, so "from this
+    /// source" would be false there and would send an operator looking for one busy client during a broad scan (#2479).
     /// </summary>
     internal static string DescribeSuppression(Decision decision, TimeSpan window)
     {

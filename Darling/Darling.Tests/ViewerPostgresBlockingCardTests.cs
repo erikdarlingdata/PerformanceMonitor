@@ -47,6 +47,19 @@ public sealed class ViewerPostgresBlockingCardTests
         Assert.Equal(HealthSeverity.Healthy, card.BlockingSeverity);
     }
 
+    /// <summary>#12948: captures that stopped inside the hour are no measured zero, and a count above 0 still shows.</summary>
+    [Fact]
+    public void ACardWhoseCapturesStopped_IsNotMeasured_UnlessItSawBlocking()
+    {
+        var quiet = Card(15, 0);
+        quiet.BlockingWatched = false;
+        Assert.Equal(("--", "not measured in the past hour", HealthSeverity.Unknown), (quiet.BlockingDisplay, quiet.BlockingDetail, quiet.BlockingSeverity));
+
+        var blocked = Card(15, 2);
+        blocked.BlockingWatched = false;
+        Assert.Equal("2 captures", blocked.BlockingDisplay);
+    }
+
     [Fact]
     public void ACardWithNoCaptureInTheHour_IsNotMeasured_NotAZero()
     {

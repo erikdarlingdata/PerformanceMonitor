@@ -19,18 +19,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V347 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>. On Azure SQL Database
-/// both hold <c>sys.dm_user_db_resource_governance.logical_database_guid</c> of the database the row was read in, which Microsoft documents as
-/// the same for the life of a user database, a rename or a service objective change included. The PerfCast limits compare the objective
-/// read's guid with the file rows' guid to tell a scale from another database under the same name. NULL on every other engine, on a row
-/// stored before this rung, and where the read was refused, and NULL means unknown.
-///
-/// <para>Both are written by a follow-up UPDATE onto the rows the COPY just stored, rather than as payload columns: the collectors'
-/// <c>PayloadColumns</c> are shared with Lite's DuckDB schema and its positional appender, which have neither column (the way #10573 and
-/// #10597 stamp their columns).</para>
-///
-/// <para><b>Rolling back.</b> Two nullable columns with no DEFAULT. An older build's COPY names its own columns, so the columns stay NULL on the
-/// rows it writes, and no older read names them, so a rollback needs no step and its README line is not changed.</para>
+/// V347 (#10935): <c>database_guid</c> on <c>collect.server_properties</c> and <c>collect.database_size_stats</c>.
+/// On Azure SQL Database it is <c>logical_database_guid</c>, documented as constant for a database's life, and the
+/// PerfCast limits use it to tell a scale from another database of the same name. NULL means unknown.
+/// <para>A follow-up UPDATE after the COPY writes it: <c>PayloadColumns</c> are shared with Lite's DuckDB schema and
+/// positional appender, which lack it (as #10573 and #10597). Rollback needs no step (nullable, no DEFAULT).</para>
 /// </summary>
 public static class DatabaseGuidFacts
 {
@@ -38,9 +31,9 @@ public static class DatabaseGuidFacts
     public const int Version = 347;
 
     /// <summary>
-    /// Nullable with no DEFAULT, so each ADD COLUMN is catalog-only on a compressed hypertable. Appended last on both tables, so a fresh store
-    /// and an upgraded one share one column order. <c>server_properties</c> has no <c>v_</c> passthrough view (V16). The trailing view refresh
-    /// re-expands <c>v_database_size_stats</c>' pinned <c>SELECT *</c>.
+    /// Nullable with no DEFAULT, so each ADD COLUMN is catalog-only on a compressed hypertable. Appended last, so a fresh and an
+    /// upgraded store share one column order. <c>server_properties</c> has no <c>v_</c> view (V16). The view refresh re-expands
+    /// <c>v_database_size_stats</c>' pinned <c>SELECT *</c>.
     /// </summary>
     public const string MigrationSql = @"
 ALTER TABLE collect.server_properties ADD COLUMN IF NOT EXISTS database_guid uuid;
@@ -66,9 +59,9 @@ WHERE server_id = $1
   AND database_name = $3";
 
     /// <summary>
-    /// Stamps the batch's server properties row with its database guid, on the COPY's transaction behind <see cref="SavepointName"/>. Runs
-    /// nothing when the row carries none (another engine, or a refused read). A fault rolls back to the savepoint and is logged: the row is
-    /// stored with the guid NULL, which the limits read as unknown.
+    /// Stamps the batch's server properties row with its database guid, on the COPY's transaction behind
+    /// <see cref="SavepointName"/>. Runs nothing when the row carries none. A fault rolls back to the savepoint and is logged: the
+    /// row is stored with the guid NULL, which the limits read as unknown.
     /// </summary>
     public static async Task<int> StampPropertiesAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime,
@@ -106,9 +99,9 @@ WHERE server_id = $1
     }
 
     /// <summary>
-    /// Stamps each database in the batch with its database guid, on the COPY's transaction behind <see cref="SavepointName"/>. Runs nothing
-    /// for a database whose rows carry none. A fault rolls back to the savepoint and is logged: the rows are stored with the guid NULL, which
-    /// the limits read as unknown.
+    /// Stamps each database in the batch with its database guid, on the COPY's transaction behind <see cref="SavepointName"/>.
+    /// Runs nothing for a database whose rows carry none. A fault rolls back to the savepoint and is logged: the rows are stored
+    /// with the guid NULL, which the limits read as unknown.
     /// </summary>
     public static async Task<int> StampSizesAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime,

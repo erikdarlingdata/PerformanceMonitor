@@ -9,9 +9,7 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Per-app branding the shared notification renderers need: the edition label
-/// shown in email/webhook output, and an optional snooze hint.
-/// When <see cref="SnoozeHint"/> is <c>null</c> the snooze section is omitted
-/// (Dashboard); when non-null it is emitted (Lite).
+/// Per-app branding the shared notification renderers need: the edition label in email and webhook output, and an optional
+/// snooze hint. A null <see cref="SnoozeHint"/> omits the snooze section (Dashboard).
 /// </summary>
 public sealed record AlertBranding(string EditionName, string? SnoozeHint);

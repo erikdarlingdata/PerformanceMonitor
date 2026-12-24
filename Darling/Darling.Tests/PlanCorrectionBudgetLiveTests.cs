@@ -144,6 +144,7 @@ public sealed class PlanCorrectionBudgetLiveTests
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await SeedAsync(connection, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "plan_correction", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
 
             /* Row 3 is the fourth oldest of 51, so the default page of 25 newest rows does not hold it. */
             const long oldQueryId = 1_000_000_003L;
@@ -328,6 +329,7 @@ public sealed class PlanCorrectionBudgetLiveTests
     {
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM plan_correction WHERE server_id = {ServerId}; "
+            + $"DELETE FROM collection_log WHERE server_id = {ServerId}; "
             + $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

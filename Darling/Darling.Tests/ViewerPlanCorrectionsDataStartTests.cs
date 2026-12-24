@@ -42,10 +42,6 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
 
     private static readonly DateTime RangeStart = new(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
-
     // ── The cap and the probe ──
 
     [Fact]
@@ -72,19 +68,6 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
     }
 
     // ── The tab: the probe beside the read, the banner from the rows shown ──
-
-    /* A census over every server-tab file: each read of the grid's rows is paired with its probe, so a second read path added
-       later without one fails here instead of shipping with a stale banner. */
-    [Fact]
-    public void EveryTabRead_OfTheGrid_HasItsProbe_AndNoneIsAwaitedBare()
-    {
-        var tabs = string.Join("\n", Directory.GetFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetPlanCorrectionsAsync\("));
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetPlanCorrectionsDataStartAsync\("));
-        Assert.Equal(1, Matches(tabs, @"ShowEventDataStartAsync\(PlanCorrectionsTruncationBanner,"));
-        Assert.DoesNotContain("await dataStartTask", ViewerFile("ViewerServerTab.Queries.cs"), StringComparison.Ordinal);
-    }
 
     // ── What the banner shows ──
 

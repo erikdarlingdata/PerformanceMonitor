@@ -107,32 +107,39 @@ public sealed class WebhookDeliverySnapshotTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    var received = new StringBuilder();
-                    var buffer = new byte[16 * 1024];
-                    while (!received.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    try
                     {
-                        var read = await stream.ReadAsync(buffer, _stop.Token);
-                        if (read == 0)
+                        using var stream = client.GetStream();
+                        var received = new StringBuilder();
+                        var buffer = new byte[16 * 1024];
+                        while (!received.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
                         {
-                            break;
+                            var read = await stream.ReadAsync(buffer, _stop.Token);
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            received.Append(Encoding.ASCII.GetString(buffer, 0, read));
                         }
 
-                        received.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        Interlocked.Increment(ref _requests);
+                        OnRequest?.Invoke();
+
+                        var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
                     }
-
-                    Interlocked.Increment(ref _requests);
-                    OnRequest?.Invoke();
-
-                    var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                           accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }
             catch (SocketException) { /* listener stopped */ }
             catch (ObjectDisposedException) { /* listener stopped */ }
-            catch (System.IO.IOException) { /* client went away */ }
         }
 
         public void Dispose()

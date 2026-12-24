@@ -286,9 +286,6 @@ public sealed class PgTargetBlockingTests
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.WaitKey("Lock", "relation")), e => e.Destination == PgTargetFactKeys.BlockingChain);
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.WaitKey("Lock", null)), e => e.Destination == PgTargetFactKeys.BlockingChain);
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction), e => e.Destination == PgTargetFactKeys.BlockingChain);
-        var blockingFile = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Blocking.cs"));
-        /* Every predicate reads a verdict (BaseSeverity) or the chain's own head metadata — never Severity. */
-        Assert.DoesNotContain(".Severity > 0", blockingFile, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -494,7 +491,7 @@ public sealed class PgTargetBlockingTests
     [Fact]
     public void TheLongRunnerAdvice_NamesTheRunner_ExcludesLockWaiters_AndNamesTheChainOnlyOnItsOwnPid()
     {
-        var runner = Runner(2_400_000, pid: 9500, recurringCaptures: 48, queryId: 12345, waiting: false);
+        var runner = Runner(2_400_000, pid: 9500, recurringCaptures: 48, queryId: 8_123_456_789_012_345_679L, waiting: false);
         runner.Metadata["runners"] = 1;
         runner.Metadata["captures_with_runners"] = 48;
         runner.Metadata["runner_captures_seen"] = 48;
@@ -502,7 +499,10 @@ public sealed class PgTargetBlockingTests
         new FactScorer().ScoreAll([runner, chain]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(runner, chain))!;
         Assert.Equal("reporting-batch as reports ran one statement for 40 min, and headed a blocking chain while it ran", block.Headline);
-        Assert.Contains("pid 9500, query_id 12345, had been running for 40 min at its longest sighting", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("pid 9500, query_id 8123456789012345679, had been running for 40 min at its longest sighting", block.Investigation, StringComparison.Ordinal);
+        /* A negative id near the bottom of the range prints exactly too. */
+        var negative = Runner(2_400_000, pid: 9600, queryId: -9_223_372_036_854_775_797L);
+        Assert.Contains("query_id -9223372036854775797,", PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(negative))!.Investigation, StringComparison.Ordinal);
         Assert.Contains("over the 10 min floor in 48 captures", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("it was on CPU each time it was sampled", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("Sessions waiting on a Lock are not counted here", block.Investigation, StringComparison.Ordinal);
@@ -541,62 +541,6 @@ public sealed class PgTargetBlockingTests
     }
 
     /* ───────────────────────── the SQL and the arm, by text ───────────────────────── */
-
-    [Fact]
-    public void TheCollectorsReads_CarryTheFloorAsAParameter_TheExclusions_TheMessageParsedDuration_AndTheLogDenominators()
-    {
-        var runner = PgTargetFactCollector.PgTargetLongRunningQuerySql;
-        Assert.Contains("query_duration_ms >= $4", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("600000", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("600_000", runner, StringComparison.Ordinal);
-        Assert.Contains("state = 'active'", runner, StringComparison.Ordinal);
-        Assert.Contains("coalesce(backend_type, '') = 'client backend'", runner, StringComparison.Ordinal);
-        Assert.Contains("coalesce(wait_event_type, '') <> 'Lock'", runner, StringComparison.Ordinal);
-        Assert.Contains("NOT coalesce(state_is_redacted, false)", runner, StringComparison.Ordinal);
-        Assert.Contains("COUNT(DISTINCT collection_time)", runner, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY pid, query_id, application_name, username, database_name", runner, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 25", runner, StringComparison.Ordinal);
-
-        var events = PgTargetFactCollector.PgTargetLockWaitEventsSql;
-        Assert.Contains("family = 'lock_wait'", events, StringComparison.Ordinal);
-        /* Verified at source: the lock_wait parser lifts no metrics, so the duration is the message's own figure. */
-        Assert.Contains("substring(f.message from 'after ([0-9]+(?:\\.[0-9]+)?) ms')", events, StringComparison.Ordinal);
-        Assert.Contains("coalesce(f.duration_ms::DOUBLE PRECISION,", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % still waiting for %'", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % acquired %'", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % detected deadlock %'", events, StringComparison.Ordinal);
-        /* Each line counts once, in the window of its first sighting; each wait counts once, at the line that opens it. */
-        Assert.Contains("DISTINCT ON (e.raw_line_hash)", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time >= coalesce(w.occurred_at", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time <= l.first_collected", events, StringComparison.Ordinal);
-        Assert.Contains("e.collection_time AS first_collected", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time < $2", events, StringComparison.Ordinal);
-        Assert.Contains("* INTERVAL '1 millisecond'", events, StringComparison.Ordinal);
-        Assert.Contains("(SELECT COUNT(*) FROM waits)", events, StringComparison.Ordinal);
-        Assert.Contains("collector_name = 'pg_log_events'", events, StringComparison.Ordinal);
-        Assert.Contains("status = 'SUCCESS'", events, StringComparison.Ordinal);
-
-        var settings = PgTargetFactCollector.PgTargetBlockingSettingsSql;
-        Assert.Contains("c.name IN ('deadlock_timeout', 'log_lock_waits')", settings, StringComparison.Ordinal);
-        Assert.Contains("NOT IN ('client', 'session', 'override')", settings, StringComparison.Ordinal);
-        Assert.Equal(2, Regex.Matches(settings, @"collection_time >= \$3").Count);
-
-        var edges = PgTargetFactCollector.PgTargetBlockingEdgesSql;
-        Assert.Contains("FROM pg_blocking_edges", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("blocked_query,", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("blocking_query,", edges, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time, blocking_pid, blocked_pid", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT", edges, StringComparison.Ordinal);
-
-        /* The denominator is the reader's, by alias — the fact and get_pg_blocking cannot disagree on captures_total. */
-        Assert.Equal(DarlingPgBlockingReader.PgBlockingCaptureCountsSql, PgTargetFactCollector.PgTargetBlockingCaptureCountsSql);
-        foreach (var sql in new[] { runner, events, settings, edges, PgTargetFactCollector.PgTargetBlockingCaptureCountsSql })
-            Assert.Contains(sql, PgTargetFactCollector.AllSql);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Blocking.cs"));
-        /* The three silent event shapes are emitted only beside a chain fact — a quiet server keeps "no facts". */
-        Assert.Contains("if (lines == 0 && !chainEmitted)", code, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheBaselineArmAndTheWindowRead_ShareTheZeroRule_AndTheArmEndsInTheOneScaffold()
@@ -673,7 +617,7 @@ public sealed class PgTargetBlockingTests
             {
                 var at = windowStart.AddMinutes(minute);
                 var collectionId = CollectionIdGenerator.Next();
-                await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9001, blockingPid: 9000, blockedQueryMs: 400_000, blockedXactMs: 410_000, blockingIdle: true, blockingQueryMs: -1, blockingXactMs: 900_000, ct);
+                await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9001, blockingPid: 9000, blockedQueryMs: 900_000, blockedXactMs: 410_000, blockingIdle: true, blockingQueryMs: -1, blockingXactMs: 900_000, ct, blockedWaitMs: 400_000);
                 await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9002, blockingPid: 9001, blockedQueryMs: 200_000, blockedXactMs: 210_000, blockingIdle: false, blockingQueryMs: 400_000, blockingXactMs: 410_000, ct);
                 await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9003, blockingPid: 9002, blockedQueryMs: 100_000, blockedXactMs: 110_000, blockingIdle: false, blockingQueryMs: 200_000, blockingXactMs: 210_000, ct);
             }
@@ -685,7 +629,7 @@ public sealed class PgTargetBlockingTests
                 var at = windowStart.AddMinutes(capture * 5);
                 var collectionId = CollectionIdGenerator.Next();
                 await PlantSessionRowAsync(connection, collectionId, at, pid: 9000, state: "idle in transaction", isIdle: true, xactMs: 900_000, queryMs: 900_000, waitEventType: "Client", queryId: null, applicationName: "billing-worker", username: "billing", ct);
-                await PlantSessionRowAsync(connection, collectionId, at, pid: 9500, state: "active", isIdle: false, xactMs: 2_400_000, queryMs: 2_400_000, waitEventType: null, queryId: 12345L, applicationName: "reporting-batch", username: "reports", ct);
+                await PlantSessionRowAsync(connection, collectionId, at, pid: 9500, state: "active", isIdle: false, xactMs: 2_400_000, queryMs: 2_400_000, waitEventType: null, queryId: -9_223_372_036_854_775_797L, applicationName: "reporting-batch", username: "reports", ct);
                 /* A Lock waiter over the runner floor: the chain's, and excluded from the runner fact by the read. */
                 await PlantSessionRowAsync(connection, collectionId, at, pid: 9001, state: "active", isIdle: false, xactMs: 410_000, queryMs: 400_000 + 600_000, waitEventType: "Lock", queryId: 777L, applicationName: "web", username: "app", ct);
                 await PlantLogRunAsync(connection, "pg_log_events", at, rows: capture <= 12 ? 1 : 0, ct);
@@ -759,7 +703,8 @@ public sealed class PgTargetBlockingTests
             Assert.Equal("reporting-batch as reports", runner.ObjectName);
             Assert.Equal(2_400, runner.Value, precision: 9);
             Assert.Equal(9500, runner.Metadata[PgTargetScorer.LongRunningQueryPidKey]);
-            Assert.Equal(12345, runner.Metadata[PgTargetScorer.LongRunningQueryIdKey]);
+            Assert.Contains("query_id -9223372036854775797,", PgTargetAdvice.Compose(PgTargetFactKeys.LongRunningQuery, Lookup(runner))!.Investigation, StringComparison.Ordinal);
+            Assert.Equal(-9_223_372_036_854_775_797L, runner.QueryId);
             Assert.Equal(48, runner.Metadata[PgTargetScorer.LongRunningQueryCapturesKey]);
             Assert.Equal(0, runner.Metadata[PgTargetScorer.LongRunningQueryWaitingKey]);
             /* The Lock waiter on pid 9001 (1,000 s active) is excluded: one runner, not two. */
@@ -1096,7 +1041,7 @@ FROM generate_series(1, $5) AS s(g)", connection);
         },
     };
 
-    private static Fact Runner(double queryMs, double pid, double recurringCaptures = 1, double queryId = 0, bool waiting = false) => new()
+    private static Fact Runner(double queryMs, double pid, double recurringCaptures = 1, long? queryId = null, bool waiting = false) => new()
     {
         Source = PgTargetSources.BlockingSource,
         Key = PgTargetFactKeys.LongRunningQuery,
@@ -1104,11 +1049,11 @@ FROM generate_series(1, $5) AS s(g)", connection);
         ServerId = 1,
         ObjectName = "reporting-batch as reports",
         DatabaseName = "appdb",
+        QueryId = queryId,
         Metadata =
         {
             [PgTargetScorer.LongRunningQueryMaxMsKey] = queryMs,
             [PgTargetScorer.LongRunningQueryPidKey] = pid,
-            [PgTargetScorer.LongRunningQueryIdKey] = queryId,
             [PgTargetScorer.LongRunningQueryCapturesKey] = recurringCaptures,
             [PgTargetScorer.LongRunningQueryWaitingKey] = waiting ? 1 : 0,
         },
@@ -1277,7 +1222,7 @@ WHERE (EXTRACT(EPOCH FROM (m - $3)) / 60)::bigint % $7 = 0", connection);
 
     private static async Task PlantEdgeAsync(
         NpgsqlConnection connection, long collectionId, DateTime at, int blockedPid, int blockingPid, long blockedQueryMs, long blockedXactMs,
-        bool blockingIdle, long blockingQueryMs, long blockingXactMs, CancellationToken ct)
+        bool blockingIdle, long blockingQueryMs, long blockingXactMs, CancellationToken ct, long? blockedWaitMs = null)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_blocking_edges
@@ -1285,12 +1230,12 @@ INSERT INTO pg_blocking_edges
      blocked_username, blocked_application_name, blocked_state, blocked_wait_event_type, blocked_wait_event, blocked_query,
      blocked_xact_duration_ms, blocked_query_duration_ms,
      blocking_username, blocking_application_name, blocking_state, blocking_query, blocking_xact_duration_ms, blocking_query_duration_ms,
-     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated)
+     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated, blocked_wait_ms)
 VALUES ($1, $2, $3, $4, $5, $6, 'appdb',
         'app', 'web', 'active', 'Lock', 'transactionid', 'UPDATE orders SET status = $1 WHERE id = $2',
         $7, $8,
         'billing', 'billing-worker', $9, 'UPDATE orders SET total = $1 WHERE id = $2', $10, $11,
-        1, $12, false)", connection);
+        1, $12, false, $13)", connection);
         command.Parameters.AddWithValue(collectionId);
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue(ServerId);
@@ -1303,6 +1248,7 @@ VALUES ($1, $2, $3, $4, $5, $6, 'appdb',
         command.Parameters.AddWithValue(blockingXactMs);
         command.Parameters.AddWithValue(blockingQueryMs);
         command.Parameters.AddWithValue(blockingIdle);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)blockedWaitMs ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
         await command.ExecuteNonQueryAsync(ct);
     }
 

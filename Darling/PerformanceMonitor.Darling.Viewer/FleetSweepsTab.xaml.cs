@@ -18,11 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Fleet Sweeps (#6390): the fleet sweep engine's record, read only. The Viewer twin of the web's Fleet Sweeps page: the
-/// sweeps inside the picked span (default one hour, as on the web), the selected sweep in full (the newest until one is
-/// selected) and the watch-item worklist. Every read goes through <see cref="ViewerDataService"/>'s Fleet Sweeps reads,
-/// which call the same store reads and presentation builders the web serves, so the two surfaces show the same rows.
-/// Load failures surface on the host status bar via <see cref="StatusChanged"/>.
+/// Fleet Sweeps (#6390): the Viewer twin of the web's Fleet Sweeps page, read only. It shows the sweeps inside the picked
+/// span (default one hour), the selected sweep in full (the newest until one is selected) and the watch-item worklist,
+/// through the same store reads and presentation builders the web serves. Load failures surface via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class FleetSweepsTab : UserControl
 {

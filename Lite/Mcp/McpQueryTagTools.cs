@@ -24,16 +24,12 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The query-tag tools (#5991): Lite's twin of Darling's query-tag and query-tag-rule tools (#5981, #5982), under the same
-/// names, parameters, refusal codes and result shapes. Eight writes (create, update, delete, assign and unassign a tag;
-/// create, update and delete a rule) are served only with <c>mcp_allow_writes</c> (<see cref="McpWritePolicy"/>); the three
-/// reads (<c>list_query_tags</c>, <c>list_query_tag_rules</c>, <c>test_query_tag_rule</c>) are ordinary reads.
-///
-/// <para>Thin over <c>LocalDataService.QueryTags</c> (#5989): every name, colour, depth, duplicate and cycle check is the
-/// shared <see cref="TagTreeRules"/> and every rule check the shared <see cref="QueryTagRuleValidator"/>, run in the store.
-/// <c>test_query_tag_rule</c> hands Lite's sightings to the shared <see cref="QueryTagResolver"/>; there is no second matcher.
-/// A write does not rebuild the tag map: it bumps <c>rules_version</c> and the map's next pass picks it up, and every write
-/// result says so.</para>
+/// The query-tag tools (#5991), Lite's twin of Darling's query-tag and query-tag-rule tools (#5981, #5982), with the same
+/// names, parameters, refusal codes and result shapes. The eight writes are served only with <c>mcp_allow_writes</c>
+/// (<see cref="McpWritePolicy"/>). The three reads are ordinary reads.
+/// <para>Thin over <c>LocalDataService.QueryTags</c> (#5989): validation is the shared <see cref="TagTreeRules"/> and
+/// <see cref="QueryTagRuleValidator"/>, run in the store, and <c>test_query_tag_rule</c> uses the shared
+/// <see cref="QueryTagResolver"/>. A write bumps <c>rules_version</c> for the tag map's next pass.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpQueryTagTools
@@ -499,7 +495,8 @@ public sealed class McpQueryTagTools
             };
             if (truncated)
             {
-                result["message"] = string.Create(CultureInfo.InvariantCulture, $"Only the first {MaxListedAssignments} hand assignments are listed; assignment_count on each tag is complete.");
+                /* #12912: not `message`, which stands for an answer with no data. */
+                result["truncation_note"] = string.Create(CultureInfo.InvariantCulture, $"Only the first {MaxListedAssignments} hand assignments are listed; assignment_count on each tag is complete.");
             }
 
             if (snapshot.Tags.Count == 0)

@@ -139,7 +139,7 @@ public sealed class AnalysisReadsHeldFamilyLiveTests
             Assert.Equal(2, doc.RootElement.GetProperty("comparison").GetProperty("fact_count").GetInt32());
             Assert.Equal(
                 new[] { TimeBudgetFamilies.QuickKey, TimeBudgetFamilies.OtherKey }.Order(StringComparer.Ordinal),
-                TimeBudgetStore.FactKeys(doc.RootElement).Order(StringComparer.Ordinal));
+                TimeBudgetStore.ComparedKeys(doc.RootElement).Order(StringComparer.Ordinal));
 
             /* So it is not a new issue, a resolved one, or a move in either direction, and the facts both windows read
                are scored without it on both sides. */

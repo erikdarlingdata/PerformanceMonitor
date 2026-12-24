@@ -18,22 +18,15 @@ using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>
-/// One database's pass of the Azure ensure for the deadlock or blocked-process session (#4961): the shared session when it is
-/// usable, this install's own when it is not, and back to the shared one once it is usable again. The decisions are
-/// <see cref="AlwaysOnXeAzureEnsure"/>'s, the same for both products; this keeps the choice on the runner and logs what the
-/// pass did.
-/// </summary>
+/// <summary>One database's pass of the Azure ensure for the deadlock or blocked-process session (#4961): the shared session when usable,
+/// this install's own otherwise. The decisions are <see cref="AlwaysOnXeAzureEnsure"/>'s.</summary>
 internal static class DarlingAlwaysOnXeSessions
 {
     /// <summary>The key of one registration in the runner's choice map.</summary>
     internal static string ServerKey(ServerRuntime server) => server.ServerId.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>
-    /// Runs the ensure for one capture in one database, and sets the choice. A failure is logged as a warning, with the caps
-    /// sentence when a create or start failed, and leaves the choice as it was: one broken database or session never blocks
-    /// the rest.
-    /// </summary>
+    /// <summary>Runs the ensure for one capture in one database and sets the choice. A failure is logged as a warning and leaves the choice as it was,
+    /// so one broken database never blocks the rest.</summary>
     internal static async Task<DarlingXeSessions.XeEnsureFailure?> EnsureAsync(
         IAlwaysOnXeDatabase database,
         DarlingCollectorRunner runner,
@@ -119,11 +112,8 @@ internal static class DarlingAlwaysOnXeSessions
         }
     }
 
-    /// <summary>
-    /// The database for one pass: a registration with read-only intent gets a database that opens a second connection, without
-    /// the intent, when a create or a drop needs one (#4961); a registration without the intent gets its own connection alone,
-    /// as before. The caller disposes the result when it is <see cref="IDisposable"/>.
-    /// </summary>
+    /// <summary>The database for one pass: a read-only-intent registration gets a database that opens a second connection without the intent
+    /// when a create or drop needs one (#4961). The caller disposes the result when it is <see cref="IDisposable"/>.</summary>
     internal static IAlwaysOnXeDatabase WithReadOnlyIntent(
         DarlingCollectorRunner runner, ServerRuntime server, string databaseName, IAlwaysOnXeDatabase own) =>
         WithReadOnlyIntent(
@@ -133,11 +123,8 @@ internal static class DarlingAlwaysOnXeSessions
                 ? (withoutIntent, token) => open(server, databaseName, withoutIntent, token)
                 : null);
 
-    /// <summary>
-    /// The same wrapping for a caller with no runner, such as the drop verb: <paramref name="ownConnectionString"/> is the string
-    /// <paramref name="own"/> was opened with. <paramref name="openForTests"/>, when set, replaces the open of the connection
-    /// without the intent, and is called with the string it would open.
-    /// </summary>
+    /// <summary>The same wrapping for a caller with no runner, such as the drop verb. <paramref name="ownConnectionString"/> is the string
+    /// <paramref name="own"/> was opened with. <paramref name="openForTests"/> replaces the open of the no-intent connection.</summary>
     internal static IAlwaysOnXeDatabase WithReadOnlyIntent(
         string ownConnectionString, IAlwaysOnXeDatabase own, Func<string, CancellationToken, Task<IAlwaysOnXeDatabase>>? openForTests = null)
     {

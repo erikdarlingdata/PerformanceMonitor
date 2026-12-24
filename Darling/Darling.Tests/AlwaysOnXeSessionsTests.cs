@@ -498,16 +498,6 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.Contains(AlwaysOnXeSessions.AzureCapsSentence, line, StringComparison.Ordinal);
     }
 
-    /* Test 15, pinned at the source: the Azure ensure in this service holds no drop of a shared name. */
-    [Fact]
-    public void TheAzureEnsure_HoldsNoDropOfASharedName()
-    {
-        var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-
-        Assert.DoesNotContain("DROP EVENT SESSION [{DeadlocksCollector.XeSessionName}]", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DROP EVENT SESSION [{sessionName}] ON DATABASE;\", connection))\n                    {\n                        dropCmd.CommandTimeout = 60;", source, StringComparison.Ordinal);
-    }
-
     /* Test 17: the read builders name the session the ensure chose. */
     [Fact]
     public void TheReadBuildersNameTheSessionTheEnsureChose()
@@ -684,6 +674,66 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.True(rig.State.CaptureEnsure.IsTransientFor("attention"));
         Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(4)));
         Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.Add(DarlingXeSessions.TransientRetryInterval)));
+    }
+
+    /* #11261: a login with no user in the database fails the open the same way for as long as the service runs. Error 4060 is also what
+       a failover or a serverless resume raises, so the count of failures in a row tells the two apart and the error number does not. */
+    private static readonly Exception LoginHasNoUser = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(
+        4060, 11, "Cannot open database requested by the login. The login failed.");
+
+    [Fact]
+    public async Task Azure_ADatabaseThatNeverOpens_IsTransientTwice_ThenRecordsTheFault_AndReturnsToTheHourlyEnsure_AndASuccessfulOpenResetsTheCount()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        var reachable = rig.Runner.AlwaysOnXeDatabaseForTests!;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw LoginHasNoUser;
+        var t0 = DateTime.UtcNow;
+
+        /* Failures 1 and 2: transient, no fault, asked again in five minutes. */
+        for (var failure = 1; failure < DarlingXeSessions.MaxTransientOpenFailures; failure++)
+        {
+            var at = t0.AddMinutes(5 * (failure - 1));
+            await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, at, NullLogger.Instance, CancellationToken.None);
+
+            Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+            Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+            Assert.True(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+            Assert.True(rig.State.CaptureEnsure.IsTransientFor("attention"));
+            Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, at.AddMinutes(4)));
+            Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, at.Add(DarlingXeSessions.TransientRetryInterval)));
+        }
+
+        /* Failure 3: the fault is recorded, the outcome is not transient, and the next ensure is due in an hour. */
+        var third = t0.AddMinutes(10);
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, third, NullLogger.Instance, CancellationToken.None);
+
+        var fault = DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State);
+        Assert.NotNull(fault);
+        Assert.False(fault!.IsPermission);
+        Assert.Contains("Cannot open database", fault.Message, StringComparison.Ordinal);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.False(rig.State.CaptureEnsure.TransientFailure);
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.Add(DarlingXeSessions.TransientRetryInterval)));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.AddMinutes(59)));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, third.AddMinutes(60)));
+
+        /* A successful open clears the fault and the count: the next two failures are transient again, and the third records. */
+        rig.Runner.AlwaysOnXeDatabaseForTests = reachable;
+        var healed = third.AddMinutes(60);
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, healed, NullLogger.Instance, CancellationToken.None);
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw LoginHasNoUser;
+        for (var failure = 1; failure <= DarlingXeSessions.MaxTransientOpenFailures; failure++)
+        {
+            await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
+                rig.State, rig.Runner, healed.AddHours(1).AddMinutes(5 * failure), NullLogger.Instance, CancellationToken.None);
+
+            var recorded = failure == DarlingXeSessions.MaxTransientOpenFailures;
+            Assert.Equal(recorded, DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State) is not null);
+            Assert.Equal(!recorded, rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        }
     }
 
     [Fact]

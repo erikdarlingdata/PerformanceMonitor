@@ -15,10 +15,9 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Free space on the volume that holds Lite's own data folder (#5377). Lite had no check of its own volume:
-/// the FinOps free-space code is about monitored servers. A compaction merge writes its output next to its
-/// inputs and a CHECKPOINT can grow the database file, and on a volume with a couple of GiB free both fail
-/// part way with an I/O error that names neither the cause nor the numbers.
+/// Free space on the volume that holds Lite's own data folder (#5377). A compaction merge writes next to its inputs and
+/// a CHECKPOINT can grow the database file, so a nearly full volume fails them part way with an I/O error that names
+/// neither the cause nor the numbers.
 /// </summary>
 internal static class DataVolumeSpace
 {
@@ -29,11 +28,9 @@ internal static class DataVolumeSpace
     internal const long CompactionHeadroomBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// What a compaction pass leaves free for the main database (#5377): the larger of the flat
-    /// <see cref="CompactionHeadroomBytes"/> and the database file's size. While the merges run the database
-    /// keeps writing (its WAL grows up to the checkpoint threshold, a CHECKPOINT can grow the file by about its
-    /// own size), so merged output may not take the volume down to the flat headroom. A missing or unreadable
-    /// file counts as 0.
+    /// What a compaction pass leaves free for the main database (#5377): the larger of
+    /// <see cref="CompactionHeadroomBytes"/> and the database file's size, because the WAL grows and a CHECKPOINT can grow
+    /// the file by about its own size while merges run. A missing or unreadable file counts as 0.
     /// </summary>
     internal static long CompactionReserveBytes(string databasePath)
     {
@@ -51,11 +48,10 @@ internal static class DataVolumeSpace
     }
 
     /// <summary>
-    /// Bytes available to this user on the volume holding <paramref name="path"/>, or null when they cannot
-    /// be read (a network share has no drive letter, a removed drive, no permission). Null means "unknown",
-    /// and callers treat unknown as enough, so a share is never warned about or blocked on a guess.
-    /// Asks Windows about the folder itself (#5377): the drive root answers for the root volume, and a data
-    /// folder on a mounted volume or a junction lives on another one. The drive root is the fallback.
+    /// Bytes available to this user on the volume holding <paramref name="path"/>, or null when unreadable (network
+    /// share, removed drive, no permission). Callers treat null as enough, so a share is never warned about on a guess.
+    /// Asks Windows about the folder itself (#5377): a data folder on a mounted volume or junction lives on another volume
+    /// than the drive root, which is the fallback.
     /// </summary>
     internal static long? GetAvailableFreeBytes(string path) =>
         GetAvailableFreeBytes(path, GetFolderFreeBytes, GetDriveRootFreeBytes);
@@ -121,8 +117,7 @@ internal static class DataVolumeSpace
 
     /// <summary>
     /// Logs one warning, and returns true, when <paramref name="folder"/>'s volume has less free space than
-    /// <paramref name="neededBytes"/>. Names the folder, the bytes free and the bytes needed, and what needs
-    /// them. Returns false, logging nothing, when there is enough or the free space is unknown.
+    /// <paramref name="neededBytes"/>. False, logging nothing, when there is enough or the free space is unknown.
     /// </summary>
     internal static bool WarnIfLow(
         ILogger? logger, string folder, long neededBytes, string reason, Func<string, long?> availableFreeBytes)

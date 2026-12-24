@@ -17,11 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One long-query completion grid row (#1496): a completed rpc/batch over the duration threshold (with
-/// runtime, CPU, I/O, row count, result) or an <c>attention</c> (a cancelled/timed-out query — duration
-/// NULL, because the attention event's own duration is cancellation-handling time, not query runtime).
-/// Mirrors Lite's <c>LongQueryCompletionRow</c>; event_time is stored naive-UTC, so
-/// <see cref="EventTimeLocal"/> converts to viewer-local via <see cref="ViewerTimeHelper.ForDisplay"/>.
+/// One long-query completion row (#1496): a completed rpc/batch over the duration threshold, or an <c>attention</c>
+/// (cancelled or timed-out query) whose duration is NULL because the event's own duration is cancellation-handling
+/// time. event_time is naive-UTC, so <see cref="EventTimeLocal"/> converts via <see cref="ViewerTimeHelper.ForDisplay"/>.
 /// </summary>
 public sealed class ViewerLongQueryRow : QueryTagRowBase
 {
@@ -69,12 +67,10 @@ public sealed class ViewerLongQueryRow : QueryTagRowBase
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Recent long-running query completions (#1496) for one server, from the BASE
-    /// <c>long_query_completions</c> table (a post-V14 collector has no <c>v_*</c> passthrough view). Same
-    /// windowed shape as the blocking read (event_time DESC, LIMIT 200); the grid applies a view-only
-    /// DESCENDING-by-duration sort. $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter, $5 include_monitor: false (the default) leaves out the monitor's own statements, the rows whose stored
-    /// <c>client_app_name</c> starts with the monitor's program name prefix (#7416 item 11), a prefix match so a user's application
-    /// that merely contains the words is kept.
+    /// Recent long-query completions (#1496) from the base <c>long_query_completions</c> table (no <c>v_*</c> view).
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter, $5 include_monitor: false leaves out rows
+    /// whose <c>client_app_name</c> starts with the monitor's program name prefix (#7416), a prefix match so a user's
+    /// application that merely contains the words is kept.
     /// </summary>
     public static readonly string LongQueryCompletionsSql = $$"""
         SELECT
@@ -113,14 +109,11 @@ public sealed partial class ViewerDataService
     public const int LongQueriesRowCap = 200;
 
     /// <summary>
-    /// Where this server's long_query_completions coverage starts for the window (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first row in
-    /// the window if that is earlier. The grid WINDOWS on <c>collection_time</c>, the probe's own column, but SHOWS
-    /// <c>event_time</c>: the first collection of the XE session stores the events its ring buffer still held, so a row
-    /// collected inside the window can carry an event time from before the coverage. The caller names the earlier of this
-    /// and the earliest event the grid shows (<see cref="ViewerEventDataStart.Of"/>), and the oldest row when the read hit
-    /// <see cref="LongQueriesRowCap"/>. Null when the window holds no row and no logged run, and when it lies wholly before
-    /// the coverage.
+    /// Where long_query_completions coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>. The
+    /// grid windows on <c>collection_time</c> but shows <c>event_time</c>: the first collection of the XE session stores
+    /// events its ring buffer still held, so a row collected inside the window can carry an earlier event time. The
+    /// caller takes the earlier of this and the earliest event shown (<see cref="ViewerEventDataStart.Of"/>), and the
+    /// oldest row when the read hit <see cref="LongQueriesRowCap"/>.
     /// </summary>
     public Task<DateTime?> GetLongQueriesDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("long_query_completions"), serverId, startUtc, endUtc,
@@ -169,12 +162,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The effective enabled state of the opt-in <c>long_query_completions</c> collector for one server,
-    /// resolved from <c>config_collector_schedules</c> (per-server override &gt; fleet override &gt; the
-    /// shared default), so the Long Queries tab can show its "trace is OFF" empty-state banner. Mirrors the
-    /// service's <c>StoreConfigProvider.ResolveSchedule</c> enabled precedence; the shared default for this
-    /// collector is OFF (CollectorScheduleDefaults DefaultEnabled=false — the viewer doesn't reference the
-    /// collector library, so the false default is inlined here rather than read from it).
+    /// The effective enabled state of the opt-in <c>long_query_completions</c> collector for one server, from
+    /// <c>config_collector_schedules</c> (per-server override, then fleet override, then default). Mirrors the service's
+    /// <c>StoreConfigProvider.ResolveSchedule</c>. The viewer does not reference the collector library, so the OFF
+    /// default is inlined here.
     /// </summary>
     public async Task<bool> GetLongQueryTraceEnabledAsync(int serverId, CancellationToken cancellationToken = default)
     {

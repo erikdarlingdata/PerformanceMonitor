@@ -16,13 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects the built-in Default Trace events (file auto-grow/shrink stalls, severe ErrorLog writes,
-    /// schema DDL, security audits, Server Memory Change) via the shared
-    /// <see cref="DefaultTraceEventsCollector"/> definition — the <c>sys.traces</c> +
-    /// <c>sys.fn_trace_gettable</c> server-side read, the curated (config-slice-free) event set, and the
-    /// <c>event_time</c> dedup watermark all live there (the cross-SKU parity contract). Read-only: nothing
-    /// is created or reconfigured on the target, so a disabled default trace simply yields zero rows. Not
-    /// collected on Azure SQL DB (the definition's AppliesTo skips the cycle).
+    /// Collects the built-in Default Trace events via the shared <see cref="DefaultTraceEventsCollector"/> definition.
+    /// Read-only: a disabled default trace yields zero rows. Not collected on Azure SQL DB.
     /// </summary>
     private Task<int> CollectDefaultTraceEventsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, cancellationToken);

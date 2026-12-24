@@ -8,34 +8,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The latch / spinlock contention MCP tools — get_latch_stats, get_spinlock_stats — served over Lite's
-/// DuckDB store. Each wraps the existing latest-snapshot reader (GetLatchStatsSnapshotAsync /
-/// GetSpinlockStatsSnapshotAsync): the per-class / per-spinlock cumulative counters plus the last
-/// collection interval's delta at the most recent collection in the window. STORED reads, no live hit.
-///
-/// <para>
-/// <b>The unknowable row is spelled one way on both SKUs (#3653 A16).</b> Darling's twins are window
-/// AGGREGATES and these are the newest snapshot, so the rows as a whole differ and always have; the keys that
-/// spell "this row's latest interval was unknowable" do not. A restart / first-sample row stores
-/// <c>sample_interval_seconds = 0</c> beside deltas of 0 that were never measured (#3540's marker), and both
-/// SKUs publish it as: the <c>delta_*</c> null (#3642's rule, here since #3702), the per-second rates null,
-/// and <c>interval_seconds</c> null beside them — the why. Before this a caller here read a bare null delta
-/// with nothing to say whether the interval was unknowable or the row was quiet, and Darling's caller read a
-/// null rate beside a delta of 0. <see cref="KnownInterval"/> / <see cref="PerSecond"/> are the rule;
-/// <c>Darling.Tests/McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c>
-/// holds the key set equal per tool. A pre-v60 row that never stored an interval publishes its deltas (they
-/// are real) with <c>interval_seconds</c> and the rates null — the snapshot read has no previous row to LAG
-/// against, so the rate is not knowable from one row and is not invented.
-/// </para>
+/// get_latch_stats and get_spinlock_stats over Lite's DuckDB store: cumulative counters plus the last interval's delta.
+/// <para>A restart or first sample stores <c>sample_interval_seconds = 0</c> with unmeasured 0 deltas (#3540), so
+/// both SKUs publish <c>delta_*</c>, the rates and <c>interval_seconds</c> as null (#3653), by
+/// <see cref="KnownInterval"/> and <see cref="PerSecond"/>. A pre-v60 row keeps its deltas but has no rates.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpLatchSpinlockTools
 {
-    /// <summary>The stored interval as the wire publishes it: the seconds when measured, null when the store
-    /// holds the calculator's 0 marker or (pre-v60) nothing. Darling's reader collapses the same two to null in
-    /// SQL (<c>NULLIF(…, 0)</c> then a LAG that has no predecessor), so <c>interval_seconds</c> reads the same
-    /// on both SKUs; the deltas beside it carry the 0-versus-NULL distinction (null on the marker, real on a
-    /// pre-v60 row).</summary>
+    /// <summary>The stored interval as the wire publishes it: seconds when measured, null for the 0 marker or a pre-v60 row.
+    /// Darling collapses the same two to null in SQL, so <c>interval_seconds</c> reads the same on both SKUs.</summary>
     private static int? KnownInterval(int? sampleIntervalSeconds) =>
         sampleIntervalSeconds is int seconds && seconds > 0 ? seconds : null;
 
@@ -88,7 +70,7 @@ public sealed class McpLatchSpinlockTools
                 hours_back,
                 /* #3541 A10: hours_back here is the span SEARCHED for the newest snapshot (its description says
                    so); the snapshot's own clock and its distance from the anchor are what make that honest. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 /* #3653: the page described as a page, on the #3594 names — latch_count read as the snapshot's
                    population and was the cap. */
@@ -162,7 +144,7 @@ public sealed class McpLatchSpinlockTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 spinlocks_returned = page.Count,
                 truncated,

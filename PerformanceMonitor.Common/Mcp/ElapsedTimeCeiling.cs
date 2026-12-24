@@ -10,9 +10,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The ceiling of <c>sys.dm_exec_requests.total_elapsed_time</c>: a 32-bit int that stops at 2147483647 ms (24 days 20:31:23.647)
-/// for a request that has run longer. The collector stores the value and its formatted text as the engine gave them, so a
-/// reader that passes them through asserts an exact duration that is not a measurement. A row at the ceiling answers both
-/// fields null with <see cref="Note"/> instead.
+/// for a request that has run longer. A reader that passes the stored value through asserts an exact duration that is not a
+/// measurement, so a row at the ceiling answers both fields null with <see cref="Note"/>.
 /// </summary>
 public static class ElapsedTimeCeiling
 {

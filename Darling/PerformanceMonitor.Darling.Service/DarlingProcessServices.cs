@@ -19,9 +19,8 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The process-wide singletons and the three hosted services Program.cs registers (#5950). Extracted from the
-/// top-level statements so a test builds the SAME container production does and resolves from it (the shared
-/// baseline cache a host receives is the instance the others receive), instead of searching Program.cs for text.
+/// The process-wide singletons and the three hosted services Program.cs registers (#5950). Extracted so a test builds the
+/// same container production does.
 /// </summary>
 internal static class DarlingProcessServices
 {
@@ -184,11 +183,9 @@ internal static class DarlingProcessServices
         Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = DarlingHostBinding.ContentRoot });
 
     /// <summary>
-    /// Puts the rolling file log on the host's loggers (#9747). The provider buffers lines for up to five seconds and writes them on a timer,
-    /// and its Dispose writes what is left. The container disposes what a factory returns and never an instance it was handed, so the
-    /// provider is registered through a factory: an instance registration would lose the lines logged in the last seconds before an exit,
-    /// the <c>collection loop stopped</c> line among them. The container is disposed after the hosted services have stopped, so their
-    /// last lines are in the buffer by then.
+    /// Puts the rolling file log on the host's loggers (#9747). The provider buffers lines up to five seconds and its Dispose
+    /// writes what is left. The container disposes what a factory returns and never a handed-in instance, so it is registered
+    /// through a factory, else the last lines before an exit (the <c>collection loop stopped</c> line) would be lost.
     /// </summary>
     internal static void AddFileLog(ILoggingBuilder logging, DarlingFileLoggerProvider provider) =>
         logging.Services.AddSingleton<ILoggerProvider>(_ => provider);

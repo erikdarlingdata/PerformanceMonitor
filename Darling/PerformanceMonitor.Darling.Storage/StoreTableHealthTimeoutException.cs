@@ -15,10 +15,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// A store table health read that ran past its <see cref="StorageCommandDeadlines.McpReadSeconds"/> limit (#8806). Npgsql words its own
-/// client deadline as "Exception while reading from stream", which does not say a limit tripped, so
-/// <see cref="DarlingStoreTableHealthReader"/> turns both shapes of a deadline trip (the store's <c>statement_timeout</c> 57014 and the
-/// client's <c>CommandTimeout</c>) into this exception. Its <see cref="Exception.Message"/> is the sentence the MCP tool, the web page and
-/// the Viewer tab show. A caller that cancelled its own token never gets this: that stays an <see cref="OperationCanceledException"/>.
+/// client deadline as "Exception while reading from stream", so <see cref="DarlingStoreTableHealthReader"/> turns both deadline shapes (the
+/// store's <c>statement_timeout</c> 57014 and the client's <c>CommandTimeout</c>) into this exception, whose <see cref="Exception.Message"/> is
+/// the sentence the MCP tool, web page and Viewer tab show. A caller that cancelled its own token gets an <see cref="OperationCanceledException"/>.
 /// </summary>
 public sealed class StoreTableHealthTimeoutException : Exception
 {

@@ -56,7 +56,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
                 await AssertKeepsItsKeyAndStampIndexAsync(connection, dimTable, ct);
             }
 
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await TopVersionAsync(connection, ct));
             bodySucceeded = true;
         }
@@ -94,7 +94,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
             /* V326 and every rung above it run. */
-            Assert.Equal(StorageVersion.SchemaVersion - PayloadDimensionSeenForeignKeyDrop.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(PayloadDimensionSeenForeignKeyDrop.Version), applied);
             foreach (var dimTable in PayloadDimensions.DimTables)
             {
                 Assert.False(await KeyPresentAsync(connection, dimTable, ct));
@@ -102,7 +102,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             }
 
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await TopVersionAsync(connection, ct));
 
             /* The rung runs again on a store that already lacks the keys. */
@@ -177,14 +177,14 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             /* The retry of the start: the lock is free and the rung applies. */
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(StorageVersion.SchemaVersion - PayloadDimensionSeenForeignKeyDrop.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(PayloadDimensionSeenForeignKeyDrop.Version), applied);
             foreach (var dimTable in PayloadDimensions.DimTables)
             {
                 Assert.False(await KeyPresentAsync(connection, dimTable, ct));
             }
 
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally
@@ -221,7 +221,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
 
             Assert.Equal(0, applied);
             Assert.False(await KeyPresentAsync(connection, PayloadDimensions.QueryPlanDimTable, ct), log.Joined);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(before, await StampFingerprintAsync(connection, ct));
             var named = LinesNaming(log);
             Assert.Single(named);
@@ -281,7 +281,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
 
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.False(await KeyPresentAsync(connection, PayloadDimensions.QueryTextDimTable, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally

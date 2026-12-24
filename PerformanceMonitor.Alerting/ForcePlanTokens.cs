@@ -11,9 +11,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The spellings and grading the forced-plan-failure alert reasons about (#2157), fixed here so the
-/// engine, both apps' stores, and the mute-rule surface reference one string each — the same discipline
-/// <see cref="DatabaseStateTokens"/> exists for.
+/// The spellings and grading the forced-plan-failure alert reasons about (#2157), so the engine, both apps' stores and
+/// the mute-rule surface share one string each, as <see cref="DatabaseStateTokens"/> does.
 /// </summary>
 public static class ForcePlanTokens
 {
@@ -21,9 +20,8 @@ public static class ForcePlanTokens
     public const string MetricName = "Forced Plan Failing";
 
     /// <summary>
-    /// Per-object alert key prefix. The alerting unit is one FORCED PLAN, not one server: two plans
-    /// failing on the same database are two independent conditions that resolve independently, so the
-    /// cooldown and active-set keys have to carry the plan identity.
+    /// Per-object alert key prefix. The unit is one forced plan, not one server: two failing plans on one database
+    /// resolve independently, so the cooldown and active-set keys carry the plan identity.
     /// </summary>
     public const string KeyPrefix = "forceplan:";
 
@@ -32,21 +30,15 @@ public static class ForcePlanTokens
     public const string Auto = "AUTO";
 
     /// <summary>
-    /// Query Store's sentinel for "no failure recorded" in <c>last_force_failure_reason_desc</c>. Treated
-    /// as no reason rather than a reason named NONE — a row can carry it while the counter still rose, and
-    /// rendering "Reason: NONE" would read as though the engine declined to say.
+    /// Query Store's sentinel for "no failure recorded" in <c>last_force_failure_reason_desc</c>. Treated as no reason,
+    /// because a row can carry it while the counter still rose and "Reason: NONE" reads as the engine declining to say.
     /// </summary>
     public const string NoFailureReason = "NONE";
 
     /// <summary>
-    /// Severity for a failure rise. Deliberately WARNING for every rise, with no Critical tier:
-    ///
-    /// <para>A failing force is not an outage — the query still runs, on the optimizer's plan — so the
-    /// honest grading is "somebody's mitigation is silently not working", which is a warning. A Critical
-    /// tier would need evidence about which reasons or rates actually correlate with harm, and inventing
-    /// thresholds without that evidence is how alert streams become noise nobody reads. If field data
-    /// later shows a class that IS urgent (a MANUAL force failing on a hot query, say), grade it then and
-    /// say what the data was.</para>
+    /// Severity for a failure rise: Warning for every rise, with no Critical tier. A failing force is not an outage, the
+    /// query still runs on the optimizer's plan, and a Critical tier would need evidence of which reasons or rates
+    /// correlate with harm.
     /// </summary>
     public static AlertSeverityLevel SeverityFor(ForcePlanFailureInfo _) => AlertSeverityLevel.Warning;
 

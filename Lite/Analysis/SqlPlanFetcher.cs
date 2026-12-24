@@ -23,9 +23,8 @@ public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
     }
 
     /// <summary>
-    /// The Query Store plan of <paramref name="planId"/> (#5630), for the PLAN_REGRESSION inputs check. A short
-    /// connect timeout keeps an unreachable server from holding the analysis pass; the caller also bounds each
-    /// fetch with its own timeout and token.
+    /// The Query Store plan of <paramref name="planId"/> (#5630) for the PLAN_REGRESSION inputs check. A short connect timeout
+    /// keeps an unreachable server from holding the analysis pass, and the caller also bounds each fetch.
     /// </summary>
     public async Task<string?> FetchQueryStorePlanXmlAsync(
         int serverId, string databaseName, long planId, CancellationToken cancellationToken)
@@ -53,9 +52,9 @@ SELECT query_plan
 FROM sys.dm_exec_query_plan(CONVERT(varbinary(64), @plan_handle, 1))";
 
     /// <summary>
-    /// The plan of one statement of the batch (#9195): the same plan_handle, narrowed by the statement's byte offsets
-    /// into the batch text. <c>@statement_end_offset</c> of -1 runs to the end of the batch. The text DMV returns the
-    /// plan as <c>nvarchar(max)</c>, which the live plan read takes in chunks like the batch plan's <c>xml</c>.
+    /// The plan of one statement of the batch (#9195): the same plan_handle narrowed by the statement's byte offsets into the
+    /// batch text. <c>@statement_end_offset</c> of -1 runs to the end of the batch. The text DMV returns the plan as
+    /// <c>nvarchar(max)</c>, read in chunks like the batch plan's <c>xml</c>.
     /// </summary>
     internal const string StatementPlanSql = @"
 SET NOCOUNT ON;

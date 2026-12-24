@@ -13,22 +13,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Persistence boundary for alert mute rules. The shared <c>MuteRuleService</c>
-/// keeps the in-memory cache + matching; this store does persistence only.
-/// Implemented per-app:
-///   Lite      → DuckDB <c>config_mute_rules</c> (async row-level CRUD).
-///   Dashboard → <c>alert_mute_rules.json</c> (synchronous whole-file rewrite,
-///               wrapped in completed tasks).
-/// Insert/Update are kept SEPARATE (not a single Upsert) to preserve Lite's
-/// exact SQL — INSERT throws on a duplicate id, UPDATE is a narrow update.
-///
-/// <para><b>Every member THROWS on a store failure, reads included.</b> An empty result from
-/// <see cref="LoadAllAsync"/> means the store holds no rules, and nothing else. An implementation that
-/// swallowed a failed read and returned empty would make those two answers one value, and
-/// <see cref="MuteRuleService.LoadAsync"/> replaces its live cache with whatever it is handed — so the
-/// swallow would un-mute every rule an operator has in force on a store blip, which is the outcome a
-/// permanent rule is chosen to avoid. Throwing instead makes the reload skip its cache assignment, so the
-/// set already loaded stays in force; each caller decides how loudly to report the event.</para>
+/// Persistence boundary for alert mute rules. The shared <c>MuteRuleService</c> keeps the cache and matching. Lite stores
+/// DuckDB <c>config_mute_rules</c>, Dashboard <c>alert_mute_rules.json</c>. Insert and Update are separate to keep
+/// Lite's SQL: INSERT throws on a duplicate id, UPDATE is narrow.
+/// <para>Every member throws on a store failure, reads included. <see cref="MuteRuleService.LoadAsync"/> replaces its
+/// cache with what it is handed, so a failed read returning empty would un-mute every rule. Throwing keeps the loaded
+/// set in force.</para>
 /// </summary>
 public interface IMuteRuleStore
 {

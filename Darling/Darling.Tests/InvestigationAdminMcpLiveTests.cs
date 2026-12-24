@@ -48,12 +48,6 @@ public sealed class InvestigationAdminMcpLiveTests
         return Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
-    private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
-    {
-        await using var command = source.CreateCommand(sql);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
     private static async Task<long> PendingNoteAsync(NpgsqlDataSource owner, string text, CancellationToken ct) =>
         long.Parse((await ScalarAsync(owner,
             $"INSERT INTO config.investigation_notes (server_id, note_text, author) VALUES ({ServerId}, '{text}', 'agent:planted') RETURNING note_id", ct))!,

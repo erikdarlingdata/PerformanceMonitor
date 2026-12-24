@@ -310,4 +310,79 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
             return 0;
         });
     }
+
+    /* #11361: a capture with the two alerts the Severe Error alert cannot stand in for (severity 19 and error 825), each telling an operator.
+       Every other required severity and error is missing, so the only question is whether the Severe Error alert covers them. */
+    private static async Task SeedPartialCaptureAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string name, DateTime at)
+    {
+        foreach (var (alertId, severity, message) in new[] { (1, 19, 0), (2, 0, 825) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"INSERT INTO collect.agent_alerts
+(collection_id, collection_time, server_id, server_name, alert_id, alert_name, enabled, event_source, message_id, severity,
+ delay_between_responses, occurrence_count, has_notification, operator_count)
+VALUES ($1,$2,$3,$4,$5,$6,TRUE,'MSSQLSERVER',$7,$8,300,0,1,1)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, name, alertId, "alert " + alertId, message, severity);
+        }
+    }
+
+    private static async Task SetSevereErrorSwitchAsync(NpgsqlDataSource postgres, bool on, CancellationToken ct)
+    {
+        await using var command = postgres.CreateCommand(
+            $"INSERT INTO config.config_alert_settings (id, severe_error_enabled) VALUES (1, {(on ? "TRUE" : "FALSE")}) ON CONFLICT (id) DO UPDATE SET severe_error_enabled = EXCLUDED.severe_error_enabled");
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    [Fact]
+    public async Task TheSweep_CountsNoGapForWhatTheSevereErrorAlertCovers_AndFiresWhenItIsOff()
+    {
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            await SeedPartialCaptureAsync(connection, ct, ServerId, Name, DateTime.UtcNow.AddMinutes(-5));
+        }, async (postgres, ct) =>
+        {
+            /* The Severe Error alert is off on a fresh store: severities 20 to 25 and errors 823 and 824 are gaps, and the alert fires. */
+            var off = new DarlingSelfAlertTests.Harness { AgentAlertSetupEnabled = true, Now = DateTime.UtcNow };
+            Assert.Equal(1, await Sweep(off.Build(), off, postgres, ct));
+            Assert.Contains("No alert for severity 20, 21, 22, 23, 24, 25.", off.Deliverer.Outcomes.Single(o => o.MetricName == "Agent Alert Gaps").DetailText, StringComparison.Ordinal);
+
+            /* Switched on, the Severe Error alert pages for those, so the same capture has nothing left to report. */
+            await SetSevereErrorSwitchAsync(postgres, true, ct);
+            var on = new DarlingSelfAlertTests.Harness { AgentAlertSetupEnabled = true, Now = DateTime.UtcNow };
+            Assert.Equal(0, await Sweep(on.Build(), on, postgres, ct));
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task TheFleetRead_DropsTheGapsTheSevereErrorAlertCovers_ForACoveredServerOnly()
+    {
+        const int otherId = 424243;
+        const string otherName = "AGENT-GAPS-MUTED";
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, otherId, otherName, ct);
+            var at = DateTime.UtcNow.AddMinutes(-5);
+            await SeedPartialCaptureAsync(connection, ct, ServerId, Name, at);
+            await SeedPartialCaptureAsync(connection, ct, otherId, otherName, at);
+            /* A mute of the Severe Error alert for the second server only: it is not covered. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"INSERT INTO config_mute_rules (id, enabled, created_at_utc, server_id, server_name, metric_name, reason, action)
+VALUES ('muted', TRUE, now() AT TIME ZONE 'utc', $1, $2, 'Severe Error', 'test', 'mute')", otherId, otherName);
+        }, async (postgres, ct) =>
+        {
+            /* Switch off: both servers show both gaps. */
+            var before = await DarlingFleetReader.ReadAgentAlertGapsAsync(postgres, DateTime.UtcNow, ct);
+            Assert.Equal(["missing_severity_alerts", "missing_error_alerts"], before[ServerId].Select(g => g.Code).ToArray());
+            Assert.Equal(["missing_severity_alerts", "missing_error_alerts"], before[otherId].Select(g => g.Code).ToArray());
+
+            await SetSevereErrorSwitchAsync(postgres, true, ct);
+            var after = await DarlingFleetReader.ReadAgentAlertGapsAsync(postgres, DateTime.UtcNow, ct);
+
+            /* The covered server drops severities 20 to 25 and errors 823 and 824, which was all that was missing. The muted one keeps them. */
+            Assert.False(after.ContainsKey(ServerId));
+            Assert.Equal(["missing_severity_alerts", "missing_error_alerts"], after[otherId].Select(g => g.Code).ToArray());
+            Assert.Contains("severity 20, 21, 22, 23, 24, 25", after[otherId][0].Message, StringComparison.Ordinal);
+            Assert.Contains("823", after[otherId][1].Message, StringComparison.Ordinal);
+            return 0;
+        });
+    }
 }

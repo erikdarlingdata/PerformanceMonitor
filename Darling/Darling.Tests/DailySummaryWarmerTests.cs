@@ -9,10 +9,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -239,6 +242,46 @@ public sealed class DailySummaryWarmerTests
 
         Assert.Empty(harness.Warmed);
         Assert.Equal(Warmers.RetryDelay, harness.Delays[1]);
+    }
+
+    /// <summary>#11710: the warm read is the service's own, so each server it warms counts in the route's background_admitted and
+    /// never in admitted. A visitor's read of the same route then counts in admitted alone. The answer's admission rows carry both
+    /// counts, background_admitted on every row (0 when none).</summary>
+    [Fact]
+    public async Task Pass_CountsEachServerAsABackgroundAdmission_AndAVisitorOnTheRouteStillCountsAsAdmitted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admission = new ReadAdmission(TimeProvider.System, TimeSpan.Zero, null, maxHeavyReads: 1);
+        var warmer = Warmers.Create(servers: () => TwoServers, warm: (_, _, _) => Task.CompletedTask, enabled: () => true, admission: admission);
+
+        var pass = await Warmers.RunPassAsync(warmer, ct);
+
+        Assert.Equal(2, pass.Warmed);
+        var route = Assert.Single(admission.Stats().Routes);
+        Assert.Equal(("web", DailySummaryWarmer.Route, 0L, 2L), (route.Surface, route.Route, route.Admitted, route.BackgroundAdmitted));
+
+        /* Each visitor read runs in a flow of its own, as a request does. */
+        using (var visitor = await Task.Run(() => admission.AdmitAsync(ReadSurface.Web, DailySummaryWarmer.Route, ReadWindowBand.Longer, ct), ct))
+        {
+            Assert.True(visitor.MayRun);
+        }
+
+        using (var other = await Task.Run(() => admission.AdmitAsync(ReadSurface.Web, "get_wait_stats", ReadWindowBand.Longer, ct), ct))
+        {
+            Assert.True(other.MayRun);
+        }
+
+        var answer = JsonNode.Parse(JsonSerializer.Serialize(DarlingMcpReadLatencyTools.AdmissionObject(admission)))!;
+        var rows = answer["routes"]!.AsArray().Select(r => r!.AsObject()).ToDictionary(r => r["route"]!.GetValue<string>());
+        long Count(string name, string field)
+        {
+            var node = rows[name][field];
+            Assert.NotNull(node);
+            return node.GetValue<long>();
+        }
+
+        Assert.Equal((1L, 2L), (Count(DailySummaryWarmer.Route, "admitted"), Count(DailySummaryWarmer.Route, "background_admitted")));
+        Assert.Equal((1L, 0L), (Count("get_wait_stats", "admitted"), Count("get_wait_stats", "background_admitted")));
     }
 
     [Fact]

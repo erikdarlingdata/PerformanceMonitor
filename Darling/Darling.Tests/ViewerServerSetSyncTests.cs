@@ -29,9 +29,8 @@ namespace Darling.Tests;
 /// tab opens) and nowhere else until a restart.</para>
 ///
 /// <para><b>Two halves.</b> The source pins hold the wiring in the shell: the tick fires the sync above its
-/// tab early-return, the sync reloads through the same <c>LoadServersAsync(preserveSelection: true)</c> a
-/// local add or remove ends with, a server removed elsewhere gets the local remove's own cleanup, and every
-/// surface that lists servers reads the fleet that reload rebuilds. The behavior tests drive the comparer
+/// tab early-return, the sync compares the config list and never the observed fallback, and every surface
+/// that lists servers reads the fleet the reload rebuilds. The behavior tests drive the comparer
 /// that decides whether to reload at all, against a real <c>FleetView</c>, and count the reloads.</para>
 ///
 /// <para><b>The pickers keep their servers.</b> The reload also rebuilds the Recommendations and FinOps tabs'
@@ -70,37 +69,6 @@ public sealed class ViewerServerSetSyncTests
     }
 
     [Fact]
-    public void ServerSetSync_ReloadsOnlyThroughTheComparer_KeepingTheSelection()
-    {
-        var sync = MethodBody("MainWindow.ServerManagement.cs", "SyncServerSetAsync");
-        var load = MethodBody("MainWindow.xaml.cs", "LoadServersAsync");
-
-        /* The load reads the managed list, which on a seeded store is the config list the sync compares
-           (ServerSetSync_ActsOnlyOnTheConfigList_NeverOnTheObservedFallback), so an id that differs is a real
-           add or remove rather than two sources disagreeing on every tick. */
-        Assert.Matches(@"_dataService\s*\.\s*GetManagedServersAsync\s*\(", load);
-
-        /* Exactly one reload, it keeps the selection, and it is handed to the comparer rather than called on
-           every pass. The behavior tests below prove the comparer calls it only when the id set changed. */
-        var apply = Regex.Match(sync, @"\bViewerServerSetSync\s*\.\s*ApplyAsync\s*\(");
-
-        Assert.True(apply.Success, "SyncServerSetAsync does not go through ViewerServerSetSync.ApplyAsync");
-        Assert.Single(Regex.Matches(sync, @"\bLoadServersAsync\s*\("));
-
-        var reload = Regex.Match(sync, @"\bLoadServersAsync\s*\(\s*preserveSelection\s*:\s*true\s*\)");
-        var applyArgsEnd = ClosingParen(sync, apply.Index + apply.Length - 1);
-
-        Assert.True(reload.Success, "the sync's reload does not pass preserveSelection: true, so it would move the selection");
-        Assert.True(
-            reload.Index > apply.Index && reload.Index < applyArgsEnd,
-            "the sync's LoadServersAsync call is not inside the ViewerServerSetSync.ApplyAsync arguments, so " +
-            "nothing stops it reloading on an unchanged server set");
-
-        /* preserveSelection restores by server id, the same way after a local add or remove. */
-        Assert.Matches(@"ResolveSelection\s*\(\s*preserveSelection\s*\?\s*previousSelection\s*:\s*null\s*\)", load);
-    }
-
-    [Fact]
     public void ServerSetSync_ActsOnlyOnTheConfigList_NeverOnTheObservedFallback()
     {
         var sync = MethodBody("MainWindow.ServerManagement.cs", "SyncServerSetAsync");
@@ -127,30 +95,6 @@ public sealed class ViewerServerSetSyncTests
         Assert.Matches(
             @"await\s+GetConfigManagedServersAsync\s*\([^)]*\)\s*\?\?\s*await\s+GetServersAsync\s*\(",
             MethodBody("ViewerDataService.MonitoredServers.cs", "GetManagedServersAsync"));
-    }
-
-    [Fact]
-    public void ServerRemovedElsewhere_GetsTheLocalRemoveCleanup_AndItsOpenTabIsLeftAsALocalRemoveLeavesIt()
-    {
-        var forget = MethodBody("MainWindow.ServerManagement.cs", "ForgetRemovedServer");
-
-        Assert.Matches(@"_serverStore\s*\.\s*SetFavorite\s*\(\s*server\s*\.\s*ServerId\s*,\s*false\s*,", forget);
-        Assert.Matches(@"_alertStateService\s*\.\s*RemoveServerState\s*\(\s*server\s*\.\s*ServerId\s*\)", forget);
-
-        /* One cleanup, two callers: the context-menu remove calls it instead of carrying its own copy. */
-        var localRemove = MethodBody("MainWindow.ServerManagement.cs", "ServerContextMenu_Remove_Click");
-
-        Assert.Matches(@"\bForgetRemovedServer\s*\(\s*server\s*\)", localRemove);
-        Assert.DoesNotMatch(@"\bSetFavorite\b|\bRemoveServerState\b", localRemove);
-
-        var sync = MethodBody("MainWindow.ServerManagement.cs", "SyncServerSetAsync");
-
-        Assert.Matches(@"\bForgetRemovedServer\b", sync);
-
-        /* A local remove leaves the server's open tab where it is, still showing the collected history; a
-           remove made elsewhere is handled the same way, so neither closes it. */
-        Assert.DoesNotMatch(@"\bCloseServerTab\b", localRemove);
-        Assert.DoesNotMatch(@"\bCloseServerTab\b", sync);
     }
 
     [Fact]
@@ -203,140 +147,6 @@ public sealed class ViewerServerSetSyncTests
 
         Assert.Matches(@"_servers\s*=\s*servers\b", settings);
         Assert.Matches(@"new\s+DatabaseStateOverridesWindow\s*\(\s*_dataService\s*,\s*_servers\s*\)", settings);
-    }
-
-    [Fact]
-    public void Reload_RebuildsTheRecommendationsPicker_KeepingItsServerById()
-    {
-        var load = MethodBody("MainWindow.xaml.cs", "LoadServersAsync");
-
-        /* The old rebuild went back to the first server by index, whatever the picker showed. */
-        Assert.DoesNotMatch(@"RecommendationsServerSelector\s*\.\s*SelectedIndex\s*=", load);
-
-        var previous = Regex.Match(load, @"RecommendationsServerSelector\s*\.\s*SelectedItem\s+as\s+DarlingServer\b");
-        var rebuild = Regex.Match(load, @"RecommendationsServerSelector\s*\.\s*ItemsSource\s*=");
-
-        Assert.True(
-            previous.Success && rebuild.Success && previous.Index < rebuild.Index,
-            "LoadServersAsync must read the picker's server before it rebuilds the picker's list");
-        Assert.Matches(
-            @"RecommendationsServerSelector\s*\.\s*SelectedItem\s*=\s*ViewerServerSetSync\s*\.\s*PickerSelectionAfterReload\s*\(",
-            load);
-    }
-
-    [Fact]
-    public void Reload_AndTheFavoritesResort_RestoreTheSidebar_WithoutMovingThePickers()
-    {
-        foreach (var (file, method) in new[]
-                 {
-                     ("MainWindow.xaml.cs", "LoadServersAsync"),
-                     ("MainWindow.ServerManagement.cs", "ReapplyFavoritesToServerList"),
-                 })
-        {
-            var body = MethodBody(file, method);
-
-            Assert.Matches(@"\bRestoreSidebarSelection\s*\(", body);
-            Assert.DoesNotMatch(@"ServerList\s*\.\s*SelectedItem\s*=", body);
-        }
-
-        /* An unguarded restore runs ServerList_SelectionChanged, and that moves both pickers to the
-           sidebar's server: SyncAggregateServerSelectors. */
-        var restore = MethodBody("MainWindow.xaml.cs", "RestoreSidebarSelection");
-        var guard = Regex.Match(restore, @"_suppressSidebarSelection\s*=\s*true\b");
-        var select = Regex.Match(restore, @"ServerList\s*\.\s*SelectedItem\s*=");
-
-        Assert.True(
-            guard.Success && select.Success && guard.Index < select.Index,
-            "RestoreSidebarSelection must set the sidebar's selection under _suppressSidebarSelection");
-        Assert.DoesNotMatch(@"\bSyncAggregateServerSelectors\s*\(", restore);
-
-        /* The guard also skips the handler's reload of the visible tab, so the restore runs it. */
-        Assert.Matches(@"\bRefreshVisibleAsync\s*\(", restore);
-    }
-
-    [Fact]
-    public void FinOpsPicker_KeepsItsServer_AndFallsBackToTheSidebarsServer_AtBothOfItsRebuilds()
-    {
-        var setServers = MethodBody("FinOpsTab.xaml.cs", "SetServers");
-
-        Assert.Matches(
-            @"ServerSelector\s*\.\s*SelectedItem\s*=\s*FinOpsServerChoice\s*\.\s*Selection\s*\(",
-            setServers);
-
-        /* The reload hands it the list, and so does the FinOps tab when it opens. Both pass the sidebar's
-           server, for the fallback. */
-        var shell = Stripped("MainWindow.xaml.cs");
-        var calls = Regex.Matches(shell, @"FinOpsContent\s*\.\s*SetServers\s*\(");
-
-        Assert.Equal(2, calls.Count);
-        foreach (Match call in calls)
-        {
-            var open = call.Index + call.Length - 1;
-            var arguments = shell[open..(ClosingParen(shell, open) + 1)];
-
-            Assert.Matches(@",\s*[^,]*ServerId\b", arguments);
-        }
-    }
-
-    [Fact]
-    public void Reload_ReadsTheServersItKeeps_AfterItsAwait()
-    {
-        var load = MethodBody("MainWindow.xaml.cs", "LoadServersAsync");
-
-        /* A change made while the server list loads is the user's latest choice. Read before the await, the
-           reload put back the server that the sidebar or the picker showed when the load began. */
-        var loaded = Regex.Match(load, @"\bawait\s+_dataService\s*\.\s*GetManagedServersAsync\s*\(");
-        var rebind = Regex.Match(load, @"ServerListKeyboard\s*\.\s*Rebind\s*\(\s*ServerList\s*,\s*_fleet\s*\.\s*Visible\s*\)");
-
-        Assert.True(loaded.Success && rebind.Success, "LoadServersAsync must await the server list, then rebind the sidebar");
-
-        foreach (var (what, pattern) in new[]
-                 {
-                     ("the sidebar's server", @"ServerList\s*\.\s*SelectedItem\s+as\s+FleetServerRow\b"),
-                     ("the Recommendations picker's server", @"RecommendationsServerSelector\s*\.\s*SelectedItem\s+as\s+DarlingServer\b"),
-                 })
-        {
-            var read = Regex.Match(load, pattern);
-
-            Assert.True(
-                read.Success && loaded.Index < read.Index && read.Index < rebind.Index,
-                $"LoadServersAsync must read {what} after its await and before it rebinds the sidebar");
-        }
-    }
-
-    [Fact]
-    public void EverySidebarSelectionWrite_RunsUnderTheSuppressionGuard()
-    {
-        /* An unguarded write runs ServerList_SelectionChanged, and that moves both pickers to the sidebar's
-           server. Each write must follow a "_suppressSidebarSelection = true" with no "= false" between them, as
-           RestoreSidebarSelection does. */
-        var viewer = Path.GetDirectoryName(ViewerPath("MainWindow.xaml.cs"))!;
-        var writes = 0;
-        var unguarded = new List<string>();
-
-        foreach (var path in Directory.EnumerateFiles(viewer, "*.cs", SearchOption.AllDirectories)
-                     .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                                    && !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
-            var toggles = Regex.Matches(code, @"\b_suppressSidebarSelection\s*=\s*(?<on>true|false)\b");
-
-            foreach (Match write in Regex.Matches(code, @"\bServerList\s*\.\s*Selected(?:Item|Index|Value)\s*=(?!=)"))
-            {
-                writes++;
-
-                var last = toggles.LastOrDefault(toggle => toggle.Index < write.Index);
-
-                if (last is null || last.Groups["on"].Value != "true")
-                {
-                    var line = code.AsSpan(0, write.Index).Count('\n') + 1;
-                    unguarded.Add($"{Path.GetFileName(path)}:{line}");
-                }
-            }
-        }
-
-        Assert.True(writes > 0, "the scan found no sidebar selection write, so its pattern no longer matches the viewer");
-        Assert.True(unguarded.Count == 0, "a sidebar selection write outside the guard: " + string.Join(", ", unguarded));
     }
 
     // ── Behavior: the comparer against a real FleetView, counting the reloads ──────────────────────

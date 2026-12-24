@@ -210,9 +210,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// Toggles between the inline per-server auth UI and the credential-profile picker. When a profile
-    /// is chosen the inline auth radios + all per-mode credential panels are hidden (O-2 — the profile
-    /// fully overrides the server's auth type + creds, so the inline panels are removed, not just ignored).
+    /// Toggles between the inline per-server auth UI and the credential-profile picker. A chosen profile fully overrides the
+    /// server's auth type and credentials, so the inline panels are hidden (O-2).
     /// </summary>
     private void CredentialSource_Changed(object sender, RoutedEventArgs e)
     {
@@ -283,15 +282,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// True when the selected inline mode is one the user can abandon part-way through a sign-in,
-    /// which is what <c>ServerConnectionStatus.UserCancelledMfa</c> records and what the background
-    /// sweep reads to stop retrying.
-    ///
-    /// <para>Both interactive modes, named once. Asked from the radios rather than through
-    /// <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/> because the radio-to-mode mapping
-    /// already exists twice in this file (the Test-Connection builder and the save path) and a third
-    /// copy of it is the drift this file's other comments keep warning about — whereas this pair is
-    /// the two radios, directly.</para>
+    /// True when the inline mode is one the user can abandon mid sign-in (<c>ServerConnectionStatus.UserCancelledMfa</c>, which stops the
+    /// background sweep retrying). Asked from the radios because the radio-to-mode mapping already exists twice in this file.
     /// </summary>
     private bool InteractiveModeSelected =>
         EntraMfaAuthRadio.IsChecked == true || EntraDeviceCodeAuthRadio.IsChecked == true;
@@ -556,11 +548,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// The selected authentication mode, for the log line only.
-    ///
-    /// <para>Named from the radio buttons rather than read back off the connection string, because
-    /// the connection string holds a password and a log line must not. The mode is the part of the
-    /// form that changes which code path failed, and it is the first thing a report needs.</para>
+    /// The selected authentication mode, for the log line only. Named from the radio buttons because the connection string
+    /// holds a password and a log line must not.
     /// </summary>
     private string DescribeSelectedAuthentication()
     {
@@ -588,9 +577,9 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// Asks before Test, the replica Test or Save connects to an edited server whose settings in the dialog are not the ones
-    /// this user confirmed, unless the user typed the password or secret in the dialog (see <see cref="HostConfirmationGate"/>).
-    /// The answer defaults to No. True when nothing needed asking or the user answered Yes.
+    /// Asks before Test, the replica Test or Save connects to an edited server whose dialog settings this user has not
+    /// confirmed, unless the user typed the password or secret in the dialog (<see cref="HostConfirmationGate"/>). The answer
+    /// defaults to No. True when nothing needed asking or the user answered Yes.
     /// </summary>
     private bool ConfirmConnectWithUnconfirmedSettings(bool replica)
     {
@@ -801,9 +790,9 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// Parses the monthly cost box (#7197): blank is 0 (no cost), otherwise a plain decimal number, zero or more,
-    /// in invariant form (the box is filled that way on an edit). No thousands separator is accepted, so "120,50"
-    /// is refused instead of stored as 12050, and "abc", "-5" and "$120" give a message instead of being ignored.
+    /// Parses the monthly cost box (#7197): blank is 0, otherwise a plain decimal number of zero or more in invariant form (the
+    /// box is filled that way on an edit). No thousands separator is accepted, so "120,50" is refused instead of stored as
+    /// 12050.
     /// </summary>
     internal static (decimal Cost, string? Error) ParseMonthlyCostText(string? text)
     {
@@ -953,9 +942,8 @@ public partial class AddServerDialog : Window
            so a DIFFERENT server can already hold the one this save would derive, and both would collect into one
            history. Checked before the connection test, so a save that will be refused does not wait on a login.
 
-           The check runs on a copy that carries the form's identity, not on AddedServer: an edit changes the live
-           server object in place further down, and a refusal after that would leave the running list already
-           renamed. An edit that keeps its id passes even when another server already shares it (a pair saved before
+           The check runs on a copy that carries the form's identity, not on AddedServer, which is the live
+           server object. An edit that keeps its id passes even when another server already shares it (a pair saved before
            this check stays editable), and the same server again reads as already monitored. */
         var isEdit = AddedServer != null && Title == "Edit SQL Server";
         var candidate = new ServerConnection
@@ -1031,42 +1019,44 @@ public partial class AddServerDialog : Window
             if (AddedServer != null && Title == "Edit SQL Server")
             {
                 /* Editing existing server */
-                AddedServer.ServerName = serverName;
-                AddedServer.DisplayName = displayName;
-                AddedServer.AuthenticationType = authenticationType;
-                AddedServer.AzureClientId = authenticationType == AuthenticationTypes.ServicePrincipal
+                /* A copy: a refused or failed save leaves the server that collectors hold as it is (#12972). */
+                var edited = AddedServer.CopyForEdit();
+                edited.ServerName = serverName;
+                edited.DisplayName = displayName;
+                edited.AuthenticationType = authenticationType;
+                edited.AzureClientId = authenticationType == AuthenticationTypes.ServicePrincipal
                     ? (string.IsNullOrWhiteSpace(AzureClientIdBox.Text) ? null : AzureClientIdBox.Text.Trim())
                     : null;
-                AddedServer.AzureTenantId = authenticationType == AuthenticationTypes.ServicePrincipal
+                edited.AzureTenantId = authenticationType == AuthenticationTypes.ServicePrincipal
                     ? (string.IsNullOrWhiteSpace(AzureTenantIdBox.Text) ? null : AzureTenantIdBox.Text.Trim())
                     : null;
-                AddedServer.ManagedIdentityClientId = authenticationType == AuthenticationTypes.ManagedIdentity
+                edited.ManagedIdentityClientId = authenticationType == AuthenticationTypes.ManagedIdentity
                     ? (string.IsNullOrWhiteSpace(ManagedIdentityClientIdBox.Text) ? null : ManagedIdentityClientIdBox.Text.Trim())
                     : null;
-                AddedServer.IsEnabled = EnabledCheckBox.IsChecked == true;
-                AddedServer.TrustServerCertificate = TrustCertCheckBox.IsChecked == true;
-                AddedServer.EncryptMode = GetSelectedEncryptMode();
-                AddedServer.IsFavorite = FavoriteCheckBox.IsChecked == true;
-                AddedServer.Description = DescriptionTextBox.Text.Trim();
-                AddedServer.DatabaseName = string.IsNullOrWhiteSpace(DatabaseNameBox.Text) ? null : DatabaseNameBox.Text.Trim();
-                AddedServer.UtilityDatabase = string.IsNullOrWhiteSpace(UtilityDatabaseBox.Text) ? null : UtilityDatabaseBox.Text.Trim();
-                AddedServer.QueryStoreReplica = string.IsNullOrWhiteSpace(QueryStoreReplicaBox.Text) ? null : QueryStoreReplicaBox.Text.Trim();
-                AddedServer.ReadOnlyIntent = ReadOnlyIntentCheckBox.IsChecked == true;
-                AddedServer.MultiSubnetFailover = MultiSubnetFailoverCheckBox.IsChecked == true;
-                AddedServer.MonthlyCostUsd = monthlyCostValue;
-                AddedServer.AlertDeliveryModeOverride = GetSelectedDeliveryOverride();
+                edited.IsEnabled = EnabledCheckBox.IsChecked == true;
+                edited.TrustServerCertificate = TrustCertCheckBox.IsChecked == true;
+                edited.EncryptMode = GetSelectedEncryptMode();
+                edited.IsFavorite = FavoriteCheckBox.IsChecked == true;
+                edited.Description = DescriptionTextBox.Text.Trim();
+                edited.DatabaseName = string.IsNullOrWhiteSpace(DatabaseNameBox.Text) ? null : DatabaseNameBox.Text.Trim();
+                edited.UtilityDatabase = string.IsNullOrWhiteSpace(UtilityDatabaseBox.Text) ? null : UtilityDatabaseBox.Text.Trim();
+                edited.QueryStoreReplica = string.IsNullOrWhiteSpace(QueryStoreReplicaBox.Text) ? null : QueryStoreReplicaBox.Text.Trim();
+                edited.ReadOnlyIntent = ReadOnlyIntentCheckBox.IsChecked == true;
+                edited.MultiSubnetFailover = MultiSubnetFailoverCheckBox.IsChecked == true;
+                edited.MonthlyCostUsd = monthlyCostValue;
+                edited.AlertDeliveryModeOverride = GetSelectedDeliveryOverride();
 
-                AddedServer.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
+                edited.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
 
                 /* #9640: the write Save makes is shared with the edit_server MCP tool, so the two store an edit the same way. */
-                ServerEditSave.Persist(_serverManager, AddedServer, useProfile, username, password);
+                ServerEditSave.Persist(_serverManager, edited, useProfile, username, password);
             }
             else
             {
                 /* Adding new server */
                 var monthlyCost = monthlyCostValue;
 
-                AddedServer = new ServerConnection
+                var added = new ServerConnection
                 {
                     ServerName = serverName,
                     DisplayName = displayName,
@@ -1098,12 +1088,14 @@ public partial class AddServerDialog : Window
                 if (useProfile)
                 {
                     // Profile-backed: store no per-server secret; the profile supplies credentials.
-                    _serverManager.AddServer(AddedServer, null, null);
+                    _serverManager.AddServer(added, null, null);
                 }
                 else
                 {
-                    _serverManager.AddServer(AddedServer, username, password);
+                    _serverManager.AddServer(added, username, password);
                 }
+
+                AddedServer = added;
             }
 
             if (azureReplicaNote is not null)
@@ -1127,29 +1119,19 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #1828: SizeToContent growth is top-anchored, so expanding a tall auth panel mid-session can
-    /// carry the pinned footer past the bottom of the work area without ever hitting the MaxHeight
-    /// clamp - MaxHeight limits total height, not position. When growth pushes the bottom edge
-    /// off-screen, pull the window up so the footer stays visible: the SizeToContent-friendly form
-    /// of the Dashboard twin's SizeToWorkArea() top-pinning.
-    ///
-    /// <para>#1891: the work area is the one belonging to the monitor this dialog is actually on, not
-    /// the primary monitor's. Both the clamp and the height cap live in the shared
-    /// <see cref="WindowWorkArea"/> so this dialog and the Darling Viewer's twin cannot drift.</para>
+    /// #1828: SizeToContent growth is top-anchored and MaxHeight limits height, not position, so pull the window up when the footer
+    /// goes off-screen. #1891: uses this monitor's work area. <see cref="WindowWorkArea"/> is shared with the Darling Viewer's twin.
     /// </summary>
     private void Dialog_SizeChanged(object sender, SizeChangedEventArgs e) => WindowWorkArea.Clamp(this);
 
     /// <summary>
-    /// The first point at which there is an HWND to ask which monitor we are on, so it is the earliest the
-    /// height cap can be anything better than the primary monitor's. Until now MaxHeight is whatever the
-    /// constructor left, which is the pre-#1891 answer.
+    /// The first point with an HWND to ask which monitor the dialog is on, so the earliest the height cap can be anything
+    /// better than the primary monitor's (#1891).
     /// </summary>
     private void Dialog_SourceInitialized(object sender, EventArgs e) => WindowWorkArea.Clamp(this);
 
     /// <summary>
-    /// Dragging the dialog to a different monitor changes the answer, and nothing else would notice: the
-    /// MaxHeight this replaced was a one-shot XAML binding to the primary monitor evaluated at load and never
-    /// re-read, so a dialog moved to a shorter screen kept the taller screen's cap forever.
+    /// Dragging the dialog to another monitor changes the work area and nothing else would notice (#1891).
     /// </summary>
     private void Dialog_LocationChanged(object sender, EventArgs e) => WindowWorkArea.Clamp(this);
 }

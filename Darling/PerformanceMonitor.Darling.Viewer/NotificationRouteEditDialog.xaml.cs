@@ -18,12 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Add/Edit one notification route (#3598). The match combo is filled from <see cref="AlertFamily.All"/> plus
-/// one "Every analysis finding (Analysis: *)" entry (#7999) and one "Exact metric name…" entry, so the family list on screen IS the closed taxonomy the resolver matches
-/// against and cannot drift from it. Validation is the store's own
-/// (<see cref="ViewerDataService.ValidateNotificationRoute"/>), so a route this dialog accepts is one the
-/// store accepts. Since #5750 the dialog also picks the route's scope (all servers, one server, or a tag) and offers the
-/// every-metric match only while a scope is chosen.
+/// Add/Edit one notification route (#3598). The match combo is filled from <see cref="AlertFamily.All"/> plus an
+/// "Every analysis finding (Analysis: *)" entry (#7999) and an "Exact metric name…" entry, so it cannot drift from the
+/// taxonomy the resolver matches. Validation is <see cref="ViewerDataService.ValidateNotificationRoute"/>. The dialog
+/// picks the route's scope (#5750) and offers the every-metric match only while a scope is chosen.
 /// </summary>
 public partial class NotificationRouteEditDialog : Window
 {
@@ -59,7 +57,12 @@ public partial class NotificationRouteEditDialog : Window
 
     private readonly bool _built;
 
-    /// <summary>The route as edited — the caller persists it.</summary>
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
+    /// <summary>The route as edited — <see cref="Save"/> persists it.</summary>
     public NotificationRouteRow Route { get; private set; }
 
     /// <summary>The route as stored, for the sealed values a blank box keeps (#5366).</summary>
@@ -108,6 +111,7 @@ public partial class NotificationRouteEditDialog : Window
         System.Collections.Generic.IEnumerable<NotificationRouteRow>? allRoutes = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, ValidationText);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -320,7 +324,7 @@ public partial class NotificationRouteEditDialog : Window
            "Analysis: *" to its canonical text (#7999), so the grid and the resolver agree about what kind of route this is. */
         Route.MetricMatch = NotificationRouteKinds.MatchToSave(SelectedMatch(), Route.MetricMatch);
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     // ── The route's own generic URL signing key (#5998) ──

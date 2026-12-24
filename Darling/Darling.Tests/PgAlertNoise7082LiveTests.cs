@@ -438,13 +438,13 @@ public sealed class PgAlertNoise7082LiveTests
             await SeedCpuAsync(h.Connection, ct, oldFigureOnly, now.AddDays(-30), 40, 4, 12);
 
             await using var source = NpgsqlDataSource.Create(h.StoreString);
-            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, provisioned, now, ct));
-            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, serverless, now, ct));
-            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, ceilingOnly, now, ct));
-            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, oldFigureOnly, now, ct));
-            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, newTarget, now, ct));
-            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, twoHourTarget, now, ct));
-            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, 99, now, ct));
+            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, provisioned, now, cancellationToken: ct));
+            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, serverless, now, cancellationToken: ct));
+            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, ceilingOnly, now, cancellationToken: ct));
+            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, oldFigureOnly, now, cancellationToken: ct));
+            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, newTarget, now, cancellationToken: ct));
+            Assert.True(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, twoHourTarget, now, cancellationToken: ct));
+            Assert.False(await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(source, 99, now, cancellationToken: ct));
         });
     }
 }

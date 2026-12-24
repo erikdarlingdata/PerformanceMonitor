@@ -20,12 +20,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7657: the product's <see cref="ISlackSocketModeTransport"/>: <c>auth.test</c> and <c>apps.connections.open</c> over the Slack Web
-/// API with the token as a bearer header, and a <see cref="ClientWebSocket"/> for the Socket Mode connection. Both follow the system
-/// proxy (<see cref="HttpClient.DefaultProxy"/>: the HTTPS_PROXY variables or the operating system's setting), as the alert webhook and
-/// <see cref="SlackBotClient"/> do; the tokens have no proxy setting of their own. A token goes only into the Authorization header of its one call; every text that could echo it (a response body, an
-/// exception message) passes through <see cref="SlackBotClient.Redact"/> first. The API root is injectable, so a test drives the two
-/// Web API calls with a loopback listener.
+/// #7657: the product's <see cref="ISlackSocketModeTransport"/>: <c>auth.test</c> and <c>apps.connections.open</c> over the Slack
+/// Web API with the token as a bearer header, and a <see cref="ClientWebSocket"/> for the connection. Both follow the system
+/// proxy (<see cref="HttpClient.DefaultProxy"/>), as the alert webhook and <see cref="SlackBotClient"/> do. A token goes only
+/// into the Authorization header of its one call, and every text that could echo it passes through
+/// <see cref="SlackBotClient.Redact"/> first. The API root is injectable so a test uses a loopback listener.
 /// </summary>
 public sealed class SlackSocketModeWebApi : ISlackSocketModeTransport
 {

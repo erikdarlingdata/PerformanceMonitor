@@ -284,12 +284,14 @@ public sealed class McpToolGuideHeadsSqlTailMemoryGrantTests
     /// <summary>The per-tool guardrail phrase each head must state.</summary>
     private static readonly (string Tool, string Fact)[] HeadFacts =
     [
-        ("get_resource_semaphore", "TWO READS, per semaphore+pool: grants[] is the NEWEST snapshot"),
+        /* #12522: the first sentence says how this read differs from get_memory_grants, so the grain moved there. */
+        ("get_resource_semaphore", "Same snapshots as get_memory_grants, per semaphore+pool, plus target/max-target ceilings"),
+        ("get_resource_semaphore", "TWO READS: grants[] is the NEWEST snapshot"),
         ("get_resource_semaphore", "window[] aggregates EVERY snapshot"),
         ("get_resource_semaphore", "No rows: unavailable (not_collected first)"),
-        ("get_resource_semaphore", "sample_interval_seconds/interval_known null/false on a restart-marker or pre-column row"),
+        ("get_resource_semaphore", "interval_known false (restart marker or pre-column): zero deltas aren't 'no timeouts'"),
         ("get_memory_grants", "TWO READS: grants[] is the NEWEST snapshot"),
-        ("get_memory_grants", "one row per pool"),
+        ("get_memory_grants", "Per-pool read of the snapshots get_resource_semaphore keeps per semaphore"),
         ("get_memory_grants", "window[] aggregates EVERY snapshot in it, per pool"),
         ("get_memory_grants", "No rows: unavailable (or not_collected first)"),
     ];

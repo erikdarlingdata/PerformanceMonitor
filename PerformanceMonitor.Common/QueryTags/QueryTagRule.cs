@@ -12,9 +12,9 @@ namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
 /// What a rule matches on. <see cref="Application"/>, <see cref="Login"/>, <see cref="Host"/>,
-/// <see cref="Database"/> and <see cref="Object"/> match the whole value; <see cref="Text"/> matches anywhere
-/// in the first <see cref="QueryTagLimits.TextSampleCap"/> characters of the query text; <see cref="TextTag"/>
-/// reads a <c>/* tag:NAME */</c> or <c>-- tag:NAME</c> comment in that text and uses NAME as the tag.
+/// <see cref="Database"/> and <see cref="Object"/> match the whole value. <see cref="Text"/> matches anywhere in the
+/// first <see cref="QueryTagLimits.TextSampleCap"/> characters of the query text. <see cref="TextTag"/> reads a
+/// <c>/* tag:NAME */</c> or <c>-- tag:NAME</c> comment there and uses NAME as the tag.
 /// </summary>
 public enum QueryTagRuleField
 {
@@ -27,14 +27,15 @@ public enum QueryTagRuleField
 #pragma warning restore CA1720
     Text = 5,
     TextTag = 6,
+    /// <summary>A tag a PostgreSQL application wrote into a statement comment (#12363): pattern <c>key=value</c> or <c>key</c> alone. PostgreSQL targets only.</summary>
+    Comment = 7,
 }
 
 /// <summary>
-/// A tag rule. A pattern ignores case and treats <c>*</c> as the only wildcard; it is never a regular
-/// expression. A <see cref="QueryTagRuleField.TextTag"/> rule carries no <paramref name="TagId"/>; every other
-/// rule names the tag it applies.
+/// A tag rule. A pattern ignores case and <c>*</c> is its only wildcard, never a regular expression.
+/// A <see cref="QueryTagRuleField.TextTag"/> rule carries no <paramref name="TagId"/>.
 /// </summary>
-/// <param name="Id">The rule id, the tie-break between rules of equal priority (lower wins).</param>
+/// <param name="Id">The rule id, the tie-break between equal priorities (lower wins).</param>
 /// <param name="Field">What the rule matches on.</param>
 /// <param name="Pattern">The pattern. Unused by a <see cref="QueryTagRuleField.TextTag"/> rule.</param>
 /// <param name="Priority">Lower runs first.</param>
@@ -51,9 +52,8 @@ public sealed record QueryTagRule(
     int? ServerId = null);
 
 /// <summary>
-/// A hand assignment: a tag a user put on one query_hash (<see cref="QueryTagKeyKind.Hash"/>, by
-/// <paramref name="Key"/>) or on one object (<see cref="QueryTagKeyKind.Object"/>, by
-/// <paramref name="ObjectRef"/>). A caller key cannot be assigned by hand.
+/// A tag a user put on one query_hash (<paramref name="Key"/>) or object (<paramref name="ObjectRef"/>). Caller keys cannot be assigned by
+/// hand.
 /// </summary>
 /// <param name="TagId">The tag assigned.</param>
 /// <param name="KeyKind">Hash or Object.</param>
@@ -75,6 +75,8 @@ public enum QueryTagRuleError
     PatternTooLong = 2,
     TextTagNamesTag = 3,
     TagMissing = 4,
+    /// <summary>A <c>comment</c> rule names <c>traceparent</c> or <c>tracestate</c>, which the collector does not keep (#12363).</summary>
+    TraceKeyNotKept = 5,
 }
 
 /// <summary>Validates a <see cref="QueryTagRule"/> before a store saves it.</summary>
@@ -98,6 +100,15 @@ public static class QueryTagRuleValidator
         if (rule.Pattern.Length > QueryTagLimits.MaxPatternLength)
         {
             return QueryTagRuleError.PatternTooLong;
+        }
+
+        if (rule.Field == QueryTagRuleField.Comment)
+        {
+            var eq = rule.Pattern.IndexOf('=', StringComparison.Ordinal);
+            if (PgQueryComment.IsTraceKey(eq < 0 ? rule.Pattern : rule.Pattern[..eq]))
+            {
+                return QueryTagRuleError.TraceKeyNotKept;
+            }
         }
 
         return rule.TagId is null ? QueryTagRuleError.TagMissing : QueryTagRuleError.None;

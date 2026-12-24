@@ -104,7 +104,7 @@ public sealed class StaleSqlServerCpuOverviewTests : IClassFixture<SharedDuckDbF
 
         var root = Parse(await McpHealthTools.GetServerSummary(_dataService, _serverManager, ServerName));
         Assert.Equal(42d, root.GetProperty("cpu_percent").GetDouble());
-        Assert.Equal(cpuAt.ToString("o"), root.GetProperty("cpu_captured_at").GetString());
+        Assert.Equal(DateTime.SpecifyKind(cpuAt, DateTimeKind.Utc).ToString("o"), root.GetProperty("cpu_captured_at").GetString());
     }
 
     [Fact]

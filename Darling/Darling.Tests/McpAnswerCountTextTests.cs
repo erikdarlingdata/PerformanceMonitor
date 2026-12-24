@@ -165,6 +165,7 @@ public sealed class McpAnswerCountTextTests
             IdleInTransactionSamples: 0,
             HorizonHolderSamples: horizonHolderSamples,
             PeakStateDurationMs: 1_000,
+            PeakIdleInTransactionDurationMs: -1,
             PeakXactDurationMs: 1_000,
             PeakQueryDurationMs: 1_000,
             PeakBackendDurationMs: 2_000,

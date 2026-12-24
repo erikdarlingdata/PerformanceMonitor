@@ -80,22 +80,30 @@ internal sealed class CapturingWebhookEndpoint : IDisposable
             while (!_stop.IsCancellationRequested)
             {
                 using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                using var stream = client.GetStream();
-                _bodies.Add(await ReadRequestBodyAsync(stream));
-                if (_onRequest is not null)
+                try
                 {
-                    await _onRequest(_bodies[^1]);
-                }
+                    using var stream = client.GetStream();
+                    _bodies.Add(await ReadRequestBodyAsync(stream));
+                    if (_onRequest is not null)
+                    {
+                        await _onRequest(_bodies[^1]);
+                    }
 
-                var statusCode = _statusSequence is { Length: > 0 }
-                    ? _statusSequence[Math.Min(_bodies.Count, _statusSequence.Length) - 1]
-                    : _statusCode;
-                var responseBody = Encoding.UTF8.GetBytes(_responseBody);
-                var response = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 {statusCode} {(statusCode == 200 ? "OK" : "Error")}\r\nContent-Length: {responseBody.Length}\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(response, _stop.Token);
-                await stream.WriteAsync(responseBody, _stop.Token);
-                await stream.FlushAsync(_stop.Token);
+                    var statusCode = _statusSequence is { Length: > 0 }
+                        ? _statusSequence[Math.Min(_bodies.Count, _statusSequence.Length) - 1]
+                        : _statusCode;
+                    var responseBody = Encoding.UTF8.GetBytes(_responseBody);
+                    var response = Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {statusCode} {(statusCode == 200 ? "OK" : "Error")}\r\nContent-Length: {responseBody.Length}\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(response, _stop.Token);
+                    await stream.WriteAsync(responseBody, _stop.Token);
+                    await stream.FlushAsync(_stop.Token);
+                }
+                catch (IOException)
+                {
+                    /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                       accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                }
             }
         }
         catch (OperationCanceledException) { /* Dispose */ }

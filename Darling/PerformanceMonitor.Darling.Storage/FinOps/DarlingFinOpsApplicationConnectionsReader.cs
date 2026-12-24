@@ -31,10 +31,9 @@ public sealed record ApplicationConnectionUsage(
 public static class DarlingFinOpsApplicationConnectionsReader
 {
     /// <summary>
-    /// Per-application connection counts plus the collected per-app resource + session-status metrics from
-    /// session_stats (last 24h). AVG/MAX over the window for connection/running/sleeping/dormant counts and
-    /// CPU/reads/writes/logical-reads (the resource columns are nullable, so AVG/MAX yield NULL until populated).
-    /// $1 server_id, $2 cutoff.
+    /// Per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24h). AVG and
+    /// MAX over the window for the connection, running, sleeping and dormant counts and the CPU, reads, writes and logical-reads
+    /// columns (nullable, so AVG and MAX yield NULL until populated). $1 server_id, $2 cutoff.
     /// </summary>
     public const string ApplicationConnectionsSql = @"
 SELECT

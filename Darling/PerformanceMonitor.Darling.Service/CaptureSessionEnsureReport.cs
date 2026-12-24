@@ -15,14 +15,12 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8528: what the service's own ensure of the capture sessions (deadlock, blocked process, client timeouts) last found on one
-/// server, read by the Capture Down self-alert beside the store's newest collector rows. Keyed by collector name.
+/// #8528: what the service's ensure of the capture sessions (deadlock, blocked process, client timeouts) last found on one
+/// server, keyed by collector name. The Capture Down self-alert reads it.
 /// </summary>
-/// <param name="RestartedAwaitingRead">The collectors whose session the ensure found stopped or absent and started, and that have not
-/// written a run row since. Their newest SESSION_MISSING row is from before the start, so it is not a capture that is down: the
-/// self-alert holds its verdict for them until the collector reads again.</param>
-/// <param name="Failures">The last ensure failure per collector: a permission denial, or a session the ensure could not start or
-/// create, with what the server said. The self-alert's detail quotes the server's text instead of guessing at a cause.</param>
+/// <param name="RestartedAwaitingRead">Collectors whose session the ensure started and that have written no run row since.
+/// Their newest SESSION_MISSING row predates the start, so the self-alert holds its verdict.</param>
+/// <param name="Failures">The last ensure failure per collector, so the self-alert quotes the server's text.</param>
 public sealed record CaptureSessionEnsureReport(
     IReadOnlyCollection<string> RestartedAwaitingRead,
     IReadOnlyDictionary<string, DarlingXeSessions.XeEnsureFailure> Failures)
@@ -33,10 +31,9 @@ public sealed record CaptureSessionEnsureReport(
         new Dictionary<string, DarlingXeSessions.XeEnsureFailure>(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>
-    /// The collectors whose run found the session stopped while an ensure that failed with a transient error (a timeout, a dropped
-    /// connection) had its retry pending. Nothing is known about the session until that retry, so the self-alert holds its verdict
-    /// for them until the retry has run. A collector is held this way once per run of SESSION_MISSING rows, so a retry that fails
-    /// again leaves the capture to fire.
+    /// The collectors whose run found the session stopped while an ensure that failed with a transient error (a timeout, a
+    /// dropped connection) had its retry pending. The self-alert holds its verdict until the retry has run, once per run of
+    /// SESSION_MISSING rows, so a retry that fails again leaves the capture to fire.
     /// </summary>
     public IReadOnlyCollection<string> AwaitingRetry { get; init; } = Array.Empty<string>();
 
@@ -59,9 +56,9 @@ public sealed record CaptureSessionEnsureReport(
     public IReadOnlyCollection<string> NotCollecting { get; init; } = Array.Empty<string>();
 
     /// <summary>
-    /// The newest run status the service wrote for each capture collector in this process (SUCCESS, PERMISSIONS, ERROR and the
-    /// rest). The store read names only the collectors whose newest row is SESSION_MISSING; this tells a row that read the running
-    /// session from one that read nothing. A collector with no run in this process has no entry.
+    /// The newest run status the service wrote for each capture collector in this process. The store read names only the
+    /// collectors whose newest row is SESSION_MISSING; this tells a row that read the running session from one that read
+    /// nothing. A collector with no run in this process has no entry.
     /// </summary>
     public IReadOnlyDictionary<string, string> LastRowStatuses { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -100,13 +97,10 @@ public sealed record CaptureSessionEnsureReport(
 }
 
 /// <summary>
-/// #8528: what the Capture Down self-alert must not judge yet, per capture collector of one server
-/// (<c>ServerLoopState.CaptureSessionRestarts</c>). A session the ensure started is awaiting its collector's read until that
-/// collector writes a row; a collector whose run found the session stopped while a transient ensure failure awaits its retry is
-/// held until the retry has run. Both holds also lapse by age, so nothing that stops a collector from writing rows, and no retry
-/// that never comes, can hold a verdict for the life of the process. The ensure and the run write it on the sweep's pool thread;
-/// the fleet self-alert pass reads it from another, so each set is a <see cref="ConcurrentDictionary{TKey, TValue}"/>.
-/// In memory only: after a service restart a standing SESSION_MISSING row is judged as it stands.
+/// #8528: what the Capture Down self-alert must not judge yet, per capture collector of one server. A started session
+/// awaits its collector's next row, and a collector with a transient ensure failure waits for the retry. Both holds also
+/// lapse by age. The sweep's pool thread writes and the fleet self-alert pass reads, so each set is a
+/// <see cref="ConcurrentDictionary{TKey, TValue}"/>. In memory only: after a restart a SESSION_MISSING row is judged as it is.
 /// </summary>
 internal sealed class CaptureSessionRestarts
 {
@@ -146,12 +140,10 @@ internal sealed class CaptureSessionRestarts
     public void Mark(string collectorName) => _awaitingRead[collectorName] = DateTime.UtcNow;
 
     /// <summary>
-    /// The collector wrote a run row. A row whose status settles nothing (<see cref="StatusSettles"/>) changes nothing here: the
-    /// collector did not read the session, so a started session still awaits its read and the streak of SESSION_MISSING rows goes
-    /// on. A row that read the session is the collector's own reading after any start, so the session stops awaiting its read.
-    /// A SUCCESS or PERMISSIONS row also ends the streak, and the next missing-session row may ensure at its read and be held for
-    /// a retry again; the SUCCESS of the run that started the session at its read is the exception, because that session has not
-    /// yet been read running without a start.
+    /// The collector wrote a run row. A row whose status settles nothing (<see cref="StatusSettles"/>) changes nothing: the
+    /// session was not read, so a started session still awaits its read and the SESSION_MISSING streak goes on. A row that
+    /// read the session ends the wait. A SUCCESS or PERMISSIONS row also ends the streak, except the SUCCESS of the run that
+    /// started the session at its read, because that session has not yet been read running without a start.
     /// </summary>
     public void RowWritten(string collectorName, string status)
     {
@@ -182,12 +174,10 @@ internal sealed class CaptureSessionRestarts
     }
 
     /// <summary>
-    /// Whether this collector's run may ensure the sessions at its read. Not when an ensure has run since the collector's previous
-    /// row: that ensure looked at every session, so one sweep ensures once whichever collector asks first. Not when the session
-    /// was started at a read <see cref="MaxReadStartsPerWindow"/> times within <see cref="ReadStartWindow"/>. And once per streak of
-    /// SESSION_MISSING rows, which the SUCCESS of a read-time start does not end: a session that is stopped again by the next run
-    /// is left stopped, its row is SESSION_MISSING and Capture Down fires. A session that stays unreadable is ensured by the
-    /// hourly pass and not on every run.
+    /// Whether this collector's run may ensure the sessions at its read. Not when an ensure has run since its previous row
+    /// (one sweep ensures once). Not after <see cref="MaxReadStartsPerWindow"/> read-time starts within
+    /// <see cref="ReadStartWindow"/>. Once per streak of SESSION_MISSING rows, which a read-time start's SUCCESS does not end,
+    /// so a session stopped again stays stopped and Capture Down fires. The hourly pass ensures an unreadable session.
     /// </summary>
     public bool TryBeginReadEnsure(string collectorName, DateTime utcNow)
     {

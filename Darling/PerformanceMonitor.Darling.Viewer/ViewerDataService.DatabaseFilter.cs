@@ -17,12 +17,10 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// #1319: the global database filter parameter for a database-scoped Postgres reader. Each such
-    /// reader's SQL bakes in an always-present predicate of the form
-    /// <c>AND ($n::text[] IS NULL OR database_name = ANY($n))</c> and ALWAYS binds this parameter, so a
-    /// null/empty selection binds SQL NULL and the guard short-circuits to unfiltered (today's behavior).
-    /// A non-empty selection binds a <c>text[]</c> and restricts to those databases. Mirrors the array
-    /// binding in <see cref="ViewerDataService.MonitoredServers"/>' <c>AddTextArray</c>.
+    /// #1319: the global database filter parameter for a database-scoped reader. The SQL always carries
+    /// <c>AND ($n::text[] IS NULL OR database_name = ANY($n))</c> and always binds this, so a null or empty selection binds
+    /// SQL NULL and the guard short-circuits to unfiltered. Mirrors <c>AddTextArray</c> in
+    /// <see cref="ViewerDataService.MonitoredServers"/>.
     /// </summary>
     internal static NpgsqlParameter DatabaseFilterParameter(IReadOnlyList<string>? databases) =>
         new()
@@ -32,9 +30,8 @@ public sealed partial class ViewerDataService
         };
 
     /// <summary>
-    /// The always-present SQL predicate for the global database filter, spliced into a database-scoped
-    /// WHERE clause. <paramref name="column"/> is the (optionally qualified) database-name column and
-    /// <paramref name="paramIndex"/> is the positional index bound by <see cref="DatabaseFilterParameter"/>.
+    /// The always-present predicate for the global database filter. <paramref name="column"/> is the database-name column and
+    /// <paramref name="paramIndex"/> is the position bound by <see cref="DatabaseFilterParameter"/>.
     /// </summary>
     internal static string DatabaseFilterClause(string column, int paramIndex) =>
         $" AND (${paramIndex}::text[] IS NULL OR {column} = ANY(${paramIndex}))";

@@ -24,28 +24,19 @@ using static PerformanceMonitor.Common.McpWriteConfirmation;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Asks the user to confirm Darling's destructive write tools before they run (#9562), through the SDK's multi round-trip flow
-/// (the 2026-07-28 revision, SEP-2322): the call answers "input required" with one yes or no question, the client asks its user and
-/// sends the same call again with the answer, and only then does the tool run. The endpoint stays stateless, so nothing is held
-/// between the two calls and no session is needed. A plain server-to-client elicitation call cannot work on a stateless server.
-/// The flow itself is <see cref="McpWriteConfirmation"/> in <c>PerformanceMonitor.Common</c>, which Lite's two tools use as well.
+/// Asks the user to confirm Darling's destructive write tools (#9562) through the SDK's multi round-trip flow (SEP-2322):
+/// "input required", then the client repeats the call with the answer. Nothing is held between calls. The flow is
+/// <see cref="McpWriteConfirmation"/>, shared with Lite.
 ///
-/// <para><b>One filter, every listed tool.</b> <see cref="Filter"/> is registered once, so a listed tool needs no change of its
-/// own and a tool added to <see cref="ToolNames"/> is covered the day it is listed. It sits after the unknown-argument guard (a call
-/// the guard refuses is never asked about) and outside the latency record (a question is not a failed read).</para>
+/// <para>One <see cref="Filter"/> covers every tool in <see cref="ToolNames"/>, after the unknown-argument guard and outside the latency
+/// record.</para>
 ///
-/// <para><b>When it asks.</b> The tool is served to this caller, the client negotiated the multi round-trip flow
-/// (<see cref="McpServer.IsMrtrSupported"/>) and declares the elicitation capability, the call carries no answer yet, and the call is
-/// not an agent's: a call with <c>agent_action</c>, or any call from the investigations arm's token, has no user to ask and runs as
-/// before. Every other client runs as before too. The gates (<c>mcp.allowWrites</c>, <c>mcp.allowServerAdmin</c>, the bearer token)
-/// still decide whether the tool is served at all, and a tool that is not served never asks.</para>
+/// <para>It asks only when the tool is served, the client negotiated the flow and declares elicitation, there is no answer yet,
+/// and the call is not an agent's (<c>agent_action</c> or the investigations arm's token). Other calls run without a question.</para>
 ///
-/// <para><b>The answer.</b> Accept with the box left on is yes and the call runs. Decline, cancel, or an accept with the box cleared
-/// is no: nothing runs, and the call answers <c>status: declined</c> as a normal result, not an error. A yes counts only on a call that
-/// echoes the question's <c>requestState</c> for this tool and these arguments, once (<see cref="McpWriteConfirmation"/>). For
-/// <c>purge_now</c>, which has its own show-then-confirm step, the state is the confirm value (#6230) issued for the plan the question
-/// showed, and a yes redeems that value, so one yes queues the purge, and a plan that changed in between is refused as
-/// <c>confirm_mismatch</c>.</para>
+/// <para>Decline, cancel or a cleared box answers <c>status: declined</c>, not an error. A yes counts once, only with the echoed
+/// <c>requestState</c> for this tool and arguments. For <c>purge_now</c> the state is the plan's confirm value (#6230), so a
+/// changed plan is <c>confirm_mismatch</c>.</para>
 /// </summary>
 internal static class DarlingMcpWriteConfirmation
 {
@@ -53,10 +44,8 @@ internal static class DarlingMcpWriteConfirmation
     internal const string InputKey = McpWriteConfirmation.InputKey;
 
     /// <summary>
-    /// The listed tools, each with the sentence that names what the call would change. The sentence is read from the call's own
-    /// arguments, so it names exactly what the call names: a name where the call carries one (a server, a plan guide) and an id where
-    /// it does not. A describer returns null when this call changes nothing (<c>drop_plan_guide</c> with its default dry run), and
-    /// the call then runs without a question.
+    /// The listed tools, each with the sentence naming what the call would change, read from the call's own arguments. A describer
+    /// returns null when the call changes nothing (<c>drop_plan_guide</c> with its default dry run), and the call runs without a question.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, Func<IDictionary<string, JsonElement>, string?>> Describers =
         new Dictionary<string, Func<IDictionary<string, JsonElement>, string?>>(StringComparer.Ordinal)
@@ -109,10 +98,9 @@ internal static class DarlingMcpWriteConfirmation
         Describers.Keys.Append("purge_now").OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
     /// <summary>
-    /// The call-tool filter: the shared core (<see cref="McpWriteConfirmation"/>) with this host's tools, questions and agent rule.
-    /// <paramref name="frontDoor"/> is true on a front door, which holds no store: <c>purge_now</c> there has no plan to read, so it asks
-    /// the generic question, and only on the call that carries <c>confirm</c> (the call that acts, as for the tools with their own
-    /// confirm step), because the store the front door forwards to answers a call without it with its own preview.
+    /// The call-tool filter: <see cref="McpWriteConfirmation"/> with this host's tools, questions and agent rule.
+    /// <paramref name="frontDoor"/> is true on a front door, which holds no store: <c>purge_now</c> has no plan to read there, so it
+    /// asks the generic question, only on the call that carries <c>confirm</c>.
     /// </summary>
     internal static McpRequestFilter<CallToolRequestParams, CallToolResult> FilterFor(bool frontDoor, McpConfirmationStates? states = null) => McpWriteConfirmation.Create(
         ToolNames,
@@ -169,10 +157,8 @@ internal static class DarlingMcpWriteConfirmation
     }
 
     /// <summary>
-    /// A yes to <c>purge_now</c> is the user's confirmation of the plan the question showed, and the state the yes echoes is the
-    /// confirm value issued for that plan (#6230). The call carries that value, so <c>purge_now</c> redeems it itself: a retention that
-    /// changed while the user answered is refused as <c>confirm_mismatch</c> and shown again, exactly as a second call by hand would.
-    /// Nothing is issued here, so a yes can never be turned into a confirm value for a plan the user did not see.
+    /// A yes to <c>purge_now</c> confirms the plan the question showed, and its state is the confirm value issued for that plan (#6230).
+    /// <c>purge_now</c> redeems it itself, so a retention that changed meanwhile is refused as <c>confirm_mismatch</c>.
     /// </summary>
     private static Task SeatPurgeConfirm(RequestContext<CallToolRequestParams> request)
     {

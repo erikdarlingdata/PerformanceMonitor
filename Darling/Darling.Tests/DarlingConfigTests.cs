@@ -218,6 +218,26 @@ public sealed class DarlingConfigTests
     }
 
     [Fact]
+    public void Validate_SchemaFullReadDays_ZeroToTenYearsAreValid_NegativeAndOverTenYearsAreRefused()
+    {
+        /* #11788: unset and 0 are off, a positive value is the period in days, and the key binds from darling.json. */
+        Assert.Equal(0, ValidConfig().SchemaFullReadDays);
+        Assert.Empty(ValidConfig(c => c.SchemaFullReadDays = 0).Validate());
+        Assert.Empty(ValidConfig(c => c.SchemaFullReadDays = 7).Validate());
+        Assert.Equal(7, DarlingConfig.Parse(@"{ ""postgres"": { ""managed"": true }, ""schemaFullReadDays"": 7 }").SchemaFullReadDays);
+
+        Assert.Contains(ValidConfig(c => c.SchemaFullReadDays = -1).Validate(),
+            p => p.Contains("schemaFullReadDays", StringComparison.Ordinal));
+
+        /* #11798: the period is compared as a TimeSpan, which throws above TimeSpan.MaxValue.Days, so ten years is the ceiling. */
+        Assert.Empty(ValidConfig(c => c.SchemaFullReadDays = 3650).Validate());
+        Assert.Contains(ValidConfig(c => c.SchemaFullReadDays = 3651).Validate(),
+            p => p.Contains("schemaFullReadDays", StringComparison.Ordinal));
+        Assert.Contains(ValidConfig(c => c.SchemaFullReadDays = int.MaxValue).Validate(),
+            p => p.Contains("schemaFullReadDays", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Validate_CatchesRealMisconfigurations()
     {
         Assert.Empty(ValidConfig().Validate());

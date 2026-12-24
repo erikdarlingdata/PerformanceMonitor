@@ -142,7 +142,9 @@ public sealed class BlockedProcessReportUnresolvedReasonTests
         /* The shared ring-buffer parse fragment (#5948) has its own TRY/CATCH, around a CONVERT and not around anything dynamic;
            this test is about the handlers that wrap the dynamic execute.
            Sql() normalises line endings to \n, so the fragment is normalised the same way or the Replace finds nothing. */
-        var text = Sql().Replace(RingBufferXml.ParseSql.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
+        /* #12635: the shared name read has its own handlers, around catalog reads. */
+        var text = Sql().Replace(RingBufferXml.ParseSql.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal)
+            .Replace(LockSafeObjectNames.ResolveBatch.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
 
         Assert.Equal(2, Regex.Matches(text, "BEGIN TRY").Count);
         Assert.Equal(2, Regex.Matches(text, @"BEGIN TRY\s+EXECUTE sys\.sp_executesql").Count);

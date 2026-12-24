@@ -12,16 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Which source the system_health collector's newest run read, as that run left it in its collection_log note (#6453).
-/// The collector writes <c>event_file_events=N</c> when it read the live session through its event_file target (N is
-/// the rows it stored, 0 included) when that read reached the end of what the file holds, and <c>event_file_fallback=1</c> instead when it fell back to the ring buffer
-/// (<c>PerformanceMonitor.Collectors.SystemHealthEventsCollector</c>, #6441); a pass writes one or the other. Only the
-/// file read is proof that a running session was read to the end: the ring buffer path also records SUCCESS for a
-/// session that is dead or whose buffer was cut, so a SUCCESS run with no rows is not a clear negative on its own.
-///
-/// <para>The label is spelled here because the readers (the health-parser reads in Lite and Darling) cannot reference
-/// the Collectors assembly, the same split <see cref="RingBufferTruncationNote"/> makes. A Lite test holds it to the note
-/// the collector really renders.</para>
+/// Which source the system_health collector's newest run read, from its collection_log note (#6453): <c>event_file_events=N</c>
+/// means the event_file was read to the end, <c>event_file_fallback=1</c> means ring buffer
+/// (<c>SystemHealthEventsCollector</c>, #6441). Only the file read proves a running session: the ring buffer path records SUCCESS
+/// for a dead session or cut buffer too, so SUCCESS with no rows is not a clear negative.
+/// <para>Spelled here because readers cannot reference Collectors. A Lite test holds it to the collector's note.</para>
 /// </summary>
 public static class SystemHealthSourceNote
 {
@@ -30,8 +25,8 @@ public static class SystemHealthSourceNote
 
     /// <summary>
     /// True when <paramref name="note"/> (the newest SUCCESS run's note, null otherwise) carries
-    /// <c>event_file_events=</c>: that run read the session's event_file target, which only runs against a session that
-    /// is started. False for no note, a ring buffer read, a fallback, and any note without the label.
+    /// <c>event_file_events=</c>: that run read the event_file target, which only runs against a started session.
+    /// False for no note, a ring buffer read, a fallback, and any note without the label.
     /// </summary>
     public static bool ReadThroughEventFile(string? note)
     {

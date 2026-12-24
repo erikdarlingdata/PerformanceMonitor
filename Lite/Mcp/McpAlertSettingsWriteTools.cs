@@ -15,11 +15,9 @@ using PerformanceMonitorLite.Windows;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// <c>update_alert_settings</c> (#9639), the twin of Darling's tool of the same name: a PARTIAL update of the alert
-/// settings Settings &gt; Alerts edits, in the nested shape <c>get_alert_settings</c> returns. The tool sets the same
-/// <see cref="App"/> statics the window's Save sets and writes settings.json through
-/// <see cref="SettingsWindow.WriteAlertKeys"/>, the method the window's Save calls, so the running app uses the new
-/// value at once, as it does after a Save, and the next launch reads it back.
+/// <c>update_alert_settings</c> (#9639), the twin of Darling's tool: a PARTIAL update of the alert settings Settings &gt; Alerts edits,
+/// in the shape <c>get_alert_settings</c> returns. It sets the same <see cref="App"/> statics as the window's Save and writes settings.json
+/// through <see cref="SettingsWindow.WriteAlertKeys"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class McpAlertSettingsWriteTools
@@ -70,7 +68,7 @@ public sealed class McpAlertSettingsWriteTools
         I("client_timeouts.critical_multiple", 1, int.MaxValue, () => App.AlertClientTimeoutsCriticalMultiple, v => App.AlertClientTimeoutsCriticalMultiple = v),
         B("long_running_query.enabled", () => App.AlertLongRunningQueryEnabled, v => App.AlertLongRunningQueryEnabled = v),
         I("long_running_query.threshold_minutes", 1, int.MaxValue, () => App.AlertLongRunningQueryThresholdMinutes, v => App.AlertLongRunningQueryThresholdMinutes = v),
-        I("long_running_query.max_results", 1, int.MaxValue, () => App.AlertLongRunningQueryMaxResults, v => App.AlertLongRunningQueryMaxResults = v),
+        I("long_running_query.max_results", 1, 1000, () => App.AlertLongRunningQueryMaxResults, v => App.AlertLongRunningQueryMaxResults = v),
         B("long_running_query.exclude_sp_server_diagnostics", () => App.AlertLongRunningQueryExcludeSpServerDiagnostics, v => App.AlertLongRunningQueryExcludeSpServerDiagnostics = v),
         B("long_running_query.exclude_wait_for", () => App.AlertLongRunningQueryExcludeWaitFor, v => App.AlertLongRunningQueryExcludeWaitFor = v),
         B("long_running_query.exclude_backups", () => App.AlertLongRunningQueryExcludeBackups, v => App.AlertLongRunningQueryExcludeBackups = v),
@@ -179,15 +177,11 @@ public sealed class McpAlertSettingsWriteTools
     /// runs on the UI thread.</summary>
     private static bool IsSettingsWindowOpen() => Application.Current?.Windows.OfType<SettingsWindow>().Any() == true;
 
-    /// <summary>The tool body. <paramref name="readRoot"/> and <paramref name="write"/> default to the settings.json the app reads
-    /// and the Settings window writes; a test passes its own so no real file is touched.
-    /// <para>#9639: every other settings.json writer (<c>SettingsWindow</c>'s Save, <c>App.WriteSetting</c> for the sidebar, the time
-    /// range, the overview sort, the alert window size) reads the whole document, changes it and writes it back on the UI thread,
-    /// headless or not (a headless Lite is still a WPF application with its dispatcher). This tool is called off the UI thread, so
-    /// when <paramref name="dispatcher"/> is given the whole read-modify-write runs on it, the same thread as those writers, and
-    /// none of them can interleave with it. <paramref name="settingsWindowOpen"/> (asked on that thread) refuses the call while the
-    /// Settings window is open: its Save re-applies every alert control and would undo the update. Without a dispatcher (a test)
-    /// the body runs inline.</para></summary>
+    /// <summary>The tool body. <paramref name="readRoot"/> and <paramref name="write"/> default to the app's settings.json, and a test passes its own.
+    /// <para>#9639: every settings.json writer reads, changes and writes the whole document on the UI thread. This tool is called off it, so with
+    /// <paramref name="dispatcher"/> the whole read-modify-write runs there and none of them can interleave. <paramref name="settingsWindowOpen"/>
+    /// (asked on that thread) refuses the call while the Settings window is open, because its Save would undo the update. Without a dispatcher
+    /// (a test) the body runs inline.</para></summary>
     internal static string UpdateAlertSettingsCore(string settings_json, Func<JsonObject>? readRoot = null, Func<JsonNode, bool>? write = null,
         Func<bool>? settingsWindowOpen = null, Dispatcher? dispatcher = null)
     {

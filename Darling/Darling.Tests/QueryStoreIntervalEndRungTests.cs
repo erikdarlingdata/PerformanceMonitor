@@ -194,7 +194,7 @@ public sealed class QueryStoreIntervalEndRungTests
             /* The rungs above the one rolled back to also re-run (the delete above removed every row from the rung up, and
                the ladder applies each version the store lacks), so the count is the distance from the previous version to the
                top rung, not 1: it grew to 2 when V156 landed above this rung. */
-            Assert.Equal(StorageVersion.SchemaVersion - PreviousVersion, await PgMigrations.MigrateAsync(connection, ct));
+            Assert.Equal(LadderCounts.Above(PreviousVersion), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
 
             Assert.Equal(freshStats, await ColumnOrderAsync(connection, "query_store_stats", ct));

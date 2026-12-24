@@ -382,9 +382,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
     /// <summary>
     /// The filter's cost on <c>get_deadlock_detail</c> at <c>full_graph: true</c> over a graph of about 4 MB (the answer carries the
-    /// graph and the per-process rows built from it). The ceiling is loose (a slow runner is not a failure); it catches a read that
-    /// spends the filter's whole budget and so answers with every value withheld. The answer must still hold the precise shape.
-    /// Set <c>SSF_L6_TIMINGS=1</c> to fail with the measured milliseconds.
+    /// graph and the per-process rows built from it). The answer is judged under <see cref="FrozenClockBudget"/>, so the runner's speed
+    /// cannot spend the filter's budget and withhold the graph (#12017), and it must still hold the precise shape. The cost is the
+    /// characters the judge was handed, which do not depend on the runner, with a wall-clock backstop that only a runaway filter trips.
+    /// Set <c>SSF_L6_TIMINGS=1</c> to fail with the measured milliseconds and characters.
     /// </summary>
     [Fact]
     public async Task GetDeadlockDetail_OnAFourMegabyteGraph_StaysPreciseInsideTheCeiling()
@@ -399,7 +400,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(cs!);
-        using var host = await StatementFilterCensus.BuildHostAsync();
 
         var bodySucceeded = false;
         try
@@ -416,13 +416,27 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             var read = Stopwatch.StartNew();
             string raw = await DarlingMcpBlockingTools.GetDeadlockDetail(postgres, ServerName, full_graph: true, cancellationToken: ct);
             read.Stop();
+            /* #12017: the host's sweep judges a text block with SensitiveStatements.Json under a 1.5 s wall-clock budget it builds
+               itself, and a runner that stalls this thread past the budget (the answer adds half a second per megabyte of its own length) gets the
+               whole answer withheld, so no graph is left to check. The test calls that same entry point under a budget whose clock
+               never moves, so the shape cannot depend on the runner. The cost is read as the characters the judge was handed, which
+               the document's size fixes, and not as time. */
+            var budget = FrozenClockBudget.Create();
             var filter = Stopwatch.StartNew();
-            string filtered = await FilteredAsync(host, raw);
+            string filtered = SensitiveStatements.Json(raw, budget);
             filter.Stop();
             string timings = string.Create(CultureInfo.InvariantCulture,
-                $"graph {graph.Length} chars, answer {raw.Length} chars: tool {read.ElapsedMilliseconds} ms, filter {filter.ElapsedMilliseconds} ms");
+                $"graph {graph.Length} chars, answer {raw.Length} chars: tool {read.ElapsedMilliseconds} ms, filter {filter.ElapsedMilliseconds} ms, handed to the judge {budget.CharsHandedToJudge} chars, passes {budget.DocumentPasses}, named {budget.Named}");
 
+            if (Environment.GetEnvironmentVariable("SSF_L6_TIMINGS") == "1")
+                Assert.Fail(timings);
+
+            /* A backstop on the wall clock, nothing like the budget: only a filter that has gone far past any plausible runner trips it. */
             Assert.True(filter.Elapsed < TimeSpan.FromSeconds(10), timings);
+            Assert.Equal(0, budget.Unjudged);
+            /* The work, not the time: the judge is handed about a third of the answer's characters (the text of the statements, not the markup).
+               A filter that judges each value more than once, or the document as well as its values, hands it more, on any runner. */
+            Assert.True(budget.CharsHandedToJudge <= raw.Length / 2, timings);
             AssertFiltered("4 MB graph", raw, filtered);
             var graphs = EmbeddedXml(filtered);
             Assert.Single(graphs);

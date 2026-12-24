@@ -1,6 +1,6 @@
 name: CI record
 
-# #11106: record each finished PR CI and Nightly Build run's test results on the `ci-data` branch (runs/<YYYY-MM>.jsonl), so anyone who
+# #11106: record each finished PR CI and Nightly Build run's test results on the `ci-data` branch (runs/<YYYY-MM-DD>.jsonl), so anyone who
 # wants the history reads it with `git fetch origin ci-data` instead of thousands of API calls. The script is ci-record.py, which
 # says what a line holds. The branch is created by the first run.
 #

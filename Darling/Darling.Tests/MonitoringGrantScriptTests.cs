@@ -26,7 +26,7 @@ public sealed class MonitoringGrantScriptTests
 {
     private static GrantPrincipalInputs Inputs(
         string? auth = "integrated", string? username = null, string host = "sql01", string? serviceAccount = null,
-        string machine = "DARLING01", string? domain = "CORP") =>
+        string machine = "SQLHOST01", string? domain = "CORP") =>
         new(auth, username, host, serviceAccount, machine, domain);
 
     [Fact]
@@ -43,7 +43,7 @@ public sealed class MonitoringGrantScriptTests
         Assert.Contains("GRANT VIEW ANY DEFINITION TO [pm_monitor];", script);
         Assert.Contains("GRANT ALTER ANY EVENT SESSION TO [pm_monitor];", script);
         Assert.Contains("GRANT ALTER TRACE TO [pm_monitor];", script);
-        Assert.Contains("GRANT ALTER SETTINGS TO [pm_monitor];", script);
+        Assert.DoesNotContain(StatementLines(script), g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
         Assert.Contains("USE [msdb];", script);
         Assert.Contains("CREATE USER [pm_monitor] FOR LOGIN [pm_monitor];", script);
         Assert.Contains("GRANT SELECT ON dbo.sysjobs TO [pm_monitor];", script);
@@ -62,7 +62,7 @@ public sealed class MonitoringGrantScriptTests
     [Fact]
     public void WindowsAuth_OnTheSameMachine_IsTheServiceVirtualAccount()
     {
-        foreach (var host in new[] { "darling01", "DARLING01.corp.local", "localhost", ".", "(local)", @"darling01\INST1", "tcp:darling01,1433" })
+        foreach (var host in new[] { "sqlhost01", "SQLHOST01.corp.local", "localhost", ".", "(local)", @"sqlhost01\INST1", "tcp:sqlhost01,1433" })
         {
             var principal = MonitoringGrantScript.ChoosePrincipal(Inputs(host: host));
 
@@ -71,7 +71,7 @@ public sealed class MonitoringGrantScriptTests
         }
 
         var script = MonitoringGrantScript.Build(
-            MonitoringGrantScript.ChoosePrincipal(Inputs(host: "darling01")), finOps: false, azureSqlDatabase: false);
+            MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sqlhost01")), finOps: false, azureSqlDatabase: false);
         Assert.Contains(@"CREATE LOGIN [NT SERVICE\PerformanceMonitor Darling] FROM WINDOWS;", script);
         Assert.Contains(@"GRANT VIEW SERVER STATE TO [NT SERVICE\PerformanceMonitor Darling];", script);
     }
@@ -81,7 +81,7 @@ public sealed class MonitoringGrantScriptTests
     {
         var principal = MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sql01"));
 
-        Assert.Equal(@"CORP\DARLING01$", principal.Name);
+        Assert.Equal(@"CORP\SQLHOST01$", principal.Name);
         Assert.Contains(principal.Notes, n => n.Contains(@"NT SERVICE\PerformanceMonitor Darling", StringComparison.Ordinal));
         Assert.Contains(principal.Notes, n => n.Contains("gmsa$", StringComparison.Ordinal));
     }
@@ -90,9 +90,9 @@ public sealed class MonitoringGrantScriptTests
     public void WindowsAuth_OnAWorkgroupMachine_LeavesTheDomainAPlaceholder()
     {
         /* The user domain of a machine outside any domain is the machine name: no domain to put in front of the account. */
-        var principal = MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sql01", domain: "DARLING01"));
+        var principal = MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sql01", domain: "SQLHOST01"));
 
-        Assert.Equal(@"DOMAIN\DARLING01$", principal.Name);
+        Assert.Equal(@"DOMAIN\SQLHOST01$", principal.Name);
     }
 
     [Theory]
@@ -100,7 +100,7 @@ public sealed class MonitoringGrantScriptTests
     [InlineData(@"CORP\svc-darling", "account")]
     public void WhenTheServiceRunsAsADomainAccountOrAGmsa_ThatIsThePrincipal_OnAnyMachine(string account, string kind)
     {
-        foreach (var host in new[] { "darling01", "sql01" })
+        foreach (var host in new[] { "sqlhost01", "sql01" })
         {
             var principal = MonitoringGrantScript.ChoosePrincipal(Inputs(host: host, serviceAccount: account));
 
@@ -110,17 +110,17 @@ public sealed class MonitoringGrantScriptTests
     }
 
     [Theory]
-    [InlineData("darling01")]
+    [InlineData("sqlhost01")]
     [InlineData("sql01")]
     public void WhenTheServiceIsNotOnThisMachine_WindowsAuthNamesAPlaceholder_NotTheCallersMachineAccount(string host)
     {
         /* The Viewer on a workstation: the service's registry key is absent, so its account is unknown. The old script named the
-           workstation's own account (CORP\DARLING01$) or the virtual account as fact. */
-        var principal = MonitoringGrantScript.ChoosePrincipal(new GrantPrincipalInputs("integrated", null, host, null, "DARLING01", "CORP", ServiceNotOnThisMachine: true));
+           workstation's own account (DOMAIN\MACHINE$) or the virtual account as fact. */
+        var principal = MonitoringGrantScript.ChoosePrincipal(new GrantPrincipalInputs("integrated", null, host, null, "SQLHOST01", "CORP", ServiceNotOnThisMachine: true));
 
         Assert.Equal(MonitoringGrantScript.PlaceholderServiceAccount, principal.Name);
         Assert.True(principal.IsPlaceholder);
-        Assert.DoesNotContain("DARLING01", principal.Name, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SQLHOST01", principal.Name, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(principal.Notes, n => n.Contains("PLACEHOLDER", StringComparison.Ordinal));
         Assert.Contains(principal.Notes, n => n.Contains("--grant-script --host", StringComparison.Ordinal));
     }
@@ -160,8 +160,8 @@ public sealed class MonitoringGrantScriptTests
     [InlineData("LocalSystem")]
     public void WhenTheServiceRunsAsItsVirtualAccount_TheMachineDecidesLikeNoAccountWasRead(string account)
     {
-        Assert.Equal(@"NT SERVICE\PerformanceMonitor Darling", MonitoringGrantScript.ChoosePrincipal(Inputs(host: "darling01", serviceAccount: account)).Name);
-        Assert.Equal(@"CORP\DARLING01$", MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sql01", serviceAccount: account)).Name);
+        Assert.Equal(@"NT SERVICE\PerformanceMonitor Darling", MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sqlhost01", serviceAccount: account)).Name);
+        Assert.Equal(@"CORP\SQLHOST01$", MonitoringGrantScript.ChoosePrincipal(Inputs(host: "sql01", serviceAccount: account)).Name);
     }
 
     [Theory]
@@ -191,6 +191,7 @@ public sealed class MonitoringGrantScriptTests
         Assert.DoesNotContain("VIEW SERVER STATE", script);
         Assert.DoesNotContain("msdb", script);
         Assert.DoesNotContain("sql_expression_dependencies", script);
+        Assert.DoesNotContain("sp_configure", script);
     }
 
     [Fact]
@@ -280,14 +281,14 @@ public sealed class MonitoringGrantScriptTests
         Assert.Equal(expected, MonitoringGrantScript.IsAzureSqlDatabaseHost(host));
 
     [Theory]
-    [InlineData("DARLING01", true)]
-    [InlineData("darling01,1433", true)]
-    [InlineData(@"darling01\SQL2", true)]
-    [InlineData("darling010", false)]
-    [InlineData("other.darling01.example", false)]
+    [InlineData("SQLHOST01", true)]
+    [InlineData("sqlhost01,1433", true)]
+    [InlineData(@"sqlhost01\SQL2", true)]
+    [InlineData("sqlhost010", false)]
+    [InlineData("other.sqlhost01.example", false)]
     [InlineData("", false)]
     public void SameMachine_ComparesTheHostNotASubstring(string host, bool expected) =>
-        Assert.Equal(expected, MonitoringGrantScript.IsSameMachine(host, "DARLING01"));
+        Assert.Equal(expected, MonitoringGrantScript.IsSameMachine(host, "SQLHOST01"));
 
     [Fact]
     public void PermissionCheck_NamesWhoConnected_AndReadsOnlyExactlyZeroAsMissing()
@@ -334,7 +335,51 @@ public sealed class MonitoringGrantScriptTests
         var onPremises = StatementLines(MonitoringGrantScript.Build(
             MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps: false, azureSqlDatabase: false));
         Assert.Contains("GRANT CONNECT ANY DATABASE TO [pm_monitor];", onPremises);
-        Assert.Contains("GRANT ALTER SETTINGS TO [pm_monitor];", onPremises);
+        Assert.DoesNotContain(onPremises, g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
+    }
+
+    /* #11730: the monitoring login needs ALTER SETTINGS only for the service to set the blocked process threshold itself. The script runs as an
+       administrator, so it sets the threshold and leaves the grant as a comment. */
+    [Fact]
+    public void AlterSettings_IsCommentedOut_AndTheScriptSetsTheBlockedProcessThresholdItself()
+    {
+        var script = MonitoringGrantScript.Build(
+            MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps: false, azureSqlDatabase: false);
+
+        Assert.DoesNotContain(StatementLines(script), g => g.Contains("ALTER SETTINGS", StringComparison.Ordinal));
+        Assert.Contains("-- GRANT ALTER SETTINGS TO [pm_monitor];", script);
+
+        Assert.Contains("WHERE c.name = N'blocked process threshold (s)';", script);
+        Assert.Contains("IF @threshold = 0", script);
+
+        /* 'show advanced options' is turned on only when it is off, and put back afterwards. */
+        Assert.Contains("WHERE c.name = N'show advanced options';", script);
+        Assert.Equal(2, CountOf(script, "N'show advanced options',"));
+        Assert.Equal(3, CountOf(script, "RECONFIGURE;"));
+
+        /* The threshold block runs before the msdb section, in the same script the grants are in. */
+        Assert.True(script.IndexOf("IF @threshold = 0", StringComparison.Ordinal) < script.IndexOf("USE [msdb];", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Rds_HasNoThresholdBlock_BecauseSpConfigureIsUnavailableThere()
+    {
+        var script = RdsScript();
+
+        Assert.DoesNotContain("sp_configure", script);
+        Assert.DoesNotContain("@threshold", script);
+        Assert.DoesNotContain("ALTER SETTINGS TO", script);
+    }
+
+    private static int CountOf(string text, string needle)
+    {
+        var count = 0;
+        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     [Fact]
@@ -416,6 +461,7 @@ public sealed class MonitoringGrantScriptTests
     [InlineData("DB1.CABCDEF.US-EAST-1.RDS.AMAZONAWS.COM,1433", true)]
     [InlineData("tcp:db1.cabcdef.us-east-1.rds.amazonaws.com,1433", true)]
     [InlineData("db1.cabcdef.cn-north-1.rds.amazonaws.com.cn", true)]
+    [InlineData("db1.cabcdef.rds.cn-north-1.amazonaws.com.cn", true)]
     [InlineData("sql01", false)]
     [InlineData("rds.amazonaws.com.example.com", false)]
     [InlineData("contoso.database.windows.net", false)]
@@ -453,7 +499,7 @@ public sealed class MonitoringGrantScriptTests
         {
             var output = new StringWriter();
             var code = await DarlingCliCommands.GrantScriptAsync(
-                args, output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+                args, output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
             Assert.Equal(0, code);
             return output.ToString();
         }
@@ -466,6 +512,7 @@ public sealed class MonitoringGrantScriptTests
         {
             Assert.DoesNotContain("GRANT CONNECT ANY DATABASE", rds);
             Assert.DoesNotContain("GRANT ALTER SETTINGS", rds);
+            Assert.DoesNotContain("sp_configure", rds);
             Assert.Contains("run it as the RDS master user", rds);
             Assert.Contains("d.name <> N'rdsadmin'", rds);
         }
@@ -570,7 +617,7 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "sql01", "--auth", "sql", "--username", "pm_monitor", "--finops" },
-            output, error, TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+            output, error, TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
 
         Assert.Equal(0, code);
         Assert.Equal("", error.ToString());
@@ -587,7 +634,7 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "contoso.database.windows.net", "--auth", "managedidentity" },
-            output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+            output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
 
         Assert.Equal(0, code);
         Assert.Contains("FROM EXTERNAL PROVIDER", output.ToString());
@@ -601,7 +648,7 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "mi01.abc123def.database.windows.net", "--auth", "managedidentity" },
-            output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+            output, new StringWriter(), TestContext.Current.CancellationToken, readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
 
         Assert.Equal(0, code);
         Assert.Contains("USE [master]", output.ToString());
@@ -662,7 +709,7 @@ public sealed class MonitoringGrantScriptTests
 
             var code = await DarlingCliCommands.GrantScriptAsync(
                 new[] { "SQL2022", "--config", path }, output, error, TestContext.Current.CancellationToken,
-                readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+                readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
 
             Assert.Equal(0, code);
             Assert.StartsWith("/* Performance Monitor Darling", output.ToString());
@@ -685,7 +732,7 @@ public sealed class MonitoringGrantScriptTests
             var error = new StringWriter();
             var code = await DarlingCliCommands.GrantScriptAsync(
                 args, output, error, TestContext.Current.CancellationToken,
-                readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP", isWindows: isWindows);
+                readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP", isWindows: isWindows);
             return (code, output.ToString(), error.ToString());
         }
 
@@ -725,7 +772,7 @@ public sealed class MonitoringGrantScriptTests
         // A typed --service-account names the Windows account to grant, so with no --auth it keeps integrated on every platform.
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "sql01", "--service-account", @"CORP\gmsa-darling$" }, output, error, TestContext.Current.CancellationToken,
-            readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP", isWindows: isWindows);
+            readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP", isWindows: isWindows);
 
         Assert.Equal(0, code);
         Assert.Equal("", error.ToString());
@@ -741,7 +788,7 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "sql01" }, output, new StringWriter(), TestContext.Current.CancellationToken,
-            readServiceAccount: () => @"CORP\gmsa-darling$", machineName: "DARLING01", domainName: "CORP", isWindows: true);
+            readServiceAccount: () => @"CORP\gmsa-darling$", machineName: "SQLHOST01", domainName: "CORP", isWindows: true);
 
         Assert.Equal(0, code);
         Assert.Contains(@"CREATE LOGIN [CORP\gmsa-darling$] FROM WINDOWS;", output.ToString());
@@ -754,11 +801,11 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "sql01" }, output, new StringWriter(), TestContext.Current.CancellationToken,
-            readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP", isWindows: true);
+            readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP", isWindows: true);
 
         Assert.Equal(0, code);
         Assert.Contains("PLACEHOLDER", output.ToString());
-        Assert.DoesNotContain("DARLING01$", output.ToString());
+        Assert.DoesNotContain("SQLHOST01$", output.ToString());
         Assert.DoesNotContain(@"NT SERVICE\PerformanceMonitor Darling] FROM WINDOWS", output.ToString());
     }
 
@@ -769,7 +816,7 @@ public sealed class MonitoringGrantScriptTests
 
         var code = await DarlingCliCommands.GrantScriptAsync(
             new[] { "--host", "sql01", "--service-account", @"CORP\gmsa-darling$" }, output, new StringWriter(), TestContext.Current.CancellationToken,
-            readServiceAccount: () => null, machineName: "DARLING01", domainName: "CORP");
+            readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP");
 
         Assert.Equal(0, code);
         Assert.Contains(@"CREATE LOGIN [CORP\gmsa-darling$] FROM WINDOWS;", output.ToString());

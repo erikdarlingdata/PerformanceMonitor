@@ -8,58 +8,38 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload
-/// (#3652) — Lite's <c>ForcePlanTargetStateReader</c> ported, kept shape-for-shape with it the way
-/// <c>DarlingPlanCorrectionReader</c> twins the Viewer's plan-correction reads: same CTEs, same
-/// column list in the same order, so the Lite.Tests parity pin can hold the two texts equal but for the
-/// view names and the parameter casts, and the two SKUs cannot reach different verdicts from the same
-/// facts. The mechanism remarks live on the Lite twin; what is Darling-specific is here.
-///
-/// <para><b>Access path.</b> Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>
-/// with $2 the service clock minus <see cref="ForcePlanTargetState.Lookback"/> (BOUND, never
-/// <c>now() - interval</c> — <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>'s remarks measure why).
-/// <c>query_store_stats</c> is a hypertable; the distinct target queries are an inner JOIN
-/// (<c>target_queries</c>) rather than an EXISTS filter so the planner MAY drive from them and seek
-/// <c>idx_query_store_stats_server_db_query_plan_time</c> (<c>server_id, database_name, query_id, plan_id,
-/// collection_time DESC</c>) on its leading columns per target. Stated as "may" on purpose: on the seeded
-/// rig (seven rows, no statistics worth the name) both forms planned as an index scan on
-/// <c>(server_id, collection_time &gt; $2)</c> with the targets as a join filter — one server's day, then the
-/// filter — which is a row-count decision the rig cannot settle. The production EXPLAIN is the instrument
-/// that can (the #3573 lesson: reference a column the chosen index lacks and nothing fails, the plan just
-/// changes shape silently); until it has run, the cost ceiling is one server's day of
-/// <c>query_store_stats</c> hashed on (database, query, plan, collection_time), once per tool call, only
-/// when the result carries force-plan targets.
-/// <c>plan_correction</c> is not small on a large store: it holds one row per open recommendation per capture, which is millions of rows
-/// in the uncompressed day or two. The recommendation half reads it through <c>idx_plan_correction_server_db_query_time</c> (V280, <c>server_id,
-/// database_name, query_id, collection_time DESC</c> where <c>recommendation_name IS NOT NULL</c>), so it seeks each target query's rows
-/// newest first and never reads the server's whole day. The enablement half's per-database probe reads <c>idx_plan_correction_time</c>.</para>
-///
-/// <para><b>The enablement half stops at one row per target database (#8570).</b> It used to number every
-/// <c>plan_correction</c> row of the server's whole lookback by database and keep the first, which hashed and
-/// sorted a day of captures to return one row per database, and then joined only the target databases. Now a
-/// LATERAL probe per distinct target database walks <c>idx_plan_correction_time</c> newest first through the last
-/// hour of the lookback and stops at that database's first row. A database with no row in that hour (a slow
-/// collector schedule, or none at all) goes to ONE numbered pass over the lookback for just those databases, which
-/// is the old cost and not N walks of the whole window, and which does not run when every database was found.
-/// MATERIALIZED so the join to the targets reads the two branches once, not once per target row. The
-/// answer is the same as before. The recommendation half had no index that led on (server, database, query) until V280, and read the server's lookback.</para>
-///
-/// <para><b>The VALUES rows carry casts.</b> Postgres types a <c>VALUES</c> column from its first row and
-/// an untyped parameter there is <c>unknown</c>, so every row spells <c>$n::text, $n::bigint, $n::bigint</c>;
-/// DuckDB infers from the bound value and the Lite twin omits them. That, and the view names, are the
-/// whole of the difference.</para>
+/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652). It is Lite's
+/// <c>ForcePlanTargetStateReader</c> with the same CTEs and column order: a Lite.Tests parity test holds the texts equal but
+/// for view names and casts, so both SKUs reach the same verdicts. Mechanism remarks are on the Lite twin.
+/// <para>Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>, $2 from the service clock, never <c>now() - interval</c> (see
+/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>). <c>target_queries</c> is an inner JOIN, not EXISTS, so the planner
+/// MAY seek <c>idx_query_store_stats_server_db_query_plan_time</c> per target. A column the chosen index lacks changes the
+/// plan silently (#3573). The recommendation half seeks <c>idx_plan_correction_server_db_query_time</c> (V280,
+/// <c>recommendation_name IS NOT NULL</c>) newest first, because <c>plan_correction</c> grows very fast. The enablement probe
+/// reads <c>idx_plan_correction_time</c>.</para>
+/// <para>The enablement half stops at one row per target database (#8570): a LATERAL probe over the last hour of the
+/// lookback, then one numbered pass for only the databases not found. MATERIALIZED so the join reads both branches once.</para>
+/// <para>Every <c>VALUES</c> row casts its parameters (<c>$n::text, $n::bigint, $n::bigint</c>), because Postgres types an
+/// untyped one <c>unknown</c>. DuckDB infers, so Lite omits them.</para>
+/// <para>#13012: <c>query_store_stats</c> gets a row only for a plan that ran, so its forced state is as old as the plan's last run.
+/// <see cref="ForcedPlanCaptureSql"/> then reads the newest <c>query_store_forced_plans</c> capture, which lists every forced plan of a
+/// database, run or not, and <see cref="WithCapture"/> puts the newer of the two in the state. Darling only: Lite does not run that collector.</para>
 /// </summary>
 public static class DarlingForcePlanTargetStateReader
 {
@@ -214,11 +194,82 @@ LEFT JOIN enablement AS en
   ON  en.database_name = t.database_name
 ORDER BY t.database_name, t.query_id, t.plan_id";
 
+    /// <summary>
+    /// Per target database: its newest capture's marker row (<c>plan_id</c> NULL), then that capture's forced plans of the target queries ($3, $4).
+    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture. MATERIALIZED so the newest marker is found once per
+    /// database, not once per forced-plan row of the lookback.
+    /// </summary>
+    public const string ForcedPlanCaptureSql = @"
+WITH target_queries AS (
+    SELECT DISTINCT t.database_name, t.query_id
+    FROM unnest($3::text[], $4::bigint[]) AS t(database_name, query_id)
+),
+captures AS MATERIALIZED (
+    SELECT d.database_name, m.captured_at
+    FROM (SELECT DISTINCT database_name FROM target_queries) AS d
+    CROSS JOIN LATERAL (
+        SELECT MAX(q.collection_time) AS captured_at
+        FROM query_store_forced_plans AS q
+        WHERE q.server_id = $1
+        AND   q.database_name = d.database_name
+        AND   q.plan_id IS NULL
+        AND   q.collection_time > $2
+        AND   q.collection_time <= $5
+    ) AS m
+    WHERE m.captured_at IS NOT NULL
+),
+capture_rows AS (
+    SELECT
+        c.database_name,
+        c.captured_at,
+        COUNT(f.plan_id) OVER (PARTITION BY c.database_name) AS forced_plans,
+        f.query_id,
+        f.plan_id,
+        f.plan_forcing_type,
+        f.force_failure_count,
+        f.last_force_failure_reason
+    FROM captures AS c
+    JOIN query_store_forced_plans AS f
+      ON  f.server_id = $1
+      AND f.database_name = c.database_name
+      AND f.collection_time = c.captured_at
+      AND f.collection_time > $2
+      AND f.collection_time <= $5
+)
+SELECT
+    r.database_name,
+    r.captured_at,
+    r.forced_plans,
+    r.query_id,
+    r.plan_id,
+    r.plan_forcing_type,
+    r.force_failure_count,
+    r.last_force_failure_reason,
+    since.is_forced_plan AS is_forced_since
+FROM capture_rows AS r
+LEFT JOIN LATERAL (
+    SELECT s.is_forced_plan
+    FROM query_store_stats AS s
+    WHERE s.server_id = $1
+    AND   s.database_name = r.database_name
+    AND   s.query_id = r.query_id
+    AND   s.plan_id = r.plan_id
+    AND   s.collection_time > r.captured_at
+    AND   s.collection_time > $2
+    AND   s.collection_time <= $5
+    ORDER BY s.collection_time DESC
+    LIMIT 1
+) AS since ON TRUE
+WHERE r.plan_id IS NULL
+OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.database_name AND t.query_id = r.query_id)";
+
     /// <summary>The typed <c>VALUES</c> row for target <paramref name="index"/> (0-based).</summary>
     public static string ValuesRow(int index) =>
         $"(${3 + index * 3}::text, ${4 + index * 3}::bigint, ${5 + index * 3}::bigint)";
 
-    public static string BuildSql(int targetCount)
+    /// <summary>The complete statement. With <paramref name="withEnd"/> each scan also stops at the end (#13009), the parameter after the last
+    /// target. Without it the text has no upper bound, so a caller whose clock is behind the service's still reads the newest row.</summary>
+    public static string BuildSql(int targetCount, bool withEnd = false)
     {
         if (targetCount <= 0)
         {
@@ -232,14 +283,17 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             rows.Append(ValuesRow(i));
         }
 
-        return SqlTemplate.Replace("{0}", rows.ToString(), StringComparison.Ordinal);
+        var template = withEnd
+            ? Regex.Replace(SqlTemplate, @"(\w+\.collection_time) > \$2", $"$1 <= $${3 + targetCount * 3} AND $1 > $$2")
+            : SqlTemplate;
+        return template.Replace("{0}", rows.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// The state for every distinct target across <paramref name="findings"/>' remediations, or null with
-    /// the reason when the read failed — the MCP tools put the reason on every target's <c>state_note</c>
-    /// and never fail the finding read over its enrichment. <paramref name="nowUtc"/> is the service clock
-    /// (the same clock that stamped <c>collection_time</c>), exposed so a rig test can pin the window edge.
+    /// The state for every distinct target across <paramref name="findings"/>' remediations, or null with the reason when the read failed.
+    /// The MCP tools put the reason on every target's <c>state_note</c> and never fail the finding read over its enrichment.
+    /// <paramref name="nowUtc"/> is the service clock (the one that stamped <c>collection_time</c>), exposed so a rig test can pin the
+    /// window edge. <paramref name="endUtc"/> is for a caller asked about a past instant: no row collected after it is read (#13009).
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryReadAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -248,16 +302,18 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
            an MCP tool method (no [Description] there); null is the accepted degraded state for a caller
            with no host logger behind it, same as get_sweep_reports's logger seat (#3473 review, #4316). */
         ILogger? logger = null,
+        DateTime? endUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, logger, cancellationToken);
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, endUtc, logger, keepStatesWhenEnded: false, cancellationToken);
         return (states, reason);
     }
 
-    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
+    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.
+    /// States beside a failure mean that only the capture read failed.</summary>
     private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
-        DateTime? nowUtc, ILogger? logger, CancellationToken cancellationToken)
+        DateTime? nowUtc, DateTime? endUtc, ILogger? logger, bool keepStatesWhenEnded, CancellationToken cancellationToken)
     {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
@@ -271,7 +327,8 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null, null);
+            var (states, captureFailure) = await ReadBothAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, endUtc, logger, keepStatesWhenEnded, cancellationToken);
+            return (states, null, captureFailure);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -279,11 +336,9 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
         catch (Exception ex)
         {
-            /* #4316: nothing logged this failure before this line — the read degraded silently into
-               UnavailableReason and the only trace of WHY was ex.Message riding along in that reason, which
-               a payload then exposed to whoever could reach analyze_server or get_analysis_findings. Now the
-               full exception goes to the service log once, at Warning, and the reason a caller sees carries
-               only the type and (for a Postgres fault) the SQLSTATE. */
+            // #4316: the failure goes to the service log once, at Warning, with the full exception. The reason a caller sees carries only the
+            // type and (for a Postgres fault) the SQLSTATE, since ex.Message in a payload would reach whoever can call analyze_server or
+            // get_analysis_findings.
             logger?.LogWarning(ex, "The forcing and automatic-plan-correction state read failed for server {ServerId}.", serverId);
 
             return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.", ex);
@@ -298,10 +353,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         "the forcing and automatic-plan-correction state read was left out for time (this call's last instant ended it); eligible reflects only the finding's own evidence";
 
     /// <summary>
-    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the
-    /// pass's last instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the
-    /// states are then null and the reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the
-    /// reply's <c>reads_left_out</c>. A read that failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the pass's last
+    /// instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the reason is then
+    /// <see cref="LeftOutForTimeReason"/>, and the caller names the read in the reply's <c>reads_left_out</c>. The states are null, or
+    /// what the first statement read when the instant ended the capture read (#13012). A read that failed for another reason keeps
+    /// <see cref="TryReadAsync"/>'s answer.
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -309,11 +365,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     {
         try
         {
-            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, null, logger, keepStatesWhenEnded: true, passEnd);
             /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
                instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
-            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
-                ? (null, LeftOutForTimeReason, true)
+            return passEnd.IsCancellationRequested && IsCancellation(failure)
+                ? (states, LeftOutForTimeReason, true)
                 : (states, reason, false);
         }
         catch (OperationCanceledException) when (passEnd.IsCancellationRequested)
@@ -324,26 +380,190 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
     /// <summary>
     /// Whether a failed read's exception is the token's own <see cref="OperationCanceledException"/>. Npgsql reports a statement it
-    /// cancels for a token as that exception, with the server's 57014 inside it. A bare 57014 (a server statement_timeout, or a
-    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446 review).
+    /// cancels for a token as that exception, with the server's 57014 inside. A bare 57014 (a server statement_timeout, or a
+    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446).
     /// </summary>
     private static bool IsCancellation(Exception? failure) =>
         failure is OperationCanceledException;
 
-    /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
-    /// replicas, #1882).</summary>
-    /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, not of this file, so it is
-    /// required: the MCP tools pass <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer passes its
-    /// interactive read deadline, and the force-plan bot (#3654) passes its own
-    /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c>, because the same statement issued from a
-    /// post-analysis hook holding a sweep permit is bounded by the pass it rides on, not by an agent's
-    /// patience. A timeout there is not a fault the bot recovers from — it journals
-    /// <c>state_unavailable</c> and forces nothing. The worker's notification read (#8542) is awaited
-    /// inside the same passes and passes <c>ServiceCommandDeadlines.NotificationForcePlanStateSeconds</c>;
-    /// a timeout there sends the message with its not-checked line.</param>
+    /// <summary>Runs both statements. Distinct targets only (a finding can carry one key twice across replicas, #1882). A failed capture
+    /// read does not throw: every state then carries <see cref="ForcePlanTargetState.ForcedPlansCaptureFailure"/>.</summary>
+    /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, so it is required: the MCP tools pass
+    /// <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its interactive read deadline, the force-plan bot (#3654)
+    /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c> (a timeout there journals <c>state_unavailable</c> and forces nothing),
+    /// and the worker's notification read (#8542) <c>ServiceCommandDeadlines.NotificationForcePlanStateSeconds</c> (a timeout sends the
+    /// message with its not-checked line).</param>
+    /// <param name="endUtc">The newest <c>collection_time</c> to read, for a past instant. Null reads the newest row there is.</param>
     public static async Task<IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, DateTime? endUtc = null, ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        (await ReadBothAsync(postgres, serverId, targets, nowUtc, commandTimeoutSeconds, endUtc, logger, keepStatesWhenEnded: false, cancellationToken)).States;
+
+    /// <summary>The state from <see cref="SqlTemplate"/>, then the newest forced-plan capture over it. The two share one deadline.</summary>
+    private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState> States, Exception? CaptureFailure)> ReadBothAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
+        int commandTimeoutSeconds, DateTime? endUtc, ILogger? logger, bool keepStatesWhenEnded, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        var states = await ReadStatsStatesAsync(postgres, serverId, targets, nowUtc, commandTimeoutSeconds, endUtc, cancellationToken);
+        if (states.Count == 0)
+        {
+            return (states, null);
+        }
+
+        try
+        {
+            var secondsLeft = commandTimeoutSeconds <= 0 ? commandTimeoutSeconds : Math.Max(1, commandTimeoutSeconds - (int)clock.Elapsed.TotalSeconds);
+            var captures = await ReadCapturesAsync(postgres, serverId, states.Keys, nowUtc, secondsLeft, endUtc, cancellationToken);
+            foreach (var key in states.Keys.ToList())
+            {
+                if (captures.TryGetValue(key.Database, out var capture))
+                {
+                    states[key] = WithCapture(key, states[key], capture);
+                }
+            }
+
+            return (states, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !keepStatesWhenEnded)
+        {
+            throw;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            /* A store from before V195, read by a newer Viewer, has no captures. */
+            return (states, null);
+        }
+        catch (Exception ex)
+        {
+            var ended = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            if (!ended)
+            {
+                logger?.LogWarning(ex, "The forced-plan capture read failed for server {ServerId}, so the forced state is as old as each plan's last run.", serverId);
+            }
+
+            var failure = ended ? "left out for time" : CollectionFailure.Describe(ex, CollectionFailureOutcome.Error);
+            foreach (var key in states.Keys.ToList())
+            {
+                states[key] = states[key] with { ForcedPlansCaptureFailure = failure };
+            }
+
+            return (states, ex);
+        }
+    }
+
+    /// <summary>One forced plan of a capture. <paramref name="RemovedSince"/>: a stats row newer than the capture says it is not forced any more.</summary>
+    private sealed record CapturedForce(long QueryId, long PlanId, string? ForcingType, long? FailureCount, string? FailureReason, bool RemovedSince);
+
+    /// <summary>A database's newest capture: its time, whether it stopped at the collector's row cap, and the forced plans of the target queries.</summary>
+    private sealed record ForcedPlanCapture(DateTime CapturedAtUtc, bool IsCut, List<CapturedForce> Forces);
+
+    private static async Task<Dictionary<string, ForcedPlanCapture>> ReadCapturesAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<ForcePlanTargetKey> keys, DateTime nowUtc, int commandTimeoutSeconds, DateTime? endUtc, CancellationToken cancellationToken)
+    {
+        var queries = keys.Select(k => (k.Database, k.QueryId)).Distinct().ToList();
+        await using var command = postgres.CreateCommand(ForcedPlanCaptureSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(nowUtc - ForcePlanTargetState.Lookback, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queries.Select(q => q.Database).ToArray());
+        command.Parameters.AddWithValue(queries.Select(q => q.QueryId).ToArray());
+        /* Npgsql sends DateTime.MaxValue as infinity: no upper bound, like the first statement without an end. */
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, endUtc is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : DateTime.MaxValue);
+
+        var captures = new Dictionary<string, ForcedPlanCapture>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var database = reader.GetString(0);
+            if (!captures.TryGetValue(database, out var capture))
+            {
+                capture = new ForcedPlanCapture(
+                    DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                    reader.GetInt64(2) >= QueryStoreForcedPlansCollector.MaxRowsPerDatabase,
+                    new List<CapturedForce>());
+                captures.Add(database, capture);
+            }
+
+            if (!reader.IsDBNull(3) && !reader.IsDBNull(4))
+            {
+                capture.Forces.Add(new CapturedForce(
+                    reader.GetInt64(3), reader.GetInt64(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                    reader.IsDBNull(7) ? null : reader.GetString(7),
+                    RemovedSince: !reader.IsDBNull(8) && !reader.GetBoolean(8)));
+            }
+        }
+
+        return captures;
+    }
+
+    /// <summary>
+    /// The stats state with the newest forced-plan capture of the database over it (#13012): a stats row counts only when it is newer than the
+    /// capture. SQL Server keeps one forced plan per query, so of two forced at different times the later force replaced the earlier one. A plan
+    /// that a cut capture does not list keeps its stats answer.
+    /// </summary>
+    private static ForcePlanTargetState WithCapture(ForcePlanTargetKey key, ForcePlanTargetState stats, ForcedPlanCapture capture)
+    {
+        var at = capture.CapturedAtUtc;
+        var state = stats with { ForcedPlansCapturedAtUtc = at, ForcedPlansCaptureIsCut = capture.IsCut };
+        var forces = capture.Forces.Where(f => f.QueryId == key.QueryId).ToList();
+
+        if (!(stats.PlanObservedAtUtc > at))
+        {
+            if (forces.Find(f => f.PlanId == key.PlanId) is { } own)
+            {
+                /* A new force starts the engine's failure count at 0, so the capture's own count replaces an older one. */
+                state = state with
+                {
+                    PlanIsForced = true,
+                    PlanForcingType = own.ForcingType,
+                    ForceFailureCount = own.FailureCount,
+                    LastForceFailureReason = own.FailureReason,
+                    PlanObservedAtUtc = at,
+                };
+            }
+            else if (!capture.IsCut)
+            {
+                /* The failure count stays: removing a force does not clear it, and only the stats row can say it. */
+                state = state with
+                {
+                    PlanIsForced = false,
+                    PlanForcingType = null,
+                    PlanObservedAtUtc = at,
+                    ForceFailureObservedAtUtc = stats.PlanObservedAtUtc,
+                };
+            }
+        }
+
+        if (!(stats.OtherForcedPlanObservedAtUtc > at))
+        {
+            var other = forces.Where(f => f.PlanId != key.PlanId && !f.RemovedSince).MinBy(f => f.PlanId);
+            if (other is not null || !capture.IsCut)
+            {
+                state = state with
+                {
+                    OtherForcedPlanId = other?.PlanId,
+                    OtherForcedPlanForcingType = other?.ForcingType,
+                    OtherForcedPlanObservedAtUtc = other is null ? null : at,
+                };
+            }
+        }
+
+        if (state.PlanIsForced == true && state.OtherForcedPlanObservedAtUtc is { } otherAt && state.PlanObservedAtUtc is { } planAt && otherAt != planAt)
+        {
+            state = otherAt > planAt
+                ? state with { PlanIsForced = false, PlanForcingType = null, PlanObservedAtUtc = otherAt, ForceFailureObservedAtUtc = planAt }
+                : state with { OtherForcedPlanId = null, OtherForcedPlanForcingType = null, OtherForcedPlanObservedAtUtc = null };
+        }
+
+        return state;
+    }
+
+    private static async Task<Dictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadStatsStatesAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
+        int commandTimeoutSeconds, DateTime? endUtc, CancellationToken cancellationToken)
     {
         var result = new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer);
         var keys = targets.Select(ForcePlanTargetKey.Of).Distinct(ForcePlanTargetKey.Comparer).ToList();
@@ -352,7 +572,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             return result;
         }
 
-        await using var command = postgres.CreateCommand(BuildSql(keys.Count));
+        await using var command = postgres.CreateCommand(BuildSql(keys.Count, endUtc is not null));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - ForcePlanTargetState.Lookback, DateTimeKind.Unspecified));
@@ -361,6 +581,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             command.Parameters.AddWithValue(key.Database);
             command.Parameters.AddWithValue(key.QueryId);
             command.Parameters.AddWithValue(key.PlanId);
+        }
+
+        if (endUtc is { } end)
+        {
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -25,86 +25,32 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The windowed-trend data-read MCP tools — get_memory_trend / get_perfmon_trend / get_file_io_trend /
-/// get_query_trend / get_query_duration_trend / get_procedure_duration_trend /
-/// get_query_store_duration_trend — served over Darling's Postgres store. These are the trend
-/// siblings of the merged core data-read tools (<see cref="DarlingMcpDataTools"/>): each is a per-second /
-/// per-collection time-series over the respective collected table, the SAME shape a client already sees on
-/// Lite / the Dashboard. Every tool body mirrors LITE's <c>Mcp*Tools</c> trend tools field-for-field
-/// (get_query_duration_trend has no Dashboard twin; the other four names + params match the Dashboard, the
-/// shape follows Lite where the SKUs diverge — the same rule <see cref="DarlingMcpDataTools"/> follows), so
-/// an MCP client sees one consistent product across all three SKUs.
-///
-/// <para>
-/// Reads flow through <see cref="DarlingTrendReader"/> — STORED reads (no live monitored-server hit),
-/// windowed BOTH-sides on the naive-UTC <c>collection_time</c>, byte-identical to the viewer's proven
-/// chart reads. get_perfmon_trend reproduces Lite's miss vocabulary (the intentionally-uncollected Page
-/// Life Expectancy special-case + the collected-counters hint); get_query_trend reproduces Lite's per-key
-/// "empty" miss; the three unkeyed trends now distinguish the two kinds of nothing (#2485) rather than
-/// collapsing both into one "unavailable" — a quiet window answers "empty" and tells the caller to widen
-/// it, while a server the collector has never sampled answers "unavailable" and says so outright. A
-/// response-shape change here must land in Lite's Mcp*Tools too, and vice versa.
-/// </para>
-///
-/// <para>
-/// <b>The four reads over ROLLED tables route by retention tier and say what they served (#2353, #3541
-/// A2).</b> <c>query_stats</c>, <c>procedure_stats</c> and <c>query_store_stats</c> have their raw rows
-/// dropped at <see cref="TimescaleSupport.RawRetentionSpan"/> on a TimescaleDB store while the tools accept
-/// <c>hours_back</c> up to seven days, so get_query_trend, get_query_duration_trend and
-/// get_procedure_duration_trend read the hourly rollup for a window raw cannot hold and
-/// get_query_store_duration_trend reads the corrected rollup for the region it has materialized (#2736) —
-/// and every one of them publishes <c>source</c>, <c>effective_start</c>, <c>effective_hours_back</c>,
-/// <c>window_truncated</c> and <c>bucket</c>, on the data path and on the empty one. "Quiet, widen hours_back" is
-/// said only where widening can help: a window whose head the store no longer holds says that instead,
-/// because the rows were dropped, not absent, and a wider window cannot recover them. Lite's twins publish
-/// the same fields with Lite's truth (raw, unbounded within its retention), so the contract is one shape
-/// across SKUs even where the depth differs.
-/// </para>
-///
-/// <para>
-/// <b>The window floor is spelled <c>window_truncated</c>, not <c>truncated</c> (#3653 item 17).</b> Until
-/// #3653 the flag above rode under the page dialect's key, and #3703's vocabulary census found the homonym:
-/// on twenty-odd paged tools <c>truncated</c> is the caller's <c>limit</c> biting (observed off a
-/// <c>cap + 1</c> fetch, beside <c>*_returned</c>, remedied by a bigger <c>limit</c>); here it was the store's
-/// REACH — the head of the served series sits later than the requested start because the tier that answered
-/// no longer holds the window's head — beside <c>effective_start</c> / <c>effective_hours_back</c>, and no
-/// <c>limit</c> changes it. One key, two facts, opposite remedies. The window-floor fact now takes #3703's
-/// <c>&lt;bound&gt;_truncated</c> dialect on both SKUs (Lite's <c>McpQueryTools.WriteDisclosure</c> is the twin)
-/// and on <c>get_query_store_top</c> in <see cref="DarlingMcpDataTools"/>; every tool that publishes it carries
-/// <see cref="McpHelpers.WindowTruncatedDescription"/>, which names the wire change. The C# members that
-/// carry the fact (<c>DurationTrendResult.Truncated</c>, <c>QueryHistoryResult.Truncated</c>,
-/// <see cref="DarlingTrendReader.TruncationSlack"/>, <see cref="DarlingTrendReader.DescribeCoverage"/>) keep
-/// their names — the rename is the WIRE key, and <c>McpPayloadContractCensusTests</c> holds it: a bare
-/// <c>truncated</c> published beside <c>effective_hours_back</c> on either SKU is red by name.
-/// </para>
-///
-/// <para>
-/// <b>Every trend here ends with <c>discontinuities[]</c> (#3653 A5).</b> The identity-epoch carriers (#3694,
-/// #3705) forget a server's delta baselines when the target restarts, fails over, is renamed or has its
-/// statistics reset, and mark the carrier run's <c>collection_log</c> row; a trend read over such a window
-/// shows a step that is the instrument re-baselining, not the workload. So each tool reads the markers inside
-/// the SAME window as its points (<see cref="DarlingTrendReader.GetBaselineDiscontinuitiesAsync"/>) and
-/// publishes them as the payload's trailing key — <see cref="BaselineDiscontinuities.PayloadKey"/>, an empty
-/// array when none, each entry <c>{ at, reason, detail }</c> through the shared
-/// <see cref="BaselineDiscontinuities.ToPayload"/> so Lite's twins spell the same three keys — and its
-/// description carries the shared sentence naming it. On the data path only: an empty answer is a status
-/// envelope with no series to mark. <c>get_wait_trend</c> in <see cref="DarlingMcpDataTools"/> carries the same
-/// block; the census in Darling.Tests enumerates all eight on both SKUs.
-/// </para>
+/// The windowed-trend read MCP tools over Darling's Postgres store, siblings of <see cref="DarlingMcpDataTools"/>. Each
+/// mirrors Lite's <c>Mcp*Tools</c> trend tool field for field, so a response-shape change must land in both.
+/// <para>Reads go through <see cref="DarlingTrendReader"/>, windowed on naive-UTC <c>collection_time</c>. The unkeyed trends
+/// tell a quiet window ("empty") from a server never sampled ("unavailable") (#2485).</para>
+/// <para>The reads over rolled tables route by retention tier (#2353, #3541, #2736) because raw rows drop at
+/// <see cref="TimescaleSupport.RawRetentionSpan"/>. They publish <c>source</c>, <c>effective_start</c>,
+/// <c>effective_hours_back</c>, <c>window_truncated</c> and <c>bucket</c>, on the empty path too.</para>
+/// <para>The window floor is spelled <c>window_truncated</c>, not <c>truncated</c> (#3653): the latter is <c>limit</c> biting,
+/// this is the store's reach. Tools publishing it carry <see cref="McpHelpers.WindowTruncatedDescription"/>, and
+/// <c>McpPayloadContractCensusTests</c> holds the key.</para>
+/// <para>Every trend ends with <c>discontinuities[]</c> (#3653, #3694, #3705), baseline re-sets in the same window
+/// (<see cref="BaselineDiscontinuities.PayloadKey"/>), since a step may be the instrument re-baselining.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpTrendTools
 {
     /// <summary>
-    /// The clock the duration-trend tools hand to the tier decision (#5638), captured ONCE per call: with no
-    /// <paramref name="asOf"/> the window ends now, so the window's end IS the clock; with one it is a wall-clock reading, never the
-    /// anchor. The rule lives in <see cref="DurationTrendRouting.TierClock"/> (#5725), shared with the viewer.
+    /// The clock the duration-trend tools hand to the tier decision (#5638), captured ONCE per call: with no <paramref name="asOf"/> the
+    /// window's end IS the clock, and with one it is a wall-clock reading, never the anchor. The rule is
+    /// <see cref="DurationTrendRouting.TierClock"/> (#5725), shared with the viewer.
     /// </summary>
     internal static DateTime TierClock(string? asOf, DateTime windowEndUtc, Func<DateTime>? wallClock = null) =>
         DurationTrendRouting.TierClock(string.IsNullOrWhiteSpace(asOf), windowEndUtc, wallClock);
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail. A reply over the 32,768-byte response budget keeps the newest whole points: budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, narrow hours_back, or pass a wider bucket_minutes when the note offers one)." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -112,14 +58,23 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
-        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), cancellationToken);
+        GetMemoryTrend(
+            postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_memory_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the
     /// web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The memory samples and the memory-grant
-    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).</summary>
+    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).
+    /// #11243: this form keeps every point, as the web viewer's mirror reads it.</summary>
+    internal static Task<string> GetMemoryTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
+        CancellationToken cancellationToken = default) =>
+        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, budget, null, cancellationToken);
+
+    /// <summary>#11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest points that fit it.</summary>
     internal static async Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -163,8 +118,7 @@ public sealed class DarlingMcpTrendTools
                 var memoryAnswer = await DarlingTrendReader.HasAnyMemoryStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                         emptyNotice.AsHints())
@@ -184,11 +138,23 @@ public sealed class DarlingMcpTrendTools
 
             /* #7010: the window-floor notice, appended to the shared payload (Lite builds it too). */
             var notice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Attach(
+            var trendReply = DarlingMcpWindowNotice.Attach(
                 TrendPayloads.MemoryTrend(
                     resolved.DisplayName, hours_back, points, grants, bucketMinutes, bucket_minutes is not null,
                     budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
                 notice);
+
+            /* #11243: a week of memory points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the newest whole
+               points that fit and says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
+               width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
+               the note offers a wider bucket_minutes and the caller passes it. The web mirror passes no budget and keeps every point its chart
+               draws. Lite's twin. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    trendReply, "trend", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+                : trendReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -275,7 +241,7 @@ public sealed class DarlingMcpTrendTools
                     var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
                     return McpHelpers.Status(
                         "unavailable",
-                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast($"{hours_back} hours")} yet " +
+                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
                         emptyNotice.AsHints());
                 }
@@ -331,20 +297,12 @@ public sealed class DarlingMcpTrendTools
         GetFileIoTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.FileIoMcpAutoPoints, TrendBuckets.FileIoMaxPoints), cancellationToken);
 
     /// <summary>
-    /// get_file_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool above passes its own,
-    /// sized for a model's context, and the web viewer's <c>/api/read</c> mirror passes
-    /// <see cref="TrendBudget.Chart"/>, sized for a chart. One body, so the two surfaces differ in point count
-    /// and nothing else.
-    ///
-    /// <para>Two reads, deliberately. The first ranks the window's active series, and its length decides the
-    /// bucket width — five lines and an "(other)" line need coarser buckets than two lines do to stay inside the
-    /// same budget. The second buckets only those lines; it re-derives the same ranking in SQL rather than taking
-    /// the list back as parameters, which keeps the two statements one shared CTE and the two SKUs one shape.</para>
-    ///
-    /// <para><paramref name="databases"/> (#5244) limits both reads. One database keeps the per-file chart (each line a
-    /// file, <c>file_name</c> on every row); two or more draw per-database lines within the set, and every database is the
-    /// per-database view. The top five lines plus "(other)" cap applies in each shape, after the filter. The name is kept
-    /// exactly: a leading or trailing space is part of it, as for every other filtered read.</para>
+    /// get_file_io_trend under an explicit <paramref name="budget"/> (#3897): the tool passes its own and the web mirror
+    /// <see cref="TrendBudget.Chart"/>.
+    /// <para>Two reads sharing one CTE: the first ranks active series and its length picks the bucket width, the second buckets
+    /// only those lines.</para>
+    /// <para><paramref name="databases"/> (#5244) limits both. One database draws per file, more draw per database. Top five plus
+    /// "(other)" applies after the filter. Names are matched exactly, spaces included.</para>
     /// </summary>
     internal static async Task<string> GetFileIoTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes,
@@ -401,9 +359,11 @@ public sealed class DarlingMcpTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
                         "empty",
-                        scope is not null
+                        /* #12948: a range that was not watched to its end says so here too. */
+                        (scope is not null
                             ? TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back)
-                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back),
+                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back))
+                        + (emptyNotice.WatchSentence is { } scopedWatch ? " " + scopedWatch : string.Empty),
                         echo,
                         emptyNotice.AsHints()), cancellationToken, start);
                 }
@@ -412,8 +372,7 @@ public sealed class DarlingMcpTrendTools
                 var fileIoAnswer = everCollected
                     ? McpHelpers.StatusForDatabase(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."),
                         echo, emptyNotice.AsHints())
@@ -452,8 +411,14 @@ public sealed class DarlingMcpTrendTools
         $"No read or write activity was recorded for {DatabaseFilter.ManyDatabasesDescription} on {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. "
         + "Each name must match a collected database exactly (get_file_io_stats lists them); omit database_name for every database.";
 
+    /// <summary>#11325: the sentence beside host_object on get_query_trend. Lite's twin says the same first two sentences and names the reads Lite has.</summary>
+    internal static string HostObjectNote(string hostObjectName) =>
+        $"This query_hash belongs to {hostObjectName}. "
+        + "Dynamic SQL with per-value literals splits one statement across many hashes, so this trend shows only this hash's share. "
+        + "get_top_queries_by_cpu with group_by 'host_object' ranks the host object's hashes together.";
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_trend"), Description("Gets a time-series of performance metrics for a specific query identified by its query_hash. Use this after identifying a problematic query from get_top_queries_by_cpu or get_query_store_top to see how it has changed over time. Points are time buckets (bucket, bucket_minutes, aggregate_note) sized to the window unless bucket_minutes names a width: each point sums the collections it holds across the query's plans and handles, collection_count says how many, and avg_cpu_ms and avg_elapsed_ms are weighted by executions. min_dop and max_dop are each plan's cached extremes across the plans that ran in the bucket (a bucket where nothing ran leaves both blank), plan_count says how many plans, and query_plan_hash is null when that is more than one or no hash was captured. Past the raw tier's four days the hourly rollup answers, in buckets of whole hours (bucket_minutes a multiple of 60): executions, CPU and elapsed are summed across handles, and the other fields are null, collection_count included. The answer is held to the 32,768-byte response budget: when points were left off the start (the oldest, so the newest are kept and the points stay oldest first), budget_truncated is true and budget_note says how many fit, which bucket_minutes reads the whole window, and the as_of that reads the points before the first one returned." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_trend"), Description("Gets a time-series of performance metrics for a specific query identified by its query_hash. Use this after identifying a problematic query from get_top_queries_by_cpu or get_query_store_top to see how it has changed over time. Points are time buckets (bucket, bucket_minutes, aggregate_note) sized to the window unless bucket_minutes names a width: each point sums the collections it holds across the query's plans and handles, collection_count says how many, and avg_cpu_ms and avg_elapsed_ms are weighted by executions. min_dop and max_dop are each plan's cached extremes across the plans that ran in the bucket (a bucket where nothing ran leaves both blank), plan_count says how many plans, and query_plan_hash is null when that is more than one or no hash was captured. Past the raw tier's four days the hourly rollup answers, in buckets of whole hours (bucket_minutes a multiple of 60): executions, CPU and elapsed are summed across handles, and the other fields are null, collection_count included. The answer is held to the 32,768-byte response budget: when points were left off the start (the oldest, so the newest are kept and the points stay oldest first), budget_truncated is true and budget_note says how many fit, which bucket_minutes reads the whole window, and the as_of that reads the points before the first one returned. When the query_hash belongs to a host object (a procedure or function) in the window, host_object names it, and host_object_note says dynamic SQL can split one statement across many hashes and that get_top_queries_by_cpu with group_by 'host_object' ranks them together; the keys are absent for an ad-hoc hash." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryTrend(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu or get_query_store_top.")] string query_hash,
@@ -468,10 +433,9 @@ public sealed class DarlingMcpTrendTools
             TrendBudget.Mcp(TrendBuckets.QueryTrendMcpAutoPoints, TrendBuckets.QueryTrendMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_query_trend under an explicit <paramref name="budget"/> and <paramref name="responseByteBudget"/> (#8812): the MCP tool passes
-    /// the narrower auto target sized to the 32 KB response budget and that budget, and answers cut to it with <c>budget_truncated</c>
-    /// and <c>budget_note</c>. The web viewer's <c>/api/read</c> mirror passes the shared 200-point target and no byte budget, so its chart
-    /// keeps the points it always had.
+    /// get_query_trend under an explicit <paramref name="budget"/> and <paramref name="responseByteBudget"/> (#8812): the MCP tool passes the
+    /// narrower auto target sized to the 32 KB budget, and answers cut to it carry <c>budget_truncated</c> and <c>budget_note</c>. The web
+    /// mirror passes the shared 200-point target and no byte budget.
     /// </summary>
     internal static async Task<string> GetQueryTrend(
         NpgsqlDataSource postgres, string query_hash, string database_name, string? server_name, int hours_back, string? as_of,
@@ -554,7 +518,7 @@ public sealed class DarlingMcpTrendTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
                         "empty",
                         $"No history found for query_hash '{query_hash}' in database '{database_name}' in the " +
-                        $"{history.Source} tier over the last {hours_back} hours. This means nothing was recorded " +
+                        $"{history.Source} tier {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This means nothing was recorded " +
                         "for that query_hash in that window in the tier searched: confirm the hash and database " +
                         "with get_top_queries_by_cpu before concluding the query did not run.",
                         emptyNotice.AsHints()), cancellationToken, now.AddHours(-hours_back));
@@ -567,7 +531,7 @@ public sealed class DarlingMcpTrendTools
 
             var result = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 execution_count = r.DeltaExecutions,
                 cpu_ms = Math.Round(r.DeltaCpuUs / 1000.0, 2),
                 elapsed_ms = Math.Round(r.DeltaElapsedUs / 1000.0, 2),
@@ -596,7 +560,7 @@ public sealed class DarlingMcpTrendTools
                 /* #2353: what was actually served, alongside what was asked for. hours_back on its own was a
                    request echoed back as if it were a description of the data. */
                 source = history.Source,
-                effective_start = history.EffectiveStartUtc.ToString("o"),
+                effective_start = McpHelpers.FormatUtcInstant(history.EffectiveStartUtc),
                 effective_hours_back = Math.Round((now - history.EffectiveStartUtc).TotalHours, 1),
                 /* #3653 item 17: the WINDOW floor, under its own key. `truncated` on this surface is the page
                    cut (limit bit); this is the tier's reach falling short of the requested start, and the two
@@ -618,6 +582,17 @@ public sealed class DarlingMcpTrendTools
                 discontinuities = BaselineDiscontinuities.ToPayload(discontinuities)
             }, McpHelpers.JsonOptions)!.AsObject();
 
+            /* #11325: a hash that dynamic SQL splits across many hashes shows only its own small share here. When it belongs to a host
+               object the group_by=host_object rollup joins, say so and where to read the whole. The read is the rollup's own
+               (DarlingTrendReader.HostObjectSql) over the same window, an index read with no try/catch: an error there is an
+               error, not an answer without the keys. A hash with no host object, or a window raw no longer holds, adds nothing. */
+            var hostObject = await DarlingTrendReader.GetHostObjectAsync(postgres, resolved.ServerId, database_name, query_hash, startUtc, now, cancellationToken);
+            if (hostObject is not null)
+            {
+                payload["host_object"] = hostObject;
+                payload["host_object_note"] = HostObjectNote(hostObject);
+            }
+
             /* #8812: an answer over the response budget keeps the NEWEST points that fit it, still oldest first, and says so
                (budget_truncated, budget_note, with the first point returned, the bucket width that fits the window and the as_of that
                reads the points before it). window_truncated stays the tier's reach. */
@@ -635,7 +610,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). The hourly rollup route divides by the bucket width and has no unrated point." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). The hourly rollup route divides by the bucket width and has no unrated point. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -644,7 +619,7 @@ public sealed class DarlingMcpTrendTools
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), cancellationToken);
+        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_query_duration_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes
     /// its own, the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>.</summary>
@@ -654,14 +629,21 @@ public sealed class DarlingMcpTrendTools
         GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.All, budget, cancellationToken);
 
     /// <summary>
-    /// get_query_duration_trend over a SET of databases (#5244). The MCP tool passes
-    /// <c>DatabaseFilter.One(database_name)</c> and the web mirror the repeated keys; the predicate is on both tiers the
-    /// route reads (raw <c>query_stats</c> and the hourly rollup). Every consumer that said something about "the
-    /// server" on an empty answer now says which databases it looked at.
+    /// get_query_duration_trend over a SET of databases (#5244). The predicate is on both tiers the route reads (raw <c>query_stats</c>
+    /// and the hourly rollup). An empty answer says which databases it looked at.
+    /// </summary>
+    internal static Task<string> GetQueryDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
+        TrendBudget budget, CancellationToken cancellationToken = default) =>
+        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, databases, budget, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the newest points that fit it. The web viewer's <c>/api/read</c> mirror passes null and keeps every point its chart draws.
     /// </summary>
     internal static async Task<string> GetQueryDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
-        TrendBudget budget, CancellationToken cancellationToken = default)
+        TrendBudget budget, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -732,9 +714,11 @@ public sealed class DarlingMcpTrendTools
 
             /* The two siblings below serialize through the SAME helper, so the three Performance-Trends
                reads cannot advertise three different field sets for one shape. */
-            return SerializeTrend(resolved.DisplayName, hours_back, result.Points,
+            var trendReply = SerializeTrend(resolved.DisplayName, hours_back, result.Points,
                 DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints)),
                 await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases);
+
+            return CapDurationTrend(trendReply, result.Points, hours_back, route.Tier == RetentionTier.Hourly ? 60 : 1, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -743,7 +727,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetProcedureDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -753,7 +737,7 @@ public sealed class DarlingMcpTrendTools
         [Description("One procedure, by the full_name get_top_procedures_by_cpu returns (e.g. dbo.usp_ProcessOrder). Case-sensitive. Needs database_name. Adds avg_cpu_ms per point. Omit for all procedures.")] string? procedure_name = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), procedure_name, cancellationToken);
+        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), procedure_name, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_procedure_duration_trend under an explicit <paramref name="budget"/> (#3897) — the query
     /// trend's twin, over the procedure pair.</summary>
@@ -770,13 +754,21 @@ public sealed class DarlingMcpTrendTools
 
     /// <summary>
     /// get_procedure_duration_trend for ONE procedure (#6303): <paramref name="procedureName"/> is the schema-qualified name the Top
-    /// Procedures grid shows (<c>full_name</c>), read inside the chosen database. Null is the read every other overload runs, and its
-    /// payload is unchanged; with a name the payload also echoes <c>procedure_name</c> beside <c>database_name</c>. A name without exactly
-    /// one database is refused: two databases can each hold a procedure of that name, and the series would sum them.
+    /// Procedures grid shows (<c>full_name</c>), read inside the chosen database. With a name the payload also echoes <c>procedure_name</c>.
+    /// A name without exactly one database is refused, because two databases can each hold such a procedure and the series would sum them.
+    /// </summary>
+    internal static Task<string> GetProcedureDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
+        TrendBudget budget, string? procedureName, CancellationToken cancellationToken = default) =>
+        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, databases, budget, procedureName, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the newest points that fit it. The web viewer's <c>/api/read</c> mirror passes null and keeps every point its chart draws.
     /// </summary>
     internal static async Task<string> GetProcedureDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
-        TrendBudget budget, string? procedureName, CancellationToken cancellationToken = default)
+        TrendBudget budget, string? procedureName, int? responseByteBudget, CancellationToken cancellationToken)
     {
         procedureName = string.IsNullOrWhiteSpace(procedureName) ? null : procedureName;
         if (procedureName is not null && databases.Names.Count != 1)
@@ -837,18 +829,26 @@ public sealed class DarlingMcpTrendTools
                     new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints), databases, cancellationToken), procedureName);
             }
 
-            var serialized = SerializeTrend(resolved.DisplayName, hours_back, result.Points,
-                DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints)),
-                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases);
+            var floorMinutes = route.Tier == RetentionTier.Hourly ? 60 : 1;
+            var routeDisclosure = DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints));
+            var discontinuities = await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken);
             if (procedureName is null)
             {
-                return serialized;
+                return CapDurationTrend(
+                    SerializeTrend(resolved.DisplayName, hours_back, result.Points, routeDisclosure, discontinuities, databases),
+                    result.Points, hours_back, floorMinutes, responseByteBudget);
             }
 
             /* #6303: one procedure also carries avg_cpu_ms per point (the Viewer's procedure history draws it); the all-procedures
-               payload is unchanged. */
-            return WithProcedureEcho(WithAvgCpu(serialized, await DarlingTrendReader.GetProcedureAvgCpuAsync(
-                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken)), procedureName);
+               payload is unchanged. #11545: the average rides on the typed point, matched by the bucket's instant before the reply is
+               written, so no printed time form can part a point from its average. The budget cut comes last (#11243), so avg_cpu_ms
+               and the procedure_name echo count against it. */
+            var points = WithAvgCpu(result.Points, await DarlingTrendReader.GetProcedureAvgCpuAsync(
+                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken));
+            return CapDurationTrend(
+                WithProcedureEcho(
+                    SerializeTrend(resolved.DisplayName, hours_back, points, routeDisclosure, discontinuities, databases, withAvgCpu: true), procedureName),
+                points, hours_back, floorMinutes, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -856,23 +856,34 @@ public sealed class DarlingMcpTrendTools
         }
     }
 
-    /// <summary>#6303: adds <c>avg_cpu_ms</c> (the bucket's worker time over its executions) to each point of a one-procedure trend, by the
-    /// point's <c>time</c>, rounded to two places. A point whose bucket executed nothing carries null, never 0.</summary>
-    private static string WithAvgCpu(string json, Dictionary<string, double> avgCpuMsByBucket)
+    /// <summary>
+    /// #11243: holds a duration trend's answer to <paramref name="responseByteBudget"/> (the MCP tool passes 32,768, the web mirror null).
+    /// The NEWEST whole points that fit are kept, oldest first, and the reply says so (budget_truncated, budget_note with the first point
+    /// returned, the bucket width that fits and the as_of that reads the points before it), as get_query_trend does. The bucket is never widened.
+    /// </summary>
+    private static string CapDurationTrend(
+        string reply, List<DarlingTrendReader.QueryDurationTrendPoint> points, int hoursBack, int floorMinutes, int? responseByteBudget) =>
+        responseByteBudget is int byteBudget
+            ? McpResponseBudget.CapArrayInReply(
+                reply, "trend", "newest points kept, oldest first", "points",
+                kept => TrendBuckets.BudgetCutRemedy(hoursBack, kept, floorMinutes, points[points.Count - kept].CollectionTime),
+                "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+            : reply;
+
+    /// <summary>#6303, #11545: sets <see cref="DarlingTrendReader.QueryDurationTrendPoint.AvgCpuMs"/> (the bucket's worker time over its executions)
+    /// on each point of a one-procedure trend, by the point's instant (<c>CollectionTime</c>, the bucket start), never by the text a time prints as.
+    /// A point whose bucket executed nothing is not in <paramref name="avgCpuMsByBucket"/> and keeps null, never 0.</summary>
+    internal static List<DarlingTrendReader.QueryDurationTrendPoint> WithAvgCpu(
+        List<DarlingTrendReader.QueryDurationTrendPoint> points, IReadOnlyDictionary<DateTime, double> avgCpuMsByBucket) =>
+        points.Select(p => avgCpuMsByBucket.TryGetValue(p.CollectionTime, out var avg) ? p with { AvgCpuMs = avg } : p).ToList();
+
+    /// <summary>#6303: a one-procedure trend point's <c>avg_cpu_ms</c>, written after the point's own keys, rounded to two places
+    /// (#9103, as get_top_procedures_by_cpu writes it). Null when the bucket executed nothing.</summary>
+    internal static JsonObject WithAvgCpuMs(object point, double? avgCpuMs)
     {
-        if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject payload
-            || payload["trend"] is not System.Text.Json.Nodes.JsonArray trend)
-        {
-            return json;
-        }
-
-        foreach (var point in trend.OfType<System.Text.Json.Nodes.JsonObject>())
-        {
-            var time = point["time"]?.GetValue<string>();
-            point["avg_cpu_ms"] = time is not null && avgCpuMsByBucket.TryGetValue(time, out var avg) ? Math.Round(avg, 2) : null; // #9103: two places, as get_top_procedures_by_cpu writes it
-        }
-
-        return payload.ToJsonString(McpHelpers.JsonOptions);
+        var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
+        node["avg_cpu_ms"] = avgCpuMs is double avg ? Math.Round(avg, 2) : null;
+        return node;
     }
 
     /// <summary>#6303: puts <c>procedure_name</c> beside <c>database_name</c> in a procedure trend's answer, data or empty, so a reader sees
@@ -889,7 +900,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none, and on a rollup point). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -897,16 +908,24 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), cancellationToken);
+        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_query_store_duration_trend over a SET of databases (#5244). The predicate is on the rollup arm and both
-    /// raw arms (or both raw-only arms), so the series is the chosen databases' Query Store work and an empty answer
-    /// names them.
+    /// get_query_store_duration_trend over a SET of databases (#5244). The predicate is on the rollup arm and both raw arms (or both
+    /// raw-only arms), so an empty answer names the databases. #11223: this form keeps every point, as the web mirror reads it.
+    /// </summary>
+    internal static Task<string> GetQueryStoreDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
+        CancellationToken cancellationToken = default) =>
+        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, databases, null, cancellationToken);
+
+    /// <summary>
+    /// #11223: The form above under an explicit
+    /// <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest points that fit it.
     /// </summary>
     internal static async Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
-        CancellationToken cancellationToken = default)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -977,19 +996,22 @@ public sealed class DarlingMcpTrendTools
                     (that rank IS the #2736 timeout), or in history only a backfill can materialize. Saying
                     "widen hours_back" here would send the caller in the wrong direction.
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
+                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
                 {
                     /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
                     var remedy = rebuilding
                         ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                         : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
-                        "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
+                        "unavailable",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized, so the whole window is UNSERVED rather than quiet. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
-                var everSampled = await DarlingTrendReader.HasAnyQueryStoreStatAsync(postgres, resolved.ServerId, cancellationToken);
+                /* #13018: the hourly rollup outlives the raw rows, so a server found only there has history. The rollup route proves the view exists. */
+                var everSampled = await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, resolved.ServerId, cancellationToken)
+                    || (route.UseRollup && await DarlingTrendReader.HasAnySampleAsync(
+                        postgres, $"SELECT 1 FROM {TimescaleSupport.QueryStoreStatsCorrectedHourlyView} WHERE server_id = $1 LIMIT 1", resolved.ServerId, cancellationToken));
                 if (!everSampled)
                 {
                     /* #6181: a server just added stores nothing until its first Query Store interval closes. When the
@@ -1004,11 +1026,12 @@ public sealed class DarlingMcpTrendTools
 
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
-                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
-                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                        return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
+                            EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState), cancellationToken, startUtc);
                     }
 
                     return EmptyStatus(
@@ -1026,17 +1049,38 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
+                    var servedWatch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, head, now, heldElsewhere: true, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
-                        disclosure, databases), cancellationToken, startUtc);
+                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
+                        WithWatch(disclosure, servedWatch), databases, WatchedState(servedWatch)), cancellationToken, startUtc);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store"), disclosure, databases), cancellationToken, startUtc);
+                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
+                /* #13018: a range nobody watched, or whose rows are gone, says where this server's history is. The rollup's floor is the store's, not this server's.
+                   The history is asked of the whole server, so the sentence names no database. */
+                var quiet = watch.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
+                    && await RetentionCause.OutsideHistoryAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, startUtc, now, tierFloor: null, fromRaw: !route.UseRollup, watch, cancellationToken) is { } outside
+                        ? outside
+                        : QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", quiet, WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);
             }
 
-            return SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
-                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true);
+            var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
+                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true,
+                rollupBeforeUtc: route.UseRollup ? route.RawStartUtc : null);
+
+            /* #11223: a week of hourly points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the NEWEST points that
+               fit, whole points only, and says so (budget_truncated, budget_note with how many of how many fit and the first point returned),
+               as get_query_trend does. The bucket is not widened: this read takes no bucket_minutes. The web mirror passes no budget and keeps
+               every point its chart draws. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    trendReply, "trend", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedyWithoutBucket(points[points.Count - kept].CollectionTime),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+                : trendReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1045,15 +1089,11 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// What a tiered trend says about itself beside its points (#2353's vocabulary, applied to the trio by
-    /// #3541 A2): which tier served (<c>source</c>), where the served series actually begins
-    /// (<c>effective_start</c>, <c>effective_hours_back</c>), whether that head sits later than asked
-    /// (<c>window_truncated</c> — the window floor, not the page dialect's <c>truncated</c>; #3653 item 17), the
-    /// grain of a point (<c>bucket</c>), and the prose a degraded tier owes the reader
-    /// (<c>aggregate_note</c>, null on raw). <c>Routing</c> is the Query Store sibling's #2736 seam detail and
-    /// is emitted only when the rollup route was taken — the other two have no seam to describe.
+    /// What a tiered trend says about itself (#2353, #3541): <c>source</c>, <c>effective_start</c>,
+    /// <c>effective_hours_back</c>, <c>window_truncated</c> (#3653), <c>bucket</c> and <c>aggregate_note</c> (null on raw).
+    /// <c>Routing</c> is the Query Store rollup detail (#2736).
     /// </summary>
-    private sealed record TrendDisclosure(
+    internal sealed record TrendDisclosure(
         string Source, DateTime EffectiveStartUtc, DateTime WindowEndUtc, bool Truncated, string Bucket,
         string? AggregateNote, Dictionary<string, object>? Routing = null, int? BucketMinutes = null,
         bool StartOlderThanTier = false, int? TierKeepsDays = null)
@@ -1066,7 +1106,7 @@ public sealed class DarlingMcpTrendTools
             /* Written in the store's own frame (naive UTC, Kind=Unspecified) so it prints exactly like the
                points' `time` beside it. The requested start arrives Kind=Utc from ValidateWindow and would
                otherwise carry a trailing Z the points do not, which reads as two frames in one payload. */
-            envelope["effective_start"] = DateTime.SpecifyKind(EffectiveStartUtc, DateTimeKind.Unspecified).ToString("o");
+            envelope["effective_start"] = McpHelpers.FormatEffectiveStart(EffectiveStartUtc);
             envelope["effective_hours_back"] = Math.Round((WindowEndUtc - EffectiveStartUtc).TotalHours, 1);
             /* The window floor under its own key (#3653 item 17). This was `truncated` until #3653, the same
                spelling every paged tool uses for its limit biting, and a client that had learned that meaning
@@ -1092,22 +1132,23 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// The shared window-floor notice (#7010) for a trend read over a raw collector table: probed on the table's collector runs and rows
-    /// (<see cref="DarlingMcpWindowNotice.ReadAsync"/>), so a window that reaches back past the data the store holds says so, on a data
-    /// answer and on an empty one (<paramref name="emptyAnswer"/>). A failed probe leaves the answer as it was.
+    /// The shared window-floor notice (#7010) for a trend read over a raw collector table, probed on the table's collector runs and rows
+    /// (<see cref="DarlingMcpWindowNotice.ReadAsync"/>), on a data answer and on an empty one (<paramref name="emptyAnswer"/>).
+    /// A failed probe leaves the answer as it was.
     /// </summary>
     private static Task<McpWindowNotice> TrendNoticeAsync(
         NpgsqlDataSource postgres, string table, string serverName, DateTime startUtc, DateTime windowEndUtc, bool emptyAnswer,
         CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, startUtc, windowEndUtc, cancellationToken),
-            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, startUtc, windowEndUtc, null, cancellationToken));
 
     /// <summary>
-    /// <paramref name="disclosure"/> of an EMPTY answer, made to agree with the shared window-floor probe (#7010): when the probe says the
-    /// store does not reach back to the window's start, the answer is <c>window_truncated</c> with an <c>effective_start</c> at where the
-    /// store's coverage begins (the window's end when the store held none of the window), never earlier than the start the answer already
-    /// named. A probe that finds the window covered, or fails, leaves it as it was.
+    /// <paramref name="disclosure"/> of an EMPTY answer, made to agree with the shared window-floor probe (#7010): when the store does not
+    /// reach back to the window's start, the answer is <c>window_truncated</c> with an <c>effective_start</c> where coverage begins (the
+    /// window's end when the store held none of it), never earlier than the start already named. A probe that finds the window covered,
+    /// or fails, leaves it as it was.
     /// </summary>
     private static async Task<TrendDisclosure> WithStoreCoverageAsync(
         TrendDisclosure disclosure, NpgsqlDataSource postgres, string serverName, string table, DateTime startUtc, DateTime windowEndUtc,
@@ -1185,13 +1226,10 @@ public sealed class DarlingMcpTrendTools
             TierKeepsDays: result.TierKeepsDays);
 
     /// <summary>
-    /// The routed trio's disclosure for an EMPTY answer: the tier is described from its floor rather than from
-    /// a first point it does not have. Where the tier's oldest instant is measured and sits above the requested
-    /// start, that instant is what the read could reach — <c>effective_start</c> says so and <c>window_truncated</c>
-    /// follows <see cref="DarlingTrendReader.TruncationSlack"/>, exactly as it would had a point been there.
-    /// Unmeasured, the requested start stands (#2353's rule: an empty result narrows nothing it cannot describe).
-    /// A floor beyond the window's END is clamped to the end: the tier held none of the window, and
-    /// <c>effective_hours_back</c> reads 0 rather than a negative span.
+    /// The routed trio's disclosure for an EMPTY answer, described from the tier's floor since there is no first point. Where the floor is
+    /// measured and above the requested start, <c>effective_start</c> is that instant and <c>window_truncated</c> follows
+    /// <see cref="DarlingTrendReader.TruncationSlack"/>. Unmeasured, the requested start stands (#2353). A floor beyond the window's END is
+    /// clamped to it, so <c>effective_hours_back</c> reads 0 rather than a negative span.
     /// </summary>
     private static TrendDisclosure DescribeEmptyRoute(
         DarlingTrendReader.DurationTrendRoute route, DateTime startUtc, DateTime windowEndUtc, BucketChoice bucket)
@@ -1210,14 +1248,10 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// Coverage for an EMPTY answer, from the tier's measured floor rather than from a first point it does not
-    /// have. Three shapes: a floor at or before the start (or unmeasured) reached the whole window, so the
-    /// requested start stands and nothing is truncated (#2353's rule — an empty result narrows nothing it
-    /// cannot describe); a floor inside the window is where the tier could first have answered, and
-    /// <see cref="DarlingTrendReader.DescribeCoverage"/> judges it by the shared slack exactly as it would a
-    /// first point; a floor BEYOND the window's end means the tier held none of the window, so the served
-    /// span is honestly zero (<c>effective_start</c> clamped to the end) and the answer is truncated outright
-    /// — the slack is for a head that arrived late, not for a window that never arrived at all.
+    /// Coverage for an EMPTY answer, from the tier's measured floor. A floor at or before the start (or unmeasured) leaves the requested
+    /// start and no truncation (#2353). A floor inside the window is judged by <see cref="DarlingTrendReader.DescribeCoverage"/> as a first
+    /// point would be. A floor BEYOND the window's end means the tier held none of it, so <c>effective_start</c> is clamped to the end and
+    /// the answer is truncated outright, because the slack is for a late head, not a window that never arrived.
     /// </summary>
     private static (DateTime EffectiveStartUtc, bool Truncated) DescribeEmptyCoverage(
         DateTime? tierFloorUtc, DateTime startUtc, DateTime windowEndUtc)
@@ -1233,24 +1267,13 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// The one payload shape the three Performance-Trends siblings share, so a caller can chart them on one
-    /// axis without learning three field names.
-    /// <para><c>execution_count</c> is the point's summed executions (#8073), the numerator
-    /// <c>executions_per_second</c> was built from, so the two agree and a caller summing the count over a
-    /// window gets the executions that ran, as <c>aggregate_note</c> says. The rate is the one to chart, and
-    /// it is a double: a server running under one execution a second is quiet, not idle, and only the double
-    /// can say so. Lite's <c>McpQueryTools</c> serializes the same pair.</para>
-    /// <para><c>value</c> and <c>elapsed_ms_per_second</c> are the same quantity (#3541): a bare
-    /// <c>value</c> named no unit, and a reasoning agent charted it as whatever it guessed. The named field is
-    /// the one to read; <c>value</c> stays for the consumer already reading it.</para>
-    /// <para>The disclosure block sits between the request echo and the points on every sibling, and the
-    /// empty envelope (<see cref="EmptyStatus"/>) carries the same block — the same six keys in the same
-    /// order whichever branch answered, which is what lets a caller read <c>source</c> without first checking
-    /// whether it got data.</para>
+    /// The payload shape the three Performance-Trends siblings share, and Lite's <c>McpQueryTools</c> serializes the same pair.
+    /// <para><c>execution_count</c> (#8073) is the numerator of <c>executions_per_second</c>, a double because under one a second
+    /// is quiet, not idle. <c>value</c> equals <c>elapsed_ms_per_second</c> (#3541) and stays for existing consumers.</para>
+    /// <para>The empty envelope (<see cref="EmptyStatus"/>) carries the same disclosure keys in the same order.</para>
     /// </summary>
-    /// <summary>#8575: a Query Store interval still open is rated over the time it has covered, and left unrated (null rates,
-    /// counted in <c>unrated_points</c>) when that is under this many seconds, since a rate over a few seconds is noise. The same
-    /// 60 is written into the SQL (<c>COALESCE(covered_seconds, 60) &gt;= 60</c>).</summary>
+    /// <summary>#8575: an open Query Store interval covering fewer than this many seconds is unrated (counted in
+    /// <c>unrated_points</c>). The SQL holds the same number.</summary>
     internal const int PartialIntervalMinSeconds = 60;
 
     /// <summary>#8575: a Query Store point whose interval was still open when last captured, with the two keys that say so after its own:
@@ -1266,17 +1289,28 @@ public sealed class DarlingMcpTrendTools
     /// <summary>#11187: a Query Store point's interval end, written after the point's own keys (ISO-8601 "o", null when the point
     /// stored no end or is a rollup bucket), so the span is read from the point rather than guessed from the gap to the next one.
     /// The plan-cache trends' points have no interval end and never get the key. Lite's twin.</summary>
-    private static JsonObject WithIntervalEnd(object point, DateTime? intervalEnd)
+    internal static JsonObject WithIntervalEnd(object point, DateTime? intervalEnd, bool rollupPoint = false)
     {
         var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
-        node["interval_end"] = intervalEnd?.ToString("o");
+        if (rollupPoint && intervalEnd is null)
+        {
+            /* #11223: a rollup point carries neither key (see SerializeTrend). */
+            if (node["peak_elapsed_ms_per_second"] is null)
+            {
+                node.Remove("peak_elapsed_ms_per_second");
+            }
+
+            return node;
+        }
+
+        node["interval_end"] = McpHelpers.FormatUtcInstant(intervalEnd);
         return node;
     }
 
-    private static string SerializeTrend(
+    internal static string SerializeTrend(
         string serverName, int hours_back, List<DarlingTrendReader.QueryDurationTrendPoint> points,
         TrendDisclosure disclosure, IReadOnlyList<BaselineDiscontinuity> discontinuities, DatabaseFilter databases,
-        bool queryStoreIntervals = false)
+        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1319,7 +1353,7 @@ public sealed class DarlingMcpTrendTools
         {
             var point = new
             {
-                time = p.CollectionTime.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                 /* #8572: the rates go through the one rate rounding rule the perfmon trends use (13 decimals of float noise otherwise). */
                 value = TrendPayloads.RoundRate(p.Value, 6),
                 elapsed_ms_per_second = TrendPayloads.RoundRate(p.Value, 6),
@@ -1329,8 +1363,18 @@ public sealed class DarlingMcpTrendTools
                survives the bucket; null on a Query Store point, which is not a bucket. */
                 peak_elapsed_ms_per_second = TrendPayloads.RoundRate(p.PeakElapsedMsPerSecond, 6),
             };
-            /* #11187: the Query Store trend adds interval_end to every point, before the open-interval keys MarkPartial appends. */
-            object shaped = queryStoreIntervals ? WithIntervalEnd(point, p.IntervalEnd) : point;
+            /* #11187: the Query Store trend adds interval_end to every point, before the open-interval keys MarkPartial appends.
+               #11223: a rollup point (an hour before the raw seam) never has an interval end or a per-collection peak, so it leaves both
+               keys out instead of printing two nulls on every row; no reader of the reply (web pages, Viewer, other tools) reads either key
+               from a rollup point. A raw point keeps both, since null there means the interval stored no end. */
+            var isRollupPoint = rollupBeforeUtc is DateTime seam && p.CollectionTime < seam;
+            object shaped = queryStoreIntervals ? WithIntervalEnd(point, p.IntervalEnd, isRollupPoint) : point;
+            /* #11545: the one-procedure trend adds avg_cpu_ms last, from the typed point. */
+            if (withAvgCpu)
+            {
+                shaped = WithAvgCpuMs(shaped, p.AvgCpuMs);
+            }
+
             return p.PartialCoveredSeconds is double covered ? MarkPartial(shaped, covered) : shaped;
         });
         /* #3653 A5: trailing, after the points, on the data envelope only — the class remarks. */
@@ -1340,11 +1384,11 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// <see cref="McpHelpers.Status"/> with the trend's disclosure block beside <c>status</c> and
-    /// <c>message</c>: an empty answer still says which tier it read and how far that tier reached, because
-    /// "nothing here" means different things from a four-day raw tier and a ninety-day rollup.
+    /// <see cref="McpHelpers.Status"/> with the trend's disclosure block beside <c>status</c> and <c>message</c>: an empty answer still
+    /// says which tier it read and how far it reached, because "nothing here" means different things from a four-day raw tier and a
+    /// ninety-day rollup.
     /// </summary>
-    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases)
+    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases, string? windowState = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1355,17 +1399,19 @@ public sealed class DarlingMcpTrendTools
             ["database_name"] = databases.Describe(),
         };
         disclosure.WriteTo(envelope);
+        if (windowState is not null)
+        {
+            envelope["window_state"] = windowState;
+        }
+
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
     /// <summary>
-    /// The routing disclosure get_query_store_duration_trend attaches (#2736): which relation served which
-    /// region, at which grain, and (when the requested window reaches below the rollup's materialized floor)
-    /// what was NOT served and why. A degraded or partial answer must label itself. Since #3541 A2 the block
-    /// speaks the shared vocabulary — <c>source</c> is the tier word (<c>rollup+raw</c> or <c>raw</c>),
-    /// <c>aggregate_note</c> the grain prose, and the seam's instants live under <c>routing</c> — so the three
-    /// siblings' envelopes carry the same keys with the same types. The raw-only route attaches no
-    /// <c>routing</c> block because it is the original single-estimator read.
+    /// The routing disclosure get_query_store_duration_trend attaches (#2736): which relation served which region, at which grain, and
+    /// what was NOT served when the window reaches below the rollup's materialized floor. The block uses the shared vocabulary (#3541):
+    /// <c>source</c> is the tier word (<c>rollup+raw</c> or <c>raw</c>), <c>aggregate_note</c> the grain prose, and the seam's instants
+    /// are under <c>routing</c>. The raw-only route attaches no <c>routing</c> block.
     /// </summary>
     private static TrendDisclosure DescribeQueryStoreRoute(
         QueryStoreTrendRouting.QueryStoreTrendRoute route, List<DarlingTrendReader.QueryDurationTrendPoint> points,
@@ -1389,12 +1435,12 @@ public sealed class DarlingMcpTrendTools
         var routing = new Dictionary<string, object>
         {
             ["rollup"] = TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
-            ["raw_from"] = route.RawStartUtc.ToString("o"),
+            ["raw_from"] = McpHelpers.FormatUtcInstant(route.RawStartUtc),
         };
 
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
-            routing["unserved_before"] = floor.ToString("o");
+            routing["unserved_before"] = McpHelpers.FormatUtcInstant(floor);
             routing["unserved_note"] = rebuilding
                 ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                 : "The rollup has not materialized history before unserved_before, and this read no longer " +
@@ -1415,36 +1461,50 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// The server's name with the databases an answer covered (#5244), for the empty answers that say a stretch was
-    /// quiet: with a filter the read looked at the chosen databases only, so "nothing recorded for the server" would
-    /// be a verdict about databases it never read. Every database leaves the name as it was. The never-sampled
-    /// answer stays on the bare name, because its probe is server-wide and its verdict is too.
+    /// The server's name with the databases an answer covered (#5244), for the empty answers that say a stretch was quiet: with a filter
+    /// the read looked at the chosen databases only. Every database leaves the name as it was. The never-sampled answer stays on the
+    /// bare name, because its probe is server-wide.
     /// </summary>
     private static string ScopedServer(string serverName, DatabaseFilter databases) =>
         serverName + DarlingMcpBlockingTools.ForChosenDatabases(databases);
 
     /// <summary>The two-state sentence pair the trio shares with Lite's twins, word for word (#2484, #2485).</summary>
-    private static string QuietWindowMessage(string serverName, int hours_back, string what) =>
-        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples.";
+    private static string QuietWindowMessage(string serverName, int hours_back, string what, WatchVerdict watch) =>
+        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+        + (watch.IsAllClear
+            ? "This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."
+            : watch.Sentence);
+
+    /// <summary>What an empty stretch of a window says of itself (#12948): quiet only when this server's collector watched it to its end.</summary>
+    private static string QuietStretch(WatchVerdict watch) =>
+        watch.IsAllClear ? "This server HAS been sampled before, so that stretch is genuinely quiet" : watch.Sentence!.TrimEnd('.');
+
+    private static Task<WatchVerdict> JudgeAsync(
+        NpgsqlDataSource postgres, string serverName, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(postgres, null, serverName, collectorName, startUtc, endUtc, cancellationToken: cancellationToken);
+
+    /// <summary>The <c>window_state</c> of an empty answer, null for an all-clear. <see cref="McpHelpers.WatchedStatus"/> reads it to change the status word (#12948).</summary>
+    private static string? WatchedState(WatchVerdict watch) => watch.IsAllClear ? null : watch.State;
+
+    /// <summary>The disclosure of an empty answer, made to agree with the watched-range sentence beside it (#12948).</summary>
+    private static TrendDisclosure WithWatch(TrendDisclosure disclosure, WatchVerdict watch)
+    {
+        if (watch.IsAllClear)
+        {
+            return disclosure;
+        }
+
+        var from = watch.FromUtc ?? disclosure.WindowEndUtc;
+        return disclosure with { Truncated = true, EffectiveStartUtc = from > disclosure.EffectiveStartUtc ? from : disclosure.EffectiveStartUtc };
+    }
 
     private static string NeverSampledMessage(string serverName, string what, string checkThis) =>
         $"No {what} samples have EVER been recorded for {serverName}. This is not an empty window: nothing at all has been stored for this server, so it is NOT a quiet server. {checkThis}";
 
     /// <summary>
-    /// The empty answer for the two ROUTED Performance-Trends siblings (#2484, #2485, #3541 A2), in three
-    /// states rather than the two the pre-routing version knew.
-    /// <para>Zero points is still two facts wanting opposite responses — sampled-and-quiet wants the window
-    /// widened, never-sampled wants somebody to look at collection — and the probe (one LIMIT 1 against the
-    /// relation the trend reads, run only on this path; on the hourly route the rollup too, see
-    /// <see cref="DarlingTrendReader.HasAnySampleOnRouteAsync"/>) still separates them. The third state is
-    /// the one this fix exists for: sampled, nothing in the window, and the tier that was read does NOT
-    /// reach the window's start. That is neither quiet nor broken; the rows are DROPPED (raw past its
-    /// retention) or NOT MATERIALIZED (a rollup whose floor sits above the start), and "widen hours_back"
-    /// is exactly the wrong advice, because a wider window reaches further into what the tier does not
-    /// hold. The message names the tier, its measured reach, and the remedy that can work.</para>
-    /// <para>"Quiet, widen" is kept word for word with Lite's twin for the state where it is true: the tier
-    /// reaches the whole window (a plain-PostgreSQL store, where nothing drops raw; a rollup whose floor
-    /// covers the start; a measured raw oldest at or before the start).</para>
+    /// The empty answer for the two routed Performance-Trends siblings (#2484, #2485, #3541): quiet (widen), never sampled
+    /// (check collection), or sampled but the tier does not reach the window start (dropped or not materialized, so widening
+    /// cannot help). "Quiet, widen" stays word for word with Lite where the tier reaches the whole window.
     /// </summary>
     private static async Task<string> EmptyRoutedTrendAsync(
         Task<bool> rawProbe, NpgsqlDataSource postgres, int serverId, string serverName, string probeServerName, int hours_back,
@@ -1475,11 +1535,11 @@ public sealed class DarlingMcpTrendTools
         {
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
-            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken);
+            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                postgres, serverId, serverName, collectorName, $"{what} samples", (startUtc, windowEndUtc), cancellationToken);
             if (healthyEmpty != null)
             {
-                return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
             }
 
             return EmptyStatus("unavailable", NeverSampledMessage(serverName, what, checkThis), disclosure, databases);
@@ -1487,17 +1547,35 @@ public sealed class DarlingMcpTrendTools
 
         if (route.Tier == RetentionTier.Hourly)
         {
+            /* The floor is the rollup's oldest hour for ANY server, so it says what the store can serve and not what this server had. The
+               collector's runs answer for this server (#13018), and they alone: the raw rows of such a range are past retention. */
             var floor = route.Coverage.HourlyFloorUtc;
-            var reach = floor is DateTime f
-                ? (f <= startUtc
-                    ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
-                    : $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw rows for it were dropped by retention. Run --backfill-rollups to materialize deeper history.")
-                : "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw rows for this span were dropped by retention and only --backfill-rollups can materialize them.";
+            WatchVerdict? servedWatch = null;
+            string reach;
+            if (floor is not DateTime f)
+            {
+                reach = "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw tier no longer serves this span and only --backfill-rollups can materialize it.";
+            }
+            else if (f >= windowEndUtc)
+            {
+                reach = $"The rollup has materialized history only from {f:o}, so the whole window is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any.";
+            }
+            else
+            {
+                servedWatch = await DarlingMcpWindowNotice.JudgeHeldAsync(
+                    postgres, serverId, collectorName, f > startUtc ? f : startUtc, windowEndUtc, heldElsewhere: true, cancellationToken);
+                reach = f > startUtc
+                    ? $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any."
+                        + (servedWatch.IsAllClear ? "" : $" For the part from {f:o}: {servedWatch.Sentence}")
+                    : servedWatch.IsAllClear
+                        ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
+                        : $"The rollup has materialized history from {f:o}, which covers the whole window. {servedWatch.Sentence}";
+            }
 
             return EmptyStatus(
-                "empty",
-                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} over the last {CountText.Plural(hours_back, "hour")}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
-                disclosure, databases);
+                servedWatch is null ? "unavailable" : "empty",
+                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
+                servedWatch is null ? disclosure : WithWatch(disclosure, servedWatch), databases, servedWatch is null ? null : WatchedState(servedWatch));
         }
 
         /*
@@ -1514,17 +1592,21 @@ public sealed class DarlingMcpTrendTools
         */
         var pastRawHorizon = route.RawRetentionApplies && startUtc < route.ResolvedAtUtc - TimescaleSupport.RawRetentionSpan;
         var rawReaches = route.RawReaches(startUtc) ?? !pastRawHorizon;
-        if (rawReaches)
+        /* A window that ends before the store's oldest row has no served stretch to name, so its logged runs answer for all of it (#12948). */
+        var endsBeforeHistory = !pastRawHorizon && route.Coverage.RawOldestUtc >= windowEndUtc;
+        if (rawReaches || endsBeforeHistory)
         {
-            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what), disclosure, databases);
+            var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
+            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases, WatchedState(watch));
         }
 
         if (!pastRawHorizon && route.Coverage.RawOldestUtc is DateTime storeOldest)
         {
+            var heldWatch = await JudgeAsync(postgres, probeServerName, collectorName, storeOldest, windowEndUtc, cancellationToken);
             return EmptyStatus(
                 "empty",
-                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
-                disclosure, databases);
+                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. {QuietStretch(heldWatch)}; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
+                WithWatch(disclosure, heldWatch), databases, WatchedState(heldWatch));
         }
 
         /* Past the horizon on the raw route with the rollup present: coverage put the read here because the
@@ -1534,16 +1616,25 @@ public sealed class DarlingMcpTrendTools
             ? $"The raw tier's oldest row for any server is {o:o}"
             : $"The raw tier keeps about {TimescaleSupport.RawRetentionSpan.TotalDays:0} days";
 
+        /* #13018: raw holds nothing of a range that ends before its oldest row, so there is no served part to call quiet. */
+        if (route.Coverage.RawOldestUtc is not DateTime servedFrom || servedFrom >= windowEndUtc)
+        {
+            return EmptyStatus(
+                "unavailable",
+                $"No {what} samples are held for {scoped} in this window, which starts at {startUtc:o}. {oldest}: the whole window is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+                disclosure, databases);
+        }
+
+        var rawWatch = await JudgeAsync(postgres, probeServerName, collectorName, servedFrom, windowEndUtc, cancellationToken);
         return EmptyStatus(
             "empty",
-            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. This server HAS been sampled before. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
-            disclosure, databases);
+            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. {(rawWatch.IsAllClear ? "This server HAS been sampled before." : rawWatch.Sentence)} Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+            WithWatch(disclosure, rawWatch), databases, WatchedState(rawWatch));
     }
 
     /// <summary>
-    /// True when the caller asked for Page Life Expectancy by any common spelling. Matches the full
-    /// counter name (case-insensitive) or an exact "PLE" — but not "PLE" as a substring, so counters
-    /// like "samples" don't false-positive. Lite's <c>McpPerfmonTools.IsPageLifeExpectancy</c>.
+    /// True when the caller asked for Page Life Expectancy by any common spelling: the full counter name (case-insensitive) or an exact
+    /// "PLE", not "PLE" as a substring, so counters like "samples" do not match. Lite's <c>McpPerfmonTools.IsPageLifeExpectancy</c>.
     /// </summary>
     private static bool IsPageLifeExpectancy(string counterName) =>
         counterName.Contains("page life expectancy", StringComparison.OrdinalIgnoreCase) ||

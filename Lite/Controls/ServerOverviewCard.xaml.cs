@@ -12,10 +12,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #8162: one server's card on the Overview, bound to a <see cref="Services.ServerSummaryItem"/>. The card used to be inline in
-/// the window's item template; it is its own control so a test can render it. The card's name and its group peer live on the
-/// <see cref="OverviewCardBorder"/> inside, so this wrapper has no automation peer of its own and the tree a screen reader or
-/// a UI test sees is the one it saw before the move.
+/// #8162: one server's card on the Overview, bound to a <see cref="Services.ServerSummaryItem"/>. Its name and group peer live on
+/// the <see cref="OverviewCardBorder"/> inside, so this wrapper has no automation peer of its own.
 /// </summary>
 public partial class ServerOverviewCard : UserControl
 {

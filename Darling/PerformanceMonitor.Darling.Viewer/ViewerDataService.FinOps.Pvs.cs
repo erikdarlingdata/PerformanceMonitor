@@ -22,10 +22,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Latest ADR persistent version store snapshot, one row per database (#1951). #5312: $2 is the saved database filter (a text[],
-    /// NULL = every database), applied after the newest-collection anchor, which stays the server's. The Postgres twin of
-    /// Lite's <c>GetPvsStatsLatestAsync</c> — same columns, same order, same newest-collection pin, so the
-    /// two front ends cannot drift.
+    /// Latest ADR persistent version store snapshot, one row per database (#1951). $2 is the saved database filter (a text[],
+    /// NULL = every database, #5312), applied after the newest-collection anchor, which stays the server's. Twin of Lite's <c>GetPvsStatsLatestAsync</c>.
     /// </summary>
     public const string PvsStatsLatestSql = @"
 SELECT
@@ -56,13 +54,9 @@ AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
     /// <summary>
-    /// #1984 stage 2: the PVS trend behind the FinOps chart — every stored point over the window
-    /// for the TOP-5 databases by PVS size at the newest collection (the databases whose growth
-    /// story matters; a 90-day retention series for every database of a big instance would swamp
-    /// the plot and the read). Percent-of-database is computed per POINT from the same row's data
-    /// file denominator, the exact ratio the grid shows, so the two surfaces cannot disagree.
-    /// Mirrors Lite's <c>GetPvsTrendAsync</c> — same columns, same top-N pin, same ordering. #5312: $3 is the saved database
-    /// filter (a text[], NULL = every database); the top five are the top five of the CHOSEN databases.
+    /// The PVS trend behind the FinOps chart (#1984): every stored point over the window for the top 5 databases by PVS size at the
+    /// newest collection. Percent-of-database uses the same row's data file size, as the grid does. Mirrors Lite's <c>GetPvsTrendAsync</c>.
+    /// $3 is the saved database filter (a text[], NULL = every database, #5312), and the top five are chosen after it.
     /// </summary>
     public const string PvsTrendSql = @"
 WITH top_dbs AS (
@@ -124,12 +118,9 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// #7706: the latest PVS rows plus the one-sentence note for a database this node holds only as an availability group secondary copy
-    /// and that has no row here (<see cref="PvsSecondaryNote"/>, the sentence <c>get_pvs_stats</c> carries as <c>secondary_replica_note</c>
-    /// and the web page shows). The note is built for an empty row set too: a database filter that picks only secondary copies returns no
-    /// rows, which is the case it explains. It is judged at the time of the snapshot it explains (the rows' collection time, or the
-    /// server's newest snapshot when the filter matched none of it, or now when there is none), so an old snapshot is not judged against
-    /// today's replica roles. It fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
+    /// The latest PVS rows plus the note for a database this node holds only as an availability group secondary copy (#7706,
+    /// <see cref="PvsSecondaryNote"/>). The note is built for an empty row set too, which is the case it explains. It is judged at the
+    /// snapshot's time and fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
     /// </summary>
     public async Task<(List<PvsStatsRow> Rows, string? SecondaryNote)> GetPvsStatsLatestWithNoteAsync(
         DarlingServer server, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -200,9 +191,8 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 }
 
 /// <summary>
-/// One database's ADR persistent version store state (#1951) — the byte-for-byte twin of Lite's
-/// <c>PvsStatsRow</c>, including the derived members, because the two viewers' grids bind the same paths.
-/// Every size is MEGABYTES converted from the DMV's kilobytes, and every PVS size is OFF-ROW only.
+/// One database's ADR persistent version store state (#1951), the twin of Lite's <c>PvsStatsRow</c> because both grids bind the same
+/// paths. Sizes are megabytes converted from the DMV's kilobytes, and PVS sizes are off-row only.
 /// </summary>
 public sealed class PvsStatsRow
 {
@@ -233,10 +223,8 @@ public sealed class PvsStatsRow
     };
 
     /// <summary>
-    /// PVS as a share of the database's online data files — the ratio MS's troubleshooting guide reads
-    /// first ("PVS is considered large if it's significantly larger than the baseline or if it's close to
-    /// 50% of the database size"). Guarded rather than divided blindly: MS's own published query divides
-    /// by this denominator unguarded and would fail on a database with no online data files.
+    /// PVS as a share of the database's online data files. Microsoft's guide treats PVS close to 50% of the database as large.
+    /// Guarded because a database with no online data files would divide by zero.
     /// </summary>
     public decimal? PvsPercentOfDatabase =>
         PvsSizeMb.HasValue && DatabaseDataSizeMb > 0
@@ -244,21 +232,9 @@ public sealed class PvsStatsRow
             : null;
 
     /// <summary>
-    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's own internal
-    /// sequence numbers. This is the input to MS's documented read — "if the oldest_aborted_transaction_id
-    /// is much lower than oldest_active_transaction_id, and the current_abort_transaction_count value is
-    /// large, there's likely an old aborted transaction preventing PVS cleanup" — presented as the gap
-    /// itself rather than as a yes/no verdict.
-    ///
-    /// <para>Deliberately NOT a boolean. "Much lower" and "large" have no documented thresholds, these are
-    /// dense internal sequence numbers whose scale is instance- and workload-specific, and a flag reading
-    /// "Likely" off an id one lower than the active one would fire constantly on benign state. Inventing a
-    /// cutoff would be exactly the folklore this collector went out of its way to avoid when it dropped
-    /// Microsoft's two non-resolving joins. The operator sees the gap, the aborted count, and the
-    /// skipped-page counters, and makes the call MS asks them to make.</para>
-    ///
-    /// <para>Null unless BOTH ids are non-zero: zero is the DMV's "none tracked" sentinel, not a low value,
-    /// so subtracting through it would manufacture a huge fake gap on an idle database.</para>
+    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's sequence numbers. Shown as the gap, not a
+    /// verdict: Microsoft documents no thresholds for "much lower" and the scale is workload-specific.
+    /// Null unless both ids are non-zero, because zero means "none tracked" and subtracting through it would fake a huge gap.
     /// </summary>
     public long? AbortedTransactionLag =>
         OldestAbortedTransactionId > 0 && OldestActiveTransactionId > 0
@@ -266,9 +242,8 @@ public sealed class PvsStatsRow
             : null;
 
     /// <summary>
-    /// Cleanup state, from the pair of cleaner timestamps. MS: "If start time has value but the end time
-    /// doesn't, it means PVS cleanup is ongoing on this database." Both cleaners are folded into one
-    /// column because an operator asks "is cleanup running or stuck", not "which of the two cleaners".
+    /// Cleanup state from the cleaner timestamp pair: a start time with no end time means PVS cleanup is ongoing.
+    /// Both cleaners fold into one column.
     /// </summary>
     public string CleanupState
     {

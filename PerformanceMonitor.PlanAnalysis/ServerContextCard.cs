@@ -12,29 +12,21 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The Plan Insights strip's Server Context card: the row list built from a <see cref="ServerMetadata"/>,
-/// in PerformanceStudio dev's order and text. Ported from PerformanceStudio dev's
-/// <c>ShowServerContext</c> (erikdarlingdata/PerformanceStudio@85492a1,
-/// <c>src/PlanViewer.App/Controls/PlanViewerControl.RuntimeSummary.cs:203-278</c>) into a pure function
-/// this project's test suite can pin directly, since the viewer control itself is Windows-only and
-/// can't run in a unit test on macOS.
+/// The Plan Insights strip's Server Context card rows from a <see cref="ServerMetadata"/>, in
+/// PerformanceStudio dev's order and text (<c>ShowServerContext</c>, erikdarlingdata/PerformanceStudio@85492a1).
+/// A pure function so tests can pin it, since the viewer control is Windows-only.
 /// </summary>
 public static class ServerContextCard
 {
     /// <summary>Empty-state sentence shown when the host supplied no server metadata.</summary>
     public const string EmptyText = "Server context is shown for plans opened from a monitored server's data.";
 
-    /// <summary>
-    /// Whether the card has anything to show. PS shows the card border in both states (metadata or
-    /// none), but the quiet/populated split — and this pure function's contract — is "no metadata,
-    /// no rows".
-    /// </summary>
+    /// <summary>Whether the card has anything to show: no metadata means no rows.</summary>
     public static bool HasContent(ServerMetadata? metadata) => metadata != null;
 
     /// <summary>
     /// The card's rows in PerformanceStudio's order and text, or an empty list when
-    /// <paramref name="metadata"/> is <c>null</c> (PS's quiet/empty state — no server metadata was
-    /// captured, e.g. no Repro Script has run yet).
+    /// <paramref name="metadata"/> is <c>null</c> (no server metadata captured).
     /// </summary>
     public static List<ServerContextRow> Rows(ServerMetadata? metadata)
     {

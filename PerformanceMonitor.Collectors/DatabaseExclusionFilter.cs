@@ -12,14 +12,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Builds the parameterized database-exclusion fragment collectors splice into their queries.
-/// Ported verbatim from Lite's RemoteCollectorService.BuildDatabaseExclusionFilter (Lite's copy now calls
-/// this one, and DatabaseExclusionFilterTests pins that the two stay identical).
-/// Each exact name is parameterized (@excl_db_N, nvarchar(128)) — works on every supported SQL Server
-/// version (no STRING_SPLIT/OPENJSON compatibility-level dependency).
-/// An entry holding <c>*</c> is a pattern (#9050, see <see cref="DatabaseNamePattern"/>): it becomes one
-/// <c>NOT LIKE @excl_like_N ESCAPE '\'</c> term beside the <c>NOT IN</c> of the exact names. A list with no
-/// pattern produces exactly the text and parameters it did before patterns existed.
+/// Builds the parameterized database-exclusion fragment collectors splice into their queries. Ported from Lite's
+/// RemoteCollectorService.BuildDatabaseExclusionFilter, and DatabaseExclusionFilterTests pins the two as identical.
+/// Each exact name is parameterized (@excl_db_N, nvarchar(128)) without STRING_SPLIT/OPENJSON, so it works on every
+/// supported version. An entry holding <c>*</c> is a pattern (#9050, see <see cref="DatabaseNamePattern"/>) and becomes
+/// one <c>NOT LIKE @excl_like_N ESCAPE '\'</c> term beside the <c>NOT IN</c>.
 /// </summary>
 public static class DatabaseExclusionFilter
 {
@@ -83,14 +80,11 @@ public static class DatabaseExclusionFilter
     }
 
     /// <summary>
-    /// Builds a SQL fragment with database names interpolated as literal N'...' values, for
-    /// dynamic-SQL paths where parameter binding is awkward (e.g. inside a string passed to
-    /// sp_executesql). Names come from user-picked checklists of existing databases, so literal
-    /// interpolation with single-quote escaping is safe. When <paramref name="forNestedDynamicSql"/>
-    /// is true, the escape is doubled for use inside an outer T-SQL string that itself becomes a
-    /// dynamic-SQL @sql variable. Ported verbatim from Lite's
-    /// RemoteCollectorService.BuildDatabaseExclusionLiteralClause (identity-pinned by test).
-    /// A pattern entry (#9050) becomes a <c>NOT LIKE N'...' ESCAPE '\'</c> term, quoted the same way.
+    /// Builds a fragment with database names as literal N'...' values, for dynamic-SQL paths where parameter binding is
+    /// awkward (e.g. inside sp_executesql). Names come from checklists of existing databases, so single-quote escaping
+    /// is enough. <paramref name="forNestedDynamicSql"/> doubles the escape for use inside an outer T-SQL string.
+    /// Ported from Lite's RemoteCollectorService.BuildDatabaseExclusionLiteralClause (identity-pinned by test).
+    /// A pattern entry (#9050) becomes a <c>NOT LIKE N'...' ESCAPE '\'</c> term.
     /// </summary>
     public static string BuildLiteralClause(
         IReadOnlyList<string>? excludedDatabaseNames, string columnExpression, bool forNestedDynamicSql = false)

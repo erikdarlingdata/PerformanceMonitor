@@ -60,25 +60,19 @@ public sealed class DarlingMcpPgXminTools
     };
 
     /// <summary>
-    /// Whether a session holder's <c>detail</c> says the backend is idle in transaction (aborted or not). The collector
-    /// writes <c>state=… application=… xact_start=… query_start=…</c> for the session source, so the state is read off
-    /// that text; no other source carries a backend state.
+    /// Whether a session holder's <c>detail</c> says the backend is idle in transaction. The collector writes <c>state=... application=... xact_start=...
+    /// query_start=...</c> for the session source and no other source carries a backend state.
     /// </summary>
     internal static bool IsIdleInTransaction(string? detail) =>
         detail is not null && detail.Contains("state=idle in transaction", StringComparison.Ordinal);
 
     /// <summary>
-    /// The remedy for a source whose window peak is material, and the sentence for one that never was (#8322): a holder
-    /// whose xmin age peaked under <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> transactions,
-    /// the floor get_pg_session_states grades a holder against (#8092), held back at most that many transactions' row
-    /// versions. An xmin one or two transactions behind is every live transaction on a busy server, so the source's remedy
-    /// would send an operator to fix a client that did nothing wrong.
-    /// <para>The floor settles only what VACUUM lost, so the sentence says that and no more. A session idle in transaction
-    /// on a quiet instance can sit for a day in the low thousands of transactions and still hold its locks and its
-    /// connection, so for that one shape the sentence carries the other-axis rider get_pg_session_states puts on the same
-    /// row, pointing at <c>detail</c>'s <c>state</c> and <c>xact_start</c> and at that read for the duration grading.
-    /// The rider itself is not shared with get_pg_session_states' <c>LongIdleOtherAxis</c>, which grades a measured
-    /// duration this table does not carry.</para>
+    /// The remedy for a source whose window peak is material, else a sentence (#8322): below
+    /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades by,
+    /// #8092) every live transaction on a busy server qualifies, so the remedy would blame an innocent client.
+    /// <para>The floor settles only what VACUUM lost: an idle-in-transaction session can still hold locks, so that shape points at
+    /// <c>detail</c>'s <c>state</c> and <c>xact_start</c>. Not shared with <c>LongIdleOtherAxis</c>, which grades a duration this
+    /// table lacks.</para>
     /// </summary>
     internal static string RemedyFor(string source, long peakXminAge, string? detail)
     {
@@ -103,7 +97,7 @@ public sealed class DarlingMcpPgXminTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_xmin_horizon"), Description("What holds back PostgreSQL's xmin horizon, by cause: session, replication slot, logical slot (catalog_xmin), standby feedback, or prepared transaction - identical symptoms, different fixes, for bloat growing while autovacuum looks normal. Reports the oldest holder per source and the current winner. pct_of_window_winning = samples_as_winner / captures_in_window: EVERY capture in the window, not just captures with a holder. Blocks freezing; feeds get_pg_wraparound_risk. empty: captured, found nothing - all-clear. unavailable: no capture in the window. <<GUIDE>> Gets what is holding back the PostgreSQL xmin horizon, attributed by cause. Use this whenever dead tuples or table bloat are growing while autovacuum appears to be running normally - that symptom has four unrelated causes which look identical from the outside, and each needs a completely different fix: a long-running or idle-in-transaction session, an abandoned replication slot, a logical slot holding catalog_xmin, a standby feeding back its xmin, or an orphaned prepared transaction. Reports the oldest holder for each source, which one is currently winning, and how persistent each has been across the window, so a chronic holder can be told apart from a query that merely ran long: pct_of_window_winning is the share of EVERY capture in the window (captures_in_window, from the collector's own log - unheld captures included, the same denominator the vacuum-horizon alert uses), not the share of the captures that happened to record this source. Also relevant to wraparound risk: a pinned horizon blocks freezing, so an unattended holder here is an upstream cause of the risk get_pg_wraparound_risk measures. Works on any PostgreSQL target. Zero holders is reported as empty only when the collector captured in the window; no holders AND no captures is unavailable, not an all-clear.")]
+    [McpServerTool(Name = "get_pg_xmin_horizon"), Description("What holds back PostgreSQL's xmin horizon, by cause: session, replication slot, logical slot (catalog_xmin), standby feedback, or prepared transaction - identical symptoms, different fixes, for bloat growing while autovacuum looks normal. Reports the oldest holder per source and the current winner. pct_of_window_winning = samples_as_winner / captures_in_window: EVERY capture in the window, not just captures with a holder. Blocks freezing; feeds get_pg_wraparound_risk. empty: captured, found nothing - all-clear unless hints.window_truncated. unavailable: no capture in the window. <<GUIDE>> Gets what is holding back the PostgreSQL xmin horizon, attributed by cause. Use this whenever dead tuples or table bloat are growing while autovacuum appears to be running normally - that symptom has four unrelated causes which look identical from the outside, and each needs a completely different fix: a long-running or idle-in-transaction session, an abandoned replication slot, a logical slot holding catalog_xmin, a standby feeding back its xmin, or an orphaned prepared transaction. Reports the oldest holder for each source, which one is currently winning, and how persistent each has been across the window, so a chronic holder can be told apart from a query that merely ran long: pct_of_window_winning is the share of EVERY capture in the window (captures_in_window, from the collector's own log - unheld captures included, the same denominator the vacuum-horizon alert uses), not the share of the captures that happened to record this source. Also relevant to wraparound risk: a pinned horizon blocks freezing, so an unattended holder here is an upstream cause of the risk get_pg_wraparound_risk measures. Works on any PostgreSQL target. Zero holders is reported as empty only when the collector captured in the window; no holders AND no captures is unavailable, not an all-clear.")]
     public static async Task<string> GetPgXminHorizon(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -133,11 +127,11 @@ public sealed class DarlingMcpPgXminTools
                 status = "holder_cleared",
                 /* The collector's newest capture, which no longer saw this source holding: the clear happened at or before it,
                    and after last_measured_at. */
-                cleared_at = r.LatestCaptureAt,
+                cleared_at = McpHelpers.FormatUtcInstant(r.LatestCaptureAt),
                 last_holder = r.Holder,
                 last_xmin_age = r.XminAge,
                 last_detail = r.Detail,
-                last_measured_at = r.MeasuredAt,
+                last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
             }).ToList();
             var capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(
@@ -174,32 +168,73 @@ public sealed class DarlingMcpPgXminTools
                     }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
-                /* #4966: the all-clear is an empty answer, and carries the window floor under hints. */
-                var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
+                /* #4966: the all-clear is an empty answer, and carries the window floor under hints. #12933: the collection log outlives
+                   the holder rows, so it speaks only for the captures from where the kept rows start. */
+                var (emptyNotice, emptyAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
                     postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
+                if (clearedHolders.Count == 0 && DarlingMcpWindowNotice.HoldsNothing(emptyNotice))
+                {
+                    /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
+                    return JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        status = "unavailable",
+                        hints = emptyNotice.AsHints(),
+                        finding = DarlingMcpWindowNotice.NotHeldFinding(
+                            "xmin horizon", "no holder can be shown", capturesInWindow),
+                    }, McpHelpers.JsonOptions);
+                }
+
+                var keptCaptures = emptyAfter is DateTime after
+                    ? await DarlingPgXminReader.GetXminCapturesInWindowAsync(postgres, resolved.ServerId, after, now, cancellationToken)
+                    : capturesInWindow;
+                if (clearedHolders.Count == 0 && keptCaptures == 0)
+                {
+                    return await DarlingServerOfflineNote.WithLeadAsync(JsonSerializer.Serialize(new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        status = "unavailable",
+                        captures_in_window = 0,
+                        message = $"The xmin horizon rows the store holds for this window start at {emptyNotice.EffectiveStart}, and no successful pg_xmin_horizon capture is logged from then to the end of the window, so this is not a report that nothing holds the horizon: the collector did not look. Check get_collection_health for this server before reading the absence as clear.",
+                    }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                }
+
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
                     status = "empty",
                     hints = emptyNotice.AsHints(),
-                    captures_in_window = capturesInWindow,
+                    captures_in_window = keptCaptures,
                     cleared_holders = clearedHolders,
-                    finding = McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    finding = emptyNotice.QuietUnlessCut(
                         factual: clearedHolders.Count > 0
                             ? "Nothing is holding back the xmin horizon now: the collector's newest capture found no holder, and "
                                 + "the sources in cleared_holders held it earlier in the window and have cleared since"
                             : (emptyNotice.WindowTruncated
                                 ? "Nothing is holding back the xmin horizon in the captures the store holds"
                                 : "Nothing is holding back the xmin horizon in this window")
-                                + $": the collector captured {CountText.Plural(capturesInWindow, "time")} and recorded no holder",
+                                + $": the collector captured {CountText.Plural(keptCaptures, "time")} and recorded no holder",
                         coveredClaim: ". Vacuum is free to "
                             + "reclaim dead rows, so bloat growth has a different cause: look at whether "
                             + "autovacuum is being triggered at all (per-table thresholds and dead-tuple "
                             + "counts) rather than at whether it is being blocked."),
                 }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
             }
+
+            /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the
+               answer names where the store's coverage of it starts. #12933: the shares below divide by the captures from where the kept
+               rows start. */
+            var (notice, capturesAfter) = await DarlingMcpWindowNotice.ReadForToolWithKeptStartAsync(
+                postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
+            if (capturesAfter is DateTime keptAfter)
+            {
+                capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(postgres, resolved.ServerId, keptAfter, now, cancellationToken);
+            }
+
+            var counted = capturesAfter is null ? "in this window" : "in this window from where the stored rows start";
 
             var holders = rows.Select(r => new
             {
@@ -208,7 +243,7 @@ public sealed class DarlingMcpPgXminTools
                 xmin_age = r.XminAge,
                 holder = r.Holder,
                 detail = r.Detail,
-                measured_at = r.MeasuredAt,
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
                 /* Persistence, not just presence. A source that won nearly every sample is a standing
                    problem someone must own; one that won twice was a query that ran long and finished. */
@@ -232,11 +267,6 @@ public sealed class DarlingMcpPgXminTools
 
             var winner = holders.FirstOrDefault(h => h.is_currently_winning) ?? holders[0];
 
-            /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the
-               answer names where the store's coverage of it starts. The collector stores nothing on an unheld capture, so its table is
-               sparse, but it is not run-probed: it has a schedule edge, which the table probe uses. */
-            var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_xmin_horizon", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -250,8 +280,8 @@ public sealed class DarlingMcpPgXminTools
                    collection_log — every time the collector LOOKED, held or not. */
                 captures_in_window = capturesInWindow,
                 pct_denominator = capturesInWindow > 0
-                    ? "pct_of_window_winning = samples_as_winner / captures_in_window; captures_in_window counts the collector's SUCCESS rows in collection_log for this window, so it includes captures that found no holder. It can undercount if a log write was skipped, in which case a share can exceed 100: it is not clamped."
-                    : "pct_of_window_winning is null: collection_log holds no successful pg_xmin_horizon capture in this window to divide by, though holder rows exist, read samples_as_winner as a count, not a share.",
+                    ? $"pct_of_window_winning = samples_as_winner / captures_in_window; captures_in_window counts the collector's SUCCESS rows in collection_log {counted}, so it includes captures that found no holder. It can undercount if a log write was skipped, in which case a share can exceed 100: it is not clamped."
+                    : $"pct_of_window_winning is null: collection_log holds no successful pg_xmin_horizon capture {counted} to divide by, though holder rows exist, read samples_as_winner as a count, not a share.",
                 /* Lead with the actionable pair: which cause, and what to do about that cause. */
                 winning_source = winner.source,
                 winning_holder = winner.holder,

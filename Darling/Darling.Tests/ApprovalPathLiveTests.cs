@@ -58,6 +58,15 @@ public sealed partial class ApprovalPathLiveTests(ScramTlsCluster target) : ICla
             await using var read = new NpgsqlCommand(ScramTlsCluster.CollectorBackendIdSql, Admin);
             read.Parameters.Add(new NpgsqlParameter { Value = pid, NpgsqlDbType = NpgsqlDbType.Integer });
             var backendId = (string)(await read.ExecuteScalarAsync(Ct))!;
+            /* #11727: a kill names a backend Darling collected, so the session-state collector has seen this one. */
+            await using (var collected = new NpgsqlCommand(
+                "INSERT INTO collect.pg_session_states (collection_id, collection_time, server_id, server_name, backend_id, pid) VALUES (1, now() AT TIME ZONE 'UTC', 7, 'pg-7', $1, $2)", Store))
+            {
+                collected.Parameters.Add(new NpgsqlParameter { Value = long.Parse(backendId, CultureInfo.InvariantCulture), NpgsqlDbType = NpgsqlDbType.Bigint });
+                collected.Parameters.Add(new NpgsqlParameter { Value = pid, NpgsqlDbType = NpgsqlDbType.Integer });
+                await collected.ExecuteNonQueryAsync(Ct);
+            }
+
             var answer = JsonNode.Parse(await DarlingMcpPlanForceTools.RunKillAsync(Source, Source, null, "pg-7", pid, null, backendId, Arg, false, Ct))!;
             Assert.Equal("proposed", (string?)answer["status"]);
             return (connection, pid, Guid.Parse((string)answer["proposal_id"]!));

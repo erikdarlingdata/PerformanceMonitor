@@ -17,15 +17,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Latches &amp; Spinlocks tab — the Lite port of the Darling viewer's consolidated Latch/Spinlock
-/// tab (itself the Dashboard-parity port of ResourceMetricsContent). ONE tab: the latch wait-time trend
-/// and the spinlock collisions trend for the TOP 5 contenders stack vertically, each above a collapsed
-/// Expander holding its per-class latest-snapshot grid. The cumulative-delta tables carry no stored
-/// sample_interval_seconds, so the ms/sec and collisions/sec rates are computed in SQL from the
-/// per-contender LAG interval (the same idiom the Wait Stats trend uses). Loads on tab activation via
-/// the RefreshVisibleTabAsync switch (mirroring tempdb/CPU), so no SelectionChanged handler is needed.
-/// Charts ride the shared ChartStyle/ChartHoverHelper and the same SeriesColors + Y-floor-at-0 helpers
-/// as the Blocking trend charts, so the look matches Lite's other multi-series trends exactly.
+/// The Latches &amp; Spinlocks tab, the Lite port of the Darling viewer's consolidated tab. The latch wait-time trend and the
+/// spinlock collisions trend for the TOP 5 contenders stack vertically, each above a collapsed Expander with its per-class
+/// latest-snapshot grid. The cumulative-delta tables store no sample_interval_seconds, so the per-second rates are computed in
+/// SQL from the per-contender LAG interval, as in the Wait Stats trend. Loads on tab activation via RefreshVisibleTabAsync.
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -52,9 +47,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Loads the consolidated tab (latch trend + snapshot, spinlock trend + snapshot) over the toolbar's
-    /// settable window: the four reads fire concurrently, then the two charts and their two Expander
-    /// grids render. Mirrors the tempdb tab's full-refresh branch.
+    /// Loads the consolidated tab over the toolbar's window: the four reads (latch and spinlock trend and snapshot) fire
+    /// concurrently, then the two charts and their Expander grids render.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshLatchSpinlockAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -74,12 +68,29 @@ public partial class ServerTab : UserControl
 
             /* #4966: both trends draw a flat zero over an empty stretch, so each says where its collector's coverage starts.
                The probes run after the charts and grids are bound; one that throws costs only its note. */
-            await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate);
-            await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate);
+            var latchTrendRows = latchTrendTask.Result.Count;
+            var latchWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, latchTrendRows);
+            ShowEmptyChartWatched(LatchStatsChart, LatchStatsWindowTruncatedBanner, latchTrendRows == 0, latchWatched);
+            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result.Count, latchWatched);
+
+            var spinlockTrendRows = spinlockTrendTask.Result.Count;
+            var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
+            ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
+            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result.Count, spinlockWatched);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshLatchSpinlockAsync failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>An empty snapshot grid gives the watched-range sentence, or the default text for a watched range (#13021).</summary>
+    private static void ShowEmptySnapshotWatched(DataGrid grid, int rowCount, PerformanceMonitor.Common.WatchVerdict? watched)
+    {
+        if (rowCount == 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, watched?.Sentence);
+            PerformanceMonitor.Ui.EmptyState.Show(grid, isEmpty: true);
         }
     }
 
@@ -88,6 +99,8 @@ public partial class ServerTab : UserControl
     /// <see cref="UpdateLockWaitTrendChart"/>.</summary>
     private void UpdateLatchStatsChart(List<LatchStatsTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        GivePlotBack(LatchStatsChart, data.Count > 0);
+
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
         {
@@ -110,6 +123,8 @@ public partial class ServerTab : UserControl
     /// <see cref="UpdateLatchStatsChart"/>.</summary>
     private void UpdateSpinlockStatsChart(List<SpinlockStatsTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        GivePlotBack(SpinlockStatsChart, data.Count > 0);
+
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
         {
@@ -136,9 +151,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// A snapshot grid inside an expander on the page that scrolls as one: a wheel over a grid that cannot scroll further in the wheel's
-    /// direction moves the page instead (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its plots for their zoom, so
-    /// the forwarding is wired on the grids alone.
+    /// A snapshot grid inside an expander on a page that scrolls as one: a wheel over a grid that cannot scroll further in the wheel's
+    /// direction moves the page (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its plots for zoom, so the
+    /// forwarding is wired on the grids alone.
     /// </summary>
     private void SnapshotGrid_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {

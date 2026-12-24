@@ -21,25 +21,20 @@ namespace PerformanceMonitor.Darling.Storage;
 public readonly record struct StoreHostLoad(double? CpuPercent, long? AvailableMemoryBytes, double? DiskQueueLength);
 
 /// <summary>
-/// The store's own connection pressure, once a minute (#9437). When a client of the store timed out opening a connection, nothing
-/// afterwards said whether the pool was full, the slots were taken, or the host stalled. Two plain tables answer it:
-/// <c>collect.store_connection_samples</c> holds one row per (role, application name, state, wait event type) with the count of client
-/// backends, and <c>collect.store_connection_slots</c> holds one row per sample with the slots in use against the slots a normal role
-/// may use, plus the host's load when the host reader has it.
-///
-/// <para><b>One statement.</b> A single statement groups <c>pg_stat_activity</c> once and writes both tables from that one snapshot, so the
-/// minute's slot row and its group rows always agree. The sample counts <c>backend_type = 'client backend'</c> only: background workers,
-/// autovacuum workers and WAL senders have their own limits and do not use a <c>max_connections</c> slot.</para>
-///
-/// <para><b>Headroom.</b> <c>slots_available</c> is <c>max_connections</c> less <c>superuser_reserved_connections</c> less
-/// <c>reserved_connections</c> (PostgreSQL 16 and later, 0 before) less every client backend counted, the sampling connection included. It is
-/// stored raw and can go below zero when superusers are using the reserved slots, which is itself the finding.</para>
-///
-/// <para><b>Visibility.</b> A role that is not a superuser and not in <c>pg_read_all_stats</c> sees NULL state and wait columns for other
-/// roles' backends. The counts stay right, and the rows keep the NULLs, so a read can tell a store the role could not see into.</para>
-///
-/// <para><b>Host load.</b> The host figures are filled only from what the service already reads for the store's host, and only for a store on
-/// the same host. Anything else is NULL, and the read says <c>host_load: not_available</c> once.</para>
+/// The store's own connection pressure, once a minute (#9437). <c>collect.store_connection_samples</c> counts client backends per
+/// (role, application, state, wait type) and <c>collect.store_connection_slots</c> holds slots used against slots a normal role
+/// may use, plus host load.
+/// <para><b>One statement</b> groups <c>pg_stat_activity</c> once for both tables, so they agree. Only client backends use
+/// <c>max_connections</c> slots, so <c>backend_type = 'client backend'</c> counts, and so does a hidden row with a database
+/// and a user (see Visibility).</para>
+/// <para><b>Headroom.</b> <c>slots_available</c> is <c>max_connections</c> less <c>superuser_reserved_connections</c>, less
+/// <c>reserved_connections</c> (PostgreSQL 16+), less every client backend including the sampler. It goes below zero when
+/// superusers use reserved slots.</para>
+/// <para><b>Visibility.</b> A role not superuser and not in <c>pg_read_all_stats</c> sees NULL type, state and wait columns for
+/// others' backends (#12636). Those with a database and user count, and some may be background or parallel workers, so free
+/// slots can read low, not high.</para>
+/// <para><b>Host load</b> comes only from what the service already reads, and only for a same-host store. Otherwise NULL, and the
+/// read says <c>host_load: not_available</c> once.</para>
 /// </summary>
 public static class StoreConnectionSamples
 {
@@ -87,9 +82,9 @@ CREATE TABLE IF NOT EXISTS collect.store_connection_slots
 );";
 
     /// <summary>
-    /// The sample. $1 sample_time (naive UTC), $2 host CPU percent, $3 host available memory bytes, $4 host disk queue, each NULL when the
-    /// host reader has no figure. <c>reserved_connections</c> exists from PostgreSQL 16, and <c>current_setting(name, true)</c> answers NULL
-    /// for a setting the server does not have, which the statement reads as 0.
+    /// The sample. $1 sample_time (naive UTC), $2 host CPU percent, $3 host available memory bytes, $4 host disk queue, each NULL when
+    /// the host reader has no figure. <c>reserved_connections</c> exists from PostgreSQL 16, and <c>current_setting(name, true)</c>
+    /// answers NULL for a missing setting, which the statement reads as 0.
     /// </summary>
     public const string CaptureSql = @"
 WITH g AS
@@ -102,6 +97,7 @@ WITH g AS
         count(*)::integer                 AS backends
     FROM pg_stat_activity AS a
     WHERE a.backend_type = 'client backend'
+    OR    (a.backend_type IS NULL AND a.datid IS NOT NULL AND a.usesysid IS NOT NULL)
     GROUP BY a.usename, a.application_name, a.state, a.wait_event_type
 ),
 written AS

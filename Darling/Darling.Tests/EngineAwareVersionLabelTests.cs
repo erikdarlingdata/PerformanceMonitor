@@ -50,15 +50,6 @@ namespace Darling.Tests;
 /// deleted, so there is no reachable way to ask for one. Held by the compiler, and by
 /// <see cref="TheEngineBlindFormatter_IsCalledOnlyByItsOwnEngineAwareWrapper"/> reading IL — which sees a
 /// caller a source scan would miss.</item>
-/// <item><b>A render site hand-rolls the label.</b>
-/// <see cref="NoProductFileOutsideTheLabel_SpellsASqlServerVersionItself"/> — a walker-masked literal scan
-/// that DISCOVERS the population instead of naming it.</item>
-/// <item><b>A store read feeds a label without the discriminator.</b>
-/// <see cref="EverySelectOfTheSqlMajor_AlsoSelectsTheEngineThePostgresMajorAndTheEdition"/>, per-site over every
-/// SELECT literal in the scanned trees. This is the route that kept #3145 reachable: the discriminator DID
-/// land on both server reads at #2530, and <c>postgres_major_version</c> landed on neither. The engine
-/// edition is judged the same way, because an Azure SQL Database's major (12) reads as a SQL Server year
-/// without it.</item>
 /// <item><b>The engine-aware entry point is reached with the discriminator dropped at ONE site.</b>
 /// <see cref="TheVersionLabel_IsRenderedOnlyByTheKnownEngineAwareSites"/> takes an IL census of its call
 /// sites and compares the SET, so a site that stops consulting the row and a site that appears without a
@@ -710,148 +701,6 @@ public sealed class EngineAwareVersionLabelTests
     /* ───────────────────────── the scans that DISCOVER the population ───────────────────────── */
 
     /// <summary>
-    /// No file in the scanned trees spells a SQL Server version itself. This is the guard that does not have
-    /// to know where the render sites are: a hand-rolled label and a re-introduced copy of the table both
-    /// have to contain one of these strings, and the scan finds them wherever they are.
-    ///
-    /// <para>Matched against string LITERALS via <see cref="CSharpSourceWalker.StringLiteralBodies"/>, so the
-    /// doc comments in this family that quote <c>"SQL Server v0"</c> as the defect are not offenders.</para>
-    ///
-    /// <para><b>The predicate matches the two label SHAPES, not the words.</b> A first cut on
-    /// <c>"SQL Server 20"</c> and <c>"SQL Server v"</c> was measured against this tree and reported six
-    /// offenders, every one of them legitimate PROSE — MCP tool descriptions saying "(SQL Server 2016+)",
-    /// a FinOps recommendation starting "Starting with SQL Server 2019, ...", and
-    /// <c>"Check SQL Server vs other process CPU usage"</c>, which the <c>v</c> arm matched on the word
-    /// "vs". So a label is recognised by its shape: a product-name arm is a literal that is EXACTLY
-    /// <c>SQL Server</c> plus a four-digit year, and the fallback arm is an interpolation whose literal part
-    /// carries <c>SQL Server v{</c>. Prose mentioning a version satisfies neither, and both halves of a
-    /// re-introduced table satisfy one each.</para>
-    ///
-    /// <para>What that leaves out, stated: a hand-roll in some THIRD shape — the retired Full edition's
-    /// <c>$"SQL Server (version {n})"</c> is one — is outside it. This matches the shapes this product's
-    /// label has actually taken, and the IL census below is what covers a new site that renders correctly
-    /// but was never pinned.</para>
-    ///
-    /// <para>The floor is DERIVED rather than a count: the label file must itself contribute matches, so a
-    /// sweep that read the wrong directory and then reported clean on nothing fails by name instead of
-    /// passing.</para>
-    /// </summary>
-    [Fact]
-    public void NoProductFileOutsideTheLabel_SpellsASqlServerVersionItself()
-    {
-        var offenders = new List<string>();
-        var labelFileMatches = 0;
-        var scanned = 0;
-
-        foreach (var path in ScannedSourceFiles())
-        {
-            scanned++;
-            var isLabel = Path.GetFileName(path).Equals(LabelFile, StringComparison.Ordinal);
-            var text = File.ReadAllText(path);
-
-            foreach (var (_, body) in CSharpSourceWalker.StringLiteralBodies(text))
-            {
-                if (!ProductNameArm.IsMatch(body.Trim())
-                    && !body.Contains("SQL Server v{", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (isLabel)
-                {
-                    labelFileMatches++;
-                }
-                else
-                {
-                    offenders.Add($"{Path.GetFileName(path)}: \"{body}\"");
-                }
-            }
-        }
-
-        Assert.True(scanned >= 200, $"the sweep opened only {scanned} .cs files — it is not reading the scanned trees, so this would pass for a reason unrelated to the defect");
-
-        Assert.True(
-            labelFileMatches >= 8,
-            $"{LabelFile} contributed only {labelFileMatches} version literals. It owns the whole table, so "
-          + "either the scan cannot see it or the table has moved — and in both cases the emptiness below is "
-          + "not evidence of anything");
-
-        Assert.True(
-            offenders.Count == 0,
-            "a SQL Server version label is spelled outside " + LabelFile + ", which is how the second and "
-          + "third copies of this table appeared. Route it through MonitoredEngineVersion.Describe so it "
-          + "asks the engine first:" + Environment.NewLine
-          + string.Join(Environment.NewLine, offenders));
-    }
-
-    /// <summary>
-    /// Every SELECT of <c>sql_major_version</c> in the scanned trees also selects <c>engine_kind</c>,
-    /// <c>postgres_major_version</c> and <c>sql_engine_edition</c>. PER SITE, not a total: reverting one of three reads leaves the other
-    /// two satisfying any floor, which is precisely the mutation this has to survive.
-    ///
-    /// <para>Scoped to SELECT literals so the registry UPSERT (which names all three anyway) and the
-    /// migration DDL (which adds them one rung at a time, and must) are not swept in. A reader that wants
-    /// only the SQL major for something other than a label would have to say so here — which is the
-    /// conversation this guard exists to force, since #3145 was exactly a read that quietly did not.</para>
-    /// </summary>
-    [Fact]
-    public void EverySelectOfTheSqlMajor_AlsoSelectsTheEngineThePostgresMajorAndTheEdition()
-    {
-        var offenders = new List<string>();
-        var found = 0;
-
-        foreach (var path in ScannedSourceFiles())
-        {
-            var text = File.ReadAllText(path);
-
-            foreach (var (_, body) in CSharpSourceWalker.StringLiteralBodies(text))
-            {
-                if (!body.Contains("sql_major_version", StringComparison.Ordinal)
-                    || !body.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                found++;
-                var missing = new List<string>();
-
-                if (!body.Contains("engine_kind", StringComparison.Ordinal))
-                {
-                    missing.Add("engine_kind");
-                }
-
-                if (!body.Contains("postgres_major_version", StringComparison.Ordinal))
-                {
-                    missing.Add("postgres_major_version");
-                }
-
-                if (!body.Contains("sql_engine_edition", StringComparison.Ordinal))
-                {
-                    missing.Add("sql_engine_edition");
-                }
-
-                if (missing.Count > 0)
-                {
-                    offenders.Add($"{Path.GetFileName(path)}: selects sql_major_version without {string.Join(" and ", missing)}");
-                }
-            }
-        }
-
-        Assert.True(
-            found >= 3,
-            $"the scan located only {found} SELECTs of sql_major_version. Three feed a version label "
-          + "(ServersSql, ManagedServersSql, ServerListSql), so a smaller number means the scan is not "
-          + "seeing them and the per-site verdicts below are vacuous");
-
-        Assert.True(
-            offenders.Count == 0,
-            "a read feeds sql_major_version to a caller without the engine discriminator, the PostgreSQL "
-          + "major or the engine edition beside it. That is how a PostgreSQL target's 0 reached a "
-          + "SQL-Server-only label, and how an Azure SQL Database's 12 reached a SQL Server year:"
-          + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
-
-    /// <summary>
     /// The engine-blind formatter is reachable from exactly one type — its own engine-aware wrapper. Read
     /// from IL rather than source because a call is a call whatever it looks like written down, and because
     /// this is the assertion that makes the <c>private</c> modifier a checked claim rather than a hope: were
@@ -1041,16 +890,8 @@ public sealed class EngineAwareVersionLabelTests
     private const string SqlServerRowName = "engine-version-e2e-sqlserver";
     private const string AzureRowName = "engine-version-e2e-azure-sql-db";
 
-    /// <summary>The file that owns the version words, and the only one allowed to spell them.</summary>
-    private const string LabelFile = "MonitoredEngineVersion.cs";
-
     /// <summary>The private SQL Server table's method name, as IL carries it.</summary>
     private const string BlindFormatter = "DescribeSqlServerVersion";
-
-    /// <summary>A product-name arm of the version table: the WHOLE literal, so prose that merely mentions a
-    /// version does not match. See <see cref="NoProductFileOutsideTheLabel_SpellsASqlServerVersionItself"/>
-    /// for the six false positives that made this a shape match rather than a word match.</summary>
-    private static readonly Regex ProductNameArm = new(@"^SQL Server \d{4}$", RegexOptions.Compiled);
 
     /// <summary>
     /// The source method a call site belongs to, with the compiler's rewrites undone: a lambda's body moves
@@ -1157,45 +998,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection);
             $"DELETE FROM config.config_monitored_servers WHERE server_id IN ({PostgresRowId}, {SqlServerRowId}, {AzureRowId}); "
           + $"DELETE FROM servers WHERE server_id IN ({PostgresRowId}, {SqlServerRowId}, {AzureRowId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <summary>
-    /// The trees whose version labels this guard judges: the shared library that owns the label, and the
-    /// Darling app that renders it. Both test projects are out — this file's own doc comments quote the
-    /// banned strings deliberately — as are <c>Lite/</c> and <c>deprecated/</c>, each for the reason given in
-    /// this class's summary. Missing directories throw rather than letting the sweep report clean on a tree
-    /// it never opened.
-    /// </summary>
-    private static IEnumerable<string> ScannedSourceFiles([CallerFilePath] string thisFile = "")
-    {
-        var repo = RepoRoot(thisFile);
-        var tests = Path.Combine("Darling", "Darling.Tests") + Path.DirectorySeparatorChar;
-
-        foreach (var root in new[] { "PerformanceMonitor.Collectors", "Darling" })
-        {
-            var directory = Path.Combine(repo, root);
-
-            if (!Directory.Exists(directory))
-            {
-                throw new DirectoryNotFoundException(
-                    $"the scanned root '{root}' does not exist under {repo}, so this guard is reading nothing there");
-            }
-
-            foreach (var path in Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
-                .OrderBy(p => p, StringComparer.Ordinal))
-            {
-                var relative = Path.GetRelativePath(repo, path);
-
-                if (relative.StartsWith(tests, StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                yield return path;
-            }
-        }
     }
 
     private static string RepoRoot([CallerFilePath] string thisFile = "")

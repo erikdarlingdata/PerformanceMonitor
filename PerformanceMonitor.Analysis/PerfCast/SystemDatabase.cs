@@ -13,9 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// The system database names (#11019). SQL Server names master, model, msdb and tempdb in lower case on every collation, so a name is a
-/// system database's only in that exact case. On a case-sensitive instance a database named <c>Master</c> or <c>Tempdb</c> is a user
-/// database, with its own CPU, files and tenants.
+/// The system database names (#11019). SQL Server names master, model, msdb and tempdb in lower case on every collation, so only
+/// that exact case is a system database. On a case-sensitive instance <c>Master</c> or <c>Tempdb</c> is a user database.
 /// </summary>
 public static class SystemDatabase
 {

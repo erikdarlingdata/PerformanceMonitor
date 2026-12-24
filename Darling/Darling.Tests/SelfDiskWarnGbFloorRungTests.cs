@@ -132,7 +132,7 @@ public sealed class SelfDiskWarnGbFloorRungTests
         /* Every sentinel true = a fully-migrated store, which must map to exactly this version. Built by
            reflection so the arity tracks the signature. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* This rung's own arm answers for a store that stopped here. Expressed as "false above" rather than
            as one named ordinal, so a rung landing on top of this one does not quietly turn this case into a

@@ -148,6 +148,34 @@ public sealed class AnalysisWindowEmptyTests : IClassFixture<SharedDuckDbFixture
     }
 
     /// <summary>
+    /// #11994: a pass that faults returns no finding, and the tool must not read that as the all-clear. The same observed window as the
+    /// all-clear control below, with a listener that throws when the pass ends, which the pass's catch turns into an empty list.
+    /// </summary>
+    [Fact]
+    public async Task AFaultedPass_AnswersAnError_NotTheAllClear()
+    {
+        await PlantWaitAsync(DateTime.UtcNow.AddHours(-30), StaleWait, 60_000L);
+        await PlantWaitAsync(DateTime.UtcNow.AddHours(-5), StaleWait, 60_000L);
+
+        var now = DateTime.UtcNow;
+        for (var minutesAgo = 240; minutesAgo >= 0; minutesAgo -= 15)
+            await PlantWaitAsync(now.AddMinutes(-minutesAgo), BenignWait, 100L);
+
+        var service = new AnalysisService(_duckDb);
+        service.AnalysisCompleted += (_, _) => throw new InvalidOperationException("planted analysis fault");
+        var result = await McpAnalysisTools.AnalyzeServer(service, _serverManager);
+
+        Assert.True(service.LastPassFaulted);
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal("error", doc.RootElement.GetProperty("status").GetString());
+        var message = doc.RootElement.GetProperty("message").GetString()!;
+        Assert.Contains("failed part way", message, StringComparison.Ordinal);
+        Assert.Contains("does not mean the server is healthy", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("within normal ranges", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("planted analysis fault", result, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The control, and the reason the fix is a distinction rather than a rewording: the SAME server
     /// with a benign wait collected THROUGHOUT the window has facts to score, finds nothing wrong, and
     /// keeps the genuine true-negative all-clear.

@@ -11,17 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The one-figure-per-time latency the Overview "I/O Latency ms" lane draws from several files' points. Each
-/// file's point is already a ratio (summed stall over summed operations), so the lane's figure is the I/O-weighted
-/// mean of those ratios: total stall over total operations, counting only files that had operations at that time.
-/// A plain average of the ratios counted a log file with no reads as a 0 ms read and pulled the read figure down.
+/// The one-figure-per-time latency the Overview "I/O Latency ms" lane draws from several files' points: the I/O-weighted
+/// mean of each file's ratio (total stall over total operations), counting only files that had operations at that time.
+/// A plain average would count a log file with no reads as a 0 ms read.
 /// </summary>
 public static class IoLatencyWeighting
 {
     /// <summary>
-    /// The latency over the files in <paramref name="points"/> that had operations: the sum of latency times
-    /// operations over the sum of operations. A file with no operations does not take part. Returns 0 when no file
-    /// had any (nothing was read, so there is nothing to average).
+    /// The sum of latency times operations over the sum of operations, for the files in <paramref name="points"/> that had
+    /// operations. Returns 0 when none did.
     /// </summary>
     public static double Weighted(IEnumerable<(double LatencyMs, long Operations)> points)
     {

@@ -13,10 +13,8 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The window band a read is recorded under in <c>collect.read_latency</c> (#5506). The window a read asks for is the main
-/// driver of its cost, so a 1-hour read and a 7-day read of one route are kept apart. The band is the width of the window:
-/// <c>1h</c> up to 1 hour, <c>24h</c> over 1 hour up to 24, <c>7d</c> over 24 hours up to 7 days, <c>7d+</c> longer, and
-/// <c>none</c> for a read that asked for no window.
+/// The window band a read is recorded under in <c>collect.read_latency</c> (#5506), the width of the window it asks for:
+/// <c>1h</c> up to 1 hour, <c>24h</c> up to 24, <c>7d</c> up to 7 days, <c>7d+</c> longer, and <c>none</c> for no window.
 /// </summary>
 internal static class ReadWindowBand
 {
@@ -30,10 +28,9 @@ internal static class ReadWindowBand
     internal const int CollectionHealthHours = 24 * 7;
 
     /// <summary>
-    /// The reads whose window is fixed in code rather than taken from an argument (#5814), by route: the MCP tool name and
-    /// the <c>/api/read</c> name, which are the same. The band of such a read is known before it runs, so admission, the
-    /// read cache and the read-latency row all use one key (today's only entry is a health read, which admission and the cache
-    /// skip, so its band reaches only the read-latency row), and the tool notes the same window on its
+    /// The reads whose window is fixed in code rather than an argument (#5814), by route (the MCP tool name, the same as the
+    /// <c>/api/read</c> name). Their band is known before they run, so admission, the read cache and the read-latency row share one
+    /// key. Today's only entry is a health read that admission and the cache skip. The tool notes the same window on its
     /// <see cref="ReadScope"/> for the slow-read row.
     /// </summary>
     internal static readonly System.Collections.Generic.IReadOnlyDictionary<string, int> FixedHours =
@@ -65,11 +62,10 @@ internal static class ReadWindowBand
     internal static string Of(DateTime? start, DateTime? end) =>
         start.HasValue && end.HasValue ? Of((end.Value - start.Value).TotalHours) : None;
 
-    /// <summary>The window in hours named by a read's arguments: <c>hours</c>, else <c>hours_back</c>, else
-    /// <c>days_back</c> times 24. <paramref name="sent"/> returns the text of an argument the caller sent, or null when it
-    /// was not sent. Only when the caller sent none of the three is <paramref name="declaredDefault"/> asked, in the same
-    /// order, for the default the read itself declares: a call that leaves its window out reads that default window, not
-    /// none, and a sent <c>hours_back</c> is never overridden by a declared default for <c>hours</c>.</summary>
+    /// <summary>The window in hours named by a read's arguments: <c>hours</c>, else <c>hours_back</c>, else <c>days_back</c> times
+    /// 24. <paramref name="sent"/> returns the text of an argument the caller sent, or null. Only when the caller sent none of the
+    /// three is <paramref name="declaredDefault"/> asked, in the same order, for the read's declared default: a call that omits its
+    /// window reads that default, not none, and a sent <c>hours_back</c> is never overridden by a declared default for <c>hours</c>.</summary>
     internal static double? HoursOf(Func<string, string?> sent, Func<string, string?>? declaredDefault = null)
     {
         var hours = WindowOf(sent);

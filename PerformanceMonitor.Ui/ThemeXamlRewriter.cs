@@ -14,49 +14,21 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Turns a theme dictionary's XAML text plus a set of color overrides into the XAML text of the SAME
-/// dictionary with those <c>&lt;Color&gt;</c> declarations rewritten — the generated dictionary
-/// <see cref="ThemeManager.Apply"/> parses when a theme carries overrides (#3577, arm B).
+/// Rewrites a theme dictionary's <c>&lt;Color&gt;</c> declarations in its XAML text, which <see cref="ThemeManager.Apply"/>
+/// then parses (#3577).
 ///
-/// <para><b>Why the whole dictionary is regenerated rather than a small override dictionary merged over
-/// it.</b> The obvious design — load the compiled theme, then merge a second dictionary that redefines
-/// <c>AccentColor</c> and <c>AccentBrush</c> — reaches only the consumers that look the key up at runtime:
-/// the ~700 <c>{DynamicResource}</c> references in the app's own XAML and the code-behind
-/// <c>FindResource</c> calls. It does NOT reach the theme dictionary's own interior, and that interior is
-/// where the app's look actually lives: every one of its 51–59 brushes is declared
-/// <c>Color="{StaticResource XColor}"</c>, and every one of its control styles and templates — Window,
-/// TextBlock, Button, TabItem, DataGrid, ComboBox, ScrollBar, Menu — sets its brushes with
-/// <c>{StaticResource XBrush}</c> (184–200 such references per file against two <c>DynamicResource</c>).
-/// WPF resolves a <c>StaticResource</c> inside a compiled dictionary at load, to the OBJECT: the Window
-/// style's Background setter holds the very <c>SolidColorBrush</c> instance <c>BackgroundBrush</c> resolved
-/// to, and a later dictionary that redefines the key changes what the key means, not what the setter
-/// holds. Merging an override dictionary would have recolored the DynamicResource surfaces and left every
-/// styled control in the stock palette — a two-tone app.</para>
+/// <para>Not a merged override dictionary: WPF resolves a <c>StaticResource</c> inside a compiled dictionary to the object
+/// at load, so redefining a key reaches only <c>DynamicResource</c> consumers. Nor mutating loaded brushes: values realised
+/// from <c>Application.Resources</c> are frozen (<c>ResourceDictionary.SealValue</c>).</para>
 ///
-/// <para>Mutating the loaded brushes in place does not work either: values realised from a dictionary that
-/// belongs to <c>Application.Resources</c> are sealed on the way out (<c>ResourceDictionary.SealValue</c>
-/// freezes any <c>Freezable</c> once the dictionary has an application owner), and a brush referenced from
-/// a style setter is frozen again when the style seals. Setting <c>Color</c> on either throws.</para>
-///
-/// <para>So the only place a color override can be applied and reach everything is BEFORE the dictionary
-/// is parsed — in the text. Each app embeds its three theme files a second time as plain text (the
-/// compiled BAML stays the fast path for a theme with no overrides), this class rewrites the twelve
-/// <c>&lt;Color x:Key="…"&gt;</c> declarations that carry overrides, and <see cref="ThemeManager"/> parses
-/// the result with <c>XamlReader.Parse</c>. Every <c>{StaticResource XColor}</c> in the file — the brushes,
-/// the two <c>ColorAnimation To=</c> targets, anything added later — resolves against the rewritten value,
-/// because it is resolved inside the dictionary being built. There is no color→brush map to maintain, and
-/// nothing for one to fall out of step with; <see cref="BrushDependencies"/> derives the map from the text
-/// only so the tests can prove the regenerated dictionary honours every dependency the XAML declares.</para>
-///
-/// <para>The cost is one runtime XAML parse of a ~1,400-line dictionary per Apply on a theme with
-/// overrides — a fraction of a second, paid at startup and on the Apply button, never per frame.</para>
+/// <para>So each app also embeds its theme files as plain text to rewrite before parsing.
+/// <see cref="BrushDependencies"/> derives the color to brush map only so tests can prove every dependency is honoured.</para>
 /// </summary>
 public static class ThemeXamlRewriter
 {
     /// <summary>
-    /// A palette color declaration: <c>&lt;Color x:Key="AccentColor"&gt;#2eaef1&lt;/Color&gt;</c>. Tolerates
-    /// the whitespace the files actually vary in; requires the element form (the themes never use the
-    /// attribute-shorthand form for colors, and a test pins that all eighteen match this).
+    /// A palette color declaration: <c>&lt;Color x:Key="AccentColor"&gt;#2eaef1&lt;/Color&gt;</c>. Tolerates the files'
+    /// whitespace variation and requires the element form, which a test pins for every color.
     /// </summary>
     public static readonly Regex ColorDeclaration = new(
         @"<Color\s+x:Key=""(?<key>[A-Za-z_][A-Za-z0-9_]*)""\s*>\s*(?<value>[^<]*?)\s*</Color>",
@@ -64,9 +36,8 @@ public static class ThemeXamlRewriter
 
     /// <summary>
     /// A brush declared from a palette color: <c>&lt;SolidColorBrush x:Key="AccentBrush"
-    /// Color="{StaticResource AccentColor}" …/&gt;</c>. The key may be a plain name or an
-    /// <c>{x:Static SystemColors.…Key}</c> (the grid-selection brushes), so the key group is whatever sits
-    /// inside the quotes.
+    /// Color="{StaticResource AccentColor}" …/&gt;</c>. The key is a plain name or an <c>{x:Static SystemColors.…Key}</c>,
+    /// so the key group is whatever sits inside the quotes.
     /// </summary>
     public static readonly Regex BrushFromColor = new(
         @"<SolidColorBrush\s+x:Key=""(?<brush>[^""]+)""[^>]*?Color=""\{StaticResource\s+(?<color>[A-Za-z_][A-Za-z0-9_]*)\s*\}""",
@@ -107,12 +78,8 @@ public static class ThemeXamlRewriter
     }
 
     /// <summary>
-    /// The theme text with each overridden <c>&lt;Color&gt;</c> declaration's value replaced. Keys that are
-    /// not in the text are reported through <paramref name="warn"/> and skipped (it cannot happen for the
-    /// twelve exposed keys, which a test pins in all six files, but the rewriter should not be the thing
-    /// that silently does nothing when it does). Only the first declaration of a key is rewritten — the
-    /// files declare each once, and a second declaration would be a StaticResource-hygiene defect the
-    /// theme tests already refuse.
+    /// The theme text with each overridden <c>&lt;Color&gt;</c> declaration's value replaced. Keys not in the text are reported
+    /// through <paramref name="warn"/> and skipped. Only the first declaration of a key is rewritten, as the files declare each once.
     /// </summary>
     public static string Rewrite(string xaml, IReadOnlyDictionary<string, Color> overrides, Action<string>? warn)
     {

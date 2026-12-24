@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Npgsql;
@@ -158,7 +160,7 @@ public sealed class DarlingFrontDoorToolTests
         }
     }
 
-    private static async Task<Running> StartAsync(FakeFrontDoorDirectory directory, FakeFrontDoorPeers peers, DarlingMcpWritePolicy.Effective writes)
+    private static async Task<Running> StartAsync(FakeFrontDoorDirectory directory, FakeFrontDoorPeers peers, DarlingMcpWritePolicy.Effective writes, McpClientOptions? clientOptions = null)
     {
         var services = FrontDoorServices(RouterOf(directory, peers), writes);
         var clientToServer = new Pipe();
@@ -168,8 +170,11 @@ public sealed class DarlingFrontDoorToolTests
         var provider = services.BuildServiceProvider();
         var stop = new CancellationTokenSource();
         var serverRun = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
+        /* #8134: a discover probe that times out on a busy machine leaves this stream session refusing initialize. */
+        clientOptions ??= new McpClientOptions();
+        clientOptions.DiscoverProbeTimeout = Timeout.InfiniteTimeSpan;
         var client = await McpClient.CreateAsync(
-            new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream()));
+            new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream()), clientOptions);
         return new Running { Client = client, Stop = stop, ServerRun = serverRun, Provider = provider };
     }
 
@@ -282,5 +287,27 @@ public sealed class DarlingFrontDoorToolTests
 
         var callTool = Assert.Single(listed, t => t.Name == "call_tool").ProtocolTool;
         Assert.False(PropertiesOf(callTool).ContainsKey("store"));
+    }
+
+    /// <summary>#11453: a front door serves a long tool as a task from its own task store (the host's one registration, McpTasks.WithOwnedTasks),
+    /// and the call to a store runs inside the task, so the handle a client reads there carries the shared poll interval.</summary>
+    [Fact]
+    public async Task ATaskCall_OnAFrontDoor_AdvertisesThePollInterval()
+    {
+        var directory = new FakeFrontDoorDirectory("use1") { Resolver = _ => new FrontDoorRoute.ToStore("use1") };
+        var peers = new FakeFrontDoorPeers { Handler = _ => Task.FromResult(Text("{\"status\":\"empty\"}")) };
+        var tasksClient = new McpClientOptions
+        {
+            Capabilities = new ClientCapabilities
+            {
+                Extensions = new Dictionary<string, object> { [TasksProtocol.ExtensionId] = new JsonObject() },
+            },
+        };
+        await using var running = await StartAsync(directory, peers, Operator, tasksClient);
+
+        var answer = await running.Client.CallToolAsTaskAsync(new CallToolRequestParams { Name = "analyze_server" }, TestContext.Current.CancellationToken);
+
+        Assert.True(answer.IsTask, "a client that sent the Tasks extension gets a task handle from the front door");
+        Assert.Equal((int)McpTasks.PollInterval.TotalMilliseconds, answer.TaskCreated!.PollIntervalMs);
     }
 }

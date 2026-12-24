@@ -14,12 +14,10 @@ using System.Security.Principal;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Measures the facts the upgrade handoff needs about another running process — its release
-    /// version (read from the on-disk exe, which works cross-integrity for the same user) and its
-    /// mandatory-integrity level — plus our own integrity and whether we can elevate same-user.
-    /// Behind an interface so <see cref="SingleInstanceCoordinator"/> can be tested with a fake
-    /// and the brittle Win32 stays isolated. Every method fails CLOSED (returns null/false) so a
-    /// denied or unexpected call degrades to "surface", never a crash or a false elevation prompt.
+    /// Measures what the upgrade handoff needs about another running process (its release version from the on-disk exe, which
+    /// works cross-integrity for the same user, and its mandatory-integrity level) plus our own integrity and whether we can
+    /// elevate same-user. Behind an interface so <see cref="SingleInstanceCoordinator"/> can be tested with a fake. Every method
+    /// fails CLOSED (null/false), so a denied call degrades to "surface", never a crash or a false elevation prompt.
     /// </summary>
     public interface IProcessInspector
     {

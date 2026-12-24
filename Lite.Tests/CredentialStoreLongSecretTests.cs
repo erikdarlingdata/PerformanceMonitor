@@ -33,6 +33,9 @@ public class CredentialStoreLongSecretTests
 
     private const string TestDescription = "Test credential for #5772";
 
+    /// <summary>#11906: a session with no logon session (error 1312, for example an SSH logon) skips every test here.</summary>
+    public CredentialStoreLongSecretTests() => CredentialManagerSession.SkipWhenNoLogonSession(NewStore());
+
     private static string NewKey() => $"PMTEST5772_{Guid.NewGuid():N}";
 
     private static CredentialStore NewStore(string prefix = LitePrefix) => new(prefix, TestDescription);

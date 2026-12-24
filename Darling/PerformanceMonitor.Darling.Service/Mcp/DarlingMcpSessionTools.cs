@@ -25,18 +25,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The session diagnostic-depth MCP tools — get_session_stats, get_active_queries, get_waiting_tasks —
-/// served over Darling's Postgres store. Each tool body mirrors LITE's <c>McpSessionTools</c> /
-/// <c>McpWaitTools</c> field-for-field (the store-faithful shape Darling's collector-mirror schema can
-/// serve), keeping the tool names + parameter contracts. Reads flow through
-/// <see cref="DarlingSessionReader"/> — STORED reads (no live monitored-server hit).
-///
-/// <para>
-/// get_session_stats follows LITE's per-application shape (the store's <c>session_stats</c> table), not the
-/// Dashboard's server-wide <c>session_summary_stats</c> summary — the two tools diverge and slices 1+2
-/// follow Lite. get_waiting_tasks is a Lite-only tool (the Dashboard has no equivalent); it surfaces the
-/// always-NULL <c>resource_description</c> exactly as Lite does.
-/// </para>
+/// get_session_stats, get_active_queries and get_waiting_tasks over Darling's Postgres store, mirroring LITE's
+/// <c>McpSessionTools</c> / <c>McpWaitTools</c> field for field. Reads go through <see cref="DarlingSessionReader"/> (stored reads).
+/// get_session_stats follows LITE's per-application shape, not the Dashboard's <c>session_summary_stats</c>.
+/// get_waiting_tasks is Lite-only and surfaces the always-NULL <c>resource_description</c> as Lite does.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpSessionTools
@@ -73,7 +65,7 @@ public sealed class DarlingMcpSessionTools
                    SESSION_STATS "Collected" tile), which is what held all four out of the roster; the tile
                    moves with it in the same PR, so it is a cut-over and not an alias - see
                    DarlingMcpDataTools.GetServerProperties. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 summary = new
                 {
                     total_connections = totalConnections,
@@ -101,21 +93,9 @@ public sealed class DarlingMcpSessionTools
     }
 
     /// <summary>
-    /// #4198: two things make get_active_queries' default call wide, not one dominant field the way
-    /// get_deadlock_detail's deadlock_graph_xml is. This row has TWENTY-THREE fields, so the fixed columns
-    /// alone (collection_time, every wait/blocking/memory field, login_name, host_name, program_name) run
-    /// about 700 bytes/row before query_text is counted — 50 of them is already near the budget on an
-    /// empty query_text. A busy production store's default call (limit 50, hours_back 1) measured 56,586
-    /// bytes; a synthetic 50-row page shaped like a busy server (every optional field populated, a fifth of
-    /// the rows carrying a long literal list) measured 81,489. So both come down: the default row limit to
-    /// <see cref="DefaultLimit"/>, and query_text previews to <see cref="QueryTextPreviewLength"/>
-    /// (<c>full_text</c> opts back in — #4198 renamed this from <c>full_query_text</c> to match
-    /// <c>get_store_query_stats</c>' <c>full_text</c> and <c>get_deadlock_detail</c>'s <c>full_graph</c>,
-    /// the shape those already use). <c>truncated</c> / <c>total_snapshots</c>
-    /// already tell a caller who wants more to raise limit or narrow hours_back. The web viewer is not this
-    /// budget's caller (#4198 lane W2): its <c>/api/read</c> mirror keeps the pre-#4198 2,000-character
-    /// preview every caller got before this tool's default fell to 500, with the window-floor keys (#4966) to 400, and with the tempdb/log columns (#10350) to 300, through the internal overload below
-    /// (the split #3897's trend tools use — one MCP-facing method, one budget-taking overload).
+    /// #4198: get_active_queries' rows are wide (23 fields, about 700 bytes before query_text), so the default call is cut to
+    /// <see cref="DefaultLimit"/> rows and <see cref="QueryTextPreviewLength"/> characters of query_text. <c>full_text</c> opts back in.
+    /// The web viewer's <c>/api/read</c> mirror keeps a longer preview through the internal overload below.
     /// </summary>
     private const int QueryTextPreviewLength = 300;
 
@@ -144,13 +124,9 @@ public sealed class DarlingMcpSessionTools
             full_text ? null : QueryTextPreviewLength, as_of, logger, cancellationToken, tag, collection_time, snapshots_only, include_monitor, McpResponseBudget.DefaultBytes);
 
     /// <summary>
-    /// get_active_queries under an explicit query-text preview length (#4198 lane W2): the MCP tool above
-    /// passes <see cref="QueryTextPreviewLength"/>, or null when its full_text opt-in (#4198, renamed from
-    /// full_query_text to match get_store_query_stats' full_text and the rest of the #4198 tools) asks for
-    /// the whole text, and the web viewer's <c>/api/read</c> mirror passes 2000 (the pre-#4198 budget every
-    /// caller got, sized for a page that redraws every 30 seconds rather than a model's context). One body,
-    /// so the two surfaces differ only in preview length; null means no truncation at all, not "unbounded
-    /// preview length" — the ternary below never truncates on a null budget.
+    /// get_active_queries under an explicit query-text preview length (#4198). The MCP tool passes
+    /// <see cref="QueryTextPreviewLength"/>, or null for <c>full_text</c>. The web viewer mirror passes 2000.
+    /// Null means no truncation.
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static Task<string> GetActiveQueries(
@@ -162,12 +138,9 @@ public sealed class DarlingMcpSessionTools
             limit, queryTextPreviewLength, as_of, logger, cancellationToken, tag, collectionTime, snapshotsOnly, includeMonitor, responseByteBudget);
 
     /// <summary>
-    /// The same read over a SET of databases (#5245). The MCP tool and the web mirror pass <see cref="DatabaseFilter.One"/> of
-    /// their one <c>database_name</c> until a later lane wires the list. <b>The name is no longer trimmed (#5245):</b> a blank
-    /// name is <see cref="DatabaseFilter.All"/>, and every other name is compared exactly as given, so ' SalesDb' no longer
-    /// finds <c>SalesDb</c>. The wait type is still trimmed (#5235). <paramref name="responseByteBudget"/> is the byte target the page is
-    /// cut to, rows left off the end whole (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>); null keeps every row, as
-    /// the web viewer's mirror does.
+    /// The same read over a SET of databases (#5245). A blank name is <see cref="DatabaseFilter.All"/> and every other name is
+    /// compared exactly as given, untrimmed. The wait type is trimmed (#5235). <paramref name="responseByteBudget"/> is the byte
+    /// target the page is cut to, rows left off the end whole. Null keeps every row, as the web viewer's mirror does.
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetActiveQueries(
@@ -276,7 +249,7 @@ public sealed class DarlingMcpSessionTools
 
             var result = shown.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 session_id = r.SessionId,
                 database_name = r.DatabaseName,
                 status = r.Status,
@@ -303,7 +276,7 @@ public sealed class DarlingMcpSessionTools
                 open_transaction_count = r.OpenTransactionCount > 0 ? r.OpenTransactionCount : (int?)null,
                 tempdb_current_mb = r.TempdbCurrentMb is > 0 ? r.TempdbCurrentMb : (double?)null,
                 tran_log_used_mb = r.TranLogUsedMb is > 0 ? r.TranLogUsedMb : (double?)null,
-                tran_start_time = r.TranStartTimeUtc?.ToString("o"),
+                tran_start_time = McpHelpers.FormatUtcInstant(r.TranStartTimeUtc),
                 percent_complete = r.PercentComplete > 0 ? r.PercentComplete : null,
                 query_hash = string.IsNullOrEmpty(r.QueryHash) ? null : r.QueryHash,
                 /* #5228: the plan key and its presence flags. request_id completes the row's natural key
@@ -425,8 +398,7 @@ public sealed class DarlingMcpSessionTools
 
     /// <summary>
     /// get_active_queries with snapshots_only (#6302): the distinct capture instants in the window, newest first, each with the rows it
-    /// holds under the filters. The row read's cap is on rows, so its page cannot name every snapshot a window holds; this is the
-    /// list a picker is built from. <paramref name="limit"/> caps the snapshots, asked for one past so truncation is observed.
+    /// holds under the filters. <paramref name="limit"/> caps the snapshots, asked for one past so truncation is observed.
     /// </summary>
     private static async Task<string> SnapshotListAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, DateTime now, int limit, DatabaseFilter databases,
@@ -459,7 +431,7 @@ public sealed class DarlingMcpSessionTools
             total_snapshot_times = page.SnapshotCount,
             truncated,
             order = "collection_time_desc",
-            snapshots = shown.Select(x => new { collection_time = x.CollectionTime.ToString("o"), row_count = x.RowCount }).ToList()
+            snapshots = shown.Select(x => new { collection_time = McpHelpers.FormatUtcInstant(x.CollectionTime), row_count = x.RowCount }).ToList()
         }, McpHelpers.JsonOptions);
     }
 
@@ -468,10 +440,8 @@ public sealed class DarlingMcpSessionTools
         includeMonitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them.";
 
     /// <summary>
-    /// The one reason a victim's head blocker is not on the page, or null when it is (or the row is not a
-    /// victim). Ordered from the reader's facts outward: never captured (no running request — the idle
-    /// open-transaction case) beats filtered beats past the page, because each later reason presupposes the
-    /// earlier one did not apply.
+    /// The reason a victim's head blocker is not on the page, or null. Ordered not captured, then filtered, then past the page,
+    /// because each later reason presupposes the earlier one did not apply.
     /// </summary>
     private static string? BlockerNotShown(DarlingSessionReader.ActiveQueryRow row, HashSet<(DateTime, int)> onPage)
     {
@@ -485,10 +455,8 @@ public sealed class DarlingMcpSessionTools
     }
 
     /// <summary>
-    /// Names the active filters for the filtered-miss sentence, in the caller's own vocabulary, joined with " with ":
-    /// database_name, then blocking_only, then wait_type (#5235). One database keeps the sentence it always had
-    /// (database_name 'X'); two or more say "the chosen databases" (#5245). The database_name and blocking_only wording is
-    /// byte-identical to what it was before the wait filter existed, and Lite's twin says the same.
+    /// Names the active filters for the filtered-miss sentence, joined with " with ": database_name, blocking_only, then wait_type (#5235).
+    /// Two or more databases say "the chosen databases" (#5245). Lite's twin says the same.
     /// </summary>
     internal static string DescribeActiveQueryFilters(DatabaseFilter databases, bool blockingOnly, string? waitType = null)
     {
@@ -512,7 +480,7 @@ public sealed class DarlingMcpSessionTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. Raise limit or narrow hours_back when truncated is true. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or narrow hours_back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetWaitingTasks(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -520,23 +488,23 @@ public sealed class DarlingMcpSessionTools
         [Description("Maximum rows to return, newest capture first. Default 30. This is what bounds the page: read truncated to know whether the window held more.")] int limit = 30,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(DarlingMcpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetWaitingTasks(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken, include_monitor);
+        GetWaitingTasks(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken, include_monitor,
+            offset, McpResponseBudget.DefaultBytes);
 
     /// <summary>
-    /// #5244: <see cref="GetWaitingTasks(NpgsqlDataSource,string,int,int,string,ILogger,CancellationToken)"/> over a SET of
-    /// databases. Snapshot rows: the list limits which rows are the population and the cap applies after it, so the page is the newest
-    /// <paramref name="limit"/> of the chosen databases. Every one-name consumer on the empty path is list-aware: a filtered miss still
-    /// asks whether the collector ever ran (so "never collected" stays <c>unavailable</c>, never an <c>empty</c> about databases nobody
-    /// looked at) and otherwise says the CHOSEN databases had none, not that nothing was captured; the echoed <c>database_name</c> is the
-    /// name for one database and "the chosen databases" for two or more.
+    /// #5244: <see cref="GetWaitingTasks(NpgsqlDataSource,string,int,int,string,ILogger,CancellationToken)"/> over a SET of databases.
+    /// The list limits which rows are the population and the cap applies after it. A filtered miss still asks whether the collector
+    /// ever ran, so "never collected" stays <c>unavailable</c>, and otherwise says the CHOSEN databases had none.
     /// </summary>
     #pragma warning disable CA1068 // #7573: includeMonitor trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetWaitingTasks(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, DatabaseFilter databases, string? as_of,
-        ILogger? logger = null, CancellationToken cancellationToken = default, bool includeMonitor = false)
+        ILogger? logger = null, CancellationToken cancellationToken = default, bool includeMonitor = false,
+        int offset = 0, int? responseByteBudget = null)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -544,7 +512,7 @@ public sealed class DarlingMcpSessionTools
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(limit);
+        validation = McpHelpers.ValidateTop(limit) ?? McpHelpers.ValidateOffset(offset, limit, "limit");
         if (validation != null) return validation;
 
         try
@@ -553,7 +521,7 @@ public sealed class DarlingMcpSessionTools
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal. The reader's LIMIT 500 was invisible, and the envelope stated no bound at all. */
             var rows = await DarlingSessionReader.GetWaitingTasksAsync(
-                postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, databases, cancellationToken, includeMonitor);
+                postgres, resolved.ServerId, now.AddHours(-hours_back), now, offset + limit + 1, databases, cancellationToken, includeMonitor);
 
             /* #4966: the window floor, as get_active_queries writes it (see there). */
             var windowStart = now.AddHours(-hours_back);
@@ -581,8 +549,11 @@ public sealed class DarlingMcpSessionTools
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks",
                         await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No waiting tasks captured in the specified time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "waiting_tasks"), cancellationToken);
 
-            var truncated = rows.Count > limit;
-            var page = truncated ? rows.Take(limit).ToList() : rows;
+            if (rows.Count <= offset)
+                return McpHelpers.Status("empty", $"No waiting tasks past offset {offset}: the window holds {rows.Count}.");
+            var fromOffset = rows.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            var page = fromOffset.Take(limit).ToList();
 
             var result = page.Select(r => new
             {
@@ -600,7 +571,7 @@ public sealed class DarlingMcpSessionTools
                 blocking_session_ids = r.BlockingSessionIds,
                 database_name = r.DatabaseName,
                 resource_description = r.ResourceDescription,
-                collection_time = r.CollectionTime.ToString("o")
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -627,7 +598,11 @@ public sealed class DarlingMcpSessionTools
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            /* #12927: the MCP page is held to the response budget. The web page passes none and keeps every row. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapWaitingTasksReply(reply, offset, now, truncated, page.Select(r => McpHelpers.FormatEffectiveStart(r.CollectionTime)).ToList(), budget)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

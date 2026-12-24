@@ -9,8 +9,7 @@
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// The header of a grid column that prints times in the "Show timestamps in" choice (D5 of the final walk): the
-    /// column's name plus the clock it reads on, so a list that mixes servers says how its times are to be read.
+    /// The header of a grid column that prints times in the "Show timestamps in" choice: the column's name plus the clock it reads on.
     /// Pure, so a unit test names the mode instead of setting the process-wide one.
     /// </summary>
     public static class TimeColumnTitle
@@ -21,8 +20,7 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>
         /// The header of a time column in a grid that may list several servers (#6137): <see cref="For(string, TimeDisplayMode)"/>
-        /// on the mode the rows are really drawn in (<see cref="MultiServerTime.EffectiveMode"/>), so a mixed list in Server time
-        /// reads "Time (local)", and the header names the one zone every row is in.
+        /// on the mode the rows are drawn in (<see cref="MultiServerTime.EffectiveMode"/>).
         /// </summary>
         public static string For(string name, TimeDisplayMode chosen, bool mixedServers)
             => For(name, MultiServerTime.EffectiveMode(chosen, mixedServers));

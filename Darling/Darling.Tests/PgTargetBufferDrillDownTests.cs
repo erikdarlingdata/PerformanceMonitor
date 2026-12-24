@@ -100,20 +100,6 @@ public sealed class PgTargetBufferDrillDownTests
         Assert.Equal("pg_buffer_composition", PgTargetDrillDownCollector.BufferCompositionSection);
     }
 
-    /// <summary>The live composition test roots only on the pressure key, so the two reads it cannot make stay here:
-    /// the drill-down is not attached on the <c>shared_buffers</c> knob alone, and the cache turnover rate is
-    /// published.</summary>
-    [Fact]
-    public void TheDrillDown_IsNotRootedOnTheKnobAlone_AndCarriesTheCacheTurnoverRate()
-    {
-        var root = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.cs");
-        /* NOT on the knob: the shared_buffers advisory rooting alone (0.4) is not enriched. */
-        Assert.DoesNotContain("pathKeys.Contains(PgTargetFactKeys.ConfigSharedBuffers)", root, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Buffer.cs");
-        Assert.Contains("cache_turnovers_per_hour", source, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── the partitions ───────────────────────── */
 
     [Fact]

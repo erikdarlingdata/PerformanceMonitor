@@ -81,6 +81,10 @@ TestResults/
 viewer-config/
 darling.json
 
+# Compose secrets: setup.sh writes live passwords and tokens here (#11726). Only the README is tracked.
+Darling/compose/secrets/*
+!Darling/compose/secrets/README.md
+
 # Local verification harnesses for the PostgreSQL work (Darling/tools/pg-harnesses). Throwaway net10.0
 # console apps that reference the real projects, standing in for test suites that cannot execute on macOS.
 # Deliberately untracked for now: whether pincheck in particular belongs in the repo is Erik's call, and it

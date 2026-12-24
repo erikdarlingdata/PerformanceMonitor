@@ -17,18 +17,16 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One Identity Capacity exclusion (#10154): an identity column the operator manages by hand (values assigned with <c>IDENTITY_INSERT</c> that
-/// reuse the gaps, or a range that also uses the negative side), so its percent used does not say the table is running out. An excluded column
-/// still shows in the Identity Capacity tab and in <c>get_identity_capacity</c>, marked excluded with this reason, but it bands nothing: it is not
-/// counted on the server's card or the fleet tile and the Identity Capacity alert does not judge it.
+/// One Identity Capacity exclusion (#10154): an identity column the operator manages by hand. The Identity Capacity tab and
+/// <c>get_identity_capacity</c> still show it, marked excluded, but the server card, fleet tile and alert ignore it.
 /// </summary>
 /// <param name="Id">The row id; <c>remove_identity_capacity_exclusion</c> takes it.</param>
 /// <param name="ServerId">The one server it covers, or null for every server.</param>
 /// <param name="ServerName">The covered server's registered name, null for every server.</param>
-/// <param name="DatabasePattern">The database: a name, or a <c>LIKE</c> pattern (<c>%</c> any run of characters, <c>_</c> one character), compared without case.</param>
-/// <param name="SchemaName">The schema, compared without case.</param>
-/// <param name="TableName">The table, compared without case.</param>
-/// <param name="ColumnName">The identity column, compared without case.</param>
+/// <param name="DatabasePattern">A name or <c>LIKE</c> pattern. It, the schema, table and column compare without case.</param>
+/// <param name="SchemaName">The schema.</param>
+/// <param name="TableName">The table.</param>
+/// <param name="ColumnName">The identity column.</param>
 /// <param name="Reason">Why the column is excluded, shown beside it.</param>
 /// <param name="SetBy">Who set it.</param>
 /// <param name="UpdatedAt">When it was set or last changed (UTC).</param>
@@ -55,15 +53,11 @@ public sealed record IdentityCapacityExclusion(
 }
 
 /// <summary>
-/// V336 (#10154): <c>config.identity_capacity_exclusions</c>, and the one copy of the SQL over it. The MCP tools
-/// <c>get_identity_capacity_exclusions</c>, <c>set_identity_capacity_exclusion</c> and <c>remove_identity_capacity_exclusion</c> write and list it;
-/// every read that judges identity columns (<see cref="DarlingIdentityCapacityReader"/>, the fleet tile's read, the alert) applies it through
-/// <see cref="Find"/>. The table is small and read on every judgement, so a change takes effect on the next read with no reload.
-///
-/// <para>A rung of its own, not a column scope on <c>config.config_threshold_overrides</c>: an override is one value for an exact server and an
-/// exact database, keyed by threshold, and every override surface (web, MCP, Viewer, the agent's undo) reads that shape. An exclusion names a
-/// column, matches the database with <c>LIKE</c> (the same table lives in many client databases) and may cover every server. The rows hold no
-/// secret. An older build never reads the table, so rolling back past this rung brings the column's band back and loses nothing else.</para>
+/// V336 (#10154): <c>config.identity_capacity_exclusions</c> and the one copy of the SQL over it. The
+/// MCP tools <c>get_identity_capacity_exclusions</c>, <c>set_</c>/<c>remove_identity_capacity_exclusion</c> list and write it, and every read that
+/// judges identity columns applies it through <see cref="Find"/>, so a change takes effect on the next read.
+/// <para>Not a column scope on <c>config.config_threshold_overrides</c>: an exclusion names a column, matches the database
+/// with <c>LIKE</c> and may cover every server. An older build never reads the table, so a rollback loses only the exclusion.</para>
 /// </summary>
 public static class IdentityCapacityExclusionStore
 {
@@ -236,9 +230,9 @@ RETURNING id
     }
 
     /// <summary>
-    /// SQL <c>LIKE</c> without case: <c>%</c> matches any run of characters (none too), <c>_</c> exactly one, every other character itself
-    /// (compared with <see cref="char.ToUpperInvariant"/>). No escape character: a database name with <c>_</c> in it is matched by the same
-    /// <c>_</c>, which matches any one character.
+    /// SQL <c>LIKE</c> without case: <c>%</c> matches any run of characters, <c>_</c> exactly one, every other character
+    /// itself (<see cref="char.ToUpperInvariant"/>). No escape character, so a literal <c>_</c> in a database name
+    /// matches any one character.
     /// </summary>
     public static bool Like(string value, string pattern)
     {

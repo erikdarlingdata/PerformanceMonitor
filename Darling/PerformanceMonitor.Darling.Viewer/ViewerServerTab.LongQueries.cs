@@ -18,9 +18,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// The disabled-trace banner for a target of <paramref name="engineEdition"/>: where the switch is, then where
-    /// the session lives (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the
-    /// session is per monitored database, so the banner must not say it is on the server.
+    /// The disabled-trace banner for a target of <paramref name="engineEdition"/>: where the switch is, then where the session
+    /// lives (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the session is per
+    /// monitored database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(int engineEdition) =>
         "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
@@ -29,9 +29,8 @@ public partial class ViewerServerTab
         + LongQueryCompletionsCollector.SessionScopeSentence(engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
 
     /// <summary>
-    /// The "trace is off" note's answer from the trace check: true when the trace is on (the note hides), false when it is off
-    /// (the note shows), null when the check failed. A failed check is logged (<paramref name="warn"/> takes the log source and
-    /// the message, <see cref="ViewerLogger.Warn"/> by default) and answers null, so the caller leaves the note as it was.
+    /// The "trace is off" note's answer: true when the trace is on, false when it is off, null when the check failed.
+    /// A failed check is logged (<paramref name="warn"/>, <see cref="ViewerLogger.Warn"/> by default) so the caller leaves the note as it was.
     /// </summary>
     internal static async Task<bool?> TraceEnabledOrNullAsync(Task<bool> check, Action<string, string>? warn = null)
     {
@@ -48,16 +47,19 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws.</summary>
-    private async Task ApplyTraceNoteAsync(Task<bool> check)
+    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws. Returns the check's answer, null when it failed.</summary>
+    private async Task<bool?> ApplyTraceNoteAsync(Task<bool> check)
     {
-        if (await TraceEnabledOrNullAsync(check) is bool traceEnabled)
+        var answer = await TraceEnabledOrNullAsync(check);
+        if (answer is bool traceEnabled)
         {
             LongQueriesDisabledWarning.Visibility = traceEnabled ? Visibility.Collapsed : Visibility.Visible;
             /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
                again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
             PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
         }
+
+        return answer;
     }
 
     /// <summary>#7573: whether the Active Queries grid and strip include the monitor's own statements (off by default, the same switch as Long Query Completions).</summary>
@@ -107,12 +109,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Long Queries inner tab (#1496): completed long-running queries (rpc/batch over the duration
-    /// threshold) plus attentions (cancels/timeouts) from the opt-in XE session, windowed on the toolbar's
-    /// range and bound through the filter manager. Because the collector is default OFF, an explicit
-    /// empty-state banner is shown while it is disabled, pointing the operator at the exact switch
-    /// (Settings → Collection Schedule → Edit Collector Schedules… → the Enabled box). The grid applies a
-    /// view-only DESCENDING-by-duration sort, never touching the reader's chronological ORDER BY.
+    /// Long Queries inner tab (#1496): completed long-running queries plus attentions (cancels/timeouts) from the opt-in XE
+    /// session, over the toolbar's range. The collector is default OFF, so a banner points the operator at the switch while it
+    /// is disabled. The grid sorts DESCENDING by duration in the view only, leaving the reader's chronological ORDER BY alone.
     /// </summary>
     private async Task LoadLongQueriesAsync(ViewerLoadTimer? timer = null)
     {
@@ -139,8 +138,17 @@ public partial class ViewerServerTab
         }
 
         /* #5555: the trace check only drives the note, so a failed check leaves the note as it was (logged) and the good grid is bound. */
-        await ApplyTraceNoteAsync(traceTask);
+        var traceOn = await ApplyTraceNoteAsync(traceTask);
         var rows = dataReadTask.Result;
+        /* #12948: with the trace off its own banner is the reason the grid is empty. */
+        if (rows.Count == 0 && traceOn != false)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(
+                LongQueryCompletionsGrid,
+                await Timed(timer, "watched range read", EmptyRangeNoteAsync("long_query_completions", startUtc, endUtc))
+                    ?? PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
+        }
+
         _longQueryFilterMgr!.UpdateData(rows);
         /* #4966: the read windows on collection_time but the grid shows event_time, and a first collection stores the events
            the session still held, so the notice names the earlier of the coverage start and the earliest event shown; a full

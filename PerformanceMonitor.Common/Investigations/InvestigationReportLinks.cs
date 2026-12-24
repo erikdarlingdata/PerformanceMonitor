@@ -21,13 +21,10 @@ namespace PerformanceMonitor.Common;
 public sealed record InvestigationReportLink(string Kind, string Url, string? Key);
 
 /// <summary>
-/// The link rules of an investigation report (#5914, #5632 Phase B slice L). A report may carry up to
-/// <see cref="MaxLinks"/> links, each <c>{kind, url, key}</c>. A URL must be an absolute https URL with no user info:
-/// http, file and UNC links are refused, because a UNC or file link opened on Windows sends the user's NTLM credentials to
-/// the named host, and user info in a URL is a credential. The same <see cref="UrlProblem"/> runs at submit and again
-/// wherever a stored link is rendered (the viewer and the web dashboard), so a link planted in the store directly still
-/// renders as text. Links are stored as <see cref="JournalEvent"/> journal rows, one per request and URL; no column holds
-/// them. Darling never calls Jira or git: it stores what the agent says.
+/// The link rules of an investigation report (#5914, #5632), up to <see cref="MaxLinks"/> <c>{kind, url, key}</c> links.
+/// A URL must be absolute https with no user info: http, file and UNC links are refused because opening a UNC or file link on
+/// Windows sends NTLM credentials to that host, and user info is a credential. <see cref="UrlProblem"/> runs at submit and at
+/// render, so a link planted in the store renders as text. Links are <see cref="JournalEvent"/> rows, one per request and URL.
 /// </summary>
 public static class InvestigationReportLinks
 {
@@ -74,9 +71,8 @@ public static class InvestigationReportLinks
         "A link url must be an absolute https URL with no user name or password; http, file and UNC (\\\\server\\share or //server/share) links are refused.";
 
     /// <summary>
-    /// Why <paramref name="url"/> may not be stored or rendered as a link, or null when it may: an absolute
-    /// <c>https://host/...</c> URL, at most <see cref="MaxUrlChars"/> characters, with no whitespace or control character,
-    /// no backslash, and no user info.
+    /// Why <paramref name="url"/> may not be stored or rendered as a link, or null when it may: an absolute <c>https://host/...</c>
+    /// URL, at most <see cref="MaxUrlChars"/> characters, with no whitespace, control character, backslash or user info.
     /// </summary>
     public static string? UrlProblem(string? url)
     {
@@ -112,9 +108,8 @@ public static class InvestigationReportLinks
     public static bool IsSafeUrl(string? url) => UrlProblem(url) is null;
 
     /// <summary>
-    /// Parses and checks the <c>links</c> argument: null, blank, <c>[]</c> or <c>null</c> is no links. Returns every
-    /// problem as one sentence (without the field name), or null with <paramref name="links"/> holding each link once per
-    /// URL, the first kept.
+    /// Parses and checks the <c>links</c> argument: null, blank, <c>[]</c> or <c>null</c> is no links. Returns every problem
+    /// as one sentence (without the field name), or null with <paramref name="links"/> holding each link once per URL, the first kept.
     /// </summary>
     public static string? Validate(string? linksJson, out IReadOnlyList<InvestigationReportLink> links)
     {
@@ -147,9 +142,21 @@ public static class InvestigationReportLinks
                 continue;
             }
 
-            var kind = Text(item["kind"]);
-            var url = Text(item["url"]);
-            var key = Text(item["key"])?.Trim();
+            /* #11338: the object's properties and each string are read here, first, so a repeated key (ArgumentException) or a
+               lone surrogate escape (InvalidOperationException) is this item's problem, not a tool error. */
+            string? kind, url, key;
+            try
+            {
+                kind = Text(item["kind"]);
+                url = Text(item["url"]);
+                key = Text(item["key"])?.Trim();
+            }
+            catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))
+            {
+                problems.Add($"item {i} is not valid JSON: {JsonParseError.LazyReadReason(ex)}.");
+                continue;
+            }
+
             var bad = false;
             if (kind is null || !Kinds.Contains(kind, StringComparer.Ordinal))
             {
@@ -228,6 +235,11 @@ public static class InvestigationReportLinks
         }
         catch (JsonException)
         {
+            return null;
+        }
+        catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))
+        {
+            /* #11338: a detail with a repeated key or a lone surrogate escape holds no link, as one that is not JSON holds none. */
             return null;
         }
     }

@@ -15,10 +15,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store seam of the web's live Active Queries read (#6386): queue one <c>fetch_active_queries</c> command (the same command
-/// the Viewer queues; it takes no arguments) and read its state. Enqueue throws a <see cref="PostgresException"/> carrying the store
-/// function's code: <c>DL404</c> no such server, <c>DL409</c> a read for the server is queued or running, <c>DL429</c> too soon
-/// (the hint is the next allowed time).
+/// The store seam of the web's live Active Queries read (#6386): queue one argument-less <c>fetch_active_queries</c> command (as the
+/// Viewer does) and read its state. Enqueue throws a <see cref="PostgresException"/> carrying the store function's code:
+/// <c>DL404</c> no such server, <c>DL409</c> a read for the server is queued or running, <c>DL429</c> too soon (the hint is the next
+/// allowed time).
 /// </summary>
 internal interface IActiveQueriesLiveStore
 {
@@ -76,9 +76,9 @@ internal sealed class PostgresActiveQueriesLiveStore : IActiveQueriesLiveStore
 }
 
 /// <summary>
-/// The guarded request for a live Active Queries read (#6386): queues through the store function and turns its refusal codes into the
-/// outcome shape <see cref="SnapshotNowRequests"/> uses, so the web route answers like the run-collectors-now route. The function is the
-/// guard (one read per server at a time, not within 10 seconds of the last); the web adds nothing of its own.
+/// The guarded request for a live Active Queries read (#6386): queues through the store function and maps its refusal codes to the
+/// outcome shape <see cref="SnapshotNowRequests"/> uses. The function is the guard (one read per server at a time, not within 10
+/// seconds of the last).
 /// </summary>
 internal static class ActiveQueriesLiveRequests
 {

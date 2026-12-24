@@ -18,11 +18,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collection caveats <c>get_collection_health</c> carries as <c>stored_caveats</c> (#4843): the data
-/// families the scheduled analysis pass currently cannot read on a server, as <c>collect.analysis_collection_caveats</c>
-/// (V141) holds them. The same four columns the desktop viewer's "Analysis could not read these data families" grid shows.
-/// A different layer from the in-memory <c>analysis_caveats</c> block beside it: that one remembers the last few passes in
-/// the serving process, this one is the store's current answer and survives a restart.
+/// The collection caveats <c>get_collection_health</c> carries as <c>stored_caveats</c> (#4843), read from
+/// <c>collect.analysis_collection_caveats</c> (V141). Unlike the in-memory <c>analysis_caveats</c> block, this survives a restart.
 /// </summary>
 internal static class DarlingCollectionCaveatReader
 {
@@ -40,10 +37,9 @@ internal static class DarlingCollectionCaveatReader
     internal readonly record struct Caveat(string Family, string Reason, DateTime FirstSeenUtc, DateTime LastSeenUtc);
 
     /// <summary>
-    /// The server's caveats, or none. A store below V141 has no such table, and that is "no caveats" (the pass never
-    /// recorded any), so the 42P01 is answered with an empty list; a role that may not read the table (42501) is answered
-    /// the same way with one warning. The state code is matched, not the message text: lc_messages is not always English.
-    /// Any other failure propagates to the caller, which treats the whole health read as failed.
+    /// The server's caveats, or none. A store below V141 (42P01) or a role that may not read the table (42501, one warning)
+    /// answers an empty list. Matches the state code, not the message text: lc_messages is not always English.
+    /// Any other failure propagates and fails the whole health read.
     /// </summary>
     public static Task<IReadOnlyList<Caveat>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>
@@ -89,9 +85,8 @@ internal static class DarlingCollectionCaveatReader
     }
 
     /// <summary>
-    /// Adds <c>stored_caveats</c> to a serialized health payload, and returns the text untouched when there are none.
-    /// Spliced into the JSON rather than carried as a property for the reason the ledger's block is one: the MCP serializer
-    /// writes nulls, so a property would put an empty key on every clean server's answer.
+    /// Adds <c>stored_caveats</c> to a serialized health payload, or returns the text untouched when there are none.
+    /// Spliced into the JSON because the MCP serializer writes nulls, so a property would add an empty key on clean servers.
     /// </summary>
     public static string AttachToJson(string healthJson, IReadOnlyList<Caveat> caveats)
     {
@@ -107,8 +102,8 @@ internal static class DarlingCollectionCaveatReader
             {
                 ["family"] = c.Family,
                 ["reason"] = c.Reason,
-                ["first_seen_utc"] = c.FirstSeenUtc.ToString("o"),
-                ["last_seen_utc"] = c.LastSeenUtc.ToString("o"),
+                ["first_seen_utc"] = McpHelpers.FormatUtcInstant(c.FirstSeenUtc),
+                ["last_seen_utc"] = McpHelpers.FormatUtcInstant(c.LastSeenUtc),
             });
         }
 

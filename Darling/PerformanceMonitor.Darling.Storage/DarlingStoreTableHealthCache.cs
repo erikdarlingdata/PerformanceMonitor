@@ -20,44 +20,106 @@ namespace PerformanceMonitor.Darling.Storage;
 /// answering it. Every surface shows <see cref="ReadAtUtc"/> or the age, so a held answer is never shown as a new one.</summary>
 public sealed record StoreHealthRead<T>(T Rows, DateTime ReadAtUtc)
 {
+    /// <summary>#11714: why a read older than <see cref="DarlingStoreTableHealthCache.StaleCap"/> was answered held (<see cref="StaleWaitOutcome.None"/> for
+    /// every other read).</summary>
+    public StaleWaitOutcome StaleWait { get; init; }
+
     /// <summary>Whole seconds between <see cref="ReadAtUtc"/> and <paramref name="utcNow"/>, never negative.</summary>
     public long AgeSeconds(DateTime utcNow) => Math.Max(0L, (long)(utcNow - ReadAtUtc).TotalSeconds);
 }
 
+/// <summary>#11714: what became of the new read a call wanted for a part past <see cref="DarlingStoreTableHealthCache.StaleCap"/> when the held part answered.</summary>
+public enum StaleWaitOutcome
+{
+    /// <summary>The read is within the cap, or it is a new read.</summary>
+    None = 0,
+
+    /// <summary>The call's shared wait ran out before the new read finished. The read runs on.</summary>
+    WaitedOut = 1,
+
+    /// <summary>The call waited and the new read failed, so the held part is kept.</summary>
+    RefreshFailed = 2,
+
+    /// <summary>No new read was started for the call: one started less than <see cref="DarlingStoreTableHealthCache.Lifetime"/> ago and failed.</summary>
+    NotStarted = 3,
+}
+
+/// <summary>The parts <see cref="DarlingStoreTableHealthCache"/> holds.</summary>
+public enum StoreHealthPart
+{
+    /// <summary>The tables read.</summary>
+    Tables,
+
+    /// <summary>The indexes read.</summary>
+    Indexes,
+
+    /// <summary>The partition index coverage read.</summary>
+    IndexCoverage,
+
+    /// <summary>The autovacuum settings read.</summary>
+    AutovacuumSettings,
+}
+
 /// <summary>
-/// #8924: the last answer of each <see cref="DarlingStoreTableHealthReader"/> read, held in process for
-/// <see cref="Lifetime"/>. The table statement and the index statement call a size function for every relation and every
-/// index of the store, chunks included, so each takes 3 to 8 s on a store with a few thousand indexes however few rows
-/// the caller asks for. The catalogs they read move slowly (sizes, statistics, autovacuum counters), so a repeat inside
-/// the lifetime answers from the held rows, and a caller cuts them (top, offset, candidates only, section) afterwards.
+/// #11714: the one wait a call shares across the parts it asks for. The deadline starts when the window is first armed or first
+/// waited on, and every part past <see cref="DarlingStoreTableHealthCache.StaleCap"/> waits for its refresh only until that deadline,
+/// so a call on four parts waits one budget, not four. Made by <see cref="DarlingStoreTableHealthCache.NewStaleWaitWindow"/>.
+/// </summary>
+public sealed class StaleWaitWindow
+{
+    private readonly Func<Task> _start;
+    private readonly object _gate = new();
+    private Task? _expired;
+
+    internal StaleWaitWindow(Func<Task> start) => _start = start;
+
+    /// <summary>Completes when the shared wait is over. The first read of it starts the wait.</summary>
+    internal Task Expired
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _expired ??= _start();
+            }
+        }
+    }
+}
+
+/// <summary>
+/// #8924: holds each <see cref="DarlingStoreTableHealthReader"/> read in process for <see cref="Lifetime"/>, because the statements call a
+/// size function per relation and are slow on a store with many chunks. Callers cut the held rows (top, offset, section) afterwards.
 ///
-/// <para><b>Key.</b> One cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>): a data source is one store read as
-/// one role, and what a role may see in the catalogs is part of the answer. The MCP tool and the web route each use their
-/// host's data source, and the Viewer holds a cache on its data service.</para>
+/// <para>One cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>), since what a role sees in the catalogs is part of the
+/// answer. The MCP tool and web route use their host's data source, and the Viewer holds its own cache on its data service.</para>
 ///
-/// <para><b>Single flight (#9224).</b> A part is never read twice at once: a call that arrives while a read of that part is
-/// running waits for that read instead of starting another, the read runs under no caller's token (each statement is still
-/// bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's own token ends only its wait. A part
-/// that has never been read, or whose first read failed or ran past its limit, holds nothing, so the call reads the store
-/// inline, and the next call after a failure reads it again.</para>
+/// <para>Single flight (#9224): a call during a running read waits for it. The read runs under no caller's token (each statement is
+/// bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's token ends only its wait. A part never read, or whose
+/// first read failed, holds nothing and is read inline.</para>
 ///
-/// <para><b>Lifetime.</b> Five minutes, the lifetime of the other held reads whose figures move slowly
-/// (<c>ReadAdmission.FleetCachedRoutes</c>, <c>ReadAdmission.ServerHeldRoutes</c>, the Viewer's store size). It is counted
-/// from the moment the read finished, not from a wall-clock bucket, so a read of several seconds is held for the full
-/// five minutes after it.</para>
+/// <para>Past <see cref="Lifetime"/> (#9224) a held part is returned at once with its <see cref="StoreHealthRead{T}.ReadAtUtc"/> and ONE
+/// refresh starts behind it, at most one per part per lifetime counted from the last attempt. A failed refresh keeps the held part and
+/// <see cref="OnReadFailed"/> says so once. <see cref="WarmAsync"/> reads every part at service start. <c>fresh</c> drops the held part
+/// and waits.</para>
 ///
-/// <para><b>Held first, refreshed behind (#9224).</b> A cold pass takes 8 to 13 s on a store with thousands of chunks (the
-/// size work is per relation), more than a caller should wait however it is trimmed. So a part already held is never waited
-/// for: past <see cref="Lifetime"/> the call gets the held part at once, with its own <see cref="StoreHealthRead{T}.ReadAtUtc"/>,
-/// and starts ONE read behind it. At most one refresh starts per part per <see cref="Lifetime"/>, counted from the last
-/// attempt, so a refresh that failed (the held part is kept and <see cref="OnReadFailed"/> says so once) is tried again by the first
-/// call a <see cref="Lifetime"/> after it. <see cref="WarmAsync"/> takes the first pass of every part when the service starts, so a
-/// part is normally held before anyone asks. <c>fresh</c> still drops the held part and waits for a new read.</para>
+/// <para>Cap (#11714): a caller passing <c>waitWhenOverCap</c> (the MCP tool and web route) is not handed a part older than
+/// <see cref="StaleCap"/> at once. It waits for the refresh, for one <see cref="DefaultStaleWaitBudget"/> across the whole call
+/// (<see cref="StaleWaitWindow"/>), so the tool starts every part's refresh (<see cref="StartStaleRefresh"/>) before waiting. If the
+/// refresh runs past it, fails, or is not started after a recent failure, the part stays held and
+/// <see cref="StoreHealthRead{T}.StaleWait"/> says which.</para>
 /// </summary>
 public sealed class DarlingStoreTableHealthCache
 {
     /// <summary>How long a finished read is held.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>#11714: the age past which a held part is no longer answered at once to a caller that asked for the cap (four lifetimes).</summary>
+    public static readonly TimeSpan StaleCap = TimeSpan.FromTicks(Lifetime.Ticks * 4);
+
+    /// <summary>#11714: how long a call waits in total for the refreshes of the parts past <see cref="StaleCap"/> before it answers with the held parts.
+    /// #11929: two seconds, the speed budget of a first call. A refresh of a large store takes about as long as the old five, so the call answered held
+    /// after the whole wait; now it pays at most two, the refresh runs on behind it (under no caller's token) and the next call answers from it.</summary>
+    public static readonly TimeSpan DefaultStaleWaitBudget = TimeSpan.FromSeconds(2);
 
     private static readonly ConditionalWeakTable<NpgsqlDataSource, DarlingStoreTableHealthCache> Stores = new();
 
@@ -75,15 +137,56 @@ public sealed class DarlingStoreTableHealthCache
     private MeasuredSizePass? _lastNoted;
     private Task _writeTail = Task.CompletedTask;
 
+    /// <summary>#11714: the wait a call gives the refreshes of every part past <see cref="StaleCap"/>, together. A test shortens it.</summary>
+    internal TimeSpan StaleWaitBudget { get; set; } = DefaultStaleWaitBudget;
+
+    /// <summary>#11714: the timer the shared wait runs on. A test hands in a task it completes itself.</summary>
+    internal Func<TimeSpan, Task> StaleWaitDelay { get; set; } = static budget => Task.Delay(budget);
+
+    /// <summary>#11714: the wait one call shares across the parts it asks for. Pass it to each <see cref="GetTablesAsync"/> and the others,
+    /// and arm it with <see cref="StartStaleRefresh"/>. The deadline is <see cref="StaleWaitBudget"/> from the first part found past the cap.</summary>
+    public StaleWaitWindow NewStaleWaitWindow()
+    {
+        var budget = StaleWaitBudget;
+        var delay = StaleWaitDelay;
+        return new StaleWaitWindow(() => delay(budget));
+    }
+
+    /// <summary>
+    /// #11714: starts the refresh of <paramref name="part"/> when it is held and past <see cref="StaleCap"/> (under the same
+    /// once-per-<see cref="Lifetime"/> rule as a call that waits, joining the one running), and starts <paramref name="window"/>'s deadline.
+    /// Starts nothing for a part held within the cap or not held. A call on several parts runs this for each before it waits on any, so
+    /// the refreshes run together and share the one deadline.
+    /// </summary>
+    public void StartStaleRefresh(StoreHealthPart part, NpgsqlDataSource postgres, StaleWaitWindow window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        switch (part)
+        {
+            case StoreHealthPart.Tables:
+                _ = ReadAsync(ref _tables, "tables", NoticingSizes(_readTables), postgres, false, false, window, true, CancellationToken.None);
+                break;
+            case StoreHealthPart.Indexes:
+                _ = ReadAsync(ref _indexes, "indexes", NoticingSizes(_readIndexes), postgres, false, false, window, true, CancellationToken.None);
+                break;
+            case StoreHealthPart.IndexCoverage:
+                _ = ReadAsync(ref _coverage, "partition index coverage", _readCoverage, postgres, false, false, window, true, CancellationToken.None);
+                break;
+            default:
+                _ = ReadOneAsync(ref _autovacuumSettings, "autovacuum settings", _readAutovacuumSettings, postgres, false, false, window, true, CancellationToken.None);
+                break;
+        }
+    }
+
     /// <summary>Told once for each read that failed outside a caller's wait: a refresh behind a held part (the held part is kept) and a
     /// part of <see cref="WarmAsync"/>. The service logs it and the Viewer writes it to its log; with none set the failure is silent.</summary>
     public Action<string, Exception>? OnReadFailed { get; set; }
 
     /// <summary>
-    /// #9374: told once for each size pass that finished under a tables or indexes read of this cache (a warm, a refresh or a fresh read), with the
-    /// data source it ran on and the pass. The service writes the pass to the store here (<see cref="StoreRelationSizesStore.WriteAsync"/>), so the
-    /// store sees no size pass of its own. Writes run one at a time in the background and never delay or fail the read that took the pass: a failed
-    /// write is reported to <see cref="OnReadFailed"/> as "relation sizes write". A pass shared by the tables read and the indexes read is told once.
+    /// #9374: told once for each size pass that finished under a tables or indexes read of this cache (a warm, a refresh or a fresh read),
+    /// with the data source and the pass. The service writes the pass to the store here (<see cref="StoreRelationSizesStore.WriteAsync"/>).
+    /// Writes run one at a time in the background and never delay or fail the read: a failed write is reported to
+    /// <see cref="OnReadFailed"/> as "relation sizes write". A pass shared by the tables and indexes reads is told once.
     /// </summary>
     public Func<NpgsqlDataSource, MeasuredSizePass, CancellationToken, Task>? OnSizesMeasured { get; set; }
 
@@ -137,24 +240,24 @@ public sealed class DarlingStoreTableHealthCache
     /// <summary>Every store table's health in the reader's order (<see cref="DarlingStoreTableHealthReader.GetAsync"/>), from the held read when one is
     /// inside <see cref="Lifetime"/>. <paramref name="fresh"/> drops the held read first, for a caller that asked for a new one.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreTableHealthRow>>> GetTablesAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default) =>
-        ReadAsync(ref _tables, "tables", NoticingSizes(_readTables), postgres, fresh, cancellationToken);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, StaleWaitWindow? staleWait = null, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _tables, "tables", NoticingSizes(_readTables), postgres, fresh, waitWhenOverCap, staleWait, false, cancellationToken);
 
     /// <summary>Every store index (<see cref="DarlingStoreTableHealthReader.GetIndexesAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreIndexHealthRow>>> GetIndexesAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default) =>
-        ReadAsync(ref _indexes, "indexes", NoticingSizes(_readIndexes), postgres, fresh, cancellationToken);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, StaleWaitWindow? staleWait = null, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _indexes, "indexes", NoticingSizes(_readIndexes), postgres, fresh, waitWhenOverCap, staleWait, false, cancellationToken);
 
     /// <summary>The leaf index coverage of every partitioned parent (<see cref="DarlingStoreTableHealthReader.GetIndexCoverageAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreIndexCoverageRow>>> GetIndexCoverageAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default) =>
-        ReadAsync(ref _coverage, "partition index coverage", _readCoverage, postgres, fresh, cancellationToken);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, StaleWaitWindow? staleWait = null, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _coverage, "partition index coverage", _readCoverage, postgres, fresh, waitWhenOverCap, staleWait, false, cancellationToken);
 
     /// <summary>The store's autovacuum settings, workers running and cancels in the window
     /// (<see cref="DarlingStoreTableHealthReader.GetAutovacuumSettingsAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<StoreAutovacuumSettings>> GetAutovacuumSettingsAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default) =>
-        ReadOneAsync(ref _autovacuumSettings, "autovacuum settings", _readAutovacuumSettings, postgres, fresh, cancellationToken);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, StaleWaitWindow? staleWait = null, CancellationToken cancellationToken = default) =>
+        ReadOneAsync(ref _autovacuumSettings, "autovacuum settings", _readAutovacuumSettings, postgres, fresh, waitWhenOverCap, staleWait, false, cancellationToken);
 
     /// <summary>The first pass of every part, one after another (the tables read's size pass is held for the indexes read), for a service
     /// that has just started: a call after it finds every part held. A part a caller is already reading is joined, never read twice. A part
@@ -169,9 +272,9 @@ public sealed class DarlingStoreTableHealthCache
     }
 
     /// <summary>
-    /// #9374: takes one pass through this cache when it holds no tables read newer than <paramref name="cadence"/>, so the pass stays in the one
-    /// place a pass happens and <see cref="OnSizesMeasured"/> writes it. A held read inside the cadence is reused and no pass runs. Returns whether it
-    /// ran a pass. The pass is the tables read, dropped first (<c>fresh</c>) so it is new whatever <see cref="Lifetime"/> says.
+    /// #9374: takes one pass through this cache when it holds no tables read newer than <paramref name="cadence"/>, so the pass stays in
+    /// one place and <see cref="OnSizesMeasured"/> writes it. Returns whether it ran a pass. The pass is the tables read, dropped first
+    /// (<c>fresh</c>) so it is new whatever <see cref="Lifetime"/> says.
     /// </summary>
     public async Task<bool> RunDueSizePassAsync(NpgsqlDataSource postgres, TimeSpan cadence, CancellationToken cancellationToken = default)
     {
@@ -268,6 +371,21 @@ public sealed class DarlingStoreTableHealthCache
         }
     }
 
+    /// <summary>Completes when no read is running on <paramref name="part"/>: a test waits on one part's refresh while another is held open.</summary>
+    internal Task WhenPartIdleAsync(StoreHealthPart part)
+    {
+        lock (_gate)
+        {
+            return part switch
+            {
+                StoreHealthPart.Tables => _tables.Running,
+                StoreHealthPart.Indexes => _indexes.Running,
+                StoreHealthPart.IndexCoverage => _coverage.Running,
+                _ => _autovacuumSettings.Running,
+            };
+        }
+    }
+
     /// <summary>Completes when no read is running on any part: a test waits on it after releasing a refresh, instead of a delay.</summary>
     internal Task WhenIdleAsync()
     {
@@ -286,6 +404,9 @@ public sealed class DarlingStoreTableHealthCache
         Func<NpgsqlDataSource, CancellationToken, Task<List<TRow>>> read,
         NpgsqlDataSource postgres,
         bool fresh,
+        bool waitWhenOverCap,
+        StaleWaitWindow? staleWait,
+        bool startOnly,
         CancellationToken cancellationToken) =>
         ReadOneAsync(
             ref slot,
@@ -293,6 +414,9 @@ public sealed class DarlingStoreTableHealthCache
             async (store, ct) => (IReadOnlyList<TRow>)await read(store, ct).ConfigureAwait(false),
             postgres,
             fresh,
+            waitWhenOverCap,
+            staleWait,
+            startOnly,
             cancellationToken);
 
     private Task<StoreHealthRead<T>> ReadOneAsync<T>(
@@ -301,6 +425,9 @@ public sealed class DarlingStoreTableHealthCache
         Func<NpgsqlDataSource, CancellationToken, Task<T>> read,
         NpgsqlDataSource postgres,
         bool fresh,
+        bool waitWhenOverCap,
+        StaleWaitWindow? staleWait,
+        bool startOnly,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -329,7 +456,9 @@ public sealed class DarlingStoreTableHealthCache
             () => read(postgres, CancellationToken.None),
             _clock,
             ex => Report(name, ex),
-            cancellationToken);
+            cancellationToken,
+            staleWait ?? (waitWhenOverCap || startOnly ? NewStaleWaitWindow() : null),
+            startOnly);
     }
 
     /// <summary>One part: the read held, the read running (at most one), and when a refresh behind the held read last started.</summary>
@@ -365,7 +494,8 @@ public sealed class DarlingStoreTableHealthCache
         }
 
         public Task<StoreHealthRead<T>> GetAsync(
-            Func<Task<T>> read, Func<DateTime> clock, Action<Exception> reportRefreshFailure, CancellationToken cancellationToken)
+            Func<Task<T>> read, Func<DateTime> clock, Action<Exception> reportRefreshFailure, CancellationToken cancellationToken,
+            StaleWaitWindow? overCapWait = null, bool startOnly = false)
         {
             Task<StoreHealthRead<T>> shared;
             lock (_partGate)
@@ -373,6 +503,35 @@ public sealed class DarlingStoreTableHealthCache
                 var now = clock();
                 if (_held is { } held)
                 {
+                    if (overCapWait is { } window && now - held.ReadAtUtc >= StaleCap)
+                    {
+                        /* #11714: past the cap the call waits for the one refresh, started here or already running. A start follows the
+                           same once-per-lifetime rule as a refresh behind a held part, so a refresh that just failed is not started
+                           again by each call: that call answers with the held part at once. */
+                        var running = _inFlight;
+                        if (running is null && now - _lastRefreshStartUtc >= Lifetime)
+                        {
+                            _lastRefreshStartUtc = now;
+                            running = Start(read, clock, held, reportRefreshFailure);
+                        }
+
+                        /* The window's deadline starts with the first part found past the cap, which the call arms before it waits on any. */
+                        _ = window.Expired;
+                        if (startOnly)
+                        {
+                            return Task.FromResult(held);
+                        }
+
+                        return running is null
+                            ? Task.FromResult(held with { StaleWait = StaleWaitOutcome.NotStarted })
+                            : WaitForRefreshAsync(running, held, window, cancellationToken);
+                    }
+
+                    if (startOnly)
+                    {
+                        return Task.FromResult(held);
+                    }
+
                     /* A held part is returned at once, old or not. Past the lifetime, one refresh starts behind it, and not
                        another until a lifetime after that one started (a failed refresh included). */
                     if (now - held.ReadAtUtc >= Lifetime
@@ -386,11 +545,34 @@ public sealed class DarlingStoreTableHealthCache
                     return Task.FromResult(held);
                 }
 
+                if (startOnly)
+                {
+                    /* Nothing is held, so there is no part past the cap: a part that is not held is read by the call that asks for it. */
+                    return Task.FromResult<StoreHealthRead<T>>(null!);
+                }
+
                 shared = _inFlight ?? Start(read, clock, keep: null, reportRefreshFailure);
             }
 
             /* One caller's own token only ends its wait, never the shared read the others wait on. */
             return shared.WaitAsync(cancellationToken);
+        }
+
+        /* #11714: the refresh answers when it finishes inside the call's shared window (a failed refresh answers with the held part it kept).
+           Past the window the call answers with the held part and the refresh runs on. A refresh that finished by the time this part is
+           looked at answers even when the window is over, so a part whose read beat the deadline is never held back by the order the call
+           waits in. A caller's own token ends its wait with the usual cancellation, and the refresh runs on for the next call. */
+        private static async Task<StoreHealthRead<T>> WaitForRefreshAsync(
+            Task<StoreHealthRead<T>> refresh, StoreHealthRead<T> held, StaleWaitWindow window, CancellationToken cancellationToken)
+        {
+            await Task.WhenAny(refresh, window.Expired).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!refresh.IsCompleted)
+            {
+                return held with { StaleWait = StaleWaitOutcome.WaitedOut };
+            }
+
+            var answer = await refresh.ConfigureAwait(false);
+            return ReferenceEquals(answer, held) ? held with { StaleWait = StaleWaitOutcome.RefreshFailed } : answer;
         }
 
         /* Called under _partGate. Task.Run, not an inline call: the read cannot finish (or throw before its first await) before the

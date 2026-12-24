@@ -43,4 +43,12 @@ internal static class DarlingMcpPerfCastGuardrail
         band_shown = PerfCastGuardrail.BandShown(guardrail, bandMeasured),
         sentence = PerfCastGuardrail.SentenceFor(guardrail, bandMeasured),
     };
+
+    /// <summary>The guardrail fields a page past offset 0 of <c>get_headroom_projection</c> carries (#11642): whether it tripped and the
+    /// band the hours carry, the two that say how to read them. The rest of <see cref="Node"/> is on the page at offset 0.</summary>
+    internal static object PageNode(PerfCastGuardrailResult guardrail, bool bandMeasured) => new
+    {
+        tripped = guardrail.Tripped,
+        band_shown = PerfCastGuardrail.BandShown(guardrail, bandMeasured),
+    };
 }

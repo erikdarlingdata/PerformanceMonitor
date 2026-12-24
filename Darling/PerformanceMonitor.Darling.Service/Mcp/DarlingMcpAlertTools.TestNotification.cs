@@ -23,10 +23,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>send_test_notification</c> (#9636): the fixed sample the Viewer's Settings test buttons send, sent from the service through
-/// <see cref="WebhookAlertService"/> and <see cref="EmailSendCore"/>, the delivery code real alerts use, with the channel settings
-/// the service holds. An answer never carries a webhook URL, a header value, a routing key or the SMTP login: the exception text is
-/// stripped of them before it leaves, and the log line carries only the channel, the status and the exception's type.
+/// <c>send_test_notification</c> (#9636): the fixed sample the Viewer's Settings test buttons send, through <see cref="WebhookAlertService"/>
+/// and <see cref="EmailSendCore"/>, the delivery code real alerts use. An answer never carries a webhook URL, header value, routing key
+/// or SMTP login: exception text is stripped of them, and the log line carries only the channel, status and exception type.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {

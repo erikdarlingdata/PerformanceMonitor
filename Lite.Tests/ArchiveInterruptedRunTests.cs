@@ -245,6 +245,50 @@ SELECT TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'Blocking
     }
 
     [Fact]
+    public async Task AStagedImportCopy_IsRemovedWhenAKilledImportLeftIt_AndKeptWhileAnImportIsCopyingIt()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+
+        var left = P("imported_20260801_0000_wait_stats.parquet" + DataImportService.StagedCopySuffix);
+        File.WriteAllText(left, "partial import copy");
+        MakeParquet("202609_t.parquet", 0, 10);
+
+        await new ArchiveService(initializer, _archiveDir).ArchiveOldDataAsync(hotDataDays: 7);
+
+        Assert.False(File.Exists(left), "the staged copy of a killed import was left in the archive folder");
+        Assert.True(File.Exists(P("202609_t.parquet")), "a real archive file went with the staged copy");
+
+        /* A killed import's leftover for the file a new import copies next, and that import's own staged copy beside it. */
+        var oldInstall = Path.Combine(_tempDir, "old-install");
+        Directory.CreateDirectory(Path.Combine(oldInstall, "archive"));
+        File.WriteAllText(Path.Combine(oldInstall, "archive", "20260901_0000_wait_stats.parquet"), "copied bytes");
+        var sameDestination = P("imported_20260901_0000_wait_stats.parquet" + DataImportService.StagedCopySuffix);
+        File.WriteAllText(sameDestination, "partial import copy");
+        string[] stagedThroughThePass = [];
+        var import = new DataImportService(initializer, _archiveDir)
+        {
+            CopyStepForTests = step =>
+            {
+                if (step == DataImportService.ImportCopyStep.Staged)
+                {
+                    RunArchivePassOnThisThread(initializer);
+                    stagedThroughThePass = Directory.GetFiles(_archiveDir, "*" + DataImportService.StagedCopySuffix);
+                }
+            },
+        };
+
+        Assert.Equal(1, import.CopyParquetFiles(oldInstall));
+        var kept = Assert.Single(stagedThroughThePass);
+        Assert.NotEqual(Path.GetFullPath(sameDestination), Path.GetFullPath(kept));
+        Assert.Equal("copied bytes", File.ReadAllText(P("imported_20260901_0000_wait_stats.parquet")));
+        Assert.Empty(Directory.GetFiles(_archiveDir, "*" + DataImportService.StagedCopySuffix));
+    }
+
+    private void RunArchivePassOnThisThread(DuckDbInitializer initializer) =>
+        new ArchiveService(initializer, _archiveDir).ArchiveOldDataAsync(hotDataDays: 7).GetAwaiter().GetResult();
+
+    [Fact]
     public async Task ATempNamedByASwapJournalThatIsStillLive_IsKept_WhileOtherTempsGo()
     {
         using var initializer = new DuckDbInitializer(_dbPath);

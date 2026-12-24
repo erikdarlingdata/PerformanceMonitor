@@ -19,9 +19,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #7041: the process's one handle on the running alert evaluator for the report send. The worker owns the evaluator (it holds the
-/// deliverer, the mute check and the report builder), and the MCP host runs in the same process, so the worker publishes the evaluator
-/// here and the tool sends through it: the same pipeline the scheduled report uses, with no second copy of it. Registered once by
+/// #7041: the process's one handle on the running alert evaluator for the report send. The worker owns the evaluator and the MCP host runs in
+/// the same process, so the worker publishes it here and the tool sends through the scheduled report's pipeline. Registered once by
 /// <c>DarlingProcessServices</c>.
 /// </summary>
 public sealed class DailyHealthReportHub

@@ -17,12 +17,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The bucketed TempDB usage/size statement text (#4349), pulled out of
-    /// <see cref="GetTempDbTrendAsync"/> so its shape is checkable without a live DuckDB, mirroring
-    /// Darling's <c>TempDbTrendSql</c>. Every gauge is AVERAGED per bucket (#3540's rated split does not
-    /// apply — none of these columns are deltas). <c>top_session_id</c>/<c>top_session_tempdb_mb</c> are
-    /// NOT averaged (a session ID average is meaningless); both take the bucket's LAST raw collection's
-    /// pair together via <c>arg_max</c>. $1 server_id, $2/$3 the UTC window, $4 bucket width minutes.
+    /// The bucketed TempDB usage/size statement text (#4349), separate from <see cref="GetTempDbTrendAsync"/> so its shape is checkable without
+    /// DuckDB, mirroring Darling's <c>TempDbTrendSql</c>. Every gauge is averaged per bucket. <c>top_session_id</c>/<c>top_session_tempdb_mb</c> are
+    /// not averaged: both take the bucket's last raw collection's pair via <c>arg_max</c>. $1 server_id, $2/$3 the UTC window, $4 bucket width minutes.
     /// </summary>
     internal static string TempDbTrendSql => $@"
 WITH per_collection AS
@@ -61,10 +58,8 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// Gets TempDB stats trend for charting. Bucketed to <see cref="TrendBudget.Chart"/>'s point budget
-    /// (#4349); a bucket holding exactly one physical collection is stamped at that collection's own raw
-    /// time rather than the bucket grid when EVERY bucket this call returned is such a singleton (ruling
-    /// item 3).
+    /// Gets TempDB stats trend for charting, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4349). A bucket holding exactly one
+    /// collection is stamped at that collection's raw time when every bucket returned is such a singleton.
     /// </summary>
     public async Task<List<TempDbRow>> GetTempDbTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -133,10 +128,10 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The newest tempdb collection in the window, as far as the log's holder goes (#8881): the row the chart's last point comes from, read
-    /// beside the chart so the screen can say who holds the oldest open tempdb transaction. Null when the window has no collection. The
-    /// holder fields are NULL below 50 percent of the log used, on a row stored before the log columns and on an engine that cannot report
-    /// them, and <see cref="TempDbLogHolderLine.Build"/> draws no line for that. $1 server_id, $2/$3 the UTC window.
+    /// The newest tempdb collection in the window (#8881): the row the chart's last point comes from, read so the screen can say who holds the oldest
+    /// open tempdb transaction. Null when the window has no collection. The holder fields are NULL below 50 percent of the log used, on a row stored
+    /// before the log columns and on an engine that cannot report them, and <see cref="TempDbLogHolderLine.Build"/> draws no line then.
+    /// $1 server_id, $2/$3 the UTC window.
     /// </summary>
     internal const string TempDbLogHolderSql = @"
 SELECT
@@ -189,13 +184,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The worst tempdb log-pressure sample inside the window (#10350, #10369), gated by the #9247 predicate so
-    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. An unknown
-    /// (NULL) wait is not reusable, the same as <c>AlertEngine.IsTempDbLogReusableWithNoHolder</c> judges it, so a
-    /// no-holder row at the holder floor with a NULL wait still counts. Ranks by <c>log_used_percent DESC</c> FIRST so a
-    /// 97 percent spike with no holder columns is the peak and a 60 percent row with a holder cannot hide it, then a
-    /// captured holder, <c>holder_log_bytes_used DESC, collection_time DESC</c>. Darling's twin is
-    /// <c>DarlingDataReader.TempDbPeakLogHolderSql</c>. $1 server_id, $2/$3 the UTC window.
+    /// The worst tempdb log-pressure sample inside the window (#10350, #10369), gated by the #9247 predicate so a reusable log with no holder (Log Reuse
+    /// Wait NOTHING, no captured holder) is no noise. A NULL wait is not reusable, as <c>AlertEngine.IsTempDbLogReusableWithNoHolder</c> judges it.
+    /// Ranks by <c>log_used_percent DESC</c> first, so a 97 percent spike with no holder is the peak, then a captured holder,
+    /// <c>holder_log_bytes_used DESC, collection_time DESC</c>. Darling twin: <c>DarlingDataReader.TempDbPeakLogHolderSql</c>. $1 server_id, $2/$3 the UTC window.
     /// </summary>
     internal static readonly string TempDbPeakLogHolderSql = $@"
 SELECT
@@ -291,10 +283,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Gets the latest TempDB space snapshot for alert checking. <c>collection_time</c> rides as the last column
-    /// since #3653 (A5): the row the read already orders by, projected so the shared engine's tempdb persistence
-    /// gate can tell a fresh collection from a re-read of the last one — see
-    /// <see cref="TempDbSpaceInfo.CollectionTimeUtc"/>. Darling's <c>TempDbSpaceSql</c> twin projects the same.
+    /// Gets the latest TempDB space snapshot for alert checking. <c>collection_time</c> is the last column (#3653 A5) so the shared engine's tempdb
+    /// persistence gate can tell a fresh collection from a re-read of the last one (<see cref="TempDbSpaceInfo.CollectionTimeUtc"/>).
+    /// Darling's <c>TempDbSpaceSql</c> projects the same.
     /// </summary>
     public async Task<TempDbSpaceInfo?> GetLatestTempDbSpaceAsync(int serverId)
     {

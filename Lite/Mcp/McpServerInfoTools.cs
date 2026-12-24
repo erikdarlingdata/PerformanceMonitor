@@ -37,11 +37,10 @@ public sealed class McpServerInfoTools
     }
 
     /// <summary>
-    /// The <c>get_server_properties</c> payload for one snapshot. On an Azure SQL Database (engine edition 5) the stored
-    /// <c>hyperthread_ratio</c>, <c>socket_count</c>, <c>cores_per_socket</c> and <c>physical_memory_mb</c> are the HOST's, so
-    /// they come back null, <c>cpu_count</c> (the database's own scheduler count) passes through, <c>vcore_count</c> (what the
-    /// service objective gives the database) rides beside <c>service_objective</c>, and a <c>hardware_note</c> says why. Every
-    /// other edition keeps the payload it always had, key for key. Darling's tool emits the same shape in the same words.
+    /// The <c>get_server_properties</c> payload for one snapshot. On an Azure SQL Database (edition 5) the stored
+    /// <c>hyperthread_ratio</c>, <c>socket_count</c>, <c>cores_per_socket</c> and <c>physical_memory_mb</c> are the host's, so they are
+    /// null, <c>cpu_count</c> passes through, <c>vcore_count</c> rides beside <c>service_objective</c>, and a <c>hardware_note</c> says
+    /// why. Darling's tool emits the same shape in the same words.
     /// </summary>
     internal static string ServerPropertiesPayload(string serverName, ServerPropertiesRow row)
     {
@@ -59,7 +58,7 @@ public sealed class McpServerInfoTools
                stamped itself as collection_time before that vocabulary existed and was carried as a
                named allowance on both SKUs; a cut-over rather than an alias, because the census is the
                contract and a second key for one instant is the drift it exists to refuse. */
-            captured_at = row.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(row.CollectionTime),
             edition = row.Edition,
             engine_edition = row.EngineEdition,
             product_version = row.ProductVersion,
@@ -145,14 +144,11 @@ public sealed class McpServerInfoTools
     }
 
     /// <summary>
-    /// The get_database_sizes payload, shaped apart from the read so it can be pinned without a store. A file with
-    /// no allocated size (the LOG file of an Azure SQL Database Hyperscale database, which lives in the log
-    /// service) keeps a null <c>total_size_mb</c> and adds nothing to its database's total; the payload then
-    /// carries <see cref="HyperscaleLogSize.Note"/>. The one row another database on an Azure SQL Database server
-    /// gets holds its data size only, and the server reports no log size for it: that row, and its database's
-    /// entry, carry <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>,
-    /// and the top-level note says it too. No other row has the key. Darling's twin gives the same words and shape.
-    /// <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo (the name, or null for every database); the key is always written.
+    /// The get_database_sizes payload, apart from the read so tests need no store. A file with no allocated size (Azure Hyperscale LOG)
+    /// keeps a null <c>total_size_mb</c>, adds nothing to the total, and adds <see cref="HyperscaleLogSize.Note"/>. The one row another
+    /// database on an Azure SQL Database server gets holds data size only: that row and its database entry carry
+    /// <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>, and so does the
+    /// top-level note. Darling's twin gives the same words and shape. <paramref name="databaseEcho"/> (#5244) is always written.
     /// </summary>
     internal static string DatabaseSizesPayload(string serverName, IReadOnlyList<DatabaseSizeStatsRow> rows, string? databaseEcho = null, bool serverIsHyperscale = false)
     {
@@ -198,7 +194,7 @@ public sealed class McpServerInfoTools
                 server = serverName,
                 database_name = databaseEcho,
                 /* #3653: captured_at - see GetServerProperties above for why it is a cut-over, not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 file_count = rows.Count,
                 note,
                 databases
@@ -210,7 +206,7 @@ public sealed class McpServerInfoTools
             server = serverName,
             database_name = databaseEcho,
             /* #3653: captured_at - see GetServerProperties above for why it is a cut-over, not an alias. */
-            captured_at = rows[0].CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
             file_count = rows.Count,
             databases
         }, McpHelpers.JsonOptions);

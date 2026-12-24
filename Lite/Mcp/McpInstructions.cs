@@ -1,21 +1,12 @@
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// Server instructions sent to MCP clients during initialization.
-/// #3898 Phase 2 (D5, D6): moves in lockstep with Darling's rewrite. The per-tool "Tool Reference" tables
-/// and their prose are gone — a tool's own description in <c>tools/list</c> is the authoritative surface for
-/// what it does and what it takes. What stays is what no single tool's own description can say by itself:
-/// cross-tool contracts (the status-word vocabulary, the <c>as_of</c>/<c>hours_back</c> anchor rule). Per-tool
-/// notes, such as the memory-pressure indicator scale and the Query Store capture modes, live only in those
-/// tools' own descriptions (#5779).
+/// Server instructions sent to MCP clients during initialization (#3898). Holds only the cross-tool contracts: the status-word
+/// vocabulary and the <c>as_of</c>/<c>hours_back</c> anchor rule. Per-tool notes live in each tool's own description (#5779).
 /// </summary>
 internal static class McpInstructions
 {
-    /// <summary>
-    /// The instructions with the census of the whole catalog. The host no longer sends this text as-is (#5789):
-    /// <see cref="McpWritePolicy.AddMcpWritePolicy"/> renders the census from the tools it actually serves,
-    /// through <see cref="Build"/>. This stays as the reference rendering the content and budget tests read.
-    /// </summary>
+    /// <summary>The instructions with the census of the whole catalog. The host sends <see cref="Build"/>'s rendering of the served tools instead (#5789).</summary>
     public static string Text => Head + "\n\n" + CatalogCensus + Tail;
 
     /// <summary>The census of the whole catalog, as <see cref="Text"/> carries it. The count the investigations setting adds is the
@@ -24,9 +15,8 @@ internal static class McpInstructions
         $"133 tools (106 by default; `{McpWritePolicy.WritesSetting}` adds the twenty-one write tools, `{McpWritePolicy.ServerAdminSetting}` with it the {McpWritePolicy.ServerAdminTools.Count} server admin tools, `{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim, report and correction tools)";
 
     /// <summary>
-    /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the tools left after
-    /// the write switch, the same collection <c>tools/list</c> lists), and when that is fewer than
-    /// <paramref name="catalog"/> (every registered tool) it says the write switch is off.
+    /// The instructions this server sends (#5789). The census counts <paramref name="served"/>, and says the write switch is off
+    /// when that is fewer than <paramref name="catalog"/>.
     /// </summary>
     internal static string Build(IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served, McpHostService.McpServing? serving = null)
     {
@@ -118,7 +108,7 @@ internal static class McpInstructions
 
         ### Reading an empty result
 
-        When a read comes back with no data, the `status` word says which kind of nothing it is, and the four are not interchangeable. `empty` is a true negative: we looked and there was nothing to find. `unavailable` means this server could have that data and does not have it right now, so collection health is worth a look. `not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent: the collector for that read does not run on this server's engine (an Azure SQL Database has no system_health session, default trace or SQL Agent; a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there), so there is nothing to start, enable or check. The message names the engine and the collector. Do not send anyone to go and fix it. `precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way, such as a Query Store that is off or READ_ONLY, an Extended Events session that is not running, an extension never created, or a grant the monitoring login was refused. The message names the precondition, quotes what the monitored server said, and gives the statement or grant that satisfies it. It is re-derived on every read, so once somebody does it the next call answers with data. A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life, so they also need the service to reconnect. Read the message: telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates.
+        When a read returns no data, the `status` word says which kind of nothing it is, and the four are not interchangeable. `empty` is a true negative: we looked and there was nothing to find. `unavailable` means this server could have that data but has none now, or nothing watched the range, so check collection health. `not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent: the collector for that read does not run on this server's engine (an Azure SQL Database has no system_health session, default trace or SQL Agent; a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there), so there is nothing to start, enable or check. The message names the engine and the collector. Do not send anyone to go and fix it. `precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way, such as a Query Store that is off or READ_ONLY, an Extended Events session that is not running, an extension never created, or a grant the monitoring login was refused. The message names the precondition, quotes what the monitored server said, and gives the statement or grant that satisfies it. It is re-derived on every read, so once somebody does it the next call answers with data. A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life, so they also need the service to reconnect. Read the message: telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates.
 
         Every tool failure (an exception the tool caught while reading) is the same envelope with `status` = `error`: `{"status":"error","message":"Error during <tool_name>: <what went wrong>","hints":{"operation":"<tool_name>"}}`. It is the fifth `status` word: the four above say what kind of nothing the store holds, `error` says the read did not complete, so retry or report it, never read it as an all-clear. Branch on `status`, not on the message text. Data results never carry a top-level `message`, which is how the envelope is told apart from data. A refusal (a `server_name` that does not resolve, an `hours_back` outside its range, a `limit` past its ceiling, a missing required parameter) is neither a failure nor a miss and has its own word: the same envelope with `status` = `invalid`: `{"status":"invalid","message":"<what was refused, and what is accepted>","hints":{"parameter":"<parameter_name>"}}`. The request as given cannot be served. `hints.parameter` names the knob to change and the message says what it accepts, so fix that: retrying unchanged answers the same way. The write tools use it for a body that will not parse. Six `status` words, then: four kinds of nothing, one failure (`error`: retry or report), one refusal (`invalid`: correct the call).
 
@@ -138,17 +128,13 @@ internal static class McpInstructions
         """;
 
     /// <summary>
-    /// #5820, #8461: the investigation paragraph. The two reads are served in every configuration, so the heading and
-    /// <see cref="InvestigationReads"/> always render; <see cref="Build"/> drops <see cref="InvestigationClaimFlow"/>, which names the
-    /// tools that claim and report, when the setting does not serve them, so a client is never pointed at tools that <c>tools/list</c> lacks.
+    /// The investigation paragraph (#5820, #8461). The reads render always. <see cref="Build"/> drops <see cref="InvestigationClaimFlow"/>
+    /// when the setting does not serve the claim and report tools, so a client is never pointed at tools that <c>tools/list</c> lacks.
     /// </summary>
     private static string InvestigationSection => InvestigationReads + InvestigationClaimFlow;
 
-    /// <summary>The reads sentence names the investigation reads Lite has from the shared kind list (<see cref="McpInvestigationPolicy.ReadTools"/>),
-    /// so it stays right when a read is added or a name moves between the two kinds. The gate sentence states the rule
-    /// <see cref="McpHostService.DecideServing"/> enforces for the tools that claim and report (#8463): the setting on, the writes
-    /// setting off, a usable token (<see cref="McpTokenStore.TokenRequirement"/>, the words the start log uses) and the loopback
-    /// opt-out off, so a refused client knows what to ask for.</summary>
+    /// <summary>The gate sentence states the rule <see cref="McpHostService.DecideServing"/> enforces for the claim and report tools (#8463),
+    /// so a refused client knows what to ask for.</summary>
     private static string InvestigationReads =>
         "\n\n### Investigation requests\n\n"
         + string.Join(" and ", McpInvestigationPolicy.ReadTools.Order(StringComparer.Ordinal).Select(name => "`" + name + "`"))

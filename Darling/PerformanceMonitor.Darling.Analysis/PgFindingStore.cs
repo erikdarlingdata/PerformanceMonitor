@@ -24,10 +24,7 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// One row of the <c>analysis_muted</c> registry, as the viewer's Recommendations tab needs it
-/// to mark a displayed finding muted and to offer the unmute (it needs the <c>mute_id</c>, which
-/// <see cref="PgFindingStore.GetMutedHashesSql"/> deliberately omits). <c>ServerId</c> is nullable
-/// because a mute can be global (<c>server_id IS NULL</c>).
+/// One <c>analysis_muted</c> row, with the <c>mute_id</c> the unmute needs. <c>ServerId</c> is null for a global mute.
 /// </summary>
 public sealed record MutedStory(
     long MuteId,
@@ -38,13 +35,8 @@ public sealed record MutedStory(
     string? Reason);
 
 /// <summary>
-/// What one <see cref="PgFindingStore.MuteStoryAsync"/> call did to the registry (#3653 A15/A16). Before this
-/// the method answered <c>true</c> for every INSERT that did not throw, so muting the same pattern twice wrote
-/// two rows and both calls reported the same success — the tool above it could not tell a caller "that was
-/// already muted". Three outcomes because the caller acts differently on each: a new row means the pattern
-/// was live until this call; an existing row means nothing changed; a failure means nothing is muted.
-/// The Lite twin (<c>FindingStore.MuteStoryAsync</c>) returns the same type by name and never returns
-/// <see cref="Failed"/>, because its store throws instead of swallowing.
+/// What one <see cref="PgFindingStore.MuteStoryAsync"/> call did to the registry (#3653 A15/A16). The Lite twin
+/// returns the same type but never <see cref="Failed"/>, because its store throws.
 /// </summary>
 public enum MuteRegistration
 {
@@ -62,63 +54,27 @@ public enum MuteRegistration
 }
 
 /// <summary>
-/// The result of <see cref="PgFindingStore.MuteStoryAsync"/>: what happened, and — when a row was written —
-/// the <c>story_path</c> it carries, or <c>null</c> when the store could not learn the path and stored the
-/// hash in its place (see the method note for why the column cannot be NULL without a rung). <c>StoryPath</c>
-/// is <c>null</c> for <see cref="MuteRegistration.AlreadyMuted"/> and <see cref="MuteRegistration.Failed"/>
-/// too — nothing was written, so there is nothing to report as written.
+/// The result of <see cref="PgFindingStore.MuteStoryAsync"/>. <c>StoryPath</c> is null when no row was written, or
+/// when the path was unknown and the hash was stored in its place.
 /// </summary>
 public sealed record MuteWriteResult(MuteRegistration Registration, string? StoryPath);
 
 /// <summary>
-/// What one <c>unmute_analysis_finding</c> call did (#6383): the registry rows it removed (each with the story path,
-/// reason and date the mute carried, so the answer can say what was undone and rebuild the mute call) and how many
-/// deletes the store refused or failed. A failure is counted, not thrown, because the store's writes log and swallow.
+/// What <c>unmute_analysis_finding</c> removed (#6383). A failed delete is counted, not thrown, since store writes log
+/// and swallow.
 /// </summary>
 public sealed record UnmuteWriteResult(IReadOnlyList<MutedStory> Removed, int Failed);
 
 /// <summary>
-/// Persists analysis findings to Darling's Postgres store (the V4 <c>analysis_findings</c> /
-/// <c>analysis_muted</c> tables) and checks for muted story hashes — the write side of the
-/// analysis pipeline, ported with the DASHBOARD twin's method surface and semantics
-/// (SqlServerFindingStore): the two-phase <see cref="FilterMutedFindingsAsync"/> →
-/// <see cref="InsertFindingsAsync"/> write (recommendations rebuild D2/P2 — survivors are
-/// enriched and get their RemediationAction BUILT between the phases, so the action is
-/// persisted as <c>remediation_action_json</c> via the shared <see cref="AlertContextSerializer"/>),
-/// plus Lite's single-pass <see cref="SaveFindingsAsync"/> (its AnalysisService's surface),
-/// implemented as the composition of the two phases.
+/// Persists findings to Darling's Postgres store (<c>analysis_findings</c> / <c>analysis_muted</c>). Surface matches
+/// the SqlServerFindingStore twin: <see cref="FilterMutedFindingsAsync"/>, then <see cref="InsertFindingsAsync"/>, so
+/// the built remediation action is persisted between the phases.
 ///
-/// <para>
-/// Postgres discipline (see PgCollectorRowWriter/PgAlertHistoryStore): every timestamp is
-/// written naive-UTC Kind-Unspecified (Npgsql 6+ rejects Kind-Utc against <c>timestamp</c>)
-/// and tagged Utc on read; "now" is always a bound parameter, never a bare <c>now()</c>
-/// (timestamptz — it would compare in the PG server's time zone). Finding/mute ids come from
-/// the shared <see cref="CollectionIdGenerator"/> instead of the twins' per-instance tick
-/// counters. Schema is migration-owned (V4) — unlike the Dashboard twin there is no
-/// EnsureTablesExist: the service migrates on startup, so the store carries no DDL.
-/// </para>
+/// <para>Timestamps are naive-UTC Kind-Unspecified (Npgsql 6+ rejects Kind-Utc against <c>timestamp</c>). "now" is a
+/// bound parameter, never <c>now()</c>, which would compare in the server's time zone.</para>
 ///
-/// <para>
-/// Deliberate reconciliations with the twins, both toward the richer behavior:
-/// <see cref="FilterMutedFindingsAsync"/> copies <c>story.DatabaseName</c> onto the finding
-/// (Lite does; the Dashboard twin drops it and always persists NULL database_name), and
-/// <see cref="GetLatestFindingsAsync"/> selects <c>remediation_action_json</c> too (the
-/// Dashboard twin omits it from that one read and guards its reader by field count) — both
-/// reads here share one uniform column list.
-/// </para>
-///
-/// <para>
-/// Error discipline mirrors the Dashboard twin: reads log and return empty, and the mute-hash read
-/// fails OPEN (an unreadable mute registry lets findings through rather than suppressing them),
-/// exactly like both twins. <see cref="InsertFindingsAsync"/> is the ONE exception, and #2448 is
-/// why: "log and degrade" needs something to degrade TO, and once the batch became all-or-nothing
-/// there is nothing between "all persisted" and "none persisted". Swallowing the second would let
-/// <c>DarlingAnalysisService</c> set LastAnalysisTime, fire AnalysisCompleted and log "Analysis
-/// complete — N finding(s)" over a store holding none of them, which is #2448's own misreading
-/// moved one layer out and made louder. So it logs the detail only it can know and rethrows, and
-/// the pass reports itself failed — which is what the Lite twin has always done, by never catching
-/// at all.
-/// </para>
+/// <para>Reads log and return empty, and the mute-hash read fails OPEN. <see cref="InsertFindingsAsync"/> alone
+/// rethrows (#2448), so a rolled-back batch is not reported as a completed analysis.</para>
 /// </summary>
 public sealed class PgFindingStore
 {
@@ -149,14 +105,9 @@ INSERT INTO analysis_findings
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
 
     /*
-        #2506 added the UPPER bound ($3). Without it the read had a start and no end, so an as_of
-        anchor could only ever move the window's start EARLIER and every anchored read would still
-        return everything up to now — the anchor validated, the caller told the window had moved, and
-        the answer unchanged. That is the exact defect this convention exists to prevent, so the bound
-        is part of the read rather than something the caller filters afterwards.
-
-        It binds ONLY when the caller anchored; unanchored, $3 is NoUpperBound and the read is the
-        half-open window it has always been. See that field for why "now" is the wrong default.
+        #2506: the UPPER bound ($3). Without it an as_of anchor could only move the window's start EARLIER, and every anchored read still
+        returned everything up to now, so the anchor validated while the answer was unchanged. It binds ONLY when the caller anchored.
+        Unanchored, $3 is NoUpperBound and the read is the half-open window. See that field for why "now" is the wrong default.
     */
     public const string GetRecentFindingsSql = @"
 SELECT finding_id, analysis_time, server_id, server_name, database_name,
@@ -172,22 +123,15 @@ ORDER BY analysis_time DESC, severity DESC
 LIMIT $4";
 
     /*
-        #3467: the latest-batch read excludes SAME_STATEMENT_PILEUP rows from DEFINING the batch, and
-        overlays the ones NEWER than it. The MAX(analysis_time) contract (#2448) is that the newest
-        batch is one indivisible statement about the server — the complete output of one analysis
-        pass. Pileup findings are written per collection sweep, one or two rows at a time, so letting
-        one of them claim the MAX would replace the last complete pass with a single-row "analysis"
-        and make the server read HEALTHIER mid-incident — the exact misreading #2448 exists to
-        prevent, arriving through the write cadence instead of a torn batch. The overlay is
-        self-limiting: a pileup row is visible from its firing until the next scheduled pass
-        completes (≤ the analysis interval), then ages out of "latest" while remaining in the
-        windowed reads and its incident's occurrence trail. The epoch COALESCE keeps pileup rows
-        visible where no scheduled batch exists to anchor on — which is never a disabled-analysis
-        deployment (the pileup sweep rides the same analysis-enabled gate, so a store with analysis
-        off gains no pileup rows either), but IS a young install whose pileup fired before the
-        scheduled pass's 24-hour data-span gate let a first batch exist, and an install where
-        analysis was toggled off after pileup rows landed but before any scheduled batch did.
-        Lite's FindingStore carries the identical shape; the two are pinned against each other by
+        #3467: the latest-batch read excludes SAME_STATEMENT_PILEUP rows from DEFINING the batch, and overlays the ones NEWER than it. The
+        MAX(analysis_time) contract (#2448) is that the newest batch is one indivisible statement about the server: the complete output of one
+        analysis pass. Pileup findings are written per collection sweep, one or two rows at a time, so letting one claim the MAX would replace
+        the last complete pass with a single-row "analysis" and make the server read HEALTHIER mid-incident. The overlay is self-limiting: a
+        pileup row is visible from its firing until the next scheduled pass completes (at most the analysis interval), then ages out of
+        "latest" while remaining in the windowed reads and its incident's occurrence trail. The epoch COALESCE keeps pileup rows visible where
+        no scheduled batch exists to anchor on: a young install whose pileup fired before the 24-hour data-span gate let a first batch exist,
+        or an install where analysis was toggled off after pileup rows landed (the pileup sweep rides the same analysis-enabled gate).
+        Lite's FindingStore carries the identical shape, pinned by
         SameStatementPileupSourceCensusTests.BothFindingStores_CarveThePileupRowsOutOfTheLatestBatch_Identically.
     */
     public const string GetLatestFindingsSql = @"
@@ -227,19 +171,15 @@ SELECT mute_id, server_id, story_path_hash, story_path, muted_date, reason
 FROM analysis_muted
 WHERE server_id = $1 OR server_id IS NULL OR server_id = 0";
 
-    /* #3653 A15/A16: one statement does three things the old VALUES form did not, and the reasons live on
-       MuteStoryAsync. (1) story_path is the caller's when it has one ($4), else the newest retained finding's
-       path for the hash (the hash is a function of the path alone — InferenceEngine.ComputeHash — so any row
-       carrying it names the same path; ORDER BY only makes the choice stable), else the hash itself, because
-       the column is NOT NULL and the hash is the placeholder the viewer's own mute button already writes for an
-       empty path. (2) NOT EXISTS makes the write idempotent per (scope, hash): a scope is one server_id, with
-       NULL and the legacy 0 both meaning "every server" (COALESCE folds them together, the way every reader
-       here treats them). analysis_muted has no unique key over the pair and adding one is a rung, so this is
-       a guarded INSERT, not a constraint; two callers muting the same pattern in the same instant can still
-       both land, which is exactly the duplicate the readers already tolerate (hash-set semantics; the viewer
-       unmutes the smallest mute_id). (3) RETURNING tells the caller whether a row was written at all and
-       what path it carries — zero rows back is "already muted", not a failure. The hash predicate rides
-       idx_analysis_muted_hash; the path subquery rides idx_analysis_findings_hash. */
+    /* #3653 A15/A16: one statement does three things, and the reasons live on MuteStoryAsync. (1) story_path is the caller's when it has one
+       ($4), else the newest retained finding's path for the hash (the hash is a function of the path alone, InferenceEngine.ComputeHash, so
+       any row carrying it names the same path), else the hash itself, because the column is NOT NULL and the viewer's own mute button writes
+       the hash as the placeholder for an empty path. (2) NOT EXISTS makes the write idempotent per (scope, hash): a scope is one server_id,
+       with NULL and the legacy 0 both meaning "every server" (COALESCE folds them, as every reader here does). analysis_muted has no unique
+       key over the pair and adding one is a rung, so this is a guarded INSERT: two callers muting the same pattern in the same instant can
+       both land, a duplicate the readers tolerate (hash-set semantics, and the viewer unmutes the smallest mute_id). (3) RETURNING tells the
+       caller whether a row was written and its path: zero rows back is "already muted", not a failure. The hash predicate rides
+       idx_analysis_muted_hash and the path subquery idx_analysis_findings_hash. */
     public const string MuteStorySql = @"
 INSERT INTO analysis_muted (mute_id, server_id, story_path_hash, story_path, muted_date, reason)
 SELECT $1, $2, $3,
@@ -283,51 +223,39 @@ FROM analysis_findings
 WHERE server_id = $1
 AND   root_fact_key = $2";
 
-    /* #3653 item 3 (Q3): the prior weeks, for RecurrenceLabeler — ONE statement per analysis pass, not one per
-       story. $1 server, $2 the lower bound (RecurrenceLabeler.ReadLowerBoundUtc — three weeks and an hour of
-       slack), $3 the pass's reference instant, which is the exclusive upper bound: this pass has not persisted
-       yet, and earlier passes inside this hour are this week, not a prior one.
+    /* #3653 item 3 (Q3): the prior weeks, for RecurrenceLabeler, in ONE statement per analysis pass, not one per story. $1 server, $2 the
+       lower bound (RecurrenceLabeler.ReadLowerBoundUtc: three weeks and an hour of slack), $3 the pass's reference instant, the exclusive
+       upper bound: this pass has not persisted yet, and earlier passes inside this hour are this week, not a prior one.
 
-       The slot is on the TARGET's clock (#4737). analysis_time is naive UTC (this store's discipline), so each row is shifted by
-       BaselineLocalClock.LocalAnalysisTimeSql — the offset in force AT THAT ROW — before the hour and weekday
-       are taken: $4 is the instant the offset changed (the window's end when it did not), $5 the offset in
-       minutes before it, $6 from it on, the same three numbers the baseline statements bind, resolved by the
-       caller over [$2, $3) from the zone id when the server has one. $7 and $8 are the reference's own local
-       hour and weekday (0 = Sunday), taken by the caller from that same clock, so the rows and the slot they
-       are compared with cannot sit on different offsets. The read used to apply ONE utc_offset_minutes to all
-       21 days, and a clock change inside them left every older row an hour off the slot: "Recurring at this
-       hour" disappeared for up to three weeks, and a job that had not moved could read as moved.
+       The slot is on the TARGET's clock (#4737). analysis_time is naive UTC, so each row is shifted by BaselineLocalClock.LocalAnalysisTimeSql
+       (the offset in force AT THAT ROW) before the hour and weekday are taken: $4 is the instant the offset changed (the window's end when it
+       did not), $5 the offset in minutes before it, $6 from it on, the same three numbers the baseline statements bind, resolved by the caller
+       over [$2, $3) from the zone id when the server has one. $7 and $8 are the reference's own local hour and weekday (0 = Sunday), taken by
+       the caller from that same clock, so the rows and the slot cannot sit on different offsets. One offset for all 21 days would leave every
+       row older than a clock change an hour off the slot.
 
-       The zone id is filled only on SQL Server 2022 and later and on Azure. A server without one (SQL Server
-       before 2022) has only its offset, so the caller binds that fixed offset with $5 = $6 — the behaviour
-       before the zone was read, wrong by an hour across a clock change and no worse — and a server with no
-       offset row at all (a PostgreSQL target) binds 0/0, which is UTC. The caller keeps the raw offset (NULL when
-       there is none) to tell the labeler which wording to write.
+       The zone id is filled only on SQL Server 2022 and later and on Azure. A server without one (SQL Server before 2022) has only its offset,
+       so the caller binds it with $5 = $6 (wrong by an hour across a clock change, no worse). A server with no offset row (a PostgreSQL
+       target) binds 0/0, which is UTC. The caller keeps the raw offset (NULL when there is none) to tell the labeler which wording to write.
 
-       Two row families come back from one scan of idx_analysis_findings_time: every chain that fired in the
-       SAME slot (the recurrence arm), and every RUNNING_JOBS-rooted card in ANY slot (the moved-window arm — a
-       job that slid is by definition in a different slot). Rows collapse to one per (chain, root key, local
-       hour bucket): the engine re-persists every story every cycle (FindingOccurrences: 27.9x mean), and
-       "fired in that hour" is one fact however many passes ran inside it. story_text is read for the job rows
-       ONLY — the frozen job card is the one place a prior week's job NAME survives (Fact.ObjectName is not a
-       finding-row column) — through the CASE; MAX over the hour is a deterministic pick when two passes in one
-       hour named different jobs, and the labeler compares the name it recovers against this pass's, so a
-       wrong pick labels nothing rather than the wrong job.
+       Two row families come back from one scan of idx_analysis_findings_time: every chain that fired in the SAME slot (the recurrence arm),
+       and every RUNNING_JOBS-rooted card in ANY slot (the moved-window arm: a job that slid is in a different slot). Rows collapse to one per
+       (chain, root key, local hour bucket), because the engine re-persists every story every cycle (FindingOccurrences: 27.9x mean) and "fired
+       in that hour" is one fact however many passes ran. story_text is read for the job rows ONLY, through the CASE, because the frozen job
+       card is the one place a prior week's job NAME survives (Fact.ObjectName is not a finding-row column). MAX over the hour is a
+       deterministic pick when two passes named different jobs, and the labeler compares the recovered name against this pass's, so a wrong
+       pick labels nothing.
 
-       #7450: two more columns ride the same rows. chain_fired_hours is the number of distinct local hours of the
-       whole window the chain has a saved row in, and chain_span_hours the number of hours from the chain's first
-       saved row in the window to its last, both ends counted. A chain that fires in more than half of its own span
-       fires nearly all the time, however often a pass finds it, and its same-slot weeks say nothing about a
-       schedule; a weekly job fires in a handful of hours across a span of hundreds. The span is the chain's own,
-       so no record of "the server was analysed in that hour" is needed (the store keeps none: a pass that saved
-       nothing leaves no row, and the finding writers skip a story with no severity). Both come off local_rows,
-       the one scan of the window, which feeds the chain_hours CTE and the final select; no second read of the
-       range is made. Buckets are local hours, so a clock change moves the counts by at most one hour.
+       #7450: chain_fired_hours is the number of distinct local hours of the window the chain has a saved row in, and chain_span_hours the
+       hours from its first saved row to its last, both ends counted. A chain that fires in more than half its own span fires nearly all the
+       time, and its same-slot weeks say nothing about a schedule, where a weekly job fires in a handful of hours across hundreds. The span is
+       the chain's own, so no record of "the server was analysed in that hour" is needed (a pass that saved nothing leaves no row). Both come
+       off local_rows, the one scan, which feeds the chain_hours CTE and the final select. Buckets are local hours, so a clock change moves the
+       counts by at most one hour.
 
-       Byte-identical to Lite's FindingStore.GetPriorOccurrencesSql: the server's clock is a separate
-       one-row read (PgBaselineProvider.ServerClockSql here, BaselineProvider.ServerClockSql there), so nothing
-       in this statement names a table the two products spell differently. A source pin in Darling.Tests holds
-       the two equal. */
+       Identical to Lite's FindingStore.GetPriorOccurrencesSql: the server's clock is a separate one-row read (PgBaselineProvider.ServerClockSql
+       here, BaselineProvider.ServerClockSql there), so nothing here names a table the two products spell differently. A source pin in
+       Darling.Tests holds the two equal. */
     public const string GetPriorOccurrencesSql = @"
 WITH local_rows AS
 (
@@ -365,13 +293,9 @@ GROUP BY story_path_hash, root_fact_key, local_bucket
 ORDER BY local_bucket, story_path_hash";
 
     /// <summary>
-    /// Mute-filters the stories and materializes the SURVIVING findings, WITHOUT inserting
-    /// them (the Dashboard twin's D2/P2 reorder). The orchestrator then enriches these
-    /// survivors and builds + attaches each finding's RemediationAction before calling
-    /// <see cref="InsertFindingsAsync"/>, so the BUILT action is persisted on the row.
-    /// Absolution stories (severity 0) and muted hashes are dropped here and never enriched.
-    /// The context window is persisted as it arrives: Darling's analysis window is already the naive UTC
-    /// the store keeps, and <c>AnalysisContext.ServerUtcOffset</c> stays zero here (#4737).
+    /// Mute-filters the stories and builds the surviving findings without inserting them, so remediation can be
+    /// attached before <see cref="InsertFindingsAsync"/>. Severity-0 and muted stories are dropped. The window is
+    /// already naive UTC (#4737).
     /// </summary>
     public async Task<List<AnalysisFinding>> FilterMutedFindingsAsync(
         List<AnalysisStory> stories, AnalysisContext context)
@@ -385,14 +309,48 @@ ORDER BY local_bucket, story_path_hash";
             throw new ArgumentNullException(nameof(context));
         }
 
-        var analysisTime = NaiveUtcNow();
-        var survivors = new List<AnalysisFinding>();
+        return FilterMuted(stories, context, await ReadMutedHashesAsync(context));
+    }
+
+    /// <summary>
+    /// #12014: the mute rules read on its own so an on-demand pass can start it early. No connection logs and answers
+    /// null (<see cref="FilterMuted"/> then yields no findings). An unreadable rule table fails open. Abandonment is
+    /// not swallowed.
+    /// </summary>
+    public async Task<HashSet<string>?> ReadMutedHashesAsync(AnalysisContext context)
+    {
+        if (context is null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
 
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken);
-            var mutedHashes = await GetMutedHashesAsync(connection, context.ServerId, context.CancellationToken);
+            return await GetMutedHashesAsync(connection, context.ServerId, context.CancellationToken);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogError("[PgFindingStore] FilterMutedFindingsAsync failed: {Message}", ex.Message);
+            return null;
+        }
+    }
 
+    /// <summary>The in-memory half of <see cref="FilterMutedFindingsAsync"/>: drops absolution stories and muted hashes. Null hashes (the read failed) leaves nothing.</summary>
+    public List<AnalysisFinding> FilterMuted(List<AnalysisStory> stories, AnalysisContext context, HashSet<string>? mutedHashes)
+    {
+        ArgumentNullException.ThrowIfNull(stories);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var analysisTime = NaiveUtcNow();
+        var survivors = new List<AnalysisFinding>();
+        if (mutedHashes is null)
+        {
+            return survivors;
+        }
+
+        try
+        {
             foreach (var story in stories)
             {
                 /* Skip absolution stories (severity 0) — they confirm health, not problems. */
@@ -447,7 +405,7 @@ ORDER BY local_bucket, story_path_hash";
                 });
             }
         }
-        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        catch (Exception ex)
         {
             _logger?.LogError("[PgFindingStore] FilterMutedFindingsAsync failed: {Message}", ex.Message);
         }
@@ -456,53 +414,21 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Inserts the (already mute-filtered, enriched, and action-attached) findings in one
-    /// batched pass on a single connection, inside ONE transaction. Each row persists its BUILT
-    /// <see cref="AnalysisFinding.Remediation"/> as <c>remediation_action_json</c> via the
-    /// shared <see cref="AlertContextSerializer"/>, so a Darling finding's persisted action
-    /// round-trips byte-identically to a Dashboard one. Returns the same list for caller
-    /// convenience; the in-memory findings are unchanged.
+    /// Inserts the findings in one batch and ONE transaction, with <c>remediation_action_json</c> via
+    /// <see cref="AlertContextSerializer"/>.
     ///
-    /// <para>#2448: the transaction is what makes this method's promise true, and it is the whole
-    /// reason for the shape. A finding set is one indivisible statement about a server: every row
-    /// shares one <c>analysis_time</c>, and <see cref="PgFindingStore.GetLatestFindingsSql"/> keys
-    /// on <c>MAX(analysis_time)</c>. So a batch that lands four of forty rows before the store
-    /// faults does NOT read as truncated — it reads as a complete analysis that found four
-    /// problems, and the server looks HEALTHIER for the store having failed. Rolling the batch back
-    /// instead leaves the PREVIOUS pass as the newest complete set: stale, stamped with its own
-    /// older <c>analysis_time</c>, and incapable of misleading anyone.</para>
+    /// <para>#2448: all or nothing. <see cref="PgFindingStore.GetLatestFindingsSql"/> keys on
+    /// <c>MAX(analysis_time)</c>, so a partial batch reads as a complete analysis and the server looks
+    /// healthier.</para>
     ///
-    /// <para>This replaces per-row failure isolation, which was deliberate and is deliberately gone.
-    /// It could not have survived the transaction on both SKUs anyway — PostgreSQL refuses every
-    /// later statement in a transaction once one fails (25P02) and only <c>SAVEPOINT</c> escapes
-    /// that, which DuckDB 1.5.5 does not parse, so keeping it here alone would be exactly the
-    /// Lite/Darling drift this store has spent its life removing. It also should not survive on its
-    /// own merits: a batch that silently drops row 5 and commits the other 39 is this same defect at
-    /// row granularity, a set claiming 39 problems when the analysis found 40. One failure now ends
-    /// the batch and costs ONE log line naming the count — #2299's shape — instead of a line per
-    /// remaining row and a set nothing marks as partial.</para>
+    /// <para>No per-row isolation: a failed statement aborts the transaction (25P02) and <c>SAVEPOINT</c> is not
+    /// parsed by DuckDB, so it would drift from Lite. <c>CommitAsync</c> on an aborted transaction returns normally,
+    /// so writes must not swallow.</para>
     ///
-    /// <para>Measured rather than assumed, because "the batch is small" is the load-bearing claim: a
-    /// busy production server persists ~10 rows per pass, as small INSERTs against the LOCAL managed
-    /// store on loopback. Worth knowing when reading the loop below: <c>CommitAsync</c> on an
-    /// already-aborted transaction RETURNS NORMALLY on both Npgsql and DuckDB.NET while committing
-    /// nothing, so reaching the commit is not evidence that anything was written. That is the other
-    /// reason the row write must not swallow.</para>
+    /// <para>It throws, against the class's no-throw rule, so a rollback is not reported as success.</para>
     ///
-    /// <para>It is also the one write here that THROWS, against the class's own no-throw discipline,
-    /// and that follows from the transaction rather than sitting beside it. A swallowed rollback returns
-    /// the same list a full success returns, so the caller cannot tell them apart and announces a
-    /// complete analysis for a set the store does not have. Before the transaction that line was only a
-    /// little wrong — most rows had landed — and now it would be entirely wrong, which is the same
-    /// defect this method exists to remove, one layer further out. The single ERROR line below carries
-    /// the part only this method knows (which row, or that it was the commit); the pass adds its own
-    /// outcome line and reports itself failed.</para>
-    ///
-    /// <para>#2443: the connection open is still the LAST cancellation point on this pass, unchanged
-    /// by the above. Past it the batch runs to completion, and cancelling before the first row costs
-    /// this cycle's findings and says so in the line the pass already logs. This is the same call
-    /// <c>DarlingAnalysisService</c> made one layer up in #2299 — "the post-enrichment tail carries
-    /// no check" — restated at the write it protects.</para>
+    /// <para>#2443: the connection open is the last cancellation point, after which the batch runs to completion
+    /// (#2299).</para>
     /// </summary>
     public async Task<List<AnalysisFinding>> InsertFindingsAsync(
         List<AnalysisFinding> findings, AnalysisContext context)
@@ -539,17 +465,10 @@ ORDER BY local_bucket, story_path_hash";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            /* The ONE line the batch is allowed to cost, and it states the loss rather than the
-               mechanism: nothing was persisted, and that is the deliberate outcome. Naming the row
-               is what turns "how often does this actually happen" into something the log can
-               answer — #2448 asked for that measurement and this is where it comes from.
-
-               Which is exactly why the commit gets its OWN line rather than sharing this one. After
-               the loop `row` sits at findings.Count, so a fault in CommitAsync — a blip, a
-               deadlock at commit, the store out of disk — would report "failed at row N of N" and
-               name the last finding as the bad one when every row had in fact been accepted and
-               only the commit failed. A diagnostic that exists to be counted must not miscount the
-               one case it cannot see from the row number. */
+            /* The ONE line the batch is allowed to cost. It states the loss (nothing was persisted, deliberately) and names the row, which lets
+               the log answer how often this happens (#2448). The commit gets its OWN line: after the loop `row` sits at findings.Count, so a
+               fault in CommitAsync (a blip, a deadlock at commit, a full disk) would report "failed at row N of N" and name the last finding
+               as the bad one when every row was accepted. */
             if (everyRowAccepted)
             {
                 _logger?.LogError(
@@ -573,14 +492,7 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Saves analysis stories as findings in one pass — Lite's FindingStore surface (its
-    /// AnalysisService calls this shape). Implemented as
-    /// <see cref="FilterMutedFindingsAsync"/> + <see cref="InsertFindingsAsync"/>, so a
-    /// Lite-shaped pipeline port and a Dashboard-shaped one persist through the same code.
-    /// NOTE: a caller that wants remediation_action_json persisted must use the two-phase
-    /// shape and attach actions between the phases — this single pass inserts the findings
-    /// exactly as filtered (Remediation is null unless the caller pre-set it on the stories'
-    /// findings, which Lite's pipeline does not).
+    /// One-pass filter and insert (Lite's FindingStore shape). Remediation is persisted only with the two-phase shape.
     /// </summary>
     public async Task<List<AnalysisFinding>> SaveFindingsAsync(
         List<AnalysisStory> stories, AnalysisContext context)
@@ -590,20 +502,12 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// #3653 item 3 (Q3): the prior three weeks' occurrences the <see cref="RecurrenceLabeler"/> labels this
-    /// pass's stories from — one statement (<see cref="GetPriorOccurrencesSql"/>), on the pass token, returning
-    /// every chain that fired in the reference instant's hour×weekday slot on the target's clock plus every
-    /// <c>RUNNING_JOBS</c>-rooted card in any slot, collapsed to one row per hour, the reference instant on that
-    /// same clock, and the UTC offset the server reports (null when the store had none and the read fell back to
-    /// UTC). Each row is shifted by the offset in force at its own <c>analysis_time</c> (#4737).
-    /// <paramref name="referenceUtc"/> is the pass's window end (<see cref="AnalysisContext.TimeRangeEnd"/>).
+    /// #3653: prior three weeks' occurrences for <see cref="RecurrenceLabeler"/>, in the reference instant's hour x
+    /// weekday slot on the target's clock plus every <c>RUNNING_JOBS</c> card. Each row is shifted by the offset at
+    /// its own <c>analysis_time</c> (#4737).
     ///
-    /// <para>Reads log and return <see cref="PriorOccurrenceRead.Empty"/>, the class's discipline — and the right
-    /// one here for a reason beyond consistency: the label is presentation. A history the store could not read
-    /// must not cost the pass its findings, and a pass that labels nothing this cycle labels correctly next
-    /// cycle, because the rows it would have read are still there. An abandonment (#2443) is not swallowed.
-    /// The returned buckets are the target's LOCAL hours and are left Kind-Unspecified: tagging them Utc would
-    /// be the lie the shift exists to remove.</para>
+    /// <para>Failures return <see cref="PriorOccurrenceRead.Empty"/> since the label is only presentation. Abandonment
+    /// (#2443) is not swallowed. Buckets are target-local hours and stay Kind-Unspecified.</para>
     /// </summary>
     public async Task<PriorOccurrenceRead> GetPriorOccurrencesAsync(AnalysisContext context, DateTime referenceUtc)
     {
@@ -616,12 +520,10 @@ ORDER BY local_bucket, story_path_hash";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken);
 
-            /* #4737: the target's clock over the read window, resolved the way the baselines resolve theirs — the
-               zone id when the server reports one (SQL Server 2022 and later, Azure), else its one offset for every
-               row (SQL Server before 2022 has no zone id), else UTC (no server_properties row, which is what a
-               PostgreSQL target has). Read on this connection, inside this try: a store that cannot answer the
-               one-row clock read cannot answer the history read either, and one catch is the right place to say
-               "no labels this pass". */
+            /* #4737: the target's clock over the read window, resolved as the baselines resolve theirs: the zone id when the server reports one
+               (SQL Server 2022 and later, Azure), else its one offset for every row (before 2022 there is no zone id), else UTC (no
+               server_properties row, as for a PostgreSQL target). Read on this connection inside this try: a store that cannot answer the
+               one-row clock read cannot answer the history read either, and one catch says "no labels this pass". */
             var (utcOffsetMinutes, timeZoneId) = await ReadServerClockAsync(connection, context.ServerId, context.CancellationToken);
             var lowerBoundUtc = RecurrenceLabeler.ReadLowerBoundUtc(referenceUtc);
             var clock = _localClock.Resolve(timeZoneId, utcOffsetMinutes, lowerBoundUtc, referenceUtc);
@@ -662,10 +564,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// The newest <c>server_properties</c> row that carries an offset (<see cref="PgBaselineProvider.ServerClockSql"/>,
-    /// the read the baselines make): the offset in force at the snapshot and, on SQL Server 2022 and later and on
-    /// Azure, the zone id. No row — a PostgreSQL target has none — reads (null, null), which
-    /// <see cref="BaselineLocalClock.Resolve"/> turns into UTC.
+    /// The newest <c>server_properties</c> clock (offset, plus zone id on SQL Server 2022+ and Azure). No row, as for
+    /// a PostgreSQL target, reads (null, null), which <see cref="BaselineLocalClock.Resolve"/> turns into UTC.
     /// </summary>
     private static async Task<(int? UtcOffsetMinutes, string? TimeZoneId)> ReadServerClockAsync(
         NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
@@ -721,14 +621,9 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// The distinct story paths this server has stored under one root fact key, across the findings retention
-    /// (#8012): what the analysis page hold reads, when a story's path has got shorter, to find the wider path of
-    /// the same story that was already paged. Rare by construction (a page-band member with no bucket and no page
-    /// row of its own) and small in answer (the distinct paths of one root). A failed read answers empty, logged,
-    /// and the story pages. Matches the Lite twin's FindingStore.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the notifier's restart seed, a lifetime with
-    /// no per-pass budget and no wedged analysis to abandon, so its store calls take no pass token.</para>
+    /// Distinct story paths stored under one root fact key (#8012), used by the page hold to find the wider path of a
+    /// shortened story. A failed read answers empty and the story pages. #2443 exempt: off the analysis pass, no pass
+    /// token.
     /// </summary>
     public async Task<IReadOnlyList<StoredStoryPath>> GetStoryPathsAsync(int serverId, string rootFactKey)
     {
@@ -756,70 +651,53 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Returns the latest analysis run's findings for a server (most recent analysis_time),
-    /// most severe first. Unlike the Dashboard twin this read also returns
-    /// remediation_action_json — both reads share one column list and one reader.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
+    /// The latest run's findings, most severe first, including remediation_action_json. Off the analysis pass, so
+    /// failures give an empty list (#12291: <see cref="ReadLatestFindingsAsync"/> throws and takes a token).
     /// </summary>
     public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId)
     {
-        var findings = new List<AnalysisFinding>();
-
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, CancellationToken.None);
-            using var command = new NpgsqlCommand(GetLatestFindingsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
-            command.Parameters.AddWithValue(serverId);
-
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                findings.Add(ReadFinding(reader));
-            }
+            return await ReadLatestFindingsAsync(serverId, CancellationToken.None);
         }
         catch (Exception ex)
         {
             _logger?.LogError("[PgFindingStore] GetLatestFindingsAsync failed: {Message}", ex.Message);
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// #12291: <see cref="GetLatestFindingsAsync"/> without the swallow, and with a token. A failure throws, so a caller that must tell an
+    /// unreadable store from a pass that raised nothing (the single-query read) does not take an empty list for an all-clear.
+    /// </summary>
+    public async Task<List<AnalysisFinding>> ReadLatestFindingsAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var findings = new List<AnalysisFinding>();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, cancellationToken);
+        using var command = new NpgsqlCommand(GetLatestFindingsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            findings.Add(ReadFinding(reader));
         }
 
         return findings;
     }
 
     /// <summary>
-    /// Mutes a story pattern so it won't appear in future analysis runs, and reports what the write did:
-    /// <see cref="MuteRegistration.Registered"/> when a new row landed, <see cref="MuteRegistration.AlreadyMuted"/>
-    /// when the registry already held this (scope, hash) and nothing was written, <see cref="MuteRegistration.Failed"/>
-    /// when the INSERT failed (logged, as every read-back surface here logs).
+    /// Mutes a story pattern and reports Registered, AlreadyMuted or Failed (#3541 A14, #3653 A15/A16), so a caller
+    /// does not claim "muted" without a row or register the same hash twice.
     ///
-    /// <para>The <c>bool</c> this replaces was #3541 A14: the method had swallowed its failure and returned
-    /// <c>Task</c>, so the MCP mute verb reported <c>status: "muted"</c> whether or not a row exists. The three-way
-    /// answer is #3653 A15/A16, which found two more lies the same verb told. First, it wrote the HASH into the
-    /// <c>story_path</c> column, because the MCP entry point knows only the hash: a registry row that claims to
-    /// name a diagnostic chain and names a checksum instead. Second, muting the same hash twice registered two
-    /// rows and reported success twice; the readers were never confused by that (they fold by hash, and the
-    /// viewer unmutes the smallest <c>mute_id</c>), but the caller was, because "registered" was true for a write
-    /// that changed nothing.</para>
+    /// <para><paramref name="storyPath"/> null: <see cref="MuteStorySql"/> resolves it from the newest finding with
+    /// the hash, else stores the hash as a placeholder (the column is NOT NULL).
+    /// <see cref="MuteWriteResult.StoryPath"/> is then null.</para>
     ///
-    /// <para><paramref name="storyPath"/> is therefore nullable now: pass the path when you hold the finding (the
-    /// viewer does), pass <c>null</c> when you hold only the hash (the MCP does), and <see cref="MuteStorySql"/>
-    /// resolves it from the newest retained finding carrying the hash. When no retained finding carries it —
-    /// the pattern's history has been purged, or the hash is mistyped — the hash goes into the column as a
-    /// placeholder, the same placeholder the viewer's own mute button writes for an empty path, because the
-    /// column is NOT NULL and relaxing it is a rung. The result's <see cref="MuteWriteResult.StoryPath"/> is
-    /// <c>null</c> in that case so the caller can say so instead of echoing the checksum as a path.</para>
+    /// <para>Idempotence is a guarded INSERT, so concurrent mutes can duplicate, which readers tolerate.</para>
     ///
-    /// <para>Idempotence is a guarded INSERT, not a constraint (see the SQL note): a duplicate can still land
-    /// when two callers mute the same pattern in the same instant, and that duplicate is harmless by the readers'
-    /// contract. Promoting it to a unique index is a rung this change deliberately does not take.</para>
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
+    /// <para>#2443 exempt: off the analysis pass, no pass token.</para>
     /// </summary>
     public async Task<MuteWriteResult> MuteStoryAsync(int serverId, string storyPathHash, string? storyPath, string? reason = null)
     {
@@ -859,17 +737,9 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// How many STORED findings currently carry <paramref name="storyPathHash"/> — for one server, or across
-    /// the fleet when <paramref name="serverId"/> is null or the all-servers sentinel 0 — so a mute can say what
-    /// it matched at the moment it was registered (#3541 A14).
-    ///
-    /// <para><b>This is a disclosure, not a gate.</b> The mute registry is a PATTERN registry: nothing in it
-    /// references a finding row, and <see cref="FilterMutedFindingsAsync"/> consults it by hash on every future
-    /// pass. A hash that matches nothing today is therefore a legitimate registration (the pattern may return
-    /// after the retention sweep has purged its history) AND the most likely shape of a mistyped hash, which is
-    /// why the count is reported beside the write rather than used to refuse it. Throws on a store failure —
-    /// the MCP caller owns the error envelope; a count that silently read as 0 would be the very
-    /// zero-vs-unknown confusion the payload contract forbids.</para>
+    /// How many stored findings carry <paramref name="storyPathHash"/> (fleet-wide when <paramref name="serverId"/> is
+    /// null or 0), reported beside a mute (#3541 A14). A disclosure, not a gate: a hash with no match is legitimate or
+    /// a typo. Throws on store failure, since 0 would be confused with unknown.
     /// </summary>
     public async Task<long> CountStoredFindingsAsync(int? serverId, string storyPathHash, CancellationToken cancellationToken = default)
     {
@@ -893,15 +763,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Unmutes a story pattern (Dashboard-twin surface).
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
-    ///
-    /// <para>Returns <c>false</c> when the delete failed (logged, not thrown, like the store's other writes), so the MCP
-    /// <c>unmute_analysis_finding</c> tool (#6383) can say the mute is still in force instead of reporting a removal.</para>
+    /// Unmutes a story pattern. Returns false (logged) when the delete failed, so the MCP tool can report it (#6383).
+    /// #2443 exempt: off the analysis pass, no pass token.
     /// </summary>
     public async Task<bool> UnmuteStoryAsync(long muteId)
     {
@@ -921,20 +784,9 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Reads the muted-story registry rows visible to a server (its own plus the global
-    /// <c>server_id IS NULL</c> rows — the same span <see cref="GetMutedHashesSql"/> filters),
-    /// carrying each row's <c>mute_id</c> so the viewer can offer an unmute. Reads log and
-    /// degrade to an empty list like the store's other reads.
-    /// The MCP "mute across all servers" path now persists <c>server_id = NULL</c> (the canonical
-    /// global marker); legacy <c>server_id = 0</c> rows written before that fix are honored as global
-    /// too (<see cref="GetMutedStoriesSql"/> filters both), so an all-servers mute is visible to every
-    /// server. A NULL/0 (global) row here is flagged muted but left un-unmutable from the per-server
-    /// viewer, since deleting it would unmute the pattern everywhere.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
+    /// Muted rows visible to a server (own plus global, where <c>server_id</c> is NULL or the legacy 0), with
+    /// <c>mute_id</c>. The viewer does not unmute a global row, which would unmute it everywhere. Failures give an
+    /// empty list. #2443 exempt: off the analysis pass, no pass token.
     /// </summary>
     public async Task<List<MutedStory>> GetMutedStoriesAsync(int serverId)
     {
@@ -967,16 +819,7 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Cleans up old findings beyond the retention period.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
-    ///
-    /// <para>The default names <see cref="AnalysisRetentionDefaults.FindingsRetentionDays"/> rather
-    /// than repeating its value, so the horizon this store falls back to cannot drift from the one the
-    /// worker's daily sweep passes in.</para>
+    /// Cleans up findings beyond the retention period. #2443 exempt: off the analysis pass, no pass token.
     /// </summary>
     public async Task CleanupOldFindingsAsync(int retentionDays = AnalysisRetentionDefaults.FindingsRetentionDays)
     {
@@ -994,10 +837,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// #3916 PR B: the muted story hashes for one server on a connection of its own — the read the shared
-    /// <c>AnalysisNotificationService</c> re-checks at its hold-back flush, so a mute applied inside the
-    /// window drops the queued page. Fails OPEN (an empty set, logged): the finding already passed the
-    /// queue-time mute filter, so an unreadable registry means "not muted", never "suppress the page".
+    /// #3916: muted hashes on their own connection, for <c>AnalysisNotificationService</c>'s re-check at hold-back
+    /// flush. Fails OPEN (empty, logged): the finding already passed the queue-time mute filter.
     /// </summary>
     public async Task<IReadOnlySet<string>> GetMutedStoryHashesAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -1014,10 +855,7 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Reads muted story hashes for a server on an already-open connection (the caller owns
-    /// it, so the mute-filter read reuses the filter call's connection). Fails OPEN like both
-    /// twins: an unreadable mute registry returns the hashes read so far (usually empty) and
-    /// findings flow through unfiltered rather than being suppressed.
+    /// Muted hashes on the caller's open connection. Fails OPEN: returns the hashes read so far.
     /// </summary>
     private async Task<HashSet<string>> GetMutedHashesAsync(
         NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
@@ -1048,26 +886,12 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Inserts one finding on an already-open connection, enlisted in the batch's transaction (the
-    /// caller owns both, so a batch shares a single connection and a single transaction).
+    /// Inserts one finding inside the batch's transaction.
     ///
-    /// <para>#2448: this throws rather than logging and continuing, which is the reverse of the
-    /// Dashboard twin's per-row isolation and is the point. Once one row has failed, PostgreSQL
-    /// refuses every later statement in the transaction (25P02), so "continue" would mean N-k more
-    /// ERROR lines for one event and a <c>CommitAsync</c> that returns normally having written
-    /// nothing. Letting it out gives <see cref="InsertFindingsAsync"/> the single line and the
-    /// rollback. The isolation is barely reachable here in any case — the table carries no primary
-    /// key, no CHECK and no foreign key, and every NOT NULL column maps to a non-nullable property
-    /// with a default — which leaves data-shape failures such as a NUL byte in a text column
-    /// (22021) as the realistic per-row fault, and one of those in a batch of ten is exactly the
-    /// case where publishing the other nine as a complete analysis is the wrong answer.</para>
+    /// <para>#2448: it throws, unlike the Dashboard twin. After one failed row PostgreSQL refuses later statements
+    /// (25P02), and a partial batch must not publish as a complete analysis.</para>
     ///
-    /// <para>#2443 exempt: this write deliberately takes no token. Cancelling inside a single-row
-    /// INSERT buys nothing — the row is milliseconds of work on loopback — and costs the one thing
-    /// worth having: a definite answer about whether it committed. Npgsql's cancel is a request to
-    /// the server, so a cancelled <c>ExecuteNonQueryAsync</c> can leave a row that did land.
-    /// <see cref="InsertFindingsAsync"/> carries the full reasoning and the abandonment point that
-    /// replaces this one.</para>
+    /// <para>#2443 exempt: no token. A cancelled single-row INSERT can still land, losing a definite answer.</para>
     /// </summary>
     private async Task InsertFindingAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisFinding finding)
@@ -1118,9 +942,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Reads a single AnalysisFinding from a data reader row. Ordinals match the shared
-    /// column list of both SELECTs; timestamps are stored naive-UTC and tagged Utc here so
-    /// the kind is explicit (the PgAlertHistoryStore read discipline).
+    /// Reads a single AnalysisFinding from a data reader row. Ordinals match the shared column list of both SELECTs. Timestamps are stored
+    /// naive-UTC and tagged Utc here (the PgAlertHistoryStore read discipline).
     /// </summary>
     private static AnalysisFinding ReadFinding(NpgsqlDataReader reader)
     {
@@ -1166,16 +989,9 @@ ORDER BY local_bucket, story_path_hash";
         DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// What <see cref="GetRecentFindingsSql"/>'s upper bound is when the caller did NOT anchor: an
-    /// instant no row can reach, i.e. no bound at all.
-    ///
-    /// <para><b>Why not "now".</b> Two reasons, and the second is the one that would have hurt. First,
-    /// #2495's promise is that a caller sending only <c>hours_back</c> gets byte-for-byte the window it
-    /// always got, and this read has been half-open for its whole life. Second, <c>analysis_time</c> is
-    /// stamped by the WRITER's clock and would be filtered by the READER's; those are the same host
-    /// today, and the day they are not, a bounded default read would intermittently drop the newest run
-    /// — a findings read that "sometimes misses the analysis that just finished", with nothing in it to
-    /// point at a clock. An anchored read has a caller-supplied end and neither problem.</para>
+    /// The upper bound of <see cref="GetRecentFindingsSql"/> when the caller did not anchor: no bound (#2495). Not
+    /// "now", because <c>analysis_time</c> comes from the writer's clock and a skewed reader clock would drop the
+    /// newest run.
     /// </summary>
     private static readonly DateTime NoUpperBound =
         new(9999, 12, 31, 23, 59, 59, DateTimeKind.Unspecified);

@@ -17,19 +17,14 @@ public sealed class McpObjectStatsTools
     internal const int MaxPageOffset = 10_000;
 
     /// <summary>
-    /// get_index_usage's caller-optional <c>limit</c> DEFAULT — the same Darling uses (#2636 made it optional;
-    /// #4198 sizes what it falls back to). 200 rows measured 69,290 bytes at default arguments on a busy
-    /// production store, more than double <see cref="McpResponseBudget.DefaultBytes"/> at roughly 346
-    /// bytes/row; 75 rows leaves headroom under the budget even for wider index/table names than the
-    /// measuring store's. An explicit <c>limit</c> still gets what it asks for.
+    /// get_index_usage's default <c>limit</c>, the same as Darling's (#2636, #4198). 200 rows exceeded twice
+    /// <see cref="McpResponseBudget.DefaultBytes"/> at default arguments, so 75 rows leaves headroom. An explicit <c>limit</c> still applies.
     /// </summary>
     private const int IndexUsageTop = 75;
 
     /// <summary>
-    /// #4198: get_object_locking's default row cap, mirroring Darling's own — was a 200-row hard cap with no
-    /// override and no truncation signal, measured at 71,332 bytes at default arguments on a busy production
-    /// store (more than double <see cref="McpResponseBudget.DefaultBytes"/>). Now the caller's <c>limit</c>
-    /// default; an explicit <c>limit</c> still gets what it asks for, up to <see cref="McpHelpers.MaxTop"/>.
+    /// get_object_locking's default row cap, mirroring Darling's (#4198). 200 rows exceeded twice <see cref="McpResponseBudget.DefaultBytes"/>.
+    /// An explicit <c>limit</c> still applies, up to <see cref="McpHelpers.MaxTop"/>.
     /// </summary>
     private const int ObjectLockingTop = 75;
 
@@ -130,14 +125,14 @@ public sealed class McpObjectStatsTools
                 database_name = McpDatabaseSelection.Describe(names),
                 history = new
                 {
-                    earliest_snapshot = span.EarliestSnapshotTime.ToString("o"),
-                    latest_snapshot = span.LatestSnapshotTime.ToString("o"),
+                    earliest_snapshot = McpHelpers.FormatUtcInstant(span.EarliestSnapshotTime),
+                    latest_snapshot = McpHelpers.FormatUtcInstant(span.LatestSnapshotTime),
                     history_days_available = span.DaysOfData,
                     /* The snapshot each nominal-window baseline was read from (the snapshot nearest its cutoff within a day either
                        side), null when none lies within a day of it. Two figures that agree were measured from two snapshots or from one, and
                        a reader can see which, and how far apart the two baselines sit. */
-                    baseline_7d_snapshot = span.Snapshot7dTime?.ToString("o"),
-                    baseline_30d_snapshot = span.Snapshot30dTime?.ToString("o"),
+                    baseline_7d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot7dTime),
+                    baseline_30d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot30dTime),
                     covers_7d = covers7d,
                     covers_30d = covers30d,
                     note = HistoryNote(span),
@@ -183,11 +178,8 @@ public sealed class McpObjectStatsTools
     }
 
     /// <summary>
-    /// The history block's note: why a nominal window is not covered, published once for the page. Null when both
-    /// windows are. A window has no baseline when no snapshot lies within a day of its cutoff, because the store is
-    /// younger than the window (the sentence a young store has always had) or has a gap there, or when the snapshot
-    /// nearest the cutoff sits outside the span its figure may cover (<see cref="GrowthBaselineReach"/>): a collector
-    /// whose latest snapshot is itself days old finds its baseline a day or two before it. Darling's twin words it identically.
+    /// The history block's note: why a nominal window is not covered. Null when both are. A window has no baseline when the store is
+    /// younger than the window, has a gap there, or the nearest snapshot sits outside <see cref="GrowthBaselineReach"/>. Darling's twin words it identically.
     /// </summary>
     internal static string? HistoryNote(ObjectSizeGrowthBaselineRow span)
     {
@@ -220,10 +212,8 @@ public sealed class McpObjectStatsTools
             : GrowthBaselineReach.OutOfReachClause(snapshot, latest, windowDays)!;
 
     /// <summary>
-    /// Why a row's growth figures are null, when they are (#3541 A12): the store has no snapshot old enough
-    /// for the window, or none within a day of its cutoff, or the nearest sits outside the span the window's figure may cover, or the snapshot
-    /// exists but this table was not in it (created since), or there is no span at all. Null when every figure
-    /// is defined, so the common row carries no note. Darling's twin words it identically.
+    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the cutoff, the nearest outside
+    /// the span, the table absent from the snapshot, or no span at all. Null when every figure is defined. Darling's twin words it identically.
     /// </summary>
     internal static string? GrowthNote(ObjectSizeGrowthBaselineRow r)
     {
@@ -325,7 +315,7 @@ public sealed class McpObjectStatsTools
                 user_lookups = r.UserLookups,
                 total_reads = r.TotalReads,
                 user_updates = r.UserUpdates,
-                last_user_access = r.LastUserAccess is { } lastAccess ? serverClock.ToUtc(lastAccess).ToString("o") : null
+                last_user_access = r.LastUserAccess is { } lastAccess ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(lastAccess)) : null
             });
 
             return JsonSerializer.Serialize(new
@@ -469,7 +459,7 @@ public sealed class McpObjectStatsTools
                    unstamped debt), taken on BOTH SKUs in one lane: the two get_object_locking bodies mirror
                    each other field-for-field, and #3876/#3877 fixed this half's anchor first. Every row
                    comes from ONE capture, so rows[0] is the stamp for all of them. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 objects_returned = rows.Count,
                 truncated,
                 /* #4198: no separate match-count query (unlike get_index_usage) -- BoundPage's over-fetch

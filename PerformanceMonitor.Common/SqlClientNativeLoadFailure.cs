@@ -12,10 +12,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// Recognises the failure where SqlClient's native network library (SNI) cannot load, and explains it (#6183).
-/// Windows cannot load a DLL whose full path is about 260 characters or longer, so an install in a deep folder makes
-/// every SQL Server connection throw "The type initializer for 'Microsoft.Data.SqlClient.TdsParser' threw an
-/// exception", which does not say why. Darling's connect log, <c>--validate-config</c>, the <c>add_servers</c>
-/// probe, and Lite's connection test and connect log all call <see cref="Describe"/>, so the wording lives here once.
+/// Windows cannot load a DLL whose full path is about 260 characters or longer, so a deep install folder makes
+/// every SQL Server connection throw an opaque TdsParser type initializer error.
 /// Plain strings and exception types only, so this project needs no SqlClient reference.
 /// </summary>
 public static class SqlClientNativeLoadFailure
@@ -27,9 +25,9 @@ public static class SqlClientNativeLoadFailure
     public const int LongPathThreshold = 200;
 
     /// <summary>
-    /// True when <paramref name="exception"/>, or an exception inside it, is a <see cref="TypeInitializationException"/>
-    /// for SqlClient's <c>TdsParser</c>, or a <see cref="DllNotFoundException"/> or <see cref="BadImageFormatException"/>
-    /// that names the SNI library.
+    /// True when <paramref name="exception"/> or an inner exception is a <see cref="TypeInitializationException"/>
+    /// for <c>TdsParser</c>, or a <see cref="DllNotFoundException"/> or <see cref="BadImageFormatException"/>
+    /// naming the SNI library.
     /// </summary>
     public static bool IsMatch(Exception? exception)
     {
@@ -52,8 +50,7 @@ public static class SqlClientNativeLoadFailure
     }
 
     /// <summary>
-    /// The explanation for a native-library load failure, or null when <paramref name="exception"/> is some other
-    /// failure and the caller keeps its own message.
+    /// The explanation for a native-library load failure, or null for any other failure.
     /// </summary>
     /// <param name="exception">The exception a connect attempt threw.</param>
     /// <param name="baseDirectory">The app's base directory, normally <see cref="AppContext.BaseDirectory"/>.</param>

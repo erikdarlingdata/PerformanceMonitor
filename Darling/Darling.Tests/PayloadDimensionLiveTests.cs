@@ -225,7 +225,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171A", queryText, planXml) }, ct, compressPlanContent: false);
 
             await using (var check = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 check.Parameters.AddWithValue(planDigest);
                 await using var reader = await check.ExecuteReaderAsync(ct);
@@ -242,7 +242,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171B", queryText, planXml) }, ct, compressPlanContent: true);
 
             await using (var still = new NpgsqlCommand(
-                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM collect.plan_content WHERE digest = $1", connection))
             {
                 still.Parameters.AddWithValue(planDigest);
                 await using var reader = await still.ExecuteReaderAsync(ct);
@@ -263,8 +263,14 @@ public sealed class PayloadDimensionLiveTests
         }
         finally
         {
+            /* #11583: this test's plan is routed content (a stamp in query_plan_dim_seen with a content_day and a row in plan_content, and no
+               query_plan_dim row). The server rows alone left that stamp on the shared store, and V298's foreign key refuses it when a later class
+               replays the ladder (DarlingPlanCorrectionLiveMigrationTests, FleetReadsAreBoundedLivePostgresTests: 23503 on query_plan_dim_seen_dim_fkey). */
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt));
+            {
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryPlanDimTable, planDigest, cleanupCt);
+            });
         }
     }
 
@@ -341,6 +347,72 @@ public sealed class PayloadDimensionLiveTests
         await transaction.CommitAsync(cancellationToken);
     }
 
+    /// <summary>The runner flushes the dimensions inside the batch's transaction, so a flush that fails takes the fact rows with
+    /// it: a stored row never carries a digest whose text or plan was not written (#1767). The failure here is a lock another
+    /// session holds on the text dimension past this session's lock timeout.</summary>
+    [Fact]
+    public async Task AFailedDimensionFlush_LeavesNoFactRowsFromTheRunnersBatch()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenMigratedStoreAsync(connectionString!, ct);
+        var (serverId, serverName) = NewServer();
+
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+            var config = new MonitoredServer { Name = serverName, Host = serverName };
+            var runtime = new ServerRuntime
+            {
+                Config = config,
+                ConnectionString = "Server=" + serverName,
+                Target = new CollectorTargetInfo(),
+                StorageName = serverName,
+                ServerId = serverId,
+            };
+            var collected = DateTime.UtcNow;
+            var context = new CollectorContext { ServerId = serverId, ServerName = serverName, CollectionTime = collected, Deltas = new CollectorDeltaCalculator() };
+            var rows = new List<QueryStatsCollector.Row> { NewRow("0xF1057", "SELECT /* " + serverName + " */ 1;", null) };
+            var write = typeof(DarlingCollectorRunner)
+                .GetMethod("WriteBatchAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .MakeGenericMethod(typeof(QueryStatsCollector.Row));
+            Task<int> WriteAsync() => (Task<int>)write.Invoke(runner, [connection, QueryStatsCollector.Instance, rows, runtime, collected, context, ct])!;
+
+            await using (var blocker = new NpgsqlConnection(connectionString))
+            {
+                await blocker.OpenAsync(ct);
+                await using var holding = await blocker.BeginTransactionAsync(ct);
+                await using (var hold = new NpgsqlCommand($"LOCK TABLE collect.{PayloadDimensions.QueryTextDimTable} IN EXCLUSIVE MODE", blocker, holding))
+                {
+                    await hold.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var impatient = new NpgsqlCommand("SET lock_timeout = '500ms'", connection))
+                {
+                    await impatient.ExecuteNonQueryAsync(ct);
+                }
+
+                await Assert.ThrowsAnyAsync<Exception>(WriteAsync);
+                await holding.RollbackAsync(ct);
+            }
+
+            Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+
+            /* The same batch with nothing in the way is stored, so the failure above was the lock. */
+            await WriteAsync();
+            Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt));
+        }
+    }
+
     private static QueryStatsCollector.Row NewRow(string queryHash, string? queryText, string? planXml)
         => new()
         {
@@ -363,8 +435,11 @@ public sealed class PayloadDimensionLiveTests
     private static async Task DeleteDimRowAsync(
         NpgsqlConnection connection, string dimTable, byte[] digest, CancellationToken cancellationToken)
     {
+        var routedContent = string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+            ? $"routed AS (DELETE FROM {PlanContentPartitions.ParentTable} WHERE digest = $1), "
+            : string.Empty;
         using var cleanup = new NpgsqlCommand(
-            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
+            $"WITH {routedContent}stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
         cleanup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
         await cleanup.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -535,12 +610,12 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(queryText, await ScalarAsync(
                 connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, textDigest));
             using (var read = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 read.Parameters.AddWithValue(planDigest);
                 await using var reader = await read.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
-                Assert.True(reader.IsDBNull(0), "query_plan_dim.query_plan_xml must be NULL on a row written since #2069");
+                Assert.True(reader.IsDBNull(0), "plan_content.query_plan_xml must be NULL on a row written since #2069");
                 Assert.Equal(planXml, PayloadDimensions.DecompressContent(reader.GetFieldValue<byte[]>(1)));
             }
 
@@ -605,7 +680,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(5L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             /* A SECOND collection of the same cached plan — the every-cycle repetition that made the inline
                payload 94% of the store — adds nothing. This is the ON CONFLICT path, across batches. */
@@ -614,7 +689,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(10L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             bodySucceeded = true;
         }
@@ -841,7 +916,7 @@ public sealed class PayloadDimensionLiveTests
             async Task<string> XmaxesAsync(byte[][] digests)
             {
                 await using var command = new NpgsqlCommand(
-                    "SELECT coalesce(string_agg(xmax::text, ',' ORDER BY digest), '') FROM query_plan_dim WHERE digest = ANY($1)", connection);
+                    "SELECT coalesce(string_agg(xmin::text || '/' || xmax::text, ',' ORDER BY digest), '') FROM collect.query_plan_dim_seen WHERE digest = ANY($1)", connection);
                 command.Parameters.Add(new NpgsqlParameter
                 { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = digests });
                 return (string)(await command.ExecuteScalarAsync(ct))!;
@@ -1334,7 +1409,7 @@ public sealed class PayloadDimensionLiveTests
            the whole COPY batch (#1614). The strip has to happen BEFORE the hash, or the digest keys bytes
            that were never stored and the dim lookup silently misses on every re-collection. */
         var raw = $"SELECT '\0nul-{serverName}\0' AS marker;";
-        var stripped = PgCollectorRowWriter.StripEmbeddedNuls(raw);
+        var stripped = PgCollectorRowWriter.StorableText(raw);
         Assert.DoesNotContain('\0', stripped);
         var strippedDigest = PayloadDimensions.Digest(stripped);
         Assert.NotEqual(strippedDigest, PayloadDimensions.Digest(raw));
@@ -1367,6 +1442,50 @@ public sealed class PayloadDimensionLiveTests
             {
                 await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
                 await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, strippedDigest, cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>One statement holding half a surrogate pair must not lose the batch it is collected with (#12893).</summary>
+    [Fact]
+    public async Task LoneSurrogatePayload_StoresTheWholeBatch_AndItsDigestKeysTheStoredBytes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), SkipReason);
+
+        var ct = TestContext.Current.CancellationToken;
+        var (serverId, serverName) = NewServer();
+
+        var raw = $"SELECT '\uD83D' AS marker /* {serverName} */;";
+        var stored = $"SELECT '\uFFFD' AS marker /* {serverName} */;";
+        var clean = $"SELECT 'clean' AS marker /* {serverName} */;";
+        var storedDigest = PayloadDimensions.Digest(stored);
+        var cleanDigest = PayloadDimensions.Digest(clean);
+
+        await using var connection = await OpenMigratedStoreAsync(connectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await WriteQueryStatsBatchAsync(
+                connection, serverId, serverName, DateTime.UtcNow,
+                new[] { NewRow("0xLONE", raw, null), NewRow("0xCLEAN", clean, null) }, ct);
+
+            Assert.Equal(2L, await ScalarAsync(
+                connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+            Assert.Equal(stored, await ScalarAsync(
+                connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, storedDigest));
+            Assert.Equal(clean, await ScalarAsync(
+                connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, cleanDigest));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, storedDigest, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, cleanDigest, cleanupCt);
             });
         }
     }
@@ -1441,9 +1560,15 @@ public sealed class PayloadDimensionLiveTests
             => (long)(await ScalarAsync(
                 observer, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId))!;
 
+        /* The plan dimension's content is in the day-partitioned collect.plan_content. */
+        static string ContentTable(string dimTable)
+            => string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+                ? PlanContentPartitions.ParentTable
+                : dimTable;
+
         async Task<long> ObservedDimRowsAsync(string dimTable, byte[] digest)
             => (long)(await ScalarAsync(
-                observer, $"SELECT COUNT(*) FROM {dimTable} WHERE digest = $1", ct, digest))!;
+                observer, $"SELECT COUNT(*) FROM {ContentTable(dimTable)} WHERE digest = $1", ct, digest))!;
 
         /* The property as a reader would state it: fact rows carrying a digest that resolves to nothing.
            Zero is the only acceptable answer at EVERY instant, which is why it is asked from the
@@ -1457,7 +1582,7 @@ public sealed class PayloadDimensionLiveTests
                  FROM query_stats AS f
                  WHERE f.server_id = $1
                  AND   f.{digestColumn} IS NOT NULL
-                 AND   NOT EXISTS (SELECT 1 FROM {dimTable} AS d WHERE d.digest = f.{digestColumn})
+                 AND   NOT EXISTS (SELECT 1 FROM {ContentTable(dimTable)} AS d WHERE d.digest = f.{digestColumn})
                  """,
                 ct, serverId))!;
 

@@ -86,6 +86,47 @@ if (-not $MsiUninstall) {
     if ($msiRefusal) { Write-Host $msiRefusal -ForegroundColor Red; exit 1 }
 }
 
+# #12009: stops the PostgreSQL left running from THIS install's own runtime folder after the service stopped, which a service that
+# did not stop it (its own process died first, or an older build adopted it) leaves behind. Only processes whose program is under
+# $RuntimeFolder count, so a postgres.exe from anywhere else is never looked at, and the stop is that runtime's pg_ctl stop for the
+# one store at $DataDirectory, never a kill by name. It waits a bounded time for the processes to go. Says what it did, and returns
+# 'none' (nothing of this install was running), 'stopped' or 'remaining' (still running, or pg_ctl could not be run). The process
+# list and the pg_ctl call are parameters so a test can stand in for the machine. Kept byte-identical in upgrade-darling.ps1 and
+# uninstall-darling.ps1.
+function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirectory, [int]$WaitSeconds = 60, [scriptblock]$GetProcesses = $null, [scriptblock]$RunPgCtl = $null) {
+    if (-not $GetProcesses) {
+        $GetProcesses = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'postgres.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Path = $_.ExecutablePath } }) }
+    }
+    # 'Continue' for the call: under 'Stop' Windows PowerShell 5.1 turns a line pg_ctl writes to stderr into a terminating error, and
+    # the wait below would never run for a server that is on its way out.
+    if (-not $RunPgCtl) { $RunPgCtl = { param($exe, $pgArgs) $ErrorActionPreference = 'Continue'; & $exe $pgArgs 2>&1 | ForEach-Object { Write-Host "  $_" }; $LASTEXITCODE } }
+    $prefix = [System.IO.Path]::GetFullPath($RuntimeFolder).TrimEnd('\') + '\'
+    $own = { @(& $GetProcesses | Where-Object { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) }
+    $running = @(& $own)
+    if ($running.Count -eq 0) { return 'none' }
+    Write-Host "PostgreSQL from this install's own runtime is still running ($($running.Count) process(es)), which the service did not stop. Stopping the store at $DataDirectory with pg_ctl stop -m fast..."
+    $pgCtl = Join-Path $prefix 'pgsql\bin\pg_ctl.exe'
+    $stopped = $false
+    try {
+        if (-not (Test-Path -LiteralPath $pgCtl)) { throw "$pgCtl does not exist" }
+        $exitCode = @(& $RunPgCtl $pgCtl @('stop', '-D', $DataDirectory, '-m', 'fast', '-w', '-t', "$WaitSeconds"))[-1]
+        if ($exitCode -ne 0) { Write-Host "pg_ctl stop exited with $exitCode." -ForegroundColor Yellow }
+        $deadline = (Get-Date).AddSeconds($WaitSeconds)
+        while ((Get-Date) -lt $deadline) {
+            if (@(& $own).Count -eq 0) { $stopped = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $stopped) { $stopped = (@(& $own).Count -eq 0) }
+    }
+    catch { Write-Host "Could not run pg_ctl stop ($($_.Exception.Message))." -ForegroundColor Yellow }
+    if ($stopped) {
+        Write-Host 'The PostgreSQL left running from this install is stopped.'
+        return 'stopped'
+    }
+    Write-Host "WARNING: PostgreSQL from this install is still running. Stop it by hand, then run this script again: & `"$pgCtl`" stop -D `"$DataDirectory`" -m fast -w" -ForegroundColor Yellow
+    return 'remaining'
+}
+
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne 'Stopped') {
@@ -268,6 +309,8 @@ function Remove-DarlingOperatorGroup([string]$groupName) {
 # store is not managed. Read with a regex, not ConvertFrom-Json, which Windows PowerShell 5.1 fails on darling.json's comments.
 $operatorConfigPath = Join-Path $PSScriptRoot 'darling.json'
 $operatorStoreFolder = $dataRoot
+# The data directory itself (#12009): what pg_ctl stop is given, and what the purge checks for a running server.
+$operatorDataDirectory = Join-Path $dataRoot 'pg'
 if (Test-Path -LiteralPath $operatorConfigPath -PathType Leaf) {
     try {
         $configText = (Get-Content -LiteralPath $operatorConfigPath -Raw -ErrorAction Stop) -split "`r?`n" | ForEach-Object { $_ -replace '(?<!:)//.*$', '' }
@@ -276,7 +319,8 @@ if (Test-Path -LiteralPath $operatorConfigPath -PathType Leaf) {
         $dataDirectory = [regex]::Matches($configText, '"dataDirectory"\s*:\s*"((?:[^"\\]|\\.)*)"')
         if ($managed.Count -gt 0 -and $managed[$managed.Count - 1].Groups[1].Value -eq 'false') { $operatorStoreFolder = $null }
         elseif ($dataDirectory.Count -gt 0 -and $dataDirectory[$dataDirectory.Count - 1].Groups[1].Value.Trim()) {
-            $operatorStoreFolder = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath([regex]::Unescape($dataDirectory[$dataDirectory.Count - 1].Groups[1].Value)).TrimEnd('\'))
+            $operatorDataDirectory = [System.IO.Path]::GetFullPath([regex]::Unescape($dataDirectory[$dataDirectory.Count - 1].Groups[1].Value)).TrimEnd('\')
+            $operatorStoreFolder = [System.IO.Path]::GetDirectoryName($operatorDataDirectory)
         }
     }
     catch { }
@@ -322,6 +366,24 @@ function Test-DarlingPurgeConfirmed([bool]$ConfirmPurge, [bool]$CannotAsk, [scri
     return ((& $ReadAnswer) -ceq 'DELETE')
 }
 
+# The service is stopped (or was never there), so any PostgreSQL still running from this install's own runtime folder was left by
+# a service process that died before it could stop it (#12009). It is stopped here, before the store folder is touched: a purge
+# cannot delete the folder under a running server, and a plain uninstall should not leave one running with nothing to stop it.
+# Only this install's own runtime, only this store, and never by name. -MsiUninstall runs this too (the package's uninstall action).
+$leftoverState = Stop-DarlingLeftoverStore (Join-Path $PSScriptRoot 'pg-runtime') $operatorDataDirectory
+
+# The postmaster on the store, whichever runtime it came from: a server this script does not stop still holds the folder.
+function Get-DarlingLivePostmasterId([string]$DataDirectory) {
+    try {
+        $first = Get-Content -LiteralPath (Join-Path $DataDirectory 'postmaster.pid') -TotalCount 1 -ErrorAction Stop
+        $id = [Math]::Abs([int64]"$first".Trim())
+        $process = Get-Process -Id $id -ErrorAction Stop
+        if ($process.ProcessName -ieq 'postgres') { return $id }
+    }
+    catch { }
+    return $null
+}
+
 if ($PurgeData) {
     $purgeDone = $true
     if (Test-Path $dataRoot) {
@@ -329,6 +391,14 @@ if ($PurgeData) {
         Write-Host "-PurgeData will DELETE $dataRoot - the ENTIRE PostgreSQL store (all collected history)," -ForegroundColor Yellow
         Write-Host 'the generated store credentials, and the service logs. This cannot be undone.' -ForegroundColor Yellow
         if (Test-DarlingPurgeConfirmed ([bool]$ConfirmPurge) ([bool]$MsiUninstall)) {
+            # Checked before anything is deleted, so a store that cannot be deleted is left whole, not half removed (#12009).
+            $holdingId = Get-DarlingLivePostmasterId $operatorDataDirectory
+            if ($leftoverState -eq 'remaining' -or $holdingId) {
+                $holder = if ($holdingId) { " (process $holdingId)" } else { '' }
+                Write-Host "ERROR: the store at $operatorDataDirectory is still in use by a running PostgreSQL$holder, so nothing was deleted." -ForegroundColor Red
+                Write-Host ("Stop that PostgreSQL (pg_ctl stop -D `"{0}`" -m fast -w, from the runtime it came from), then run this script again with -PurgeData." -f $operatorDataDirectory) -ForegroundColor Red
+                exit 1
+            }
             Remove-Item $dataRoot -Recurse -Force
             Write-Host 'Store, credentials, and logs deleted.'
         }

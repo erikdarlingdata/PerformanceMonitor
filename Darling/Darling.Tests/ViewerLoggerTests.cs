@@ -8,6 +8,9 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Text;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -21,9 +24,9 @@ namespace Darling.Tests;
 /// just the offending one. Mirrors <c>DarlingFileLoggerProviderTests.Flush_ALoneSurrogateInOneLine_StillWritesTheBatchsOtherLines</c>.
 ///
 /// <para><c>[Collection("viewer-logger-statics")]</c>: like <c>ViewerLogger</c> itself, this is a process-wide
-/// static singleton, so this is the named place a future class touching it should join. Nothing else does
-/// today. One test method by design: <see cref="ViewerLogger.Shutdown"/> stops logging until the next
-/// <see cref="ViewerLogger.Initialize"/>, so each test of its own initializes the logger first.</para>
+/// static singleton, so this is the named place a class touching it joins.
+/// <see cref="ViewerLogger.Shutdown"/> stops logging until the next <see cref="ViewerLogger.Initialize"/>,
+/// so each test initializes the logger first.</para>
 /// </summary>
 [Collection("viewer-logger-statics")]
 public sealed class ViewerLoggerTests : IDisposable
@@ -94,4 +97,51 @@ public sealed class ViewerLoggerTests : IDisposable
         Assert.True(at + 1 < lines.Length, "the continuation line never reached disk");
         Assert.Equal($"{LogLineText.ContinuationIndent}2026-01-01 00:00:00.000 [ERROR] [Forged] second.a.b", lines[at + 1]);
     }
+
+    [Fact]
+    public void Flush_WhileAnotherProcessHoldsTheFileForAppend_KeepsBothBatches()
+    {
+        /* #12590: a second Viewer writes the same daily file, so this handle stands in for it. */
+        var tag = Guid.NewGuid().ToString("N");
+        ViewerLogger.Initialize(_logDir);
+
+        using (var other = new FileInfo(ViewerLogger.GetCurrentLogFile()).Create(
+            FileMode.OpenOrCreate, FileSystemRights.AppendData | FileSystemRights.Synchronize, FileShare.ReadWrite,
+            bufferSize: 1, FileOptions.None, fileSecurity: null))
+        {
+            ViewerLogger.Info("Test", $"ours {tag}");
+            ViewerLogger.Flush();
+            other.Write(Encoding.UTF8.GetBytes($"theirs {tag}{Environment.NewLine}"));
+        }
+
+        var written = AllLogLines();
+        Assert.Single(written, l => l.EndsWith($"ours {tag}", StringComparison.Ordinal));
+        Assert.Single(written, l => l.EndsWith($"theirs {tag}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFailedWrite_IsKeptInOrder_AndALaterFlushWritesItOnce()
+    {
+        var tag = Guid.NewGuid().ToString("N");
+        ViewerLogger.Initialize(_logDir);
+
+        using (new FileStream(ViewerLogger.GetCurrentLogFile(), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            ViewerLogger.Info("Test", $"one {tag}");
+            ViewerLogger.Flush();
+        }
+
+        ViewerLogger.Info("Test", $"two {tag}");
+        ViewerLogger.Flush();
+        ViewerLogger.Flush();
+
+        Assert.Collection(
+            AllLogLines().Where(l => l.EndsWith(tag, StringComparison.Ordinal)),
+            l => Assert.EndsWith($"one {tag}", l, StringComparison.Ordinal),
+            l => Assert.EndsWith($"two {tag}", l, StringComparison.Ordinal));
+    }
+
+    /* Every day's file, oldest first: a run that crosses midnight writes two. */
+    private string[] AllLogLines() =>
+        Directory.GetFiles(_logDir, "*.log").Order(StringComparer.Ordinal).SelectMany(File.ReadAllLines).ToArray();
 }

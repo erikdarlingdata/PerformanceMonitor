@@ -12,9 +12,8 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The <see cref="ILogger"/> the Viewer hands to the storage readers that take one (#6654 review), so a best-effort step that gives up
-/// (the dropped-database read, <c>CurrentDatabaseScope</c>) lands in the Viewer's own log as a warning instead of vanishing.
-/// Warnings and worse only; the exception text rides the formatter's message.
+/// The <see cref="ILogger"/> the Viewer hands to storage readers that take one (#6654), so a best-effort step that gives up
+/// (the dropped-database read, <c>CurrentDatabaseScope</c>) logs a warning. Warnings and worse only.
 /// </summary>
 internal sealed class ViewerStoreLogger : ILogger
 {

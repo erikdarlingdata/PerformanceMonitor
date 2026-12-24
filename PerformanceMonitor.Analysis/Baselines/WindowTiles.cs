@@ -14,23 +14,16 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// #3653 A8 option B (lane L1c): the shared per-hour tile helpers every detector call site (24 of them,
-/// across the SQL Server store, the PostgreSQL target and Lite's DuckDB — design §2) uses, written ONCE
-/// here so the three surfaces cannot drift on the tile key expression, the whole-window fallback, the
-/// local-hour → UTC inversion, or the new fired-fact metadata keys.
+/// #3653 A8 option B: the shared per-hour tile helpers every detector call site uses across the SQL Server store, the PostgreSQL target and Lite's DuckDB,
+/// so the three surfaces cannot drift on the tile key expression, the whole-window fallback, the local-hour to UTC inversion or the fired-fact metadata keys.
 /// </summary>
 public static class WindowTiles
 {
     /// <summary>
-    /// The tile key expression: the window's local hour boundary. Runs byte-identical on PostgreSQL and
-    /// DuckDB, because <c>date_trunc('hour', timestamp)</c> is supported by both, and
-    /// <see cref="BaselineLocalClock.LocalCollectionTimeSql"/> already is (its own doc comment).
+    /// The tile key expression: the window's local hour boundary. Byte-identical on PostgreSQL and DuckDB.
     ///
-    /// <para>Binds <c>$4..$6</c> exactly as <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>
-    /// documents: the caller binds them from <see cref="BaselineBucketMap.WindowClock"/> — the ANALYSIS
-    /// window's clock — NEVER from the baseline's own cached clock, because a DST step can fall inside a
-    /// short analysis window without falling inside, or falling at the same instant within, the longer
-    /// cached 30-day baseline window (design §1).</para>
+    /// <para>Binds <c>$4..$6</c> as <see cref="BaselineLocalClock.LocalCollectionTimeSql"/> documents, from <see cref="BaselineBucketMap.WindowClock"/> (the ANALYSIS
+    /// window's clock) and NEVER from the baseline's cached clock, because a DST step can fall inside a short analysis window and not the cached 30-day one.</para>
     /// </summary>
     public const string LocalHourSql = "date_trunc('hour', " + BaselineLocalClock.LocalCollectionTimeSql + ")";
 
@@ -42,33 +35,21 @@ public static class WindowTiles
     public const string CollectionSpanSecondsColumn = "tile_span_seconds";
 
     /// <summary>
-    /// #8293: the two coverage columns every tiled statement appends after its own columns — the tile's distinct
-    /// collection instants and the seconds from its first instant to its last, both measured from the rows' own
-    /// <c>collection_time</c> — so <see cref="ReadTile"/> fills <see cref="WindowTile.Collections"/> and
-    /// <see cref="WindowTile.CollectionSpan"/> for every family without moving any family's ordinal contract.
-    /// Counts instants, not rows, because the I/O families carry several file rows per collection. Runs on
-    /// PostgreSQL and DuckDB alike. Every tiled statement's FROM exposes <c>collection_time</c>, since the tile
-    /// key <see cref="LocalHourSql"/> is built over it, and sees every collection the collector wrote: a statement
-    /// that filters rows on activity keeps that filter on its value aggregates, or joins the collections it would
-    /// drop back in, so an idle hour the collector wrote every minute is still a covered hour and only the active
-    /// rows are samples.
+    /// #8293: the two coverage columns every tiled statement appends after its own columns, the tile's distinct collection instants and the seconds from its
+    /// first instant to its last, so <see cref="ReadTile"/> fills <see cref="WindowTile.Collections"/> and <see cref="WindowTile.CollectionSpan"/> without moving any
+    /// family's ordinal contract. Instants, not rows, because the I/O families carry several file rows per collection. Every tiled statement's FROM must expose
+    /// <c>collection_time</c> and see every collection the collector wrote: a statement that filters rows on activity keeps that filter on its value aggregates
+    /// (or joins the dropped collections back in), so an idle hour the collector wrote is still a covered hour.
     /// </summary>
     public const string CoverageColumnsSql =
         "COUNT(DISTINCT collection_time) AS " + CollectionsColumn + @",
        extract(epoch FROM (date_trunc('second', MAX(collection_time)) - date_trunc('second', MIN(collection_time)))) AS " + CollectionSpanSecondsColumn;
 
     /// <summary>
-    /// The whole-window aggregate the never-blind fallback feeds to today's <c>EvaluateZScore</c> when no
-    /// tile can be scored (design §1's "Never-blind rule", <c>AnomalyGate.EvaluateTiles</c> null): peak is the
-    /// max of the tiles' peaks, mean is the samples-weighted mean, samples is the sum, <see cref="WindowTile.PeakTimeUtc"/>
-    /// is the max-peak tile's (a tie goes to the LATER tile), and <see cref="WindowTile.LocalHour"/> is the
-    /// earliest tile's.
-    ///
-    /// <para>An empty list, or a list whose samples sum to zero, returns <c>default</c> with
-    /// <c>Samples == 0</c> — the caller treats that exactly as today's early "no data" return.</para>
-    ///
-    /// <para>The aggregate carries no coverage (<see cref="WindowTile.Collections"/> 0): it is judged by the
-    /// whole-window gate, which the tile gate's coverage rule decides whether to reach.</para>
+    /// The whole-window aggregate the never-blind fallback feeds to <c>EvaluateZScore</c> when no tile can be scored (<c>AnomalyGate.EvaluateTiles</c> null): peak is the max
+    /// of the tiles' peaks, mean is the samples-weighted mean, samples is the sum, <see cref="WindowTile.PeakTimeUtc"/> is the max-peak tile's (a tie goes to the LATER tile)
+    /// and <see cref="WindowTile.LocalHour"/> is the earliest tile's. An empty list, or samples summing to zero, returns <c>default</c> with <c>Samples == 0</c>.
+    /// The aggregate carries no coverage (<see cref="WindowTile.Collections"/> 0).
     /// </summary>
     public static WindowTile WholeWindow(IReadOnlyList<WindowTile> tiles)
     {
@@ -117,16 +98,9 @@ public static class WindowTiles
     }
 
     /// <summary>
-    /// Inverts <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>: the local hour, mapped back to the UTC instant it
-    /// came from. Tries <c>local − OffsetBeforeMinutes</c> first, and accepts it when the result is before
-    /// <see cref="LocalClockWindow.TransitionAtUtc"/>; otherwise uses <c>local − OffsetAfterMinutes</c>.
-    ///
-    /// <para><b>Fall-back ambiguity.</b> A repeated local hour (the fall-back DST transition) maps to its
-    /// FIRST occurrence — the earlier, before-offset instant — because that candidate is tried first and
-    /// accepted whenever it lands before the transition.</para>
-    ///
-    /// <para>Returns Kind Unspecified, as naive UTC — the same convention every other UTC instant in this
-    /// codebase carries.</para>
+    /// Inverts <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>: the local hour mapped back to the UTC instant it came from. Tries <c>local - OffsetBeforeMinutes</c>
+    /// first and accepts it when it is before <see cref="LocalClockWindow.TransitionAtUtc"/>, else uses <c>local - OffsetAfterMinutes</c>. A repeated local hour (fall back)
+    /// therefore maps to its FIRST occurrence. Returns naive UTC, Kind Unspecified.
     /// </summary>
     public static DateTime LocalHourToUtc(DateTime localHour, LocalClockWindow clock)
     {
@@ -140,11 +114,8 @@ public static class WindowTiles
     }
 
     /// <summary>
-    /// Adds exactly the seven tile keys the design's §1 "New keys" list names to a fired fact's metadata:
-    /// <c>tile_local_hour</c>, <c>tile_day_of_week</c>, <c>tile_start_ticks</c>, <c>tiles_scored</c>,
-    /// <c>tiles_fired</c>, <c>window_peak</c> and <c>window_samples_total</c>. Does NOT write the existing
-    /// keys (<c>peak_*</c>, <c>baseline_*</c>, <c>deviation_sigma</c> and so on) — the detectors keep
-    /// writing those, from the worst tile and its bucket.
+    /// Adds the seven tile keys to a fired fact's metadata: <c>tile_local_hour</c>, <c>tile_day_of_week</c>, <c>tile_start_ticks</c>, <c>tiles_scored</c>,
+    /// <c>tiles_fired</c>, <c>window_peak</c> and <c>window_samples_total</c>. The existing keys (<c>peak_*</c>, <c>baseline_*</c>, <c>deviation_sigma</c>) stay with the detectors.
     /// </summary>
     public static void AddTileMetadata(
         IDictionary<string, double> metadata,
@@ -164,14 +135,9 @@ public static class WindowTiles
     }
 
     /// <summary>
-    /// Builds one <see cref="WindowTile"/> from a data row. DBNull peak or mean becomes 0; DBNull samples
-    /// becomes 0; a negative <paramref name="peakTimeOrdinal"/>, or a DBNull cell there, means no peak
-    /// time. Uses <see cref="Convert.ToDouble(object)"/> and <see cref="Convert.ToInt64(object)"/> because
-    /// Npgsql and DuckDB hand back different numeric CLR types for the same SQL numeric column — this
-    /// works for both <c>NpgsqlDataReader</c> and <c>DuckDBDataReader</c>.
-    /// <para>#8293: the two coverage columns (<see cref="CollectionsColumn"/>, <see cref="CollectionSpanSecondsColumn"/>)
-    /// are read by NAME, because <see cref="CoverageColumnsSql"/> appends them after each family's own columns and
-    /// no family's ordinal contract moves. A row without them, or with DBNull there, leaves
+    /// Builds one <see cref="WindowTile"/> from a data row. DBNull peak, mean or samples becomes 0, and a negative <paramref name="peakTimeOrdinal"/> or a DBNull cell there
+    /// means no peak time. Uses <see cref="Convert.ToDouble(object)"/> and <see cref="Convert.ToInt64(object)"/> because Npgsql and DuckDB return different CLR numeric types.
+    /// <para>#8293: the coverage columns (<see cref="CollectionsColumn"/>, <see cref="CollectionSpanSecondsColumn"/>) are read by NAME. A row without them leaves
     /// <see cref="WindowTile.Collections"/> at 0, and the gate does not score such a tile.</para>
     /// </summary>
     public static WindowTile ReadTile(
@@ -213,14 +179,9 @@ public static class WindowTiles
     }
 
     /// <summary>
-    /// #8293: the collector's cadence as the window's own tiles measure it — the mean gap between consecutive
-    /// collection instants in the FULLEST tile, the one holding the most distinct instants (at least
-    /// <paramref name="minCollections"/>, never fewer than two), ties to the shorter gap. The fullest, for two
-    /// reasons: a gap inside a tile can only stretch that tile's mean gap, and the fullest tile has the fewest gaps;
-    /// and a sparse tile's instants can sit seconds apart (a collector restart, a run-now) without saying anything
-    /// about the cadence — read from such a tile, a few seconds would price every full hour as uncovered and leave
-    /// the window blind. <c>null</c> when no tile holds enough instants to measure one, which leaves every tile's
-    /// coverage unknown.
+    /// #8293: the collector's cadence as the window's own tiles measure it: the mean gap between consecutive collection instants in the FULLEST tile (at least
+    /// <paramref name="minCollections"/>, never fewer than two), ties to the shorter gap. The fullest tile has the fewest stretched gaps, and a sparse tile's instants can sit
+    /// seconds apart (a collector restart, a run-now) and would price every full hour as uncovered. <c>null</c> when no tile holds enough instants to measure one.
     /// </summary>
     public static TimeSpan? CollectionCadence(IReadOnlyList<WindowTile> tiles, int minCollections)
     {

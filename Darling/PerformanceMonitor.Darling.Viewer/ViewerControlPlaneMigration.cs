@@ -16,29 +16,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The one-time import of a pre-Stage-3b viewer's OPERATIONAL settings (the alert engine, automated analysis,
-/// SMTP + Teams/Slack delivery, and the MCP toggle) out of the now-severed <c>viewer-settings.json</c>
-/// (<see cref="ViewerAppSettings"/>) into the control-plane store. Stage 3b makes the store the source of
-/// truth for what the running service honors; this carries a viewer's existing customizations across so they
-/// keep taking effect without re-entering them — the operational twin of <see cref="ViewerServerMigration"/>
-/// (which carried the SERVER definitions).
-///
-/// <para><b>Defaults-only, no clobber.</b> A section is imported ONLY when the store's copy is still at the
-/// V17 seed defaults (the operator has NOT configured it service-side via darling.json) AND the viewer's copy
-/// actually differs from those defaults (there is a real customization to carry). So a store an operator
-/// already tuned is never overwritten, and a fresh viewer with nothing customized writes nothing (no spurious
-/// <c>config_version</c> bump). <b>Runs once.</b> A marker file guards it after a clean pass. Read-only seats
-/// and a disconnected viewer skip it (nothing to write); a <see cref="ViewerReadOnlyException"/> mid-pass
-/// leaves the marker unwritten so a later writable run finishes.</para>
-///
-/// <para><b>Secrets.</b> The SMTP password is read from Windows Credential Manager (the old viewer-local vault)
-/// and sealed to the service's published key for the host, port, SSL flag and user name it is written with (#5366); the
-/// Teams/Slack URLs (also formerly in the vault) carry as the store's plain-text channel URLs. So the SMTP
-/// secret path is Windows-only; the alert/analysis/MCP imports are platform-independent.</para>
-///
-/// <para><b>Schedules.</b> There is deliberately NO schedule import: the Darling viewer never had a local
-/// collector-schedule editor (it was an informational panel before Stage 3b), so there is no source to carry —
-/// an un-customized store already collects on the shared <c>CollectorScheduleDefaults</c>, which is the intent.</para>
+/// One-time import of an older viewer's OPERATIONAL settings (alerting, analysis, SMTP and Teams/Slack, MCP toggle) from
+/// <see cref="ViewerAppSettings"/> into the control-plane store, twin of <see cref="ViewerServerMigration"/>.
+/// <para>No clobber: a section is imported only when the store is still at the V17 seed defaults and the viewer differs.
+/// A marker is written after a clean pass. Read-only seats and a disconnected viewer skip, and a
+/// <see cref="ViewerReadOnlyException"/> leaves the marker unwritten for a later run.</para>
+/// <para>The SMTP password comes from Windows Credential Manager (Windows only) and is sealed to the service's key for its host,
+/// port, SSL flag and user (#5366). Teams/Slack URLs stay plain text. There is no schedule import.</para>
 /// </summary>
 public sealed class ViewerControlPlaneMigration
 {
@@ -66,10 +50,9 @@ public sealed class ViewerControlPlaneMigration
     public bool AlreadyMigrated => File.Exists(_markerPath);
 
     /// <summary>
-    /// Imports every still-default store section the viewer has a customization for, then writes the marker. A
-    /// no-op (returns 0) when the viewer is disconnected, connected read-only, or already migrated. Returns the
-    /// number of sections actually written (0–3). A <see cref="ViewerReadOnlyException"/> mid-pass stops
-    /// without marking done, so a later writable run retries.
+    /// Imports every still-default store section the viewer has a customization for, then writes the marker. Returns 0 when the
+    /// viewer is disconnected, read-only or already migrated, else the sections written. A <see cref="ViewerReadOnlyException"/>
+    /// mid-pass stops without marking done, so a later writable run retries.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public async Task<int> MigrateAsync(ViewerDataService? dataService, CancellationToken cancellationToken = default)
@@ -175,9 +158,9 @@ public sealed class ViewerControlPlaneMigration
     }
 
     /// <summary>
-    /// Seals the viewer's old SMTP password into <paramref name="row"/> for the host, port, SSL flag and user name the row
-    /// carries (#5366). There is no window to ask in, so a changed key is refused rather than put to the user. A password
-    /// that cannot be stored (invalid text) is left out and logged, without its value.
+    /// Seals the old SMTP password into <paramref name="row"/> for the host, port, SSL flag and user name the row carries (#5366).
+    /// With no window to ask in, a changed key is refused. A password that cannot be stored (invalid text) is left out and logged
+    /// without its value.
     /// </summary>
     internal static async Task<SmtpSealOutcome> SealSmtpPasswordAsync(
         ViewerDataService dataService, NotificationRow row, string? smtpPassword, CancellationToken cancellationToken)
@@ -209,9 +192,9 @@ public sealed class ViewerControlPlaneMigration
     }
 
     /// <summary>
-    /// Seals the Teams and Slack webhook URLs the migration moves, for the settings row and each channel's proxy (#5366), with
-    /// the service's key (no window to ask in, as for the SMTP password). With no key the section waits for a later run
-    /// (<see cref="SmtpSealOutcome.NoKey"/>). A URL that cannot be stored (invalid text) is left out and logged, without its value.
+    /// Seals the Teams and Slack webhook URLs for the settings row and each channel's proxy (#5366), with the service's key. With
+    /// no key the section waits for a later run (<see cref="SmtpSealOutcome.NoKey"/>). A URL that cannot be stored is left out
+    /// and logged without its value.
     /// </summary>
     internal static async Task<SmtpSealOutcome> SealWebhookValuesAsync(
         ViewerDataService dataService, NotificationRow row, CancellationToken cancellationToken)
@@ -317,11 +300,9 @@ public sealed class ViewerControlPlaneMigration
     }
 
     /// <summary>
-    /// Projects the viewer's SMTP/webhook app settings + the vault secrets onto a store row (pure — pinned by
-    /// tests). A DISABLED channel writes EMPTY key fields (SMTP host/from/to; a webhook URL) so the service —
-    /// which derives enablement from non-empty fields — treats it as off; an enabled channel carries its
-    /// values. The SMTP password is not part of the projection: <see cref="SealSmtpPasswordAsync"/> seals it once the
-    /// row's host, port, SSL flag and user name are known.
+    /// Projects the viewer's SMTP and webhook settings plus the vault secrets onto a store row (pure). A DISABLED channel writes
+    /// EMPTY key fields (SMTP host/from/to, a webhook URL) because the service derives enablement from non-empty fields. The SMTP
+    /// password is sealed separately by <see cref="SealSmtpPasswordAsync"/> once the row's host, port, SSL flag and user are known.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static NotificationRow BuildNotificationRow(ViewerAppSettings s, string teamsUrl, string slackUrl)

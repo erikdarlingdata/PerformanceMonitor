@@ -411,6 +411,62 @@ public sealed class InvestigationRequestEventsLiveTests
         });
     }
 
+    /// <summary>#9259: the MCP events poll over the real store hands a request filed after its cursor to a subscriber, with the row
+    /// <c>list_investigation_requests</c> returns as its data, and the next poll from the cursor it answered repeats nothing.</summary>
+    [Fact]
+    public async Task TheEventsPoll_OverTheStore_DeliversAFiledRequestOnceWithTheListRow()
+    {
+        await RunAsync(async (store, _, ct) =>
+        {
+            Task<System.Text.Json.Nodes.JsonObject> Poll(string? cursor) => PollEventsAsync(store, () => _now, cursor, ct);
+
+            var start = await Poll(null);
+            Assert.Empty(start["events"]!.AsArray());
+
+            _now = T0.AddSeconds(10);
+            var id = (await store.OpenOrJoinAsync(Alert(_now, "High CPU"), ct)).RequestId!.Value;
+            var answer = await Poll((string)start["cursor"]!);
+            var again = await Poll((string)answer["cursor"]!);
+
+            var data = Assert.Single(answer["events"]!.AsArray())!["data"]!.AsObject();
+            Assert.Equal(id.ToString(), (string)data["request_id"]!);
+            Assert.Equal("srv-7", (string)data["server_name"]!);
+            Assert.Equal("open", (string)data["state"]!);
+            Assert.Empty(again["events"]!.AsArray());
+        });
+    }
+
+    /// <summary>#9259 review: the request-id filter of the shared list read. With two requests open, a read for either id alone
+    /// returns that one and not the other, and a read on another server is empty.</summary>
+    [Fact]
+    public async Task ListByIds_ReturnsOnlyTheRequestedIds_AndHonoursTheServerFilter()
+    {
+        await RunAsync(async (store, _, ct) =>
+        {
+            var first = (await store.OpenOrJoinAsync(Alert(T0, "High CPU"), ct)).RequestId!.Value;
+            _now = T0.AddSeconds(10);
+            var second = (await store.OpenOrJoinAsync(Alert(_now, "Blocking Detected") with { Family = "blocking" }, ct)).RequestId!.Value;
+            Assert.NotEqual(first, second);
+
+            /* The older request alone: with no id filter the list's newest-first LIMIT 1 would hand back the newer one. */
+            var onlyFirst = await store.ListByIdsAsync([first], null, ct);
+            var onlySecond = await store.ListByIdsAsync([second], null, ct);
+            var both = await store.ListByIdsAsync([first, second], null, ct);
+            var otherServer = await store.ListByIdsAsync([first, second], ServerId + 1, ct);
+
+            Assert.Equal(first, Assert.Single(onlyFirst).RequestId);
+            Assert.Equal(second, Assert.Single(onlySecond).RequestId);
+            Assert.Equal(2, both.Count);
+            Assert.Empty(otherServer);
+        });
+    }
+
+    private static async Task<System.Text.Json.Nodes.JsonObject> PollEventsAsync(
+        InvestigationRequestStore store, Func<DateTime> now, string? cursor, CancellationToken ct) =>
+        (System.Text.Json.Nodes.JsonObject)await DarlingMcpInvestigationEvents.PollAsync(
+            new System.Text.Json.Nodes.JsonObject { ["name"] = DarlingMcpInvestigationEvents.EventName, ["cursor"] = cursor },
+            store.OpenedSinceAsync, store.ListByIdsAsync, (_, _) => Task.FromResult(ServerId), (json, _) => Task.FromResult(json), now, ct);
+
     /// <summary>The delivery pass, with the service's real signal, wakes a long-poll parked on its cursor for an event the
     /// sweep journaled (the sweep itself wakes nobody), and the waiter answers that event alone.</summary>
     [Fact]

@@ -98,6 +98,8 @@ VALUES ($1, $2, $3, $4, $5, $6)",
         Assert.False(outage.Signals.HasData);
 
         Assert.Equal(1, collecting.Signals.CollectionRuns);
+        /* #3525: the sweep rates the span it read, not a calendar day. */
+        Assert.Equal(spanEnd - spanStart, collecting.Signals.Window);
         Assert.True(collecting.Signals.HasData);
 
         var composition = FleetSweepEngine.Compose(

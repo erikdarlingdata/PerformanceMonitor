@@ -15,6 +15,7 @@
  *   #/store-health      — the monitoring store's own table and index health (#8787)
  *   #/server/{name}     — one server's detail (Overview)
  *   #/server/{name}/{tab} — one server's detail, opened on a named sub-tab (pages/server-tabs.js)
+ *   #/pg-query?server=<name>&queryid=<id>&database=<db> — one PostgreSQL statement: its series, waits, plans and findings (#12273)
  *   #/alerts            — fleet-wide Alert History
  *   #/investigations    — agent investigation requests, their reports and journal (#5904)
  *   #/proposals         — server actions an agent proposed, and the two presses that approve one (#7109)
@@ -43,6 +44,7 @@ import { el, mount, apiGet, apiGetFleetShell, setPollRender, readTool, localTime
 import { startFrontDoor as startFrontDoorIn, refreshPicker, rememberStore, frontDoorStores, isKnownStore, locateServer, ambiguousStrip, locateFailureStrip } from "./store-picker.js";
 import { initAccountMenu, getMe } from "./account-menu.js";
 import { makeScrollReset } from "./scroll-reset.js";
+import { holdForUnsavedEdits, keepEditsAfterSessionExpiry } from "./unsaved-edits.js";
 import { renderFleet } from "./pages/fleet.js";
 import { renderAg } from "./pages/ag.js";
 import { renderSweeps } from "./pages/sweeps.js";
@@ -58,6 +60,8 @@ import { renderViewList, renderView, currentViewRefresh, onViewRefreshChange, cl
 import { REFRESH_CHOICES, PAGE_REFRESH_CHOICES, nextRefreshDelayMs, isBackedOff, defaultRefreshChoice, refreshLabel, loadPageRefreshChoice, savePageRefreshChoice, PAGE_REFRESH_KEY } from "./refresh-policy.js";
 import { buildPageRefreshControl } from "./refresh-control.js";
 import { renderTriage } from "./pages/triage.js";
+import { renderPgQuery } from "./pages/pg-query.js";
+import { pgQueryRoute } from "./pages/pg-query-link.js";
 import { renderEditor } from "./editor.js";
 import { renderNotebookEditor } from "./notebook.js";
 import { renderAlertEditor } from "./alert-editor.js";
@@ -109,6 +113,9 @@ export function currentRoute() {
     const q = h.indexOf("?");
     return { name: "triage", query: q >= 0 ? h.slice(q + 1) : "" };
   }
+  /* #12273: one PostgreSQL statement. The query rides in the hash like the triage link's, and the queryid stays text. */
+  const pgQuery = pgQueryRoute(h);
+  if (pgQuery) return pgQuery;
   if (h.startsWith("#/alerts")) return { name: "alerts" };
   if (h === "#/investigations" || h === "#/investigations/") return { name: "investigations" };
   /* #/investigations?request=<id> (#6979) — the link a report notice carries: that one request, its report and its agent changes. */
@@ -169,6 +176,7 @@ const locatedStore = new Map();
 function routeServerName(r) {
   if (r.name === "server" && r.param) return r.param;
   if (r.name === "finops" && r.param) return r.param;
+  if (r.name === "pgQuery" && r.server) return r.server;
   return null;
 }
 
@@ -288,6 +296,7 @@ export const ROUTE_RENDERERS = {
   alertEditor: (m, r) => renderAlertEditor(m, r.id, r.template),
   admin: (m, r, o) => renderAdmin(m, r.tab, o),
   triage: (m, r) => renderTriage(m, r.query),
+  pgQuery: (m, r) => renderPgQuery(m, r),
   views: (m, r, o) => renderViewList(m, o),
   view: (m, r, o) => renderView(m, r.id, o),
   editor: (m, r) => renderEditor(m, r.id),
@@ -310,7 +319,7 @@ export const ROUTE_RENDERERS = {
  * that card's last-fetched payload instead of re-fetching (the profile it reports changes rarely — a hardware
  * or version change, never per-tick). Every other renderX() call below still ignores it.
  */
-const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "jobHistory", "investigations"]);
+const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "jobHistory", "investigations", "pgQuery"]);
 const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "job-history", "investigations"]);
 
 /* The shell's scope verdict for one route. Only a session that says scoped gates anything: it hides every nav link outside
@@ -322,6 +331,8 @@ export function scopeVerdict(session, routeName) {
 }
 
 function route(opts) {
+  if (holdForUnsavedEdits()) return;
+
   /* The session-expired takeover owns the DOM from the moment it fires until the operator signs in again —
      see showSignedOutState/onSessionExpired below (#4187). hashchange keeps calling this (a stray click, the
      back button), and re-dispatching to a page here would just start a fresh round of reads that fail the
@@ -404,12 +415,19 @@ let lastStoreFleets = null;
 
 async function refreshStoreSidebar() {
   const list = frontDoorStores();
-  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await apiGetFleetShell(s.name) })));
+  /* #11998: the alert badge, the store size and the ping do not need a fleet roll-up, so they start with the page's own reads and do
+     not wait for the slowest store's fleet read (the Promise.all below). */
+  refreshAttention(readTool).then(() => paintSidebar());
+  refreshStatusExtras();
+  /* #11998: only two of the fleet reads run at once, the rest wait in the order asked, so the current store's read is asked first and is
+     never the one that waits (the page and the status bar read its roll-up). The stores are still drawn in the list's order. */
+  const current = currentStore();
+  const reads = new Map([...list.filter((s) => s.name === current), ...list.filter((s) => s.name !== current)].map((s) => [s, apiGetFleetShell(s.name)]));
+  const groups = await Promise.all(list.map(async (s) => ({ store: s, res: await reads.get(s) })));
   lastStoreFleets = groups;
   const own = groups.find((g) => g.store.name === currentStore());
   lastSidebarFleet = own && own.res.kind === "data" ? own.res : null;
-  if (lastSidebarFleet) refreshAttention(readTool).then(() => paintSidebar());
-  else updateStatusBar(null);
+  if (!lastSidebarFleet) updateStatusBar(null);
   paintSidebar();
 }
 
@@ -440,7 +458,8 @@ function paintSidebar() {
   if (frontDoor()) {
     if (!lastStoreFleets) return;
     paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
-    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null);
+    /* The extras (size, ping) were started with the refresh above, so a repaint does not ask for them again. */
+    updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null, false);
     return;
   }
   const res = lastSidebarFleet;
@@ -589,7 +608,8 @@ async function refreshStatusExtras() {
   statusSeat = seatLabel(session);
   statusBuild = session && typeof session.build === "string" && session.build !== "" ? session.build : null;
   statusCollection = state;
-  renderStatusBar();
+  /* #11998: they can land before the first fleet roll-up, when there is no bar to draw yet (it would flash "Fleet unavailable"). */
+  if (statusFleet) renderStatusBar();
 }
 
 /* The quiet build item, last on the bar so it sits in the same place on every page. */
@@ -664,10 +684,10 @@ function notePageUpdated(ms) {
   if (statusFleet) renderStatusBar();
 }
 
-function updateStatusBar(d) {
+function updateStatusBar(d, withExtras = true) {
   statusFleet = d || null;
   renderStatusBar();
-  if (d) refreshStatusExtras();
+  if (d && withExtras) refreshStatusExtras();
 }
 
 /* ─────────────────────────── refresh loop ─────────────────────────── */
@@ -819,7 +839,7 @@ function refreshShell() {
    discard an in-progress edit, or waste a read against a page opened to read once), and neither is a page whose
    own last render's reads are still outstanding (#4191): a poll landing mid-load would fire every one of its
    panel reads a second time on top of the first, which is exactly what doubled audit_config on the Config tab.
-   #7935: the shell's reads (the sidebar's fleet read, the view list, the AG probe) count in the same read count, so
+   #7935: the shell's reads (the view list, the AG probe; not the sidebar's fleet reads, #11998) count in the same read count, so
    each caller asks hasInFlightReads() BEFORE refreshShell() starts this tick's reads, and the answer reflects only
    what the PREVIOUS render left running. The page then renders in the same pass as the shell, and its /api/fleet
    joins the sidebar's request (#3895) instead of following it a tick later as a second roll-up. The
@@ -904,6 +924,7 @@ function showSignedOutState(message, login) {
   mount(serverList, []);
   mount(viewList, []);
   mount(statusbar, el("span", { class: "sb-item muted", text: "Signed out" }));
+  if (keepEditsAfterSessionExpiry()) return;
   mount(main, el("div", { class: "strip error", role: "alert" }, [
     (message || "Your session is no longer valid.") + " ",
     el("a", {

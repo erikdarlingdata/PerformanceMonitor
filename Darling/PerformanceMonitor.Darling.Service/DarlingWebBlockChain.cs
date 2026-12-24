@@ -21,9 +21,8 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// #6292: the web's "Block chain" read, <c>get_block_chain</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>): the Blocking page's row action asks for the lead-blocker tree of
-/// one blocked-process row. The tree is the Viewer's own, built by the shared reconstruction (<see cref="PgBlockChainRead"/>);
-/// this class only keys the read by the row and writes the model as JSON.
+/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>). The lead-blocker tree comes from the shared
+/// <see cref="PgBlockChainRead"/>, this class keys the read by the row and writes the model as JSON.
 /// </summary>
 internal static class DarlingWebBlockChain
 {

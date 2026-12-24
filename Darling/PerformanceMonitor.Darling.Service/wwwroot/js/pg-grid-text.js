@@ -130,3 +130,25 @@ export function evictionNoteShort(data) {
   return "pg_stat_statements dropped its least-used entries " + n.toLocaleString("en-US") + (n === 1 ? " time" : " times") +
     " in this window, so a rarely run statement may be missing and the totals can read low. A higher pg_stat_statements.max helps, and it needs a restart.";
 }
+
+/**
+ * #12055: the Top Waits header hint, worded by the answer's `waits_source.instrument` (the pg_wait_sampling extension's samples, or the service's own one-second
+ * snapshots), so a reader knows what the sampled waits are. Any other or absent instrument keeps the plain wording.
+ */
+export function pgTopWaitsHint(data) {
+  const base = "Sampled wait events of this statement, each with its share of the statement's samples. Sampled, so a ranking and not a duration.";
+  const instrument = data && data.waits_source && typeof data.waits_source === "object" ? data.waits_source.instrument : null;
+  if (instrument === "extension_sampled") return base + " Sampled by the pg_wait_sampling extension.";
+  if (instrument === "service_sampled") return base + " Sampled by the service's own one-second snapshots of the server's sessions.";
+  return base;
+}
+
+/**
+ * #12055: the one line under Top Query Shapes when Performance Insights holds waits for the window (`waits_source.performance_insights.status` is `not_joined`). It says
+ * the rows exist, never that Performance Insights is on. Null for every other status and for an answer with none.
+ */
+export function pgInsightsNotJoinedLine(data) {
+  const insights = data && data.waits_source && typeof data.waits_source === "object" ? data.waits_source.performance_insights : null;
+  if (!insights || insights.status !== "not_joined") return null;
+  return "Performance Insights has waits for this window, listed with their Query IDs under Sampled Waits. The Top Waits here are the sampler's.";
+}

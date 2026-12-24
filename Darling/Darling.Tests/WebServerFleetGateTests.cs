@@ -69,7 +69,9 @@ public sealed class WebServerFleetGateTests
     {
         if (!TryRun("allFleetsHeld", out var r)) return;
         var before = r.GetProperty("beforeFleet");
-        Assert.Equal(3, before.GetProperty("fleet").GetInt32());
+        /* The sidebar keeps two roll-ups in flight and asks for the third when one ends (#11998). */
+        Assert.Equal(2, before.GetProperty("fleet").GetInt32());
+        Assert.Equal(3, r.GetProperty("afterFleet").GetProperty("fleet").GetInt32());
         Assert.True(Reads(before) > 0, "no server read left while the three roll-ups were out");
         Assert.Equal(1, before.GetProperty("catalog").GetInt32());
     }

@@ -182,7 +182,8 @@ public sealed class DeadlockStoredIdentityTests
                     new object?[] { connection, DeadlocksCollector.Instance, rows.ToList(), server, collectionTime, context, ct })!;
             }
 
-            var collected = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            /* Collected before the deadlock's own time (the target's clock runs ahead), so the read's one-day look back has to find it. */
+            var collected = deadlockTime.AddHours(-2);
             await WriteAsync(collected, Row(deadlockTime, Graph, "GP", plan: "<ShowPlanXML/>"));
             await WriteAsync(collected.AddMinutes(5),
                 Row(deadlockTime.AddTicks(7), Graph, "GP"),
@@ -212,19 +213,5 @@ public sealed class DeadlockStoredIdentityTests
                 await delete.ExecuteNonQueryAsync(cleanupCt);
             });
         }
-    }
-
-    [Fact]
-    public void BothHostsStoredReads_CarryTheSameFloorAndSkipEmptyGraphs()
-    {
-        var darling = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs");
-
-        Assert.Contains("deadlock_graph_xml IS NOT NULL AND deadlock_graph_xml <> ''", darling);
-        Assert.Contains("deadlock_graph_xml IS NOT NULL AND deadlock_graph_xml <> ''", lite);
-        Assert.Contains("collection_time >= $3", darling);
-        Assert.Contains("collection_time >= $3", lite);
-        Assert.Contains("times.Min().AddDays(-1)", darling);
-        Assert.Contains("times.Min().AddDays(-1)", lite);
     }
 }

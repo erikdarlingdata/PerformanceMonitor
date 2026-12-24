@@ -16,9 +16,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #5988 part B: "Resource use by tag" for one server or all servers, the twin of Lite's <c>QueryTagUsageWindow</c>. One table per section (plan cache,
-/// Query Store, procedures, blocking reports, blocking snapshots, deadlocks), never added together. Read-only: the figures come from
-/// <see cref="ViewerDataService.GetQueryTagRollupDataAsync"/>, shaped by <see cref="QueryTagUsageView"/>.
+/// #5988 part B: "Resource use by tag" for one server or all, the twin of Lite's <c>QueryTagUsageWindow</c>. One read-only
+/// table per section, never added together. Figures: <see cref="ViewerDataService.GetQueryTagRollupDataAsync"/>, shaped by <see cref="QueryTagUsageView"/>.
 /// </summary>
 public sealed class QueryTagUsageWindow : Window
 {
@@ -31,7 +30,7 @@ public sealed class QueryTagUsageWindow : Window
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
     private readonly StackPanel _tables = new();
     private IReadOnlyList<Storage.QueryTagNode> _tags = [];
-    private bool _loading;
+    private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
 
     public QueryTagUsageWindow(ViewerDataService data, DarlingServer here, Func<Task<List<DarlingServer>>> fleet)
     {
@@ -74,63 +73,60 @@ public sealed class QueryTagUsageWindow : Window
         Loaded += async (_, _) => await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => _reads.ReadNewestAsync(ReadAsync, Draw, ex => _message.Text = $"Could not read resource use by tag: {ex.Message}");
+
+    /// <summary>One read's answer. <paramref name="Sentence"/> is the whole answer when it is set.</summary>
+    private sealed record Answer(QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, Dictionary<int, string> NotCollected,
+        Dictionary<int, string>? QueryStoreNotCollected, string? Sentence);
+
+    private async Task<Answer> ReadAsync()
     {
-        if (_loading)
+        var allServers = _scope.SelectedIndex == 1;
+        var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
+        var servers = allServers ? await _fleet() : [_here];
+        var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
+        var end = DateTime.UtcNow;
+        var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end);
+
+        /* #7374: every server is read first, in both scopes (a server whose registry row says PostgreSQL but that holds SQL Server rows keeps
+           them). Only a server the read found no rows for is asked the engine question: a PostgreSQL server has none of these sources, so it
+           reads not_collected with the engine reason. If every server in scope is such a server, the reason is the whole answer. */
+        var notCollected = QueryTagUsageView.NotCollectedReasons(servers, data);
+        /* #12363: a PostgreSQL target reads not_collected in the six SQL Server sections, but it has its own PostgreSQL table, so a scope that holds one is not answered by the engine reason alone. */
+        if (notCollected.Count == scope.Count && !scope.Any(s => data.PgServerIds?.Contains(s.Id) == true))
         {
+            return new Answer(data, scope, allServers, notCollected, null, notCollected[scope[0].Id]);
+        }
+
+        /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence. A scope that is all not-collected servers keeps the engine reason (#7374) ahead of this. */
+        if (QueryTagUsageText.NoTagsAnswer(data.Tags.Count) is { } noTags)
+        {
+            return new Answer(data, scope, allServers, notCollected, null, noTags);
+        }
+
+        /* #7376: Query Store alone reads not_collected for a readable secondary Darling does not collect it from, with get_query_store_top's reason. */
+        return new Answer(data, scope, allServers, notCollected, await _data.GetQueryStoreNotCollectedAsync(data, servers, notCollected), null);
+    }
+
+    private void Draw(Answer answer)
+    {
+        if (_tag.Items.Count <= 1)
+        {
+            _tags = answer.Data.Tags;
+            var choices = QueryTagUsageView.Choices(_tags);
+            _tag.ItemsSource = choices;
+            _tag.SelectedItem = QueryTagUsageView.AllChoice;
+        }
+
+        if (answer.Sentence is not null)
+        {
+            _message.Text = answer.Sentence;
+            _tables.Children.Clear();
             return;
         }
 
-        _loading = true;
-        try
-        {
-            var allServers = _scope.SelectedIndex == 1;
-            var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
-            var servers = allServers ? await _fleet() : [_here];
-            var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
-            var end = DateTime.UtcNow;
-            var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end);
-
-            if (_tag.Items.Count <= 1)
-            {
-                _tags = data.Tags;
-                var choices = QueryTagUsageView.Choices(_tags);
-                _tag.ItemsSource = choices;
-                _tag.SelectedItem = QueryTagUsageView.AllChoice;
-            }
-
-            /* #7374: every server is read first, in both scopes (a server whose registry row says PostgreSQL but that holds SQL Server rows keeps
-               them). Only a server the read found no rows for is asked the engine question: a PostgreSQL server has none of these sources, so it
-               reads not_collected with the engine reason. If every server in scope is such a server, the reason is the whole answer. */
-            var notCollected = QueryTagUsageView.NotCollectedReasons(servers, data);
-            if (notCollected.Count == scope.Count)
-            {
-                _message.Text = notCollected[scope[0].Id];
-                _tables.Children.Clear();
-                return;
-            }
-
-            /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence. A scope that is all not-collected servers keeps the engine reason (#7374) ahead of this. */
-            if (QueryTagUsageText.NoTagsAnswer(data.Tags.Count) is { } noTags)
-            {
-                _message.Text = noTags;
-                _tables.Children.Clear();
-                return;
-            }
-
-            var filter = QueryTagUsageView.FilterFor(data.Tags, _tag.SelectedItem as string);
-            /* #7376: Query Store alone reads not_collected for a readable secondary Darling does not collect it from, with get_query_store_top's reason. */
-            var queryStoreNotCollected = await _data.GetQueryStoreNotCollectedAsync(data, servers, notCollected);
-            Render(QueryTagUsageView.Build(data, scope, allServers, filter, notCollected: notCollected, queryStoreNotCollected: queryStoreNotCollected));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _message.Text = $"Could not read resource use by tag: {ex.Message}";
-        }
-        finally
-        {
-            _loading = false;
-        }
+        var filter = QueryTagUsageView.FilterFor(answer.Data.Tags, _tag.SelectedItem as string);
+        Render(QueryTagUsageView.Build(answer.Data, answer.Scope, answer.AllServers, filter, notCollected: answer.NotCollected, queryStoreNotCollected: answer.QueryStoreNotCollected));
     }
 
     private void Render(QueryTagUsageResult result)

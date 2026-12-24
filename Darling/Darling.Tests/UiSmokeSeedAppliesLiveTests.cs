@@ -140,7 +140,29 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 * 360, await CountAsync("collect.pg_wait_stats", pg));
         Assert.Equal(6 * 36, await CountAsync("collect.pg_statement_stats", pg));
         Assert.Equal(6, await CountAsync("collect.pg_statement_text", pg));
-        Assert.Equal(3 * 72, await CountAsync("collect.collection_log", pg));
+        Assert.Equal((3 * 72) + 7, await CountAsync("collect.collection_log", pg));
+        Assert.Equal(360 * 5, await CountAsync("collect.pg_connection_stats", pg));
+        Assert.Equal(10, await CountAsync("collect.pg_server_config", pg));
+        Assert.Equal(61 * 2, await CountAsync("collect.pg_database_size_stats", pg));
+        Assert.Equal(66, await CountAsync("collect.pg_host_stats", pg));
+        Assert.Equal(360, await CountAsync("collect.pg_cpu_utilization", pg));
+        Assert.Equal(72 * 2, await CountAsync("collect.pg_wait_sampling", pg));
+        Assert.Equal(9, await CountAsync("collect.pg_progress", pg));
+        Assert.Equal(36 * 3, await CountAsync("collect.pg_function_stats", pg));
+        Assert.Equal(36 * 3, await CountAsync("collect.pg_replication_slot_stats", pg));
+        Assert.Equal(72 * 3, await CountAsync("collect.pg_replication_stats", pg));
+        Assert.Equal(72, await CountAsync("collect.pg_standby_stats", pg));
+        Assert.Equal(72 * 2, await CountAsync("collect.pg_autovacuum_workers", pg));
+        Assert.Equal(72, await CountAsync("collect.pg_disk_usage", pg));
+        Assert.Equal(6, await CountAsync("collect.pg_sequence_capacity", pg));
+        Assert.Equal(31 * 2, await CountAsync("collect.pg_wraparound_stats", pg));
+        Assert.Equal(3, await CountAsync("collect.pg_wraparound_tables", pg));
+        Assert.Equal(72, await CountAsync("collect.pg_write_stats", pg));
+        Assert.Equal(3, await CountAsync("collect.pg_index_gaps", pg));
+        Assert.Equal(36 * 3, await CountAsync("collect.pg_io_stats", pg));
+        Assert.Equal(1, await CountAsync("collect.pg_blocking_edges", pg));
+        Assert.Equal(1, await CountAsync("collect.pg_deadlocks", pg));
+        Assert.Equal(3, await CountAsync("collect.pg_log_events", pg));
         Assert.Equal(4, await CountAsync("collect.servers", "engine_kind IN ('sqlserver', 'postgres')"));
 
         /* #7590: the service writes every failed connect onto the registry row. The seed's trigger keeps the three columns as seeded, so the

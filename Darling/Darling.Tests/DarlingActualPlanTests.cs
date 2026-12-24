@@ -894,6 +894,10 @@ public sealed class ActualPlanCaptureLoopTests
             return Task.FromResult(_set < _sets.Count);
         }
 
+        public string GetName(int ordinal) => ColumnName;
+
+        public string ColumnName { get; init; } = ActualPlanExecutor.PlanColumnName;
+
         public string? GetStringValue(int ordinal) => _sets[_set].Rows[_row];
     }
 

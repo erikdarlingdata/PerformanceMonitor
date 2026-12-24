@@ -11,14 +11,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The decision behind <see cref="PgTargetFactKeys.ConfigStatStatementsEviction"/>: pg_stat_statements evicting
-/// statements is a finding when the eviction passes were seen in at least <see cref="MinEvictingHours"/> of the
-/// last <see cref="WindowHours"/> hourly windows and none of those windows held a statements-epoch change (a reset
-/// restarts the counter, so a count taken across one says nothing about capacity).
+/// The decision behind <see cref="PgTargetFactKeys.ConfigStatStatementsEviction"/>: a finding when eviction passes
+/// were seen in at least <see cref="MinEvictingHours"/> of the last <see cref="WindowHours"/> hourly windows and none
+/// held a statements-epoch change (a reset restarts the counter).
 ///
-/// <para>An hour with no <c>statements_dealloc=</c> measure is UNKNOWN, not zero: it counts toward neither side.
-/// The rule counts only known evicting hours, so three known evicting hours are enough even when the other hours
-/// are unknown, and a window with no known hour never fires.</para>
+/// <para>An hour with no <c>statements_dealloc=</c> measure is unknown, not zero: it counts toward neither side.</para>
 /// </summary>
 public static class EvictionFinding
 {

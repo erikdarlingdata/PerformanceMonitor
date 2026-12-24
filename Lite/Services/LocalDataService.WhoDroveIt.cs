@@ -18,9 +18,8 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The DuckDB reads behind <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and <c>get_query_pileups</c> (#6114), the Lite twins of
-/// Darling's <c>DarlingWhoDroveItReader</c> (#6072). Every figure keeps the store's precision: DuckDB timestamps carry microseconds and
-/// nothing here cuts them. Ordering follows Darling's, with NULLS LAST spelled out on every key (PostgreSQL's ascending default), so a tie
-/// or a NULL sorts the same way on both products.
+/// Darling's <c>DarlingWhoDroveItReader</c> (#6072). Figures keep the store's microsecond precision. Ordering follows Darling's, with
+/// NULLS LAST on every key (PostgreSQL's ascending default), so a tie or a NULL sorts the same on both products.
 /// </summary>
 public partial class LocalDataService
 {
@@ -33,8 +32,8 @@ public partial class LocalDataService
     /// <summary>
     /// CPU per database over the statement stats, grouped (database, query_hash) first and summed second, so a statement that ran under
     /// several plans is one statement. $1 server_id, $2/$3 window, $4 cap on databases. The server total is a window function over every
-    /// database BEFORE the cap, so a share is a share of the server and not of the page. The procedure stats ride beside it for the
-    /// databases on the page only; they are the SAME work the statement stats count and are never added to them.
+    /// database BEFORE the cap, so a share is of the server, not the page. The procedure stats ride beside it for the
+    /// databases on the page and are the SAME work the statement stats count, so they are never added to them.
     /// </summary>
     private static readonly string[] CpuByDatabaseTables = ["query_stats", "procedure_stats"];
 
@@ -174,20 +173,12 @@ ORDER BY p.rk";
     public sealed record CallerStatement(string QueryHash, long Samples, long Requests, double CpuMs, string? QueryText);
 
     /// <summary>
-    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id, $2/$3
-    /// window, $4 groups on the page, $5 statements per group. A snapshot carries its request's CUMULATIVE cpu_time_ms and
-    /// total_elapsed_time_ms at each capture, so each request counts ONCE, at its largest figure over its captures, and the groups sum
-    /// those. A request is a session_id plus its start (collection_time minus total_elapsed_time_ms, cut to the second: the table has no
-    /// request start column, and the start jitters by a few milliseconds between captures). A start within that jitter of a second
-    /// boundary can land in two buckets and count the request twice, the price of a key with no request id; the same trade Darling's
-    /// twin makes. A request that runs several statements adds its figure to each statement's per-hash total, so the per-statement
-    /// figures can add up to more than the caller's. <c>elapsed_ms</c> is cut to the window at each capture (#8090): the lesser of the cumulative
-    /// figure and the milliseconds from the window start to the capture, so a request that began before the window counts only the elapsed
-    /// inside it (the start key is still derived from the uncut figure). WAITFOR shells are dropped, as get_active_queries drops them, and so is
-    /// the sp_server_diagnostics session (#8090), the health-check request that runs for the life of the instance, matched as the
-    /// long-running-query alert matches it, on the wait type (it usually sits in SP_SERVER_DIAGNOSTICS_SLEEP) and on the statement text (it
-    /// also does Extended Events work, where the wait alone misses it): left in, its elapsed takes the whole of <c>total_elapsed_ms</c>. The totals are window
-    /// functions over every group BEFORE the cap, so a share is a share of the window.
+    /// Active-query snapshots grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id, $2/$3 window, $4 groups,
+    /// $5 statements per group. CPU and elapsed are cumulative, so each request counts ONCE at its largest capture. A request is session_id
+    /// plus start (collection_time minus total_elapsed_time_ms, cut to the second), so jitter at a second boundary can count one twice, as
+    /// in Darling's twin. A multi-statement request adds to each statement, so those can exceed the caller's total. <c>elapsed_ms</c> is
+    /// cut to the window (#8090). WAITFOR shells and sp_server_diagnostics are dropped (#8090), matched like the
+    /// long-running-query alert (wait type and text). Totals are window functions over every group BEFORE the cap.
     /// </summary>
     internal const string LoadByCallerSql = $@"
 WITH snap AS (
@@ -429,9 +420,8 @@ ORDER BY p.sessions DESC NULLS LAST, p.collection_time DESC NULLS LAST, p.query_
         string? BlockingSql, string? Database);
 
     /// <summary>
-    /// For each time asked, the DMV blocking snapshot (<c>dmv_blocking_snapshots</c>, the always-on collector that writes rows only while
-    /// something is blocked) nearest to it within <paramref name="toleranceSeconds"/> either side; a tie goes to the earlier snapshot.
-    /// Returns (asked time, snapshot time). One read lists the distinct snapshot times across the asked span, the choice is made here.
+    /// For each time asked, the nearest <c>dmv_blocking_snapshots</c> row (written only while something is blocked) within
+    /// <paramref name="toleranceSeconds"/> either side, a tie going to the earlier snapshot. Returns (asked time, snapshot time).
     /// </summary>
     public async Task<Dictionary<DateTime, DateTime>> GetNearestBlockingSnapshotsAsync(int serverId, IReadOnlyCollection<DateTime> times, int toleranceSeconds)
     {

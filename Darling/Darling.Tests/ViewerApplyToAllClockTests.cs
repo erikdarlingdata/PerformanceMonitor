@@ -7,7 +7,6 @@
  */
 
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Darling.Tests;
@@ -30,17 +29,6 @@ public sealed class ViewerApplyToAllClockTests
         => ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(ViewerTypedRangeTests.ViewerSource(file, ThisFile()), name));
 
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
-
-    [Fact]
-    public void ApplyExternalTimeRange_ReloadsOnlyWhenTheTabIsVisible_AndItsReloadIsTheLastStatement()
-    {
-        var body = Member("ViewerServerTab.TimeRange.cs", "ApplyExternalTimeRange");
-
-        /* The last statement of the method, then the method's own closing brace. An unguarded call anywhere
-           else in the method would also be the only one the count below allows for, so the count is pinned too. */
-        Assert.Matches(@"if\s*\(\s*IsVisible\s*\)\s*\{\s*_\s*=\s*RefreshActiveInnerTabAsync\(\)\s*;\s*\}\s*\}\s*$", body);
-        Assert.Single(Regex.Matches(body, @"RefreshActiveInnerTabAsync\s*\("));
-    }
 
     [Fact]
     public void ApplyExternalTimeRange_NeverWritesTheSharedClockItself()

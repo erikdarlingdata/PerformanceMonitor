@@ -87,8 +87,8 @@ public static class AppliedChangeRules
 
     /// <summary>
     /// #10536: whether a class's changes on a store deliver far below their ceilings: at least <see cref="FarBelowMinimumMeasured"/>
-    /// measured changes with a ceiling and a finite median delivered fraction under <see cref="FarBelowFraction"/>. A class
-    /// <see cref="IsJudged"/> leaves out is never far below, whatever this answers.
+    /// measured changes with a ceiling and a finite median delivered fraction under <see cref="FarBelowFraction"/>.
+    /// A class <see cref="IsJudged"/> leaves out is never far below.
     /// </summary>
     public static bool IsFarBelow(int measuredWithCeiling, double? medianDeliveredFraction) =>
         measuredWithCeiling >= FarBelowMinimumMeasured
@@ -136,10 +136,9 @@ public sealed record AppliedChangeHour(DateTime HourUtc, double? MeanCoresUsed, 
 public sealed record AppliedChangeSpan(DateTime StartUtc, DateTime EndUtc);
 
 /// <summary>
-/// What the caller reads for one server (#10536): the changed server or a control candidate. <paramref name="EngineKind"/> is the
-/// registry's engine word. <paramref name="Hours"/> cover the before and after windows, <paramref name="CpuCounts"/> are the server's CPU
-/// count samples. <paramref name="AppliedChangesUtc"/> are the applied times of the server's applied changes, other than the one being
-/// measured. <paramref name="ChangeWindows"/> are the declared change windows whose server list names it.
+/// What the caller reads for one server (#10536): the changed server or a control candidate. <paramref name="Hours"/> cover the before
+/// and after windows. <paramref name="AppliedChangesUtc"/> are the applied times of the server's other applied changes.
+/// <paramref name="ChangeWindows"/> are the declared change windows whose server list names it.
 /// </summary>
 public sealed record AppliedChangeServer(
     int ServerId,
@@ -167,12 +166,11 @@ public sealed record AppliedChangeWindow(DateTime AppliedAtUtc, DateTime BeforeS
 /// <summary>One server left out of the control set, with the rule that left it out.</summary>
 public sealed record AppliedChangeExclusion(int ServerId, string Reason);
 
-/// <summary>The control set chosen at start (#10536). <paramref name="NotMeasuredReason"/> is set when the changed server is unmeasurable
-/// already at start, and then <paramref name="Members"/> is null. Otherwise <paramref name="Members"/> are the chosen server ids in
-/// server_id order, possibly fewer than the minimum, and <paramref name="Excluded"/> gives every other candidate's reason.
-/// <paramref name="SameEngineCandidates"/> counts the candidates that pass rules 1 and 2 (another server with the changed server's engine
-/// and Azure SQL Database flag), before the other rules and the cap. It leaves the changed server out, so the store's servers of that
-/// engine and flag are SameEngineCandidates + 1, which a reply compares with <see cref="AppliedChangeRules.ServersNeeded"/>.</summary>
+/// <summary>The control set chosen at start (#10536). <paramref name="NotMeasuredReason"/> is set, and <paramref name="Members"/> null,
+/// when the changed server is unmeasurable at start. Otherwise <paramref name="Members"/> are the chosen server ids in server_id order,
+/// possibly fewer than the minimum, and <paramref name="Excluded"/> gives every other candidate's reason.
+/// <paramref name="SameEngineCandidates"/> counts the candidates with the changed server's engine and Azure SQL Database flag (rules 1
+/// and 2), not counting the changed server, so a reply compares SameEngineCandidates + 1 with <see cref="AppliedChangeRules.ServersNeeded"/>.</summary>
 public sealed record AppliedChangeControlSet(
     AppliedChangeWindow Window,
     string? NotMeasuredReason,
@@ -181,18 +179,12 @@ public sealed record AppliedChangeControlSet(
     int SameEngineCandidates);
 
 /// <summary>
-/// The answer for one applied change (#10536). <paramref name="State"/> is measuring, measured or unmeasured. Measuring and unmeasured
-/// carry no means, ratio or effect, only the reason and the counts: <paramref name="ControlsChosen"/>, <paramref name="ControlCount"/>
-/// (n, the members left after the drops), <paramref name="Dropped"/>, <paramref name="PairedHours"/> and
-/// <paramref name="CountedAfterHours"/>. Measured carries B and A (<paramref name="BeforeMeanCores"/>, <paramref name="AfterMeanCores"/>),
-/// m (<paramref name="MedianRatio"/>), the effect in cores (negative is cores saved), its percent, its percent of the box, and the 80% band.
-/// <paramref name="EffectPercent"/> is null when m is 0, since a percent of a zero counterfactual has no meaning, and the effect in cores
-/// and the band stand. <paramref name="WithinNoise"/> is true when the band holds 0, within
-/// <see cref="AppliedChangeRules.ZeroTolerance"/> of the before mean. The members are judged only for too_few_controls and measured: an
-/// answer unmeasured for an earlier reason has <paramref name="ControlCount"/> 0 and no <paramref name="Members"/>, and a measuring one
-/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of servers other than the changed one with its
-/// engine and Azure SQL Database flag (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>). A reply compares SameEngineCandidates + 1 with
-/// <see cref="ServersNeeded"/>, and <paramref name="ControlCount"/> with <see cref="AppliedChangeRules.MinimumControls"/>.
+/// The answer for one applied change (#10536): <paramref name="State"/> is measuring, measured or unmeasured, and only measured
+/// carries means, ratio and effect. <paramref name="BeforeMeanCores"/> and <paramref name="AfterMeanCores"/> are B and A,
+/// <paramref name="MedianRatio"/> is m, a negative effect is cores saved, and <paramref name="EffectPercent"/> is null when m is 0.
+/// <paramref name="WithinNoise"/> is true when the 80% band holds 0, within <see cref="AppliedChangeRules.ZeroTolerance"/> of B.
+/// Members are judged only for too_few_controls and measured. <paramref name="SameEngineCandidates"/> is compared with
+/// <see cref="ServersNeeded"/>, <paramref name="ControlCount"/> with <see cref="AppliedChangeRules.MinimumControls"/>.
 /// </summary>
 public sealed record AppliedChangeEffect(
     string State,
@@ -237,17 +229,14 @@ public static class AppliedChangeEffectEngine
     }
 
     /// <summary>
-    /// The control set at start, from data before the applied time only. A candidate qualifies when it is not the changed server, has
-    /// its engine and Azure SQL Database flag, is enabled, has <see cref="AppliedChangeRules.CoverageHours"/> before-window hours with a
-    /// value, had no CPU count change between the before window's start and the applied time (by the samples and by the counted hours),
-    /// has a before-window mean of at least <see cref="AppliedChangeRules.CoreFloor"/> cores (by <see cref="BelowFloor"/>), has no
-    /// applied change of its own and is named by no change window inside <c>[before start, after end)</c>. Candidates are taken in
-    /// server_id order up to
-    /// <see cref="AppliedChangeRules.ControlCap"/>, so a resumed pass picks the same set. A PostgreSQL changed server, or one whose CPU
-    /// count changed inside the before window, is unmeasured at start with no set. The samples rule is over time, not hour buckets, so
-    /// a resize and revert between the hour start and a mid-hour applied time is a box change at start, though that hour is in neither
-    /// window: a resize and a revert are two count changes beside the change, and the engine does not judge whether the revert restored
-    /// the workload. The same pair after the applied time in that hour is a box change at measurement.
+    /// The control set, chosen from data before the applied time only. A candidate is another server with the same engine and Azure
+    /// SQL Database flag, enabled, with <see cref="AppliedChangeRules.CoverageHours"/> before-window hours with a value, no CPU count
+    /// change between that window's start and the applied time, a before mean at or above <see cref="AppliedChangeRules.CoreFloor"/>
+    /// (<see cref="BelowFloor"/>), no applied change of its own and no change window naming it in <c>[before start, after end)</c>.
+    /// Candidates are taken in server_id order up to <see cref="AppliedChangeRules.ControlCap"/>, so a resumed pass picks the same set.
+    /// <para>A PostgreSQL changed server, or one with a CPU count change in the before window, is unmeasured at start with no set.
+    /// Count changes are judged over time, not hour buckets: a resize and revert around a mid-hour applied time counts, at start
+    /// if before it and at measurement if after.</para>
     /// </summary>
     public static AppliedChangeControlSet SelectControls(AppliedChangeServer changed, IReadOnlyList<AppliedChangeServer> candidates, DateTime appliedAt)
     {
@@ -291,15 +280,13 @@ public static class AppliedChangeEffectEngine
     }
 
     /// <summary>
-    /// The answer at <paramref name="now"/> for the change applied at <paramref name="appliedAt"/> on <paramref name="changed"/>, against
-    /// the set chosen at start (<paramref name="controlServerIds"/>) and the members as read now (<paramref name="controls"/>; a member
-    /// not among them was removed from the registry). A member is dropped, never replaced, when it was removed, has fewer than
-    /// <see cref="AppliedChangeRules.CoverageHours"/> after-window hours, its CPU count changed in <c>[applied, after end)</c> or its
-    /// counted hours do not share one count, it has an applied change of its own or a change window naming it inside the window, it has
-    /// fewer paired hours than the coverage, or its paired before mean is below the floor (a ratio needs a before mean the floor holds).
-    /// Until <see cref="AppliedChangeWindow.SettledAtUtc"/> the state is measuring with the counted after hours and no number, unless the
-    /// engine or a CPU count change already makes it unmeasured. <paramref name="sameEngineCandidates"/> is the start's
-    /// <see cref="AppliedChangeControlSet.SameEngineCandidates"/>, carried into the answer.
+    /// The answer at <paramref name="now"/> for the change applied at <paramref name="appliedAt"/> on <paramref name="changed"/>,
+    /// against the set chosen at start (<paramref name="controlServerIds"/>) as read now (<paramref name="controls"/>, an absent one
+    /// is gone from the registry). A member is dropped, never replaced, when removed, short of <see cref="AppliedChangeRules.CoverageHours"/>
+    /// after-window or paired hours, its CPU count changed in <c>[applied, after end)</c>, it has an applied change or change window
+    /// of its own in the window, or its paired before mean is below the floor. Before <see cref="AppliedChangeWindow.SettledAtUtc"/>
+    /// the state is measuring with no number, unless the engine or a CPU count change already makes it unmeasured.
+    /// <paramref name="sameEngineCandidates"/> comes from <see cref="AppliedChangeControlSet.SameEngineCandidates"/>.
     /// </summary>
     public static AppliedChangeEffect Measure(
         AppliedChangeServer changed, IReadOnlyList<int>? controlServerIds, IReadOnlyList<AppliedChangeServer> controls, DateTime appliedAt, DateTime now,

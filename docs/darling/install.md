@@ -166,6 +166,8 @@ A `Configuration is invalid:` block lists literal problems for each field. Fix t
 
 This command connects as you, the console user, and not as the service account. For `"auth": "integrated"` servers, a `[PASS]` proves reachability and a well-formed config. The grants that matter at runtime belong to the service account. The per-server connect lines in step 7 are the real proof.
 
+A server whose SQL password is saved in the store (added in the web dashboard, through MCP or in the Viewer) is opened with the password key file, which the command reads itself. Run the command from an elevated prompt (an Administrator prompt on Windows, or as root or the service's own account on Linux). From a console that cannot read the key, that server's line says the command could not read the password key, and the command exits with code `1`. `--drop-xe-sessions` reads the key the same way.
+
 ## Step 6: Install the service
 
 The easy way is to double-click `Install-Darling.cmd` in the install folder. It asks Windows for administrator rights and runs the script with the execution policy bypassed for that one run only. The policy of your machine does not change, and there is nothing to unblock. Any arguments pass through (`Install-Darling.cmd -Network`).
@@ -705,6 +707,12 @@ sc create "PerformanceMonitor Darling" binPath= "\"C:\Program Files\PerformanceM
 ```
 
 The installer script does not set failure actions, so this path does not set them either.
+
+`install-darling.ps1` (which the MSI also runs) and `upgrade-darling.ps1` set the service's preshutdown time-out to 155 seconds (#11703). The service stops the bundled PostgreSQL when Windows asks it to prepare for a shutdown, and Windows waits only 10 seconds for that by default. The service gives its own stop up to 140 seconds, which is the worker's drains and flushes (up to 50 seconds) and the store's stop (up to 90 seconds), and the extra 15 seconds are for the process to exit. `sc.exe` has no switch for the time-out. A hand install adds the registry value below, which Windows reads at its next restart, and `upgrade-darling.ps1` later sets it at once.
+
+```
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\PerformanceMonitor Darling" /v PreshutdownTimeout /t REG_DWORD /d 155000 /f
+```
 
 9. Create the operator group. Use this exact description. `uninstall-darling.ps1 -PurgeData` removes only a group that has it. If the group already exists, skip this command.
 

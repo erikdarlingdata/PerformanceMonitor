@@ -46,6 +46,19 @@ public sealed class McpHelpersTruncateTests
     }
 
     /// <summary>
+    /// <see cref="McpHelpers.TruncateAtWord"/> keeps text up to a word end, and cuts as <see cref="McpHelpers.Truncate"/>
+    /// does when the limit holds no word end (no whitespace, or only whitespace at the start): it never keeps nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("ab cd efgh", 8, "ab cd")]
+    [InlineData(" abcdefghijkl", 6, " abcde")]
+    [InlineData("abcdefghijkl mn", 6, "abcdef")]
+    public void TruncateAtWord_KeepsTheTextBeforeTheLastWordEnd_AndSomeTextWhenThereIsNone(string value, int maxLength, string kept)
+    {
+        Assert.Equal(McpHelpers.Truncate(kept + "|", kept.Length), McpHelpers.TruncateAtWord(value, maxLength));
+    }
+
+    /// <summary>
     /// The shared cut keeps the #3625 rule: on every input it keeps exactly what
     /// <see cref="WebhookAlertService.SlackCutLength"/> keeps. The inputs mix ASCII, CR LF, accents, emoji with
     /// modifiers and joiners, flags, a prepended mark and bare combining marks, at every limit from 0 to past the end.

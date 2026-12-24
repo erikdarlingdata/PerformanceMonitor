@@ -24,16 +24,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's OWN per-statement timings as an MCP read (#3899): which statements the monitoring store spends
-/// its time on, attributed to the role that ran them. It exists for one question the product could not answer
-/// before, "the web viewer / MCP tools are slow — which query?", and its role split is what answers it on a
-/// managed or compose store, where each surface has its own login (<see cref="RoleIdentities"/> says which is
-/// which). A bring-your-own store runs a web or MCP host with no login of its own (#3914:
-/// <c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c>) as the owner, so the answer says so
-/// rather than filing its statements under the service. Reads the two SECURITY DEFINER functions
-/// <see cref="StoreStatementStats"/> creates; a store without them, or without the library loaded, answers
-/// <c>precondition</c> with the remedy, decided from the catalog before the read rather than from an error
-/// after it.
+/// The store's OWN per-statement timings by role (#3899), for "which query is slow?". Managed and compose stores give
+/// each surface its own login (<see cref="RoleIdentities"/>). A bring-your-own store runs a web or MCP host that has
+/// no login of its own as the owner (#3914), and the answer says so. Reads the SECURITY DEFINER functions of
+/// <see cref="StoreStatementStats"/>. Without them or the library it answers <c>precondition</c> with the remedy,
+/// decided from the catalog before the read.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreQueryStatsTools
@@ -79,14 +74,10 @@ public sealed class DarlingMcpStoreQueryStatsTools
         "CASE WHEN f.role_name = (SELECT pg_catalog.pg_get_userbyid(d.datdba) FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()) THEN 'owner' ELSE f.role_name END";
 
     /// <summary>
-    /// What the tool needs to know before it reads, from the catalog alone, so every state a store can be in is
-    /// named rather than raised: whether the reader exists and this role may run it, the installed extension
-    /// version (none when it is not installed, or was dropped after the reader was built), whether the library
-    /// is loaded, whether utility statements are tracked, and whether this connection IS the store owner (a web
-    /// or MCP host on the owner login, #3914). Loaded is read from <c>pg_settings</c>, where the
-    /// module's own settings appear only once it is loaded, readable by any role (see
-    /// <see cref="StoreStatementStats.ProbeSql"/>). <c>has_function_privilege</c> over a missing function is
-    /// null, not an error, because <c>to_regprocedure</c> answers null and the function is strict.
+    /// The catalog-only state read, so every store state is named instead of raised, including whether this
+    /// connection IS the store owner (#3914). Library loaded is read from <c>pg_settings</c> (see
+    /// <see cref="StoreStatementStats.ProbeSql"/>). <c>has_function_privilege</c> on a missing function is null, not an
+    /// error: <c>to_regprocedure</c> is null and the function is strict.
     /// </summary>
     public static readonly string StateSql = $@"
 SELECT
@@ -113,7 +104,9 @@ SELECT
         SELECT pg_catalog.pg_get_userbyid(d.datdba)
         FROM pg_catalog.pg_database AS d
         WHERE d.datname = pg_catalog.current_database()
-    ) AS connected_as_owner";
+    ) AS connected_as_owner,
+    COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('{PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.WriteCounterFunctionName}()'), 'EXECUTE'), false)
+    AND COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('{PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}(bigint[])'), 'EXECUTE'), false) AS split_readers";
 
     /// <summary>When the counters were last reset and how many eviction passes the module has run since.</summary>
     public static readonly string InfoSql =
@@ -136,12 +129,9 @@ GROUP BY 1
 ORDER BY 4 DESC NULLS LAST";
 
     /// <summary>The ranked statements. <c>$1</c> the role key or null for every role, <c>$2</c> the fetch size
-    /// (the caller's cap plus one, so truncation is observed rather than inferred). <paramref name="orderColumn"/>
-    /// comes from <see cref="OrderColumns"/> and nowhere else. The text is wrapped in the shared sensitive-statement
-    /// predicate (#4348), a second layer on top of the reader function's own filter for a store whose function body is
-    /// older than the pattern; <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.
-    /// The diagnostics bundle lists these statements whole (#5097), next to the ones <c>get_store_query_history</c> reads
-    /// through the same layer.</summary>
+    /// (the caller's cap plus one, so truncation is observed). <paramref name="orderColumn"/> comes from <see cref="OrderColumns"/> only.
+    /// The text is wrapped in the shared sensitive-statement predicate (#4348), a second layer for a store whose reader function is older
+    /// than the pattern. <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.</summary>
     public static string BuildStatementsSql(string orderColumn) => $@"
 SELECT
     ranked.role_key,
@@ -164,8 +154,53 @@ FROM
 ) AS ranked
 WHERE $1::text IS NULL
 OR    ranked.role_key = $1
-ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
 LIMIT $2";
+
+    /* #12866: the same totals and ranking without statement text, for a store that has the text reader. pg_stat_statements answers a NULL
+       query id for a statement the reader's definer may not read, which counts the hidden ones without their text. */
+    public static readonly string SplitByRoleSql = ByRoleSql
+        .Replace($"{StoreStatementStats.FunctionName}()", $"{StoreStatementStats.WriteCounterFunctionName}()", StringComparison.Ordinal)
+        .Replace($"f.query = '{InsufficientPrivilegeText}'", "f.queryid IS NULL", StringComparison.Ordinal);
+
+    /// <summary>The ranked statements of <see cref="BuildStatementsSql"/> without their text, which <see cref="TextRowsSql"/> reads for
+    /// the returned rows. <c>nth</c> numbers the top-level and nested rows one role holds for one query id, busiest first.</summary>
+    public static string BuildSplitStatementsSql(string orderColumn) => $@"
+SELECT
+    ranked.role_key,
+    ranked.queryid,
+    ranked.calls,
+    ranked.total_exec_ms,
+    ranked.mean_exec_ms,
+    ranked.max_exec_ms,
+    ranked.rows_returned,
+    ranked.shared_blks_hit,
+    ranked.shared_blks_read,
+    ranked.temp_blks_written,
+    ranked.nth
+FROM
+(
+    SELECT
+        {RoleKeySql} AS role_key,
+        f.*,
+        COALESCE(f.total_exec_ms / NULLIF(f.calls, 0), 0) AS mean_exec_ms,
+        pg_catalog.row_number() OVER (PARTITION BY f.role_name, f.queryid ORDER BY f.calls DESC, f.total_exec_ms DESC) AS nth
+    FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.WriteCounterFunctionName}() AS f
+) AS ranked
+WHERE $1::text IS NULL
+OR    ranked.role_key = $1
+ORDER BY ranked.{orderColumn} DESC NULLS LAST, ranked.queryid, ranked.calls DESC
+LIMIT $2";
+
+    /// <summary>The text of each row of the query ids <c>$1</c>, numbered as <see cref="BuildSplitStatementsSql"/> numbers them, under
+    /// the same second layer as the ranked text.</summary>
+    public static readonly string TextRowsSql = $@"
+SELECT
+    {RoleKeySql} AS role_key,
+    f.queryid,
+    pg_catalog.row_number() OVER (PARTITION BY f.role_name, f.queryid ORDER BY f.calls DESC, f.total_exec_ms DESC) AS nth,
+    {PgSensitiveStatementFilter.SqlPredicate("f.query")} AS query
+FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}($1) AS f";
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -224,7 +259,8 @@ LIMIT $2";
                     ExtensionVersion: reader.IsDBNull(2) ? null : reader.GetString(2),
                     Loaded: reader.GetBoolean(3),
                     TrackUtility: reader.IsDBNull(4) ? null : reader.GetString(4),
-                    ConnectedAsOwner: !reader.IsDBNull(5) && reader.GetBoolean(5));
+                    ConnectedAsOwner: !reader.IsDBNull(5) && reader.GetBoolean(5),
+                    SplitReaders: reader.GetBoolean(6));
             }
 
             if (PreconditionReason(state) is { } reason)
@@ -247,7 +283,7 @@ LIMIT $2";
 
             var byRole = new List<(string Role, long Statements, long Calls, double TotalMs, double StoreTotalMs)>();
             long hiddenText = 0;
-            await using (var command = postgres.CreateCommand(ByRoleSql))
+            await using (var command = postgres.CreateCommand(state.SplitReaders ? SplitByRoleSql : ByRoleSql))
             {
                 command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -264,7 +300,8 @@ LIMIT $2";
             }
 
             var fetched = new List<StatementRow>();
-            await using (var command = postgres.CreateCommand(BuildStatementsSql(orderColumn)))
+            var textKeys = new List<(string Role, long? QueryId, long Nth)>();
+            await using (var command = postgres.CreateCommand(state.SplitReaders ? BuildSplitStatementsSql(orderColumn) : BuildStatementsSql(orderColumn)))
             {
                 command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
                 command.Parameters.Add(new NpgsqlParameter { Value = (object?)roleKey ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
@@ -272,7 +309,16 @@ LIMIT $2";
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    var text = ShownText(reader.IsDBNull(10) ? "" : reader.GetString(10));
+                    var text = "";
+                    if (state.SplitReaders)
+                    {
+                        textKeys.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(10)));
+                    }
+                    else
+                    {
+                        text = ShownText(reader.IsDBNull(10) ? "" : reader.GetString(10));
+                    }
+
                     fetched.Add(new StatementRow(
                         Role: reader.GetString(0),
                         QueryId: reader.IsDBNull(1) ? null : reader.GetInt64(1),
@@ -284,7 +330,22 @@ LIMIT $2";
                         SharedBlksHit: reader.GetInt64(7),
                         SharedBlksRead: reader.GetInt64(8),
                         TempBlksWritten: reader.GetInt64(9),
-                        Query: full_text ? text : StoreStatementStats.CompactStatementText(text, PreviewLength)));
+                        Query: state.SplitReaders ? "" : Preview(text, full_text)));
+                }
+            }
+
+            if (state.SplitReaders)
+            {
+                var texts = await ReadTextRowsAsync(postgres, textKeys.Take(top).Where(k => k.QueryId is not null).Select(k => k.QueryId!.Value).Distinct().ToArray(), cancellationToken);
+                for (var i = 0; i < fetched.Count; i++)
+                {
+                    var key = textKeys[i];
+                    /* No query id is the module's own "may not read" row, which the reader by id cannot return. A statement can
+                       leave the counters between the ranking and this read. */
+                    var query = key.QueryId is not long id ? Preview(ShownText(InsufficientPrivilegeText), full_text)
+                        : texts.TryGetValue((key.Role, id, key.Nth), out var text) ? Preview(ShownText(text), full_text)
+                        : DarlingMcpStoreQueryHistoryTools.TextGone;
+                    fetched[i] = fetched[i] with { Query = query };
                 }
             }
 
@@ -339,6 +400,28 @@ LIMIT $2";
         }
     }
 
+    private static string Preview(string text, bool fullText) =>
+        fullText ? text : StoreStatementStats.CompactStatementText(text, PreviewLength);
+
+    private static async Task<Dictionary<(string Role, long QueryId, long Nth), string>> ReadTextRowsAsync(
+        NpgsqlDataSource postgres, long[] ids, CancellationToken cancellationToken)
+    {
+        var texts = new Dictionary<(string Role, long QueryId, long Nth), string>();
+        await using var command = postgres.CreateCommand(TextRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = ids, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(3))
+            {
+                texts[(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2))] = reader.GetString(3);
+            }
+        }
+
+        return texts;
+    }
+
     /// <summary>What <see cref="StateSql"/> read.</summary>
     internal sealed record StatsState(
         bool ReaderExists,
@@ -346,12 +429,12 @@ LIMIT $2";
         string? ExtensionVersion,
         bool Loaded,
         string? TrackUtility,
-        bool ConnectedAsOwner);
+        bool ConnectedAsOwner,
+        bool SplitReaders = false);
 
     /// <summary>
-    /// The remedy for each way a store can lack statement statistics, in the order they have to be fixed in, or
-    /// null when the read can go ahead. Pure, so every branch is pinned without a server. The setup runs at every
-    /// service start and again hourly (#3913: on every store shape), and each remedy says so.
+    /// The remedy for each way a store can lack statement statistics, in the order they have to be fixed, or null when the read can
+    /// go ahead. Pure. The setup runs at every service start and hourly (#3913), and each remedy says so.
     /// </summary>
     internal static string? PreconditionReason(StatsState state)
     {
@@ -426,22 +509,13 @@ LIMIT $2";
     private static double Round(double value) => Math.Round(value, 2);
 
     /// <summary>
-    /// The text shown for a reader row (#3920's fourth review): the two sentinels as they are, and every other
-    /// text masked by the SQL lexer (<see cref="PgLogTextRedactor.RedactStoredStatement"/>), withheld when it
-    /// cannot be read to its end. pg_stat_statements normally keeps a normalized text ($1 for every constant),
-    /// which comes through as it was, bar a bare number (<c>ORDER BY 1</c>) and collapsed whitespace. But it keeps
-    /// the RAW text, literals and all, when a statement's entry is gone at executor end: evicted during a long
-    /// execution on a busy store, or reset between a protocol Parse and its Execute (<c>pgss_store</c> with no
-    /// jumble state, PostgreSQL 18's pg_stat_statements.c). Such a text passes the reader's allowlist like any
-    /// SELECT. A caller of the reader function in SQL still reads it unmasked.
+    /// The text shown for a reader row: the two sentinels as is, all else masked by the SQL lexer
+    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>) and withheld when it cannot be read to its end.
+    /// pg_stat_statements keeps RAW literals when an entry is gone at executor end (PostgreSQL 18), and such text passes
+    /// the reader's allowlist. A SQL caller of the reader function still reads it unmasked.
     ///
-    /// <para>A text the shared sensitive-statement filter withheld in SQL arrives as
-    /// <see cref="PgSensitiveStatementFilter.PlaceholderText"/>. Both text reads wrap the reader function's text in
-    /// <see cref="PgSensitiveStatementFilter.SqlPredicate"/> (<see cref="BuildStatementsSql"/> and
-    /// <see cref="DarlingMcpStoreQueryHistoryTools.TextSql"/>), a second layer for a store whose reader function is older
-    /// than the pattern. The placeholder is a SQL line comment, which the lexer strips, so left to it the statement
-    /// would read as an empty string: neither its text nor a withheld marker. It reads as
-    /// <see cref="StoreStatementStats.WithheldText"/> instead, before the lexer runs.</para>
+    /// <para><see cref="PgSensitiveStatementFilter.PlaceholderText"/> is a SQL line comment the lexer would strip to
+    /// empty, so it reads as <see cref="StoreStatementStats.WithheldText"/> before the lexer runs.</para>
     /// </summary>
     internal static string ShownText(string text)
     {

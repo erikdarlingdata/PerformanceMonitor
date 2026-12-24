@@ -30,6 +30,9 @@ namespace Darling.Tests;
 /// check now reports an engine limit, and every surface that shows readiness gives the same answer: the readiness read, the plan read's message, the
 /// Viewer panel and its grid. On vanilla PostgreSQL the check still asks for the prefix change.
 ///
+/// <para>#12048: that holds before PostgreSQL 14. From 14 an Aurora target can list csvlog in <c>log_destination</c> and the readiness detail names that
+/// step instead (<c>AuroraCsvlogPlanReadinessTests</c>). The tests here that expect the engine limit swap the version literal to a PostgreSQL 13 number.</para>
+///
 /// <para>The collector statement runs on a real PostgreSQL with the settings it judges swapped for literals, as the sibling readiness classes do, because
 /// the facets cannot otherwise be reached on a server that has not preloaded auto_explain. It only reads settings and catalogs. The classes skip without
 /// <c>DARLING_TEST_PG</c>.</para>
@@ -45,7 +48,11 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static string Sql(bool aurora, string linePrefix, string logDestination = "stderr", string preload = "pg_stat_statements,auto_explain")
+    /* #12048: the engine limit holds before PostgreSQL 14, so the tests that expect it swap the version literal too, as the sibling structured-log class does. */
+    private const string PgBefore14 = "130012";
+    private const string Pg14 = "140000";
+
+    private static string Sql(bool aurora, string linePrefix, string logDestination = "stderr", string preload = "pg_stat_statements,auto_explain", string? versionNum = null)
     {
         var context = new CollectorContext
         {
@@ -65,12 +72,21 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
             ("current_setting('log_line_prefix', true)", "'" + linePrefix + "'::text"),
             ("current_setting('log_destination', true)", "'" + logDestination + "'::text"),
             ("current_setting('lc_messages', true)", "'C'::text"),
+            /* #12102: the self-hosted log_capture facet is met here, so the vanilla arm's only unmet facet stays plan_attribution. */
+            ("current_setting('logging_collector', true)", "'on'::text"),
         };
 
         foreach (var (from, to) in swaps)
         {
             Assert.Contains(from, text, StringComparison.Ordinal);
             text = text.Replace(from, to, StringComparison.Ordinal);
+        }
+
+        if (versionNum is not null)
+        {
+            const string versionFrom = "current_setting('server_version_num', true)";
+            Assert.Contains(versionFrom, text, StringComparison.Ordinal);
+            text = text.Replace(versionFrom, "'" + versionNum + "'::text", StringComparison.Ordinal);
         }
 
         return text;
@@ -90,7 +106,8 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
         return rows;
     }
 
-    private static async Task<(bool Satisfied, string Observed, string Detail)> PlanAttributionAsync(bool aurora, string prefix, string logDestination = "stderr")
+    private static async Task<(bool Satisfied, string Observed, string Detail)> PlanAttributionAsync(
+        bool aurora, string prefix, string logDestination = "stderr", string? versionNum = null)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a throwaway PostgreSQL to run the live readiness test.");
@@ -98,7 +115,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
         var ct = TestContext.Current.CancellationToken;
         await using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
-        var rows = await RunCollectorSqlAsync(connection, Sql(aurora, prefix, logDestination), ct);
+        var rows = await RunCollectorSqlAsync(connection, Sql(aurora, prefix, logDestination, versionNum: versionNum), ct);
         var row = rows.Single(r => r.Facet == "plan_attribution");
         return (row.Satisfied, row.Observed, row.Detail);
     }
@@ -109,7 +126,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
     [InlineData("%m [%p] %q%u@%d %Q ")]
     public async Task OnAnAuroraTarget_PlanAttributionIsAnEngineLimit_AndNeverAsksForALogLinePrefixChange(string prefix)
     {
-        var (satisfied, observed, detail) = await PlanAttributionAsync(aurora: true, prefix);
+        var (satisfied, observed, detail) = await PlanAttributionAsync(aurora: true, prefix, versionNum: PgBefore14);
 
         Assert.False(satisfied);
         Assert.Equal(prefix, observed);
@@ -140,7 +157,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
     [Fact]
     public async Task AnAuroraTargetThatLogsToCsvlog_IsStillMet_AndSaysNothingAboutAnEngineLimit()
     {
-        var (satisfied, _, detail) = await PlanAttributionAsync(aurora: true, AuroraPg15Prefix, logDestination: "csvlog");
+        var (satisfied, _, detail) = await PlanAttributionAsync(aurora: true, AuroraPg15Prefix, logDestination: "csvlog", versionNum: Pg14);
 
         Assert.True(satisfied);
         Assert.DoesNotContain("Engine limit", detail, StringComparison.Ordinal);
@@ -241,7 +258,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
             /* Aurora: the one unmet facet is the engine limit. */
-            await StoreAsync(connection, await RunCollectorSqlAsync(connection, Sql(aurora: true, AuroraPg15Prefix), ct), ct);
+            await StoreAsync(connection, await RunCollectorSqlAsync(connection, Sql(aurora: true, AuroraPg15Prefix, versionNum: PgBefore14), ct), ct);
 
             using (var readiness = JsonDocument.Parse(await DarlingMcpPgPlanTools.GetPgPlanCaptureReadiness(postgres, ServerName, 24, 25)))
             {
@@ -260,7 +277,7 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
 
             /* Aurora with another facet unmet too: a precondition for that one, counted without the engine limit. */
             await ClearAsync(connection, ct);
-            await StoreAsync(connection, await RunCollectorSqlAsync(connection, Sql(aurora: true, AuroraPg15Prefix, preload: "pg_stat_statements"), ct), ct);
+            await StoreAsync(connection, await RunCollectorSqlAsync(connection, Sql(aurora: true, AuroraPg15Prefix, preload: "pg_stat_statements", versionNum: PgBefore14), ct), ct);
 
             using (var plans = JsonDocument.Parse(await DarlingMcpPgPlanTools.GetPgPlans(postgres, ServerName, 24, 5)))
             {

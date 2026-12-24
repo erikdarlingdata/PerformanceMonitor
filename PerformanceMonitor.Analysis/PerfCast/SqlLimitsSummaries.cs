@@ -13,10 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// One SQL Server or edition limit finding with the PerfCast summary it maps to (#10526), so a reader that lists summaries (the
-/// get_headroom_projection limits section, the Viewer's limits table) keeps the finding's <paramref name="Untested"/> label beside the
-/// summary's state. <paramref name="Untested"/> is the finding's own label, and also true for a crossing at growth while the CPU slice's
-/// growth does not hold.
+/// One SQL Server or edition limit finding with its PerfCast summary (#10526). <paramref name="Untested"/> is the finding's own label,
+/// and is also true for a crossing at growth while the CPU slice's growth does not hold.
 /// </summary>
 public sealed record SqlLimitSummary(SqlLimitFinding Finding, PerfCastSummary Summary, bool Untested);
 
@@ -32,34 +30,21 @@ public static class SqlLimitsSummaries
     public const string DataUnit = "data";
 
     /// <summary>
-    /// One summary per finding of <paramref name="result"/>, evaluated at <paramref name="multiplierApplied"/>, the queries multiplier the
-    /// CPU slice applied (1 when its check fails).
+    /// One summary per finding of <paramref name="result"/>, evaluated at <paramref name="multiplierApplied"/> (the CPU slice's queries
+    /// multiplier, 1 when its check fails).
     /// <list type="bullet">
-    /// <item>Subject: "server" for worker threads, edition cores, sockets, memory and databases per instance, "file" for a file size,
-    /// "database" for a database size and "column" for an identity column, named by the finding's subject.</item>
-    /// <item>TodayUse is the finding's Used, Limit its limit, and the assumptions are the result's, mapped once and shared.</item>
-    /// <item>Only worker threads and the cores needed are scaled by the multiplier. For them a crossing at a multiplier of 1 or under is
-    /// ReachedAtToday (ReachedAtMultiplier 1, as the CPU slice gives it), and a crossing above 1 is ReachedWithGrowth with ReachedAtMultiplier
-    /// the multiplier applied, unless the same limit is also crossed in <paramref name="today"/>, the result at today's queries, which makes
-    /// it ReachedAtToday. That finding is returned with today's Used and a sentence that gives today's finding first, says today's queries
-    /// already reach the limit, then gives the finding at the multiplier applied, so its Used, TodayUse and sentence agree with its state.
-    /// Without <paramref name="today"/> a crossing above 1 reads as with growth. HighestMultiplierOffered is
-    /// <paramref name="highestMultiplierOffered"/>, the CPU slice's.</item>
-    /// <item>Every other limit is judged at today's use, which no multiplier moves: a crossing is ReachedAtToday, and HighestMultiplierOffered
-    /// is 1, because no growth is offered for it. Its growth unit is "queries" for a server limit and "data" for a file, database or
-    /// identity column limit.</item>
-    /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no
-    /// TodayUse. One whose limit is withheld too (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008) keeps the engine's cleared limit, a
-    /// value of 0 that is not a limit, and each surface shows no limit amount for it from the finding's flag.</item>
-    /// <item>A finding whose use was measured against a limit that may not be its own (<see cref="SqlLimitFinding.Unverified"/>) is
-    /// NoDate, no verdict, with its use as TodayUse.</item>
-    /// <item>A limit not crossed is NotReached. ReachedAtUtc is the finding's on every state: an identity column carries the date its own
-    /// projection runs out, crossed or not, and every other finding none.</item>
+    /// <item>Worker threads and cores needed are scaled by the multiplier. A crossing above 1 is ReachedWithGrowth unless
+    /// <paramref name="today"/> (the result at today's queries) also crosses, which makes it ReachedAtToday with today's Used and a
+    /// sentence giving today's finding first. Without <paramref name="today"/> it reads as with growth.</item>
+    /// <item>Every other limit is judged at today's use: a crossing is ReachedAtToday and HighestMultiplierOffered is 1.</item>
+    /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData. When its
+    /// limit is withheld too (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008) the cleared limit of 0 is kept and each surface shows
+    /// no limit amount from the flag.</item>
+    /// <item>A finding whose limit may not be its own (<see cref="SqlLimitFinding.Unverified"/>) is NoDate with its use as TodayUse.</item>
+    /// <item>ReachedAtUtc is the finding's on every state: only an identity column carries a date.</item>
     /// </list>
-    /// Untested is never a state here: every finding is an evaluated limit, so its state says where it stands, and the finding's Untested
-    /// label (a limit no lab window has scored, as worker threads) rides beside it in <see cref="SqlLimitSummary.Untested"/>. A crossing at
-    /// growth is also labeled untested while <paramref name="growthHolds"/> is false (the CPU slice's queries check and its 95th percentile
-    /// fit do not both hold), because the CPU slice then gives no reach with growth either. No summary is low confidence and none is quiet.
+    /// Untested is never a state: the label rides in <see cref="SqlLimitSummary.Untested"/>, and a crossing at growth is also labeled
+    /// untested while <paramref name="growthHolds"/> is false.
     /// </summary>
     public static IReadOnlyList<SqlLimitSummary> Map(
         SqlLimitsResult result, double multiplierApplied, double highestMultiplierOffered, bool growthHolds, SqlLimitsResult? today = null)

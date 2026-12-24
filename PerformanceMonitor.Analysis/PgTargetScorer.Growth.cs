@@ -12,96 +12,60 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_growth</c> — object growth (filled by lane 38 of #3691, design v2 "object growth / contention anomalies",
-/// the growth half): <c>PG_DATABASE_GROWTH</c> over the hourly <c>pg_database_size_stats</c> samples (V136). A trend,
-/// never a spot size — the bloat family's lesson applied to the one quantity everyone already has a screen for: a
-/// database's size is a fact about the past, and the only thing an operator can act on is how fast it is changing.
-///
-/// <para><b>The shape.</b> Per database, the latest <c>size_bytes</c> inside a fourteen-day lookback ending at the
-/// analysis window against the earliest sample inside it — growth in bytes, as a fraction of where it started, per
-/// day, and the straight-line days-to-double the slope implies. The instance total (<c>total_bytes</c>, denormalised
-/// onto every row by the collector and NULL on every row when any database could not be sized) gets the same
-/// arithmetic where it exists. Databases the monitoring role may not size (NULL <c>size_bytes</c>) are EXCLUDED and
-/// COUNTED (<see cref="GrowthDatabasesUnsizedKey"/>) — never read as zero growth; a database with fewer than three
-/// samples in the lookback is not a trend and is not graded; a fact with nothing to grade says which gate withheld it.</para>
-///
-/// <para><b>Lineage — the bars are measured (#4404); the two co-fire boosts are not.</b> The table was one day old at
-/// this family's birth (V136, 2026-09-20) and the fleet calibration of 2026-09-19 ran before it existed, so every bar
-/// was first chosen. The 14-day read of 2026-10-06 (#4404) graded them over 393 databases on 50 Aurora PostgreSQL
-/// clusters: the growth line (10 % AND 1 GiB), the critical line (25 % AND 10 GiB), the lookback (14 days) and the
-/// three-sample minimum all stand as written, so every fact this family emits carries <c>threshold_lineage = 1</c>
-/// and <c>get_analysis_facts</c> shows it. The two co-fire boosts are severity lifts, not bars, and stay
-/// <b>unmeasured</b>: chosen, not measured. No bar is a SQL Server constant reused by value (the SQL Server engine
-/// has no growth trend fact at all).</para>
-///
-/// <para><b>Why two arms on each line.</b> Bytes alone would name a 2 TB warehouse's routine week; a fraction alone
-/// would name a 200 MB sandbox doubling. Both must hold, and the grade is the WEAKER arm's ramp — 0.5 when both sit
-/// at their lines, 1.0 only when both reach their critical values — so a 10 GiB / 12 % growth reads as a warning
-/// with a large number in it, not as critical.</para>
-///
-/// <para><b>Metadata contract with the collector</b> (<c>PgTargetFactCollector.Growth.cs</c>): the keys below are
-/// the whole interface between the read and the grade; the advice partial reads the same names. A missing key reads
-/// as 0 through <c>GetValueOrDefault</c>, which for every gate here means "does not fire". The top databases ride as
-/// <c>growth_bytes_&lt;database&gt;</c> / <c>growth_pct_&lt;database&gt;</c> — the name in the KEY, the bloat family's
-/// shape, because <see cref="Fact.Metadata"/> is doubles-only.</para>
+/// <c>pg_growth</c>: <c>PG_DATABASE_GROWTH</c>, a trend (never a spot size) over the hourly <c>pg_database_size_stats</c> samples (V136).
+/// Per database and for the instance total (<c>total_bytes</c>, NULL when any database could not be sized): latest against earliest in the
+/// lookback.
+/// Unsizable databases (NULL <c>size_bytes</c>) are EXCLUDED and COUNTED (<see cref="GrowthDatabasesUnsizedKey"/>), never read as zero
+/// growth.
+/// Too few samples are not graded, and a fact with nothing to grade says which gate withheld it.
+/// <para>Bars are measured (#4404), so every fact carries <c>threshold_lineage = 1</c>. The two co-fire boosts are severity lifts, not
+/// bars, and stay <b>unmeasured</b>. No bar reuses a SQL Server constant.</para>
+/// <para>Both bytes and fraction must hold, and the grade is the WEAKER arm's ramp.</para>
+/// <para>The metadata keys are the whole interface between <c>PgTargetFactCollector.Growth.cs</c>, the grade and the advice. A missing key
+/// reads as 0, which does not fire. Top databases ride as <c>growth_bytes_&lt;database&gt;</c> / <c>growth_pct_&lt;database&gt;</c>,
+/// because <see cref="Fact.Metadata"/> is doubles-only.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
     /// <summary>
-    /// Days the trend reads back from the window END, regardless of the pass window: the analysis window is hours
-    /// and a database grows in days, so the fact reads a LONGER span than the pass (the bloat family's shape) and
-    /// stamps <see cref="GrowthLookbackDaysKey"/>. Lineage: measured: confirmed, not moved — 391 of the 393 databases
-    /// graded had the full fourteen days (335 samples each) on 50 Aurora PostgreSQL clusters of the dogfood fleet,
-    /// 2026-10-06 (<c>pg_database_size_stats</c>, #4404). Fourteen days matches the bloat family's lookback so the two
-    /// trends' spans agree and the growth → bloat edge compares like with like.
+    /// Days the trend reads back from the window END, regardless of the pass window: the analysis window is hours and a
+    /// database grows in days. Stamps <see cref="GrowthLookbackDaysKey"/>. Lineage: measured, confirmed by the #4404 read.
+    /// Matches the bloat family's lookback so the growth → bloat edge compares like with like.
     /// </summary>
     public const int GrowthLookbackDays = 14;
 
     /// <summary>
     /// Growth in bytes across the lookback at which the trend is a finding (with <see cref="GrowthConcerningFraction"/>).
-    /// Lineage: measured: confirmed, not moved — over 14 days on 393 databases of 50 Aurora PostgreSQL clusters
-    /// of the dogfood fleet, 2026-10-06 (<c>pg_database_size_stats</c>, #4404), growth had median 0 B and p95 1.10 GiB;
-    /// 23 databases met this bytes half and, with the fraction half, 1 met both. A gibibyte in two weeks is the
-    /// smallest growth an operator is likely to plan storage around.
+    /// Lineage: measured, confirmed by the #4404 read. Roughly the smallest growth an operator plans storage around.
     /// </summary>
     public const long GrowthConcerningBytes = 1024L * 1024 * 1024;
 
     /// <summary>
-    /// Growth as a fraction of the EARLIEST size that must accompany <see cref="GrowthConcerningBytes"/>. Lineage:
-    /// measured: confirmed, not moved — over 14 days on 393 databases of 50 Aurora PostgreSQL clusters of the dogfood
-    /// fleet, 2026-10-06 (<c>pg_database_size_stats</c>, #4404), growth had median 0 % and p95 37.0 %; 25 databases met
-    /// this fraction half and 1 met both halves (the fraction half alone mostly names small databases, which is why the
-    /// bytes half is ANDed in). Ten per cent in two weeks is a doubling in about five months, the slope at which "when
-    /// does the disk fill" becomes a planning question. An earliest size of ZERO satisfies
-    /// this arm trivially (a tenth of nothing is nothing) — the bytes arm decides alone and the fact says the
+    /// Growth as a fraction of the EARLIEST size that must accompany <see cref="GrowthConcerningBytes"/>. Lineage: measured,
+    /// confirmed by the #4404 read. The fraction half alone mostly names small databases, which is why the bytes half is
+    /// ANDed in. An earliest size of ZERO satisfies this arm trivially, so the bytes arm decides alone and the fact says the
     /// percentage is not computable rather than carrying an infinity.
     /// </summary>
     public const double GrowthConcerningFraction = 0.10;
 
     /// <summary>
-    /// Growth in bytes at which the trend grades 1.0 (with <see cref="GrowthCriticalFraction"/>). Lineage:
-    /// measured: confirmed, not moved — over 14 days on 393 databases of 50 Aurora PostgreSQL
-    /// clusters of the dogfood fleet, 2026-10-06 (<c>pg_database_size_stats</c>, #4404), the largest growth was 10.21 GiB;
-    /// 1 database met this bytes half and, with the fraction half, none met both. No database shrank by more than 10 %.
+    /// Growth in bytes at which the trend grades 1.0 (with <see cref="GrowthCriticalFraction"/>). Lineage: measured,
+    /// confirmed by the #4404 read.
     /// </summary>
     public const long GrowthCriticalBytes = 10L * 1024 * 1024 * 1024;
 
     /// <summary>
-    /// Growth as a fraction of the earliest size at which the trend grades 1.0 (with <see cref="GrowthCriticalBytes"/>):
-    /// a quarter in two weeks doubles in about two months. Lineage: measured: confirmed, not moved — over 14 days on 393
-    /// databases of 50 Aurora PostgreSQL clusters of the dogfood fleet, 2026-10-06 (<c>pg_database_size_stats</c>, #4404),
-    /// 21 databases met this fraction half and none met both halves (the 21 are all small, so the bytes half keeps them out).
+    /// Growth as a fraction of the earliest size at which the trend grades 1.0 (with <see cref="GrowthCriticalBytes"/>).
+    /// Lineage: measured, confirmed by the #4404 read. The databases that meet this half alone are small, so the bytes half
+    /// keeps them out.
     /// </summary>
     public const double GrowthCriticalFraction = 0.25;
 
     /// <summary>
-    /// Samples a database (or the instance total) needs inside the lookback before its trend is graded: two points
-    /// are a line and three is the first count with a middle to disagree with the ends — the bloat family's index
-    /// minimum, for the same reason. Lineage: measured: confirmed, not moved — the read counted the databases that
-    /// had at least 3 samples, 393 of them, and 391 of those had 335, the full 14 days at the collector's hourly rate; it
-    /// shows the floor is small against a full lookback, not that the minimum never excludes a database (50 Aurora
-    /// PostgreSQL clusters of the dogfood fleet, 2026-10-06, <c>pg_database_size_stats</c>, #4404). A fact withheld by this gate carries
-    /// <see cref="GrowthUnavailableReasonKey"/> = <see cref="GrowthReasonInsufficientSamples"/>.
+    /// Samples a database (or the instance total) needs inside the lookback before its trend is graded: three is the first
+    /// count with a middle to disagree with the ends, the bloat family's index minimum. Lineage: measured, confirmed by the
+    /// #4404 read, which shows the floor is small against a full lookback, not that the minimum never excludes a database.
+    /// A fact withheld by this gate carries <see cref="GrowthUnavailableReasonKey"/> = <see cref="GrowthReasonInsufficientSamples"/>.
     /// </summary>
     public const int GrowthMinimumSamples = 3;
 
@@ -206,12 +170,9 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// The trend grade: nothing without a graded subject; otherwise the BEST of the named databases' and the instance
-    /// total's two-arm grades (<see cref="GrowthGrade"/>), with <see cref="GrowthGradedSubjectKey"/> stamped so the
-    /// advice can say which it was. Every exit stamps <c>threshold_lineage = 1</c>: every bar in this family is measured (the co-fire boosts
-    /// are severity lifts, not bars).
-    /// The fraction arm reads the earliest size from metadata, so an earliest zero passes it (a tenth of nothing) and
-    /// the bytes line decides alone — the honest reading of a database created inside the lookback.
+    /// The BEST of the named databases' and the instance total's <see cref="GrowthGrade"/>, or 0 without a graded subject. Stamps
+    /// <see cref="GrowthGradedSubjectKey"/> for the advice. An earliest size of zero passes the fraction arm, so the bytes line decides
+    /// alone (a database created inside the lookback).
     /// </summary>
     private static double ScoreDatabaseGrowth(Fact fact)
     {
@@ -252,12 +213,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The two-arm grade for one subject: 0 under EITHER line; otherwise the weaker of the two ramps — bytes from
-    /// <see cref="GrowthConcerningBytes"/> to <see cref="GrowthCriticalBytes"/>, fraction from
-    /// <see cref="GrowthConcerningFraction"/> to <see cref="GrowthCriticalFraction"/> — so both must reach their
-    /// critical value for 1.0. A null <paramref name="pct"/> (earliest size zero) passes the fraction arm at 1.0 and the
-    /// bytes ramp decides alone. Public because the collector-side count of databases over the line and the advice's
-    /// "crossed / did not cross" sentence rest on the same predicate.
+    /// 0 under EITHER line, otherwise the weaker of the bytes and fraction ramps, so both must reach critical for 1.0. A null
+    /// <paramref name="pct"/> (earliest size zero) passes the fraction arm. Public: the collector's over-the-line count and the advice use
+    /// it.
     /// </summary>
     public static double GrowthGrade(double growthBytes, double? pct)
     {
@@ -276,9 +234,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The database names a growth fact carries — the worst in <see cref="Fact.ObjectName"/> and every named one in
-    /// the <see cref="GrowthNamedBytesPrefix"/> keys — for the same-database co-fire predicates. Public because the
-    /// graph and the advice read the same set.
+    /// The database names a growth fact carries (the worst in <see cref="Fact.ObjectName"/> and every one in the
+    /// <see cref="GrowthNamedBytesPrefix"/> keys), for the same-database co-fire predicates. Public because the graph and
+    /// the advice read the same set.
     /// </summary>
     public static HashSet<string> GrowthNamedDatabases(Fact fact)
     {
@@ -294,21 +252,19 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Whether the bloat trend fact and the growth fact name the same DATABASE: the bloat fact carries its worst
-    /// table's database in <see cref="Fact.DatabaseName"/>; the growth fact carries up to three databases by name.
-    /// When the bloat fact carries no database name the intersection cannot be tested and the answer is co-presence —
-    /// stated in the amplifier / edge description. The single definition the edge AND the amplifier use.
+    /// Whether the bloat trend fact and the growth fact name the same DATABASE: the bloat fact carries its worst table's
+    /// database in <see cref="Fact.DatabaseName"/> and the growth fact carries up to three by name. With no database name on
+    /// the bloat fact the answer is co-presence, which the amplifier and edge description state. The one definition the edge
+    /// AND the amplifier use.
     /// </summary>
     public static bool GrowthAndBloatShareADatabase(Fact growth, Fact bloat) =>
         string.IsNullOrEmpty(bloat.DatabaseName) || GrowthNamedDatabases(growth).Contains(bloat.DatabaseName);
 
     /// <summary>
-    /// Layer-2 amplifiers for the growth family. Two co-fires, both reading the sibling's <see cref="Fact.BaseSeverity"/>
-    /// (never <see cref="Fact.Severity"/> — the vacuum family's emission-order lesson): the bloat trend on the same
-    /// database (the growth is dead space, and the remedy is the bloat card's), and the growth-rate anomaly (the
-    /// fortnight's slope is also this window's unusual rate — the anomaly is a context fact at base 0 when it does not
-    /// fire and cannot open an edge, lane 15's pattern, so the co-fire is read here). No config co-fire: no server
-    /// knob makes a database grow.
+    /// Layer-2 amplifiers for the growth family. Two co-fires, both reading the sibling's <see cref="Fact.BaseSeverity"/>:
+    /// the bloat trend on the same database (the growth is dead space) and the growth-rate anomaly (the fortnight's slope is
+    /// also this window's unusual rate). The anomaly is a base-0 context fact when it does not fire and cannot open an edge,
+    /// so the co-fire is read here. No config co-fire: no server knob makes a database grow.
     /// </summary>
     private static partial List<AmplifierDefinition> GrowthAmplifiers(string key) => key switch
     {

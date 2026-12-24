@@ -84,6 +84,39 @@ public sealed class ComposeProcedureStatsEdgesEndToEndLiveTests
         }
     }
 
+    /// <summary>#11532: the same cell over a window that ended hours before now (the runner's clock is the anchor), with a partial hour at each end. The
+    /// rollup is current past the window's end, so the middle stops at the window's last whole hour and the raw tail reads the rest. The cell takes the
+    /// route and returns the raw route's rows, and a procedure whose only row falls after the window's end is in neither.</summary>
+    [Fact]
+    public async Task AFleetTopProceduresCell_OverAWindowThatEndedHoursAgo_TakesTheRoute_AndMatchesRaw()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #11532 end-to-end live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await ProcedureStatsHourLedgerLiveTests.Rig.OpenAsync(ct, timescale: true);
+
+        var bodySucceeded = false;
+        try
+        {
+            await SeedThroughTheWriterAsync(rig, ct);
+            /* every hour of the fixture holds a row at :10 (even hours) or :40 (odd hours), so these ends each hold one: 16:40 on the way in, 06:40 on the way out */
+            var past = new PastWindow(H1.AddHours(3).AddMinutes(20), H1.AddHours(17).AddMinutes(50), H1.AddHours(4), H1.AddHours(17));
+            Assert.True(past.End < Anchor.AddHours(-5), "the window ended hours before the anchor");
+            Assert.True(past.End - past.Start >= ComposeSourceRouter.HourlyRawEdgesMinWindow, "the window is long enough for the route");
+
+            var (hybrid, raw) = await RunBothAsync(rig, ct, window: past);
+
+            Assert.Contains(Hybrid, (string)hybrid["sql"]!, StringComparison.Ordinal);
+            Assert.True(raw.Count >= 6, "the window ranks several procedures");
+            Assert.Equal(raw.ToJsonString(), hybrid["rows"]!.ToJsonString());
+            Assert.DoesNotContain(raw.OfType<JsonObject>(), r => r["object_name"]?.GetValue<string>() is "usp_Edge" or "usp_Before");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunOwnedAsync(bodySucceeded, () => Task.CompletedTask);
+        }
+    }
+
     /// <summary>#9883: a fleet time series left on Auto over 24 hours is drawn by the hour, so it takes the hourly rollup route, says
     /// why it is hourly in its notice, and returns the per-hour values the same cell with an explicit hour bucket reads from raw. The
     /// explicit hour cell takes the route as well and carries no such note, because Auto chose nothing for it.</summary>
@@ -215,28 +248,42 @@ public sealed class ComposeProcedureStatsEdgesEndToEndLiveTests
         Precomputed = new ProcedureStatsCollector.ReadTimeDeltas(1, worker, worker, 1, 1, 1, 0, interval),
     };
 
-    /// <summary>Runs the cell through the runner (the 24 hour window ending at the anchor) and the same panel compiled for the raw
+    /// <summary>An explicit window that ended before the anchor, and the whole-hour middle <c>[H1, H2)</c> the router lays out for it.</summary>
+    private sealed record PastWindow(DateTime Start, DateTime End, DateTime H1, DateTime H2);
+
+    /// <summary>Runs the cell through the runner (the 24 hour window ending at the anchor, or <paramref name="window"/>) and the same panel compiled for the raw
     /// route on its own connection, and returns both. The panel must be a candidate for exactly the hours the
     /// fixture is laid out on. <paramref name="rawPanel"/> is the panel compiled for the raw route, when it is not the one the
     /// runner is given (#9883: an Auto cell is compared with its explicit hour form).</summary>
     private static async Task<(JsonObject Payload, JsonArray Raw)> RunBothAsync(
-        ProcedureStatsHourLedgerLiveTests.Rig rig, CancellationToken ct, string runnerPanel = TopProcedures, string rawPanel = TopProcedures)
+        ProcedureStatsHourLedgerLiveTests.Rig rig, CancellationToken ct, string runnerPanel = TopProcedures, string rawPanel = TopProcedures, PastWindow? window = null)
     {
-        var body = new JsonObject { ["panel"] = JsonNode.Parse(runnerPanel), ["hours"] = 24 };
+        var windowStart = window?.Start ?? Anchor.AddHours(-24);
+        var windowEnd = window?.End ?? Anchor;
+        var body = new JsonObject { ["panel"] = JsonNode.Parse(runnerPanel) };
+        if (window is null)
+        {
+            body["hours"] = 24;
+        }
+        else
+        {
+            body["windowStart"] = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+            body["windowEnd"] = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+        }
+
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(rig.DataSource, body, ct, nowUtc: Anchor);
         Assert.True(outcome.Error is null, $"compose run failed: {outcome.Error}");
 
-        var windowStart = Anchor.AddHours(-24);
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(rig.DataSource, ct);
         var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(rawPanel)!, Array.Empty<string>());
         Assert.True(parseError is null, parseError);
 
-        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, Anchor, windowStart, Anchor, rollups, coverage);
+        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, Anchor, windowStart, windowEnd, rollups, coverage);
         Assert.NotNull(candidate);
-        Assert.Equal(H1, candidate!.HourStartUtc);
-        Assert.Equal(H2, candidate.HourEndUtc);
+        Assert.Equal(window?.H1 ?? H1, candidate!.HourStartUtc);
+        Assert.Equal(window?.H2 ?? H2, candidate.HourEndUtc);
 
-        var rawContext = new ComposeRunContext(null, windowStart, Anchor, ComposeRunContext.NoVariables, rollups, Anchor, coverage, ModuleMapMissing: true);
+        var rawContext = new ComposeRunContext(null, windowStart, windowEnd, ComposeRunContext.NoVariables, rollups, Anchor, coverage, ModuleMapMissing: true);
         var (compiled, compileError) = ComposeCompiler.Compile(plan!, rawContext);
         Assert.True(compileError is null, compileError);
         Assert.DoesNotContain("_interval_hourly", compiled!.Sql, StringComparison.Ordinal);
@@ -255,7 +302,7 @@ public sealed class ComposeProcedureStatsEdgesEndToEndLiveTests
             var row = new JsonObject();
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : DarlingWebEndpoints.DbValueToJson(reader.GetValue(i));
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : ComposePanelRunner.BucketAwareJson(reader.GetName(i), reader.GetValue(i));
             }
 
             rows.Add(row);

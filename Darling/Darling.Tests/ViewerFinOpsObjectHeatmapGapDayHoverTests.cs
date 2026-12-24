@@ -107,7 +107,7 @@ public sealed class ViewerFinOpsObjectHeatmapGapDayHoverTests
             }
             await using var dataService = new ViewerDataService(connectionString);
             var tab = new FinOpsTab();
-            tab.Initialize(dataService);
+            tab.Initialize(dataService, serverStore: null);
             tab.SetServers([new DarlingServer(ServerId, ServerName, ServerName, true, null)], ServerId);
             var outer = new TabControl();
             outer.Items.Add(new TabItem { Header = "FinOps", Content = tab });

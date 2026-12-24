@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed class PerfCastConfig
 {
     /// <summary>How far outside a saved projection's 80% band, in CPU points, an actual CPU hour lands before the hourly check counts it a
-    /// miss. Default 2, from 0 to 100. The guardrail on get_headroom_projection counts those misses.</summary>
+    /// miss. Default 5 (<see cref="PerfCastProjectionCheckRules.DefaultToleranceCpuPoints"/>), from 0 to 100. The guardrail on get_headroom_projection counts those misses.</summary>
     [JsonPropertyName("guardrailToleranceCpuPoints")]
     public double GuardrailToleranceCpuPoints { get; set; } = PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
 

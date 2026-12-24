@@ -9,11 +9,8 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Free space for a single distinct volume (mount point) on a monitored server,
-/// used by the low-disk alert. Azure SQL DB has no volume stats, so no rows are
-/// produced there and the alert never fires.
-/// Canonical shared copy (Phase-5 A0) — Lite and the Dashboard previously carried member-identical
-/// local twins; both apps now alias this type via a global using so call sites are unchanged.
+/// Free space for a single distinct volume (mount point) on a monitored server, used by the low-disk alert.
+/// Azure SQL DB has no volume stats, so no rows are produced there and the alert never fires.
 /// </summary>
 public class VolumeFreeSpaceInfo
 {

@@ -56,9 +56,9 @@ public sealed record SchemaObjectSearch(
 public sealed record SchemaAgMembership(Guid GroupId, string? AgName, string DatabaseName);
 
 /// <summary>
-/// #7643: the read side of the schema history. Every statement names its history key as <c>server_id = k AND ag_group_id IS NULL</c> or
-/// <c>server_id IS NULL AND ag_group_id = g</c> and never <c>IS NOT DISTINCT FROM</c>, which no index serves. Lists (key, included,
-/// foreign key and referenced columns) are stored joined and escaped and are read back with <see cref="SchemaCatalogReader.SplitList"/>.
+/// #7643: the read side of the schema history. Every statement names its history key as <c>server_id = k AND ag_group_id IS NULL</c>
+/// or <c>server_id IS NULL AND ag_group_id = g</c> and never <c>IS NOT DISTINCT FROM</c>, which no index serves. Lists are
+/// stored joined and escaped and read back with <see cref="SchemaCatalogReader.SplitList"/>.
 /// </summary>
 public static class SchemaHistoryReader
 {
@@ -128,9 +128,9 @@ public static class SchemaHistoryReader
     }
 
     /// <summary>
-    /// For each object id, its newest version whose name is <paramref name="name"/> (and schema, when given), compared ignoring case; ordered by
-    /// object id. <paramref name="at"/> null takes the current versions; with <paramref name="at"/> the ones that held at that time (never a
-    /// dropped one); <paramref name="anyTime"/> considers every version, dropped included, so each id answers with its newest.
+    /// For each object id, its newest version named <paramref name="name"/> (and schema, when given), compared ignoring case.
+    /// <paramref name="at"/> null takes the current versions, otherwise the ones that held then (never a dropped one).
+    /// <paramref name="anyTime"/> considers every version, dropped included.
     /// </summary>
     public static async Task<IReadOnlyList<SchemaVersionStamp>> FindByNameAsync(
         NpgsqlConnection c, SchemaHistoryKey key, string database, string? schema, string name, DateTime? at, bool anyTime, CancellationToken ct)
@@ -343,9 +343,8 @@ FROM collect.schema_objects o WHERE ")
     }
 
     /// <summary>
-    /// The current objects that pass every filter of <paramref name="search"/>, by database and name, at most <paramref name="fetch"/> of them.
-    /// A column name, a referenced table and a name use the partial indexes of the current rows. A text search is the caller's to bound
-    /// (the transaction <paramref name="tx"/> carries its statement timeout).
+    /// The current objects that pass every filter of <paramref name="search"/>, at most <paramref name="fetch"/> of them. A text
+    /// search is the caller's to bound (the transaction <paramref name="tx"/> carries its statement timeout).
     /// </summary>
     public static async Task<IReadOnlyList<SchemaFoundObject>> FindCurrentAsync(
         NpgsqlConnection c, NpgsqlTransaction? tx, IReadOnlyList<SchemaHistoryKey> keys, SchemaObjectSearch search, int fetch, CancellationToken ct)

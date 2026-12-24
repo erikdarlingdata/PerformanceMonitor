@@ -57,9 +57,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with the data service, the server ID and the zone the lanes' text is worded in (#4766):
-    /// every lane plots the naive-UTC instant, and <paramref name="displayZone"/> is applied only to the tick labels
-    /// and the crosshair time. Must be called before RefreshAsync.
+    /// Initializes the control. Every lane plots the naive-UTC instant, and <paramref name="displayZone"/> words only the
+    /// tick labels and crosshair time (#4766). Must be called before RefreshAsync.
     /// </summary>
     public void Initialize(LocalDataService dataService, int serverId, Func<TimeZoneInfo> displayZone)
     {
@@ -83,6 +82,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             chart.Refresh();
             // Disable zoom/pan/drag but keep mouse events for crosshair
             chart.UserInputProcessor.UserActionResponses.Clear();
+            chart.SizeChanged += (_, _) => WrapUnwatchedLane(chart);
             SetupLaneDrillDown(chart);
         }
 
@@ -156,16 +156,11 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #4296, #4766: RefreshOverviewAsync's comparison window for the Overview tab's ghost-line overlay, as UTC
-    /// instants, and the number of whole days the ghost lines are moved by (1 for Yesterday, 7 for Last week and
-    /// Same day last week; null for "no comparison"). NOT ServerTab.Comparison.cs's GetComparisonRange, which serves
-    /// the Queries tab's own comparison reads. The current window is what the axis spans
-    /// (<see cref="TimeWindows.ChartAxis"/>), and the comparison is "the same wall-clock hours N days earlier" on the
-    /// MONITORED server's clock, not in the display zone (<see cref="TimeWindows.OverviewReference"/>): 09:00 to
-    /// 13:00 today reads as 09:00 to 13:00 yesterday even when a clock change makes that 23 or 25 real hours
-    /// earlier. The reads take the bounds as they are, and a ghost row is put back on the current axis by the
-    /// same rule (<see cref="TimeWindows.GhostX"/>), so the day count is all the caller needs to carry.
-    /// utcNow/serverClock are explicit parameters so a test can drive this on either side of a change.
+    /// #4296, #4766: the Overview ghost-line comparison window as UTC instants, plus the whole days the ghost lines move
+    /// (1 for Yesterday, 7 for Last week and Same day last week, null for none). Not ServerTab.Comparison.cs's
+    /// GetComparisonRange. "Same wall-clock hours N days earlier" is on the MONITORED server's clock, so across a clock
+    /// change it is 23 or 25 real hours (<see cref="TimeWindows.OverviewReference"/>). Ghost rows return to the current
+    /// axis by <see cref="TimeWindows.GhostX"/>. utcNow and serverClock are parameters so a test can pin them.
     /// </summary>
     internal static (DateTime FromUtc, DateTime ToUtc, int Days)? GetOverviewComparisonRange(
         int selectedIndex, int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime utcNow, ServerClock serverClock)
@@ -189,13 +184,10 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Refreshes all lane data for the given time range. <paramref name="serverClock"/> is the clock of the server this
-    /// tab monitors (the tab's own, whichever tab is selected): it defines "the same hours" the ghost lines are
-    /// moved by (<see cref="TimeWindows.GhostX"/>).
-    ///
-    /// <para>A read that fails costs its lane, which is drawn as failed (<see cref="ShowFailed"/>), and the other lanes draw as
-    /// usual. The return value names the reads that failed (<see cref="OverviewLaneReadFailures.Summary"/>), so the host does not
-    /// call the tab refreshed; null when all ten completed.</para>
+    /// Refreshes all lane data for the range. <paramref name="serverClock"/> is the monitored server's own clock, whichever
+    /// tab is selected, and defines "the same hours" for ghost lines (<see cref="TimeWindows.GhostX"/>).
+    /// A failed read costs its lane (<see cref="ShowFailed"/>). The return value names the failed reads
+    /// (<see cref="OverviewLaneReadFailures.Summary"/>), null when all ten completed.
     /// </summary>
     public async Task<string?> RefreshAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, ServerClock serverClock,
         (DateTime FromUtc, DateTime ToUtc, int Days)? comparisonRange = null)
@@ -230,20 +222,21 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             var ioBaselineTask = BandsFor(MetricNames.IoLatencyChart);
             var blockingBaselineTask = BandsFor(MetricNames.BlockingPerMinute);
 
-            try
-            {
-                await Task.WhenAll(cpuTask, waitTask, blockingTask, deadlockTask, memoryTask, fileIoTask,
-                    cpuBaselineTask, waitBaselineTask, ioBaselineTask, blockingBaselineTask);
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Info("CorrelatedLanes", $"Data fetch failed: {ex.Message}");
-            }
+            /* #11847: each lane is drawn when its own reads return (and its band's read, which it is drawn with), so the CPU lane no
+               longer waits for the total-waits lane. Lite's refresh takes no cancellation token yet (a second refresh is refused while
+               one runs), so nothing here can be superseded. */
+            var cancel = System.Threading.CancellationToken.None;
+            void LogFetchFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Data fetch failed: {ex.Message}");
+            void LogComparisonFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Comparison fetch failed: {ex.Message}");
 
-            var cpuBaseline = cpuBaselineTask.IsCompletedSuccessfully ? cpuBaselineTask.Result : null;
-            var waitBaseline = waitBaselineTask.IsCompletedSuccessfully ? waitBaselineTask.Result : null;
-            var ioBaseline = ioBaselineTask.IsCompletedSuccessfully ? ioBaselineTask.Result : null;
-            var blockingBaseline = blockingBaselineTask.IsCompletedSuccessfully ? blockingBaselineTask.Result : null;
+            /* #11847: a lane drawn before the final sync is held to its own axis window, with the data start (#7386) applied, so the lane
+               does not sit on an autoscaled axis until the slowest lane returns. SyncXAxes below sets the one shared start. */
+            void ApplyLaneAxis(ScottPlot.WPF.WpfPlot chart)
+            {
+                chart.Plot.Axes.SetLimitsX(
+                    ChartAxisStart.XStart(axisFromUtc, axisToUtc, ServerDataStartUtc, chart.Plot).ToOADate(), axisToUtc.ToOADate());
+                chart.Refresh();
+            }
 
             /* #4766: every lane X below is the sample's own instant, naive UTC, with no conversion. The ticks and the
                crosshair word it in the display zone (DateTimeTicksBottomUtc, DisplayZoneProvider), so a switch of
@@ -253,28 +246,42 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
             // minAnomalyValue: absolute floor below which dots/arrows are suppressed even if outside band.
             // Prevents "1% CPU above 0.5% baseline" false alarms on idle servers.
-            if (cpuTask.IsCompletedSuccessfully)
+            var cpuPaint = OverviewProgressivePaint.PaintWhenDoneAsync([cpuTask, cpuBaselineTask], () =>
             {
-                var sqlSeries = cpuTask.Result.Select(d => (d.SampleTimeUtc.ToOADate(), (double)d.SqlServerCpu)).ToList();
-                /* #7682: a bucket without other-process CPU (SQL Server on Linux before 2025 CU1) has no total. Plot the
-                   buckets that have one; with none, the SQL line is all that is known. */
-                var measuredTotals = cpuTask.Result.Where(d => d.TotalCpu.HasValue).ToList();
-                var totalSeries = measuredTotals.Count == 0
-                    ? sqlSeries
-                    : measuredTotals.Select(d => (d.SampleTimeUtc.ToOADate(), (double)d.TotalCpu!.Value)).ToList();
-                UpdateCpuLane(sqlSeries, totalSeries, cpuBaseline);
-            }
-            else
-                ShowFailed(CpuChart, "CPU %");
+                var cpuBaseline = cpuBaselineTask.IsCompletedSuccessfully ? cpuBaselineTask.Result : null;
+                if (cpuTask.IsCompletedSuccessfully)
+                {
+                    var sqlSeries = cpuTask.Result.Select(d => (d.SampleTimeUtc.ToOADate(), (double)d.SqlServerCpu)).ToList();
+                    /* #7682: a bucket without other-process CPU (SQL Server on Linux before 2025 CU1) has no total. Plot the
+                       buckets that have one; with none, the SQL line is all that is known. */
+                    var measuredTotals = cpuTask.Result.Where(d => d.TotalCpu.HasValue).ToList();
+                    var totalSeries = measuredTotals.Count == 0
+                        ? sqlSeries
+                        : measuredTotals.Select(d => (d.SampleTimeUtc.ToOADate(), (double)d.TotalCpu!.Value)).ToList();
+                    UpdateCpuLane(sqlSeries, totalSeries, cpuBaseline);
+                    ApplyLaneAxis(CpuChart);
+                }
+                else
+                    ShowFailed(CpuChart, "CPU %");
+            }, LogFetchFailed, cancel);
 
-            if (waitTask.IsCompletedSuccessfully)
-                UpdateLane(WaitStatsChart, "Wait ms/sec",
-                    waitTask.Result.Select(d => (d.CollectionTime.ToOADate(), d.WaitTimeMsPerSecond)).ToList(),
-                    "#FFB74D", bands: waitBaseline, minAnomalyValue: 100);
-            else
-                ShowFailed(WaitStatsChart, "Wait ms/sec");
-
+            var waitPaint = OverviewProgressivePaint.PaintWhenDoneAsync([waitTask, waitBaselineTask], () =>
             {
+                var waitBaseline = waitBaselineTask.IsCompletedSuccessfully ? waitBaselineTask.Result : null;
+                if (waitTask.IsCompletedSuccessfully)
+                {
+                    UpdateLane(WaitStatsChart, "Wait ms/sec",
+                        waitTask.Result.Select(d => (d.CollectionTime.ToOADate(), d.WaitTimeMsPerSecond)).ToList(),
+                        "#FFB74D", bands: waitBaseline, minAnomalyValue: 100);
+                    ApplyLaneAxis(WaitStatsChart);
+                }
+                else
+                    ShowFailed(WaitStatsChart, "Wait ms/sec");
+            }, LogFetchFailed, cancel);
+
+            var blockingPaint = OverviewProgressivePaint.PaintWhenDoneAsync([blockingTask, deadlockTask, blockingBaselineTask], () =>
+            {
+                var blockingBaseline = blockingBaselineTask.IsCompletedSuccessfully ? blockingBaselineTask.Result : null;
                 var blockingData = blockingTask.IsCompletedSuccessfully
                     ? blockingTask.Result.Select(d => (d.Time.ToOADate(), (double)d.Count)).ToList()
                     : new List<(double, double)>();
@@ -285,43 +292,65 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                     ? PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(blockingTask.Result.Select(d => d.Source))
                     : PerformanceMonitor.Ui.BlockingTrendLabels.ReportsUnit;
                 UpdateBlockingLane(blockingData, deadlockData, blockingBaseline, (windowEndUtc - windowStartUtc).TotalDays, blockingUnit);
+                ApplyLaneAxis(BlockingChart);
                 /* The lane draws the series that read; a series that did not is not "no events", so the lane says so. */
                 if (!blockingTask.IsCompletedSuccessfully || !deadlockTask.IsCompletedSuccessfully)
                     MarkFailed(BlockingChart);
-            }
+            }, LogFetchFailed, cancel);
 
-            if (memoryTask.IsCompletedSuccessfully)
-                UpdateLane(MemoryChart, "Buffer Pool MB",
-                    memoryTask.Result.Select(d => (d.CollectionTime.ToOADate(), d.BufferPoolMb)).ToList(),
-                    "#CE93D8");
-            else
-                ShowFailed(MemoryChart, "Memory MB");
-
-            if (fileIoTask.IsCompletedSuccessfully)
+            var memoryPaint = OverviewProgressivePaint.PaintWhenDoneAsync([memoryTask], () =>
             {
-                /* #6970: the read already returns one weighted point per time, not one per file. */
-                var ioGrouped = fileIoTask.Result
-                    .Select(d => (d.CollectionTime.ToOADate(), d.ReadLatencyMs))
-                    .ToList();
-                /* #7624: the lane marks a point only when its reads reach the web strip's bar for the span they were counted over. */
-                var ioPoints = fileIoTask.Result;
-                var (ioReads, ioMinReads) = OverviewIoReadFloor.LaneInputs(
-                    ioPoints.Select(d => (d.CollectionTime, d.Reads, d.BucketMinutes)).ToList(),
-                    PgTargetScorer.IoBaselineBucketMinimumReads);
-                UpdateLane(FileIoChart, "I/O ms", ioGrouped, "#81C784", bands: ioBaseline, minAnomalyValue: 2,
-                    pointReads: ioReads, minPointReads: ioMinReads);
-            }
-            else
-                ShowFailed(FileIoChart, "I/O ms");
+                if (memoryTask.IsCompletedSuccessfully)
+                {
+                    UpdateLane(MemoryChart, "Buffer Pool MB",
+                        memoryTask.Result.Select(d => (d.CollectionTime.ToOADate(), d.BufferPoolMb)).ToList(),
+                        "#CE93D8");
+                    ApplyLaneAxis(MemoryChart);
+                }
+                else
+                    ShowFailed(MemoryChart, "Memory MB");
+            }, LogFetchFailed, cancel);
 
-            // Comparison overlay — fetch reference period data and render as ghost lines
+            var fileIoPaint = OverviewProgressivePaint.PaintWhenDoneAsync([fileIoTask, ioBaselineTask], () =>
+            {
+                var ioBaseline = ioBaselineTask.IsCompletedSuccessfully ? ioBaselineTask.Result : null;
+                if (fileIoTask.IsCompletedSuccessfully)
+                {
+                    /* #6970: the read already returns one weighted point per time, not one per file. */
+                    var ioGrouped = fileIoTask.Result
+                        .Select(d => (d.CollectionTime.ToOADate(), d.ReadLatencyMs))
+                        .ToList();
+                    /* #7624: the lane marks a point only when its reads reach the web strip's bar for the span they were counted over. */
+                    var ioPoints = fileIoTask.Result;
+                    var (ioReads, ioMinReads) = OverviewIoReadFloor.LaneInputs(
+                        ioPoints.Select(d => (d.CollectionTime, d.Reads, d.BucketMinutes)).ToList(),
+                        PgTargetScorer.IoBaselineBucketMinimumReads);
+                    UpdateLane(FileIoChart, "I/O ms", ioGrouped, "#81C784", bands: ioBaseline, minAnomalyValue: 2,
+                        pointReads: ioReads, minPointReads: ioMinReads);
+                    ApplyLaneAxis(FileIoChart);
+                }
+                else
+                    ShowFailed(FileIoChart, "I/O ms");
+            }, LogFetchFailed, cancel);
+
+            /* #11847: the comparison window's five reads start in this same first fan-out, not after the ten above have all returned,
+               and each ghost line is drawn when its own read and the lane it sits on are both done: the lane's draw clears the chart,
+               so a ghost added first would be wiped. A read that failed has no Result (reading it rethrows), and the failure is logged. */
+            Task ghostPaints = Task.CompletedTask;
+            Action? afterComparison = null;
+            Task Ghost<T>(Task lanePaint, Task<List<T>> read, Action<List<T>> draw) =>
+                OverviewProgressivePaint.PaintWhenDoneAsync([lanePaint, read], () =>
+                {
+                    if (read.IsCompletedSuccessfully && read.Result != null)
+                        draw(read.Result);
+                }, LogComparisonFailed, cancel);
+
             if (comparisonRange.HasValue)
             {
-                /* The comparison window arrives as UTC instants (#4766): "the same wall-clock hours N days earlier" on
-                   the server's clock, worked out once by GetOverviewComparisonRange, so the reads take it as it is.
-                   Each ghost row goes back onto the current axis by the same rule in reverse (TimeWindows.GhostX),
-                   row by row on the server's clock, so a row from before a clock change lands on the wall hour it was
-                   collected at and not a fixed number of real hours away. */
+                /* The comparison window arrives as UTC instants (#4766): "the same wall-clock hours N days earlier" on the server's
+                   clock, worked out once by GetOverviewComparisonRange, so the reads take it as it is. Each ghost row goes back onto
+                   the current axis by the same rule in reverse (TimeWindows.GhostX), row by row on the server's clock, so a row from
+                   before a clock change lands on the wall hour it was collected at and not a fixed number of real hours away. */
                 var refFromUtc = comparisonRange.Value.FromUtc;
                 var refToUtc = comparisonRange.Value.ToUtc;
                 var days = comparisonRange.Value.Days;
@@ -333,58 +362,55 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 var refMemoryTask = Task.Run(() => _dataService.GetMemoryTrendAsync(_serverId, 0, refFromUtc, refToUtc));
                 var refIoTask = Task.Run(() => _dataService.GetFileIoOverviewLatencyTrendAsync(_serverId, 0, refFromUtc, refToUtc));
 
-                try { await Task.WhenAll(refCpuTask, refWaitTask, refBlockingTask, refMemoryTask, refIoTask); }
-                catch (Exception ex) { AppLogger.Info("CorrelatedLanes", $"Comparison fetch failed: {ex.Message}"); }
+                ghostPaints = Task.WhenAll(
+                    Ghost(cpuPaint, refCpuTask, rows => AddGhostLine(CpuChart, rows.Where(d => d.TotalCpu.HasValue)
+                        .Select(d => (TimeWindows.GhostX(d.SampleTimeUtc, days, zone).ToOADate(), (double)d.TotalCpu!.Value)).ToList(), "#FF7043")),
+                    Ghost(waitPaint, refWaitTask, rows => AddGhostLine(WaitStatsChart, rows
+                        .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.WaitTimeMsPerSecond)).ToList(), "#FFB74D")),
+                    Ghost(blockingPaint, refBlockingTask, rows =>
+                    {
+                        var refBlocking = rows
+                            .Select(d => (TimeWindows.GhostX(d.Time, days, zone).ToOADate(), (double)d.Count)).ToList();
+                        if (refBlocking.Count > 0)
+                            AddGhostLine(BlockingChart, refBlocking, "#E57373");
+                    }),
+                    Ghost(memoryPaint, refMemoryTask, rows => AddGhostLine(MemoryChart, rows
+                        .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.BufferPoolMb)).ToList(), "#CE93D8")),
+                    Ghost(fileIoPaint, refIoTask, rows =>
+                    {
+                        var refIo = rows
+                            .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.ReadLatencyMs))
+                            .ToList();
+                        AddGhostLine(FileIoChart, refIo, "#81C784");
+                    }));
 
-                /* A read that failed has no Result (reading it rethrows), and the failure is already logged above. */
-                AppLogger.Info("CorrelatedLanes",
-                    $"Comparison: refFrom={refFromUtc:o}, refTo={refToUtc:o}, days={days}, " +
-                    $"cpuRows={(refCpuTask.IsCompletedSuccessfully ? refCpuTask.Result?.Count ?? 0 : 0)}, " +
-                    $"waitRows={(refWaitTask.IsCompletedSuccessfully ? refWaitTask.Result?.Count ?? 0 : 0)}");
-
-                if (refCpuTask.IsCompletedSuccessfully && refCpuTask.Result != null)
-                    AddGhostLine(CpuChart, refCpuTask.Result.Where(d => d.TotalCpu.HasValue)
-                        .Select(d => (TimeWindows.GhostX(d.SampleTimeUtc, days, zone).ToOADate(), (double)d.TotalCpu!.Value)).ToList(), "#FF7043");
-
-                if (refWaitTask.IsCompletedSuccessfully && refWaitTask.Result != null)
-                    AddGhostLine(WaitStatsChart, refWaitTask.Result
-                        .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.WaitTimeMsPerSecond)).ToList(), "#FFB74D");
-
-                if (refBlockingTask.IsCompletedSuccessfully && refBlockingTask.Result != null)
+                afterComparison = () =>
                 {
-                    var refBlocking = refBlockingTask.Result
-                        .Select(d => (TimeWindows.GhostX(d.Time, days, zone).ToOADate(), (double)d.Count)).ToList();
-                    if (refBlocking.Count > 0)
-                        AddGhostLine(BlockingChart, refBlocking, "#E57373");
-                }
+                    /* A read that failed has no Result (reading it rethrows), and the failure is already logged above. */
+                    AppLogger.Info("CorrelatedLanes",
+                        $"Comparison: refFrom={refFromUtc:o}, refTo={refToUtc:o}, days={days}, " +
+                        $"cpuRows={(refCpuTask.IsCompletedSuccessfully ? refCpuTask.Result?.Count ?? 0 : 0)}, " +
+                        $"waitRows={(refWaitTask.IsCompletedSuccessfully ? refWaitTask.Result?.Count ?? 0 : 0)}");
 
-                if (refMemoryTask.IsCompletedSuccessfully && refMemoryTask.Result != null)
-                    AddGhostLine(MemoryChart, refMemoryTask.Result
-                        .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.BufferPoolMb)).ToList(), "#CE93D8");
+                    /* Release walk V12d: a comparison window the store holds nothing for (a store newer than the offset) drew no
+                       line and said nothing. When every read came back, and every one was empty, the chart says so. A read that
+                       failed is logged above and is not "no data". */
+                    if (refCpuTask.IsCompletedSuccessfully && refWaitTask.IsCompletedSuccessfully && refBlockingTask.IsCompletedSuccessfully
+                        && refMemoryTask.IsCompletedSuccessfully && refIoTask.IsCompletedSuccessfully
+                        && ComparisonHasNoData(refCpuTask.Result?.Count ?? 0, refWaitTask.Result?.Count ?? 0, refBlockingTask.Result?.Count ?? 0,
+                            refMemoryTask.Result?.Count ?? 0, refIoTask.Result?.Count ?? 0))
+                    {
+                        ComparisonEmptyBanner.Text = ComparisonEmptyText(days);
+                        ComparisonEmptyBanner.Visibility = Visibility.Visible;
+                    }
 
-                if (refIoTask.IsCompletedSuccessfully && refIoTask.Result != null)
-                {
-                    var refIo = refIoTask.Result
-                        .Select(d => (TimeWindows.GhostX(d.CollectionTime, days, zone).ToOADate(), d.ReadLatencyMs))
-                        .ToList();
-                    AddGhostLine(FileIoChart, refIo, "#81C784");
-                }
-
-                /* Release walk V12d: a comparison window the store holds nothing for (a store newer than the offset) drew no
-                   line and said nothing. When every read came back, and every one was empty, the chart says so. A read that
-                   failed is logged above and is not "no data". */
-                if (refCpuTask.IsCompletedSuccessfully && refWaitTask.IsCompletedSuccessfully && refBlockingTask.IsCompletedSuccessfully
-                    && refMemoryTask.IsCompletedSuccessfully && refIoTask.IsCompletedSuccessfully
-                    && ComparisonHasNoData(refCpuTask.Result?.Count ?? 0, refWaitTask.Result?.Count ?? 0, refBlockingTask.Result?.Count ?? 0,
-                        refMemoryTask.Result?.Count ?? 0, refIoTask.Result?.Count ?? 0))
-                {
-                    ComparisonEmptyBanner.Text = ComparisonEmptyText(days);
-                    ComparisonEmptyBanner.Visibility = Visibility.Visible;
-                }
-
-                // Register reference data with crosshair manager for tooltip
-                _crosshairManager?.SetComparisonLabel(ComparisonLabel(days));
+                    // Register reference data with crosshair manager for tooltip
+                    _crosshairManager?.SetComparisonLabel(ComparisonLabel(days));
+                };
             }
+
+            await Task.WhenAll(cpuPaint, waitPaint, blockingPaint, memoryPaint, fileIoPaint, ghostPaints);
+            afterComparison?.Invoke();
 
             /* VLines must be re-attached before SyncXAxes so they're part of
                the render set when the chart refreshes. */
@@ -394,10 +420,19 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             /* #4966: the blocking chart draws event counts, so an empty stretch reads as "nothing happened" and the chart says
                where its data starts. The note comes last, after every lane and the ghost lines are drawn and synced, and on its
                own: the probes are not part of the reads' WhenAll above, and a probe that fails costs the note, never the bars. */
+            var blockingEmpty = blockingTask.IsCompletedSuccessfully && deadlockTask.IsCompletedSuccessfully
+                && blockingTask.Result.Count == 0 && deadlockTask.Result.Count == 0;
             await ShowBlockingLaneDataStartAsync(
                 windowStartUtc, windowEndUtc,
                 blockingTask.IsCompletedSuccessfully ? blockingTask.Result : [],
-                deadlockTask.IsCompletedSuccessfully ? deadlockTask.Result : []);
+                deadlockTask.IsCompletedSuccessfully ? deadlockTask.Result : [], blockingEmpty);
+
+            /* #13021: an empty lane says "nothing here" only for a watched range. A lane whose read failed keeps its failure note. */
+            if (cpuTask.IsCompletedSuccessfully && cpuTask.Result.Count == 0) await ShowUnwatchedLaneAsync(CpuChart, "cpu_utilization", windowStartUtc, windowEndUtc, cancel);
+            if (waitTask.IsCompletedSuccessfully && waitTask.Result.Count == 0) await ShowUnwatchedLaneAsync(WaitStatsChart, "wait_stats", windowStartUtc, windowEndUtc, cancel);
+            if (blockingEmpty) await ShowUnwatchedLaneAsync(BlockingChart, null, windowStartUtc, windowEndUtc, cancel);
+            if (memoryTask.IsCompletedSuccessfully && memoryTask.Result.Count == 0) await ShowUnwatchedLaneAsync(MemoryChart, "memory_stats", windowStartUtc, windowEndUtc, cancel);
+            if (fileIoTask.IsCompletedSuccessfully && fileIoTask.Result.Count == 0) await ShowUnwatchedLaneAsync(FileIoChart, "file_io_stats", windowStartUtc, windowEndUtc, cancel);
 
             /* The reads that failed, named in lane order for the host's status line; null when every lane read. A failed baseline
                read alone is logged and is not a failed refresh: its lane drew, and only the band is missing. */
@@ -429,18 +464,18 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     internal event Action<DateTime?>? DataStartFound;
 
     /// <summary>
-    /// Raises or hides the blocking chart's "Showing since" note (#4966). The chart's two series, blocking and deadlocks, are
-    /// event counts: an empty stretch before a series starts reads as "nothing happened". A window of 90 minutes or less
-    /// starts no probe (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>). The text goes through the shared banner step in
-    /// the lanes' own clock (<c>_displayZone</c>, which is the tab's <c>GetPickerZone</c>), to the second.
+    /// Raises or hides the blocking chart's "Showing since" note (#4966): both series are event counts, so an empty stretch
+    /// before a series starts reads as "nothing happened". A window of 90 minutes or less starts no probe
+    /// (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>).
     /// </summary>
     private async Task ShowBlockingLaneDataStartAsync(
-        DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars)
+        DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars, bool laneEmpty)
     {
+        var zone = _displayZone();
         await LiteBlockingLaneDataStart.ShowAsync(
             BlockingLaneDataStartBanner,
             relation => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
-            startUtc, endUtc, blockingBars, deadlockBars, _displayZone(),
+            startUtc, endUtc, blockingBars, deadlockBars, zone,
             blockingReadTookXe: () => Task.Run(() => _dataService!.HasBlockedProcessReportsInWindowAsync(_serverId, startUtc, endUtc)),
             xeOnlyBlockingFloorOf: () => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, _serverId, startUtc, endUtc, includeAlsoCovered: false)),
             earliestReportOf: () => Task.Run(() => _dataService!.GetEarliestBlockedProcessReportInWindowAsync(_serverId, startUtc, endUtc)),
@@ -449,7 +484,24 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 var (on, first, zero) = await _dataService!.GetBlockedProcessThresholdOnAsync(_serverId, startUtc, endUtc);
                 return new LiteBlockingLaneDataStart.BlockedProcessThreshold(on, first, zero);
             }),
-            onStartChosen: start => DataStartFound?.Invoke(start));
+            onStartChosen: start => DataStartFound?.Invoke(start),
+            /* #13021: an empty lane carries the sentence itself, so the banner does not repeat it. */
+            judge: laneEmpty ? null : () => Task.Run(() => LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone)));
+    }
+
+    /// <summary>Judges one empty lane's collector, or both of the blocking lane's series when <paramref name="collectorName"/> is null.</summary>
+    private async Task ShowUnwatchedLaneAsync(
+        ScottPlot.WPF.WpfPlot chart, string? collectorName, DateTime startUtc, DateTime endUtc, System.Threading.CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested)
+            return;
+
+        var zone = _displayZone();
+        var watched = await Task.Run(async () => collectorName is null
+            ? await LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone, overRows: false)
+            : await _dataService!.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+        if (!cancel.IsCancellationRequested)
+            ShowUnwatchedLane(chart, watched?.Sentence);
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,
@@ -707,11 +759,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #4766: the X-axis window every lane is pinned to. The lanes plot the UTC instant, so the window is UTC as it is
-    /// held: a custom range's two bounds, or a preset's last hoursBack REAL hours ending at utcNow
-    /// (<see cref="TimeWindows.ChartAxis"/>). No wall-clock arithmetic is involved, so a clock change inside the window
-    /// cannot move its start; with only one bound supplied the axis falls back to the preset, as it always did. utcNow is
-    /// an explicit parameter so a test can pin the clock.
+    /// #4766: the X-axis window every lane is pinned to, held in UTC: a custom range, or a preset's last hoursBack REAL
+    /// hours ending at utcNow (<see cref="TimeWindows.ChartAxis"/>). With only one bound supplied the axis uses the preset.
     /// </summary>
     internal static (DateTime FromUtc, DateTime ToUtc) GetXAxisWindow(
         int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime utcNow) =>
@@ -815,7 +864,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
        pixels, not its axes, so SyncXAxes leaves it where it is. */
     private void MarkFailed(ScottPlot.WPF.WpfPlot chart)
     {
-        foreach (var empty in chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>().Where(a => a.LabelText == EmptySentence(chart)).ToList())
+        foreach (var empty in EmptyNotes(chart))
             chart.Plot.Remove(empty);
         var note = chart.Plot.Add.Annotation("read failed", ScottPlot.Alignment.MiddleCenter);
         note.LabelFontColor = ChartStyle.GetThemeColors().Text;
@@ -838,6 +887,38 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
+
+    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
+
+    /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
+    internal void ShowUnwatchedLane(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        if (unwatched is null || EmptyNotes(chart).FirstOrDefault() is not { } note)
+            return;
+
+        note.LabelFontSize = UnwatchedFontSize;
+        _unwatchedLanes[chart] = (note, unwatched);
+        WrapUnwatchedLane(chart);
+    }
+
+    /* A lane is short, so the sentence takes a smaller size than the empty one and breaks to the lane's width. */
+    private const float UnwatchedFontSize = 12;
+
+    private void WrapUnwatchedLane(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (!_unwatchedLanes.TryGetValue(chart, out var lane) || !chart.Plot.PlottableList.Contains(lane.Note))
+            return;
+
+        lane.Note.LabelText = ChartCaption.Wrap(lane.Sentence, chart.ActualWidth > 0 ? chart.ActualWidth : 650, UnwatchedFontSize);
+        chart.Refresh();
+    }
+
+    /// <summary>The lane's note that claims an empty window: the empty sentence, or the one that says the range was not watched.</summary>
+    private List<ScottPlot.Plottables.Annotation> EmptyNotes(ScottPlot.WPF.WpfPlot chart) =>
+        chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>()
+            .Where(a => a.LabelText == EmptySentence(chart) || (_unwatchedLanes.TryGetValue(chart, out var lane) && ReferenceEquals(lane.Note, a)))
+            .ToList();
 
     /// <summary>The lane's name in its empty sentence, the one Initialize uses before the first read.</summary>
     private string LaneName(ScottPlot.WPF.WpfPlot chart) =>
@@ -862,9 +943,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #8162: each lane's label is a caption at the top left of its lane, over the plot and clear of the Y tick labels, so the
-    /// lanes need no gutter of their own. The tick labels' width is the lanes' shared left gutter (<paramref name="gutter"/>, in
-    /// the same units the layout uses: at a display scale above 100% it is not a device pixel count, and dividing it by the scale put "CPU %" over the top Y label), and the caption starts just past it.
+    /// #8162: each lane's caption sits at the top left over the plot, clear of the Y tick labels. <paramref name="gutter"/>
+    /// is in layout units, not device pixels: dividing it by the display scale put "CPU %" over the top Y label.
     /// </summary>
     private void PlaceCaptions(double gutter)
     {

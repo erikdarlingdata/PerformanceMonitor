@@ -69,6 +69,21 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
+    /// <summary>A successful system_health_events run every five minutes over the last 25 hours.</summary>
+    private async Task SeedSystemHealthRunsAsync()
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var readLock = _duckDb.AcquireReadLock();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 900000 + g.m, server_id, server_name, 'system_health_events', $1::TIMESTAMP - to_minutes(g.m * 5), 12, 'SUCCESS', 0
+FROM range(0, 301) AS g(m), (SELECT DISTINCT server_id, server_name FROM system_health_events) AS s";
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     [Fact]
     public async Task TheHealthParserLadder_FourRungs_OnlyTheDeadSessionIsUnavailable()
     {
@@ -89,10 +104,13 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
 
+        /* #12948: the collector ran through the whole window, which the measurement needs. */
+        await SeedSystemHealthRunsAsync();
+
         var never = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 24, 50)).RootElement;
         Assert.Equal("empty", never.GetProperty("status").GetString());
         Assert.True(never.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(stored.ToString("o"), never.GetProperty("last_captured_at").GetString());
+        Assert.Equal(UtcText(stored), never.GetProperty("last_captured_at").GetString());
         Assert.Equal(JsonValueKind.Null, never.GetProperty("last_captured_of_type_at").ValueKind);
         Assert.Contains("the absence is a measurement", never.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", never.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -105,7 +123,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var quiet = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
         Assert.True(quiet.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(oldOom.ToString("o"), quiet.GetProperty("last_captured_of_type_at").GetString());
+        Assert.Equal(UtcText(oldOom), quiet.GetProperty("last_captured_of_type_at").GetString());
         Assert.Contains("widen hours_back", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
@@ -113,7 +131,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var hit = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 72, 50)).RootElement;
         Assert.Equal(ServerName, hit.GetProperty("server").GetString());
         Assert.True(hit.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(stored.ToString("o"), hit.GetProperty("last_captured_at").GetString());
+        Assert.Equal(UtcText(stored), hit.GetProperty("last_captured_at").GetString());
         Assert.Equal(1, hit.GetProperty("event_count").GetInt32());
 
         /* Rung 1 — captured IN the window and gated out: the memory-conditions read over the same
@@ -137,8 +155,13 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var service = new LocalDataService(_duckDb);
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
-        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal. */
-        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal.
+           #12948: the successes cover the hour, which the healthy answer needs. */
+        for (var minutes = 70; minutes >= 5; minutes -= 5)
+        {
+            await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
+
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
         var gated = JsonDocument.Parse(await McpHealthParserTools.GetMemoryConditions(service, _serverManager, ServerName, 1, 50)).RootElement;
@@ -169,7 +192,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
 
         var quiet = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
-        Assert.Equal(oldOom.ToString("o"), quiet.GetProperty("last_captured_of_type_at").GetString());
+        Assert.Equal(UtcText(oldOom), quiet.GetProperty("last_captured_of_type_at").GetString());
 
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
@@ -194,6 +217,10 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7)";
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)errorMessage ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /* #11216: the reply writes a stored capture time as a UTC instant ending in Z. */
+    private static string UtcText(DateTime stored) =>
+        DateTime.SpecifyKind(stored, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     private static DateTime Truncate(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);

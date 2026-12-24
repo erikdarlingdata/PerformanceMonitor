@@ -38,15 +38,10 @@ public static partial class DarlingWebEndpoints
     /* ─────────────────────────── #1563 custom views: session, catalog, CRUD ─────────────────────────── */
 
     /// <summary>
-    /// Maps the custom-views surface: the session capability probe, the read catalog the composer builds its
-    /// picker from, and the CRUD routes. Editing is available to any AUTHENTICATED seat — the same reach as the
-    /// rest of the web surface: over the network a caller has already passed the token→cookie + CIDR gate (the
-    /// auth middleware runs before these routes), and on loopback the operator is on the host. The mutations are
-    /// NOT restricted to loopback (network operation is the normal mode). Cross-site forgery is blocked by the
-    /// always-on Host-header allowlist (anti-rebind), the SameSite=Strict session cookie, and the
-    /// <c>application/json</c> content-type requirement below. Definitions are validated by
-    /// <see cref="ValidateDefinition"/> (the authority) before any write; the store adds optimistic concurrency +
-    /// duplicate-name conflict detection. Error bodies are always <c>{"error": "..."}</c>, matching the read surface.
+    /// Maps the custom-views surface: the session capability probe, the read catalog and the CRUD routes. Any authenticated seat may
+    /// edit, as on the rest of the web surface. Cross-site forgery is blocked by the Host-header allowlist, the SameSite=Strict
+    /// cookie and the <c>application/json</c> requirement. <see cref="ValidateDefinition"/> validates before any write, and the store
+    /// adds optimistic concurrency and duplicate-name detection. Errors are always <c>{"error": "..."}</c>.
     /// </summary>
     internal static void MapCustomViews(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadLatencyRecorder readLatencyRecorder,
         ReadAdmission? readAdmission, bool managedStore = false, WebAdminArm? adminArm = null, NpgsqlDataSource? composeReadPostgres = null, bool? oidcRoleMapping = null, bool personalTokensServed = false)
@@ -380,24 +375,13 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The custom-alert-rule web API (#3285, Component 7's backend) — the SAME surface the
-    /// <see cref="Mcp.DarlingMcpCustomAlertTools"/> MCP tools expose, mirrored onto HTTP so a web editor (its JS
-    /// deferred) can list / read / create / update / delete / validate / test the user-authored alert rules and
-    /// browse the starter templates. Deliberately a THIN wrapper, never a second implementation: persistence is
-    /// the same <see cref="CustomAlertRuleStore"/>, definition validation the same
-    /// <see cref="CustomAlertRuleDefinition.TryParse"/> authority, delete the same
-    /// <see cref="CustomAlertEvaluator.ResolveAndDeleteRuleAsync"/> (so an open incident is force-resolved before
-    /// the FK cascade drops its state, #3305), templates the same <see cref="CustomAlertTemplates"/>, and
-    /// evaluate-now the same <see cref="Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule"/> seam — so the web
-    /// and MCP surfaces cannot drift. The routes shadow <see cref="MapCustomViews"/> exactly: the reads are open
-    /// to any seat; the writes (POST/PUT/DELETE, plus the two evaluate POSTs) require <c>application/json</c> (the
-    /// CSRF gate) and are born gated by the host's method-based write gate
-    /// (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/> refuses a read-only seat everything unsafe except
-    /// <c>POST /api/compose/run</c>), so a viewer seat gets a 403 on every one of them without this method
-    /// naming the gate. The store/evaluator run on the host's least-privilege VIEWER pool (the same
-    /// <paramref name="postgres"/> the reads and <c>/api/compose/run</c> use — never the owner pool).
+    /// The custom-alert-rule web API (#3285), the same surface as <see cref="Mcp.DarlingMcpCustomAlertTools"/>, over
+    /// <see cref="CustomAlertRuleStore"/>. Delete goes through <see cref="CustomAlertEvaluator.ResolveAndDeleteRuleAsync"/> so an open
+    /// incident is force-resolved before the FK cascade (#3305). Writes require <c>application/json</c> and are refused for a
+    /// read-only seat (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>). The store runs on the viewer pool
+    /// (<paramref name="postgres"/>), never the owner pool.
     /// </summary>
-    private static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
+    internal static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
     {
         var store = new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds);
 
@@ -481,8 +465,10 @@ public static partial class DarlingWebEndpoints
                 return ErrorResult("'version' is required for an update (optimistic concurrency).", StatusCodes.Status400BadRequest);
             }
 
+            /* #12845: this PUT is a full replace, so a pause or a rename sends the saved definition back. A definition that only
+               the write rules refuse is accepted when it is the stored one, checked below. */
             var (parsed, definitionError) = CustomAlertRuleDefinition.TryParse(request.DefinitionJson);
-            if (parsed is null || definitionError is not null)
+            if (parsed is null && CustomAlertRuleDefinition.TryParse(request.DefinitionJson, enforceWriteRules: false).Definition is null)
             {
                 return ErrorResult(definitionError ?? "definition is invalid.", StatusCodes.Status400BadRequest);
             }
@@ -493,6 +479,11 @@ public static partial class DarlingWebEndpoints
             if (existing is not CustomAlertRuleResult.Ok { Rule: { } existingRule })
             {
                 return AlertNotFoundResult();
+            }
+
+            if (parsed is null && !JsonNode.DeepEquals(JsonNode.Parse(request.DefinitionJson), JsonNode.Parse(existingRule.DefinitionJson)))
+            {
+                return ErrorResult(definitionError ?? "definition is invalid.", StatusCodes.Status400BadRequest);
             }
 
             var (updateExpiry, updateExpiryError) = Mcp.DarlingMcpCustomAlertTools.ResolveUpdateExpiry(

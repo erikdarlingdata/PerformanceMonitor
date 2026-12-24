@@ -189,14 +189,14 @@ public sealed class RetentionDimensionGcLastLiveTests
         Assert.True("in " + PayloadDimensions.QueryPlanDimTable == stopped.Yield.StoppedPlace, stopped.Log.Joined);
         Assert.Equal((long)(BacklogRows - DarlingRetention.PlanDimDeleteRowCap), await RowsAsync(store, PlanDim));
         Assert.True(stopped.Summary.StoppedOnBudget, stopped.Log.Joined);
-        Assert.Equal(1, stopped.Yield.TablesLeft);
 
-        /* Nothing runs after the plan dimension, so no table is counted as not reached and the stop line names none. */
-        Assert.Equal(0, stopped.Yield.TablesNotReached);
-        Assert.Null(stopped.Yield.FirstTableNotReached);
+        /* Only the routed stamp GC and the plan content drain run after the plan dimension: they are the two tables not reached, and the stop line names the first. */
+        Assert.Equal(3, stopped.Yield.TablesLeft);
+        Assert.Equal(2, stopped.Yield.TablesNotReached);
+        Assert.Equal(DarlingRetention.RoutedStampGcName, stopped.Yield.FirstTableNotReached);
         var line = StopLineOf(stopped.Log);
         Assert.Contains("in " + PayloadDimensions.QueryPlanDimTable, line, StringComparison.Ordinal);
-        Assert.DoesNotContain("the first of them", line, StringComparison.Ordinal);
+        Assert.Contains(DarlingRetention.RoutedStampGcName, line, StringComparison.Ordinal);
 
         /* A pass with room to finish takes the rows that were left: the dimension GC still runs to the end of its tables. */
         var roomy = new RetentionWalPacer(rateBytesPerSecond: 1_000_000_000, delay: (_, _) => Task.CompletedTask)
@@ -229,9 +229,9 @@ public sealed class RetentionDimensionGcLastLiveTests
         Assert.True(0L == await ExpiredLogRowsAsync(store), stopped.Log.Joined);
         Assert.True("in " + PayloadDimensions.QueryTextDimTable == stopped.Yield.StoppedPlace, stopped.Log.Joined);
 
-        /* The plan dimension is the one statement after the text dimension, and the only table not reached. */
+        /* The plan dimension, the routed stamp GC and the plan content drain are the three statements after the text dimension, and the only tables not reached. */
         Assert.Equal((long)FewRows, await RowsAsync(store, PlanDim));
-        Assert.True(1 == stopped.Yield.TablesNotReached, stopped.Log.Joined);
+        Assert.True(3 == stopped.Yield.TablesNotReached, stopped.Log.Joined);
         Assert.Equal(PayloadDimensions.QueryPlanDimTable, stopped.Yield.FirstTableNotReached);
         Assert.Contains(PayloadDimensions.QueryPlanDimTable, StopLineOf(stopped.Log), StringComparison.Ordinal);
     }

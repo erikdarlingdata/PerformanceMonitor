@@ -20,9 +20,8 @@ public enum CollectorParameterType
     NVarChar128,
 
     /// <summary>
-    /// Matches <c>sys.traces.path</c> exactly (#1962). Binding a trace file path as NVarChar128 would
-    /// TRUNCATE a deep install path, and a truncated path never equals the live one — the collector
-    /// would take its expensive fallback every cycle on precisely the servers with long paths, silently.
+    /// Matches <c>sys.traces.path</c> exactly (#1962). Binding a path as NVarChar128 truncates a deep install path, and a
+    /// truncated path never equals the live one, so the collector would take its expensive fallback every cycle.
     /// </summary>
     NVarChar260,
     Int32,
@@ -33,9 +32,8 @@ public enum CollectorParameterType
 public sealed record CollectorParameter(string Name, object? Value, CollectorParameterType Type);
 
 /// <summary>
-/// The query a definition builds for one collection cycle: T-SQL text plus bound parameters.
-/// Most definitions return a constant text with no parameters; target-aware definitions
-/// (e.g. cpu_utilization's Azure-vs-ring-buffer fork) select text and bind values per cycle.
+/// The query a definition builds for one collection cycle: T-SQL text plus bound parameters. Target-aware definitions
+/// (cpu_utilization's Azure-vs-ring-buffer fork) select text and bind values per cycle.
 /// </summary>
 public sealed class CollectorQuery
 {

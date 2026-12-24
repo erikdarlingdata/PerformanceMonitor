@@ -21,17 +21,10 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared copy/export operations for DataGrid context menus, used by both Dashboard and Lite.
-/// The four context-menu handlers (Copy Cell / Copy Row / Copy All Rows / Export to CSV) are
-/// identical across ~29 sites apart from the CSV file-name prefix and the user's separator
-/// preference, so they live here once.
-///
-/// Headers and rows both iterate <see cref="DataGrid.Columns"/> in lock-step (bound AND template
-/// columns), so the two never misalign -- a bug the older Dashboard handlers had, where headers
-/// were filtered to bound columns but rows emitted every column.
-///
-/// Each operation is split into a pure builder (returns the string -- unit-testable headlessly)
-/// and a thin wrapper that performs the clipboard / SaveFileDialog / file side effect.
+/// Shared copy/export operations for DataGrid context menus (Copy Cell / Copy Row / Copy All Rows / Export to CSV), used by
+/// Dashboard and Lite. Headers and rows iterate <see cref="DataGrid.Columns"/> in lock-step (bound AND template columns) so
+/// they never misalign. Each operation is a pure builder (headless-testable) plus a thin wrapper for the clipboard,
+/// SaveFileDialog or file side effect.
 /// </summary>
 public static class DataGridExport
 {
@@ -54,9 +47,8 @@ public static class DataGridExport
     }
 
     /// <summary>
-    /// Copies a row (all columns, tab-delimited) to the clipboard -- the row the context menu was
-    /// opened on, falling back to the current or selected row. Row-attached context menus don't
-    /// select the row on right-click, so CurrentItem alone is often null here.
+    /// Copies a row (all columns, tab-delimited): the row the context menu opened on, else the current or selected row.
+    /// Row-attached context menus do not select the row on right-click, so CurrentItem alone is often null.
     /// </summary>
     public static void CopyRow(object sender)
     {
@@ -79,9 +71,8 @@ public static class DataGridExport
     }
 
     /// <summary>
-    /// Prompts for a file and exports the whole grid to CSV. <paramref name="fileNamePrefix"/>
-    /// seeds the suggested file name; <paramref name="separator"/> is the user's CSV separator
-    /// preference (each app passes its own).
+    /// Prompts for a file and exports the whole grid to CSV. <paramref name="fileNamePrefix"/> seeds the suggested file name and
+    /// <paramref name="separator"/> is the user's CSV separator (each app passes its own).
     /// </summary>
     public static void ExportToCsv(object sender, string fileNamePrefix, string separator)
     {
@@ -168,26 +159,23 @@ public static class DataGridExport
         ReadCell(column, item, FormatForClipboard, shown: true);
 
     /// <summary>
-    /// Extracts a cell value for any column type. Bound columns read their binding path directly;
-    /// template columns are instantiated and inspected for a TextBlock binding. Unhandled column
-    /// types yield an empty string so the value count always matches the column count.
+    /// Extracts a cell value for any column type. Bound columns read their binding path, template columns are instantiated and
+    /// inspected for a TextBlock binding. Unhandled types yield an empty string so the value count matches the column count.
     /// </summary>
     public static string GetCellValue(DataGridColumn column, object item) =>
         ReadCell(column, item, FormatForExport, shown: true);
 
     /// <summary>
-    /// One cell's text exactly as it is, with no apostrophe added: what Copy Cell puts on the clipboard. Copy Row,
-    /// Copy All Rows, the keyboard copy on selected rows and the CSV export still read through
-    /// <see cref="GetCellValue"/>, because those land in a spreadsheet.
+    /// One cell's text as it is, with no apostrophe added: what Copy Cell puts on the clipboard. The other copies and the CSV
+    /// export read <see cref="GetCellValue"/> because they land in a spreadsheet.
     /// </summary>
     public static string GetRawCellValue(DataGridColumn column, object item) =>
         ReadCell(column, item, FormatRaw, shown: false);
 
     /// <param name="shown">
-    /// True for the copies that land in a spreadsheet: a <see cref="DateTime"/> or <see cref="DateTimeOffset"/> cell is then
-    /// written as the grid shows it, through its binding's <see cref="Binding.Converter"/> and <see cref="Binding.StringFormat"/>,
-    /// so a stamp the grid prints as "2026-01-15 14:30" is not exported in the invariant "01/15/2026 14:30:00" shape. A number
-    /// keeps its raw value whatever its format, so it stays a number in the spreadsheet. False for Copy Cell, which is raw.
+    /// True for copies that land in a spreadsheet: a <see cref="DateTime"/> or <see cref="DateTimeOffset"/> cell is written as the
+    /// grid shows it (<see cref="Binding.Converter"/>, <see cref="Binding.StringFormat"/>), not in the invariant "01/15/2026 14:30:00"
+    /// shape. A number keeps its raw value so it stays a number. False for Copy Cell, which is raw.
     /// </param>
     private static string ReadCell(DataGridColumn column, object item, Func<object?, string> format, bool shown)
     {
@@ -220,10 +208,10 @@ public static class DataGridExport
     }
 
     /// <summary>
-    /// The binding path a column shows for <paramref name="item"/>, or null when none can be found. A bound column names it
-    /// directly. A template column names it through the <see cref="TextBlock"/> at its root, else through its
-    /// <see cref="DataGridColumn.SortMemberPath"/> (the Query Stats bar cells and the FinOps heat cells sort by the measure they
-    /// draw), else through the first <see cref="TextBlock"/> inside its content that binds its text to the row.
+    /// The binding path a column shows for <paramref name="item"/>, or null. A bound column names it directly. A template column
+    /// names it through the <see cref="TextBlock"/> at its root, else its <see cref="DataGridColumn.SortMemberPath"/> (the Query
+    /// Stats bar cells and FinOps heat cells sort by the measure they draw), else the first <see cref="TextBlock"/> in its content
+    /// that binds its text to the row.
     /// </summary>
     private static string? CellPath(DataGridColumn column, object item, out Binding? binding)
     {
@@ -302,10 +290,9 @@ public static class DataGridExport
     }
 
     /// <summary>
-    /// Formats a value for export: invariant culture for IFormattable (numbers and dates, which stay as they
-    /// are), else ToString. Text goes through <see cref="SpreadsheetText.Neutralize"/>, so a cell that starts
-    /// with a formula character is written as text. Every grid copy that lands in a spreadsheet and every CSV
-    /// path reads its cells here; only the single-cell Copy Cell reads them raw (<see cref="FormatRaw"/>).
+    /// Formats a value for export: invariant culture for IFormattable (numbers and dates stay as they are), else ToString. Text
+    /// goes through <see cref="SpreadsheetText.Neutralize"/> so a cell starting with a formula character is written as text.
+    /// Only Copy Cell reads raw (<see cref="FormatRaw"/>).
     /// </summary>
     public static string FormatForExport(object? value) =>
         value == null || value is IFormattable
@@ -313,9 +300,8 @@ public static class DataGridExport
             : SpreadsheetText.Neutralize(FormatRaw(value));
 
     /// <summary>
-    /// <see cref="FormatForExport"/> for the tab-separated copies: text also has its tabs and line breaks
-    /// collapsed to a space before the formula rule runs. The CSV export keeps its line breaks (the field is
-    /// quoted), so it reads <see cref="FormatForExport"/>.
+    /// <see cref="FormatForExport"/> for the tab-separated copies: text also has its tabs and line breaks collapsed to a space.
+    /// The CSV export keeps its line breaks (the field is quoted), so it reads <see cref="FormatForExport"/>.
     /// </summary>
     public static string FormatForClipboard(object? value) =>
         value == null || value is IFormattable
@@ -331,9 +317,8 @@ public static class DataGridExport
     }
 
     /// <summary>
-    /// Escapes a value for CSV: quote when it contains the separator, a quote, a line break, or a comma,
-    /// semicolon or tab. A spreadsheet splits on its own list separator, which need not be the one the file was
-    /// written with, so those three are quoted whatever the configured separator is.
+    /// Escapes a value for CSV: quote when it contains the separator, a quote, a line break, a comma, a semicolon or a tab. A
+    /// spreadsheet splits on its own list separator, so those three are quoted whatever separator the file uses.
     /// </summary>
     public static string CsvEscape(string value, string separator)
     {

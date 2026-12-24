@@ -14,14 +14,10 @@ using PerformanceMonitor.Darling.Service.Targets;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The statements the service sends to a PostgreSQL target that it can know at startup (#7681). The shape registry
-/// (<see cref="PgOwnStatement"/>) lives in process memory and fills as <see cref="PgOwnStatement.Mark"/> runs, so after a restart the
-/// first hourly text fetch, which rides the first statement-statistics run, would not know a daily collector's statement and
-/// would not count its pre-marker entry as the service's. The service registers these once, before the first collector runs.
-/// <para>Every PostgreSQL collector comes from <see cref="CollectorCatalog.All"/>, the list the runner dispatches from, so a new
-/// collector is covered without anyone adding it here. A statement whose text depends on the target (an extension's schema, the
-/// server version, a watermark) is registered from the default context and again when it is first sent; the store keeps a learned
-/// pair meanwhile (see <c>PgStatementText.UpsertSql</c>).</para>
+/// The statements the service sends a PostgreSQL target that are known at startup (#7681), registered before the first collector
+/// runs: <see cref="PgOwnStatement"/> only fills as <see cref="PgOwnStatement.Mark"/> runs. Collectors come from
+/// <see cref="CollectorCatalog.All"/>. Target-dependent text is registered from the default context and again when first sent
+/// (see <c>PgStatementText.UpsertSql</c>).
 /// </summary>
 internal static class PgServiceStatements
 {
@@ -30,7 +26,10 @@ internal static class PgServiceStatements
     {
         PgFileSettingsCapability.ProbeSql,
         PgLogFormatCapability.ProbeSql,
+        PgLogFormatCapability.ErrorVerbositySql,
         PgReadBinaryFileCapability.ProbeSql,
+        PgCurrentLogFileCapability.ProbeSql,
+        PgControlCheckpointCapability.ProbeSql,
         DarlingCollectorRunner.LogTimezoneReadSql,
         DarlingCollectorRunner.PgExtensionSchemasSql,
         DarlingServerConnector.PostgresDetectionQueryText,
@@ -45,11 +44,9 @@ internal static class PgServiceStatements
     };
 
     /// <summary>
-    /// The statement each PostgreSQL collector in the catalog builds for a default context. A definition that builds none without a
-    /// target is named in <paramref name="needsTarget"/>: <c>pg_cpu_utilization</c> has no SQL route (it throws
-    /// <see cref="NotSupportedException"/>, its rows come from the RDS ingestor) and <c>pg_log_events</c> needs the log route and key
-    /// (<see cref="InvalidOperationException"/>); the log tail runs every minute, so it registers itself within one. One that fails
-    /// any other way is left out and named in <paramref name="unbuildable"/>.
+    /// Each catalog PostgreSQL collector's statement for a default context. One that needs a target goes to
+    /// <paramref name="needsTarget"/> (<c>pg_cpu_utilization</c> has no SQL route, <c>pg_log_events</c> needs the log route and key).
+    /// Any other failure goes to <paramref name="unbuildable"/>.
     /// </summary>
     internal static List<string> CollectorTexts(List<string>? unbuildable = null, List<string>? needsTarget = null)
     {

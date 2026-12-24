@@ -5,6 +5,7 @@
         Height="600" Width="900"
         MinHeight="400" MinWidth="700"
         ResizeMode="CanResizeWithGrip"
+        Closing="Window_Closing"
         WindowStartupLocation="CenterOwner"
         Icon="/EDD.ico"
         Background="{DynamicResource BackgroundBrush}">
@@ -65,13 +66,14 @@
                   SelectionMode="Single"
                   Background="Transparent" BorderThickness="0"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                  CellEditEnding="ScheduleGrid_CellEditEnding"
                   RowEditEnding="ScheduleGrid_RowEditEnding">
             <DataGrid.Columns>
                 <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" Width="65"/>
                 <DataGridTextColumn Header="Collector" Binding="{Binding Name}" Width="160" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Frequency (min)" Binding="{Binding FrequencyMinutes, UpdateSourceTrigger=LostFocus}" Width="110"/>
-                <DataGridTextColumn Header="Look back (days)" Binding="{Binding RetentionDays, UpdateSourceTrigger=LostFocus}" Width="110"/>
-                <DataGridTextColumn Header="Run at (HH:MM)" Binding="{Binding RunAt, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn x:Name="LookBackColumn" Header="Look back (days)" Binding="{Binding RetentionDays, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn x:Name="RunAtColumn" Header="Run at (HH:MM)" Binding="{Binding RunAt, UpdateSourceTrigger=LostFocus}" Width="110"/>
                 <DataGridTextColumn Header="Schedule" Binding="{Binding FrequencyDisplay}" SortMemberPath="FrequencyMinutes" Width="140" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" IsReadOnly="True"/>
             </DataGrid.Columns>
@@ -95,7 +97,7 @@
 
         <!-- Buttons -->
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_Save" Click="SaveButton_Click" Style="{StaticResource AccentButton}" Margin="0,0,8,0"/>
+            <Button x:Name="SaveButton" Content="_Save" Click="SaveButton_Click" Style="{StaticResource AccentButton}" Margin="0,0,8,0"/>
             <Button Content="_Cancel" Click="CancelButton_Click" IsCancel="True"/>
         </StackPanel>
     </Grid>

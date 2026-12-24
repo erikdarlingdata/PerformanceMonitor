@@ -15,33 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server-wide session SUMMARY snapshot from sys.dm_exec_sessions (+ sys.dm_exec_requests for the
-/// memory-wait count) — the connection-leak / idle-session signal that is the Dashboard-parity port
-/// of install/36_collect_session_stats.sql. A POINT-IN-TIME snapshot, not a cumulative-counter delta
-/// collector: it reports the current session-status breakdown directly, ONE aggregate row per
-/// collection — no delta groups (mirrors <see cref="MemoryStatsCollector"/> /
-/// <see cref="CpuSchedulerStatsCollector"/>). Counts total/running/sleeping/background/dormant
-/// sessions, idle sessions over 30 minutes (the leak signal), sessions waiting on memory, distinct
-/// databases with connections, and the top application/host by connection count. The Dashboard proc's
-/// collection_log logging and RAISERROR idle-percent debug output are the collector framework's job
-/// and are intentionally dropped.
-///
-/// <para>Distinct from the existing <see cref="SessionStatsCollector"/> (table session_stats), which
-/// emits ONE ROW PER program_name for per-application resource use — a different shape from a
-/// different Dashboard source. This collector's server-wide summary is deliberately named
-/// session_summary_stats so the two never collide.</para>
-///
-/// <para>Available on SQL Server, Azure SQL Database, and Azure SQL Managed Instance — both DMVs are
-/// verified against MS Learn ("Applies to" lists all three) and the query never fails on any of them,
-/// so <see cref="AppliesTo"/> is unconditionally true (mirroring the sibling
-/// <see cref="SessionStatsCollector"/>, which reads the same sys.dm_exec_sessions everywhere, and the
-/// Dashboard proc, which has no platform guard). On Azure SQL Database the counts are inherently
-/// SCOPED, not absent: sys.dm_exec_sessions with VIEW DATABASE STATE sees only sessions in the
-/// current database, and sys.dm_exec_requests is always limited to the current connection there
-/// (VIEW SERVER STATE cannot be granted on Azure SQL DB), so sessions_waiting_for_memory reflects
-/// only this connection. That is a documented platform property of the DMVs — a narrower view, not a
-/// collection gap — exactly the kind of Azure scoping <see cref="PlanCacheStatsCollector"/> notes and
-/// keeps collecting through.</para>
+/// A server-wide session summary from sys.dm_exec_sessions and sys.dm_exec_requests (port of install/36_collect_session_stats.sql),
+/// the connection-leak and idle-session signal: one aggregate row per collection, no deltas.
+/// <see cref="SessionStatsCollector"/> is one row per program_name.
+/// <para>Runs on every edition. On Azure SQL Database, sys.dm_exec_sessions with VIEW DATABASE STATE sees only the current database,
+/// and sys.dm_exec_requests only the current connection.</para>
 /// </summary>
 public sealed class SessionSummaryStatsCollector : CollectorDefinitionBase<SessionSummaryStatsCollector.Row>
 {
@@ -179,10 +157,8 @@ OPTION(RECOMPILE);";
     public override string? WatermarkColumn => null;
 
     /// <summary>
-    /// Collects everywhere: sys.dm_exec_sessions and sys.dm_exec_requests exist on SQL Server, Azure
-    /// SQL Database, and Azure SQL Managed Instance (MS Learn-verified) and the query never fails.
-    /// On Azure SQL DB the counts are scoped (sessions to the current database, the memory-wait count
-    /// to the current connection) — a platform property, not a gap. Mirrors SessionStatsCollector.
+    /// Collects everywhere. On Azure SQL DB the counts are scoped (sessions to the current database, the memory-wait count to the
+    /// current connection).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

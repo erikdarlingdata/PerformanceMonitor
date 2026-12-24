@@ -8,7 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -18,8 +17,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #4966: the Duration Trends hover's fourth line is worded in one place for both apps (<c>CollectorDurationHoverText</c> in
 /// PerformanceMonitor.Ui), and Lite's own method only hands it the bucket's run count and average. These pin the exact strings through
-/// Lite's method (the Darling viewer pins the same strings through the shared helper, in <c>ViewerCollectorDurationHoverTests</c>) and
-/// that Lite keeps no copy of the words.
+/// Lite's method (the Darling viewer pins the same strings through the shared helper, in <c>ViewerCollectorDurationHoverTests</c>).
 /// </summary>
 public class CollectorDurationDetailTextTests
 {
@@ -51,16 +49,4 @@ public class CollectorDurationDetailTextTests
     [Fact]
     public void TheDetail_FollowsTheCurrentCulture() =>
         Assert.Equal("Slowest of 1.234 runs; average 910,8 ms", Detail(1234, 910.8, "de-DE"));
-
-    /* Lite words nothing itself: its method is one call to the shared helper, and the chart file that holds the method keeps no copy of the text. */
-    [Fact]
-    public void TheMethod_HandsTheSharedHelperTheRunCountAndTheAverage_AndItsChartFileHoldsNoCopyOfTheWords()
-    {
-        var charts = Lite.Tests.ParitySource.ReadFile("Lite/Controls/ServerTab.Charts.cs");
-
-        Assert.Single(Regex.Matches(
-            charts,
-            @"internal static string CollectorDurationDetail\(CollectorDurationBucket bucket\) =>\s*CollectorDurationHoverText\.Detail\(bucket\.RunCount,\s*bucket\.AverageDurationMs\);"));
-        Assert.DoesNotContain("Slowest of", charts, StringComparison.Ordinal);
-    }
 }

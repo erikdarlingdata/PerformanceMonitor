@@ -12,17 +12,16 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service-log form of the settings windows' SMTP warning. A setup with SSL off sends its login to the mail
-/// server without encryption. The settings windows say so when someone saves, tests or validates; this says so
-/// in the service log for the setups no window touched: one declared in darling.json, and one saved before the
-/// windows warned. It runs at service start and on every config reload, on the settings the service holds.
+/// The service-log form of the settings windows' SMTP warning: SSL off sends the login to the mail server unencrypted. This covers
+/// setups no window touched (declared in darling.json, or saved before the windows warned). It runs at start and on every config
+/// reload.
 /// </summary>
 internal static class DarlingSmtpWarning
 {
     /// <summary>
-    /// The warning for these settings, or null when they are fine or SMTP is not set up. The same rule the
-    /// windows use (<see cref="EmailSendCore.CleartextCredentialsWarning"/>). The password counts as set when
-    /// either password field holds text; its value is never read.
+    /// The warning for these settings, or null when they are fine or SMTP is not set up. The rule the windows use
+    /// (<see cref="EmailSendCore.CleartextCredentialsWarning"/>). The password counts as set when either password field holds text;
+    /// its value is never read.
     /// </summary>
     internal static string? Warning(SmtpConfig smtp)
     {

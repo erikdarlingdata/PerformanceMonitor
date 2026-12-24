@@ -1,0 +1,34 @@
+{
+  "nested-loop-loops.json": [
+    {"label": "Nested Loop (Inner)", "exclusiveMs": 50, "misestimate": 50, "hottest": false},
+    {"label": "Seq Scan on orders o", "exclusiveMs": 200, "misestimate": 500, "hottest": false},
+    {"label": "Index Scan using customers_pkey on customers c", "exclusiveMs": 750, "misestimate": null, "hottest": true}
+  ],
+  "gather-two-workers.json": [
+    {"label": "Gather", "exclusiveMs": 50, "misestimate": null, "hottest": false},
+    {"label": "Hash Join (Inner)", "exclusiveMs": 30, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on lineitem l", "exclusiveMs": 200, "misestimate": null, "hottest": true},
+    {"label": "Hash", "exclusiveMs": 30, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on parts p", "exclusiveMs": 90, "misestimate": null, "hottest": false}
+  ],
+  "estimate-only.json": [
+    {"label": "Hash Join (Inner)", "exclusiveMs": null, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on orders o", "exclusiveMs": null, "misestimate": null, "hottest": false},
+    {"label": "Hash", "exclusiveMs": null, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on customers c", "exclusiveMs": null, "misestimate": null, "hottest": false}
+  ],
+  "initplan-children-exceed-parent.json": [
+    {"label": "Result", "exclusiveMs": 0, "misestimate": null, "hottest": false},
+    {"label": "Aggregate (Plain) [InitPlan 1]", "exclusiveMs": 5, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on events e", "exclusiveMs": 85, "misestimate": null, "hottest": true},
+    {"label": "Aggregate (Plain) [CTE totals]", "exclusiveMs": 5, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on sales s", "exclusiveMs": 55, "misestimate": null, "hottest": false}
+  ],
+  "untimed-child-and-no-loops.json": [
+    {"label": "Nested Loop (Inner)", "exclusiveMs": null, "misestimate": null, "hottest": false},
+    {"label": "Aggregate (Hashed) [InitPlan 1]", "exclusiveMs": null, "misestimate": null, "hottest": false},
+    {"label": "Seq Scan on public.events e", "exclusiveMs": null, "misestimate": 500, "hottest": false},
+    {"label": "CTE Scan on totals t", "exclusiveMs": 20, "misestimate": null, "hottest": true},
+    {"label": "Index Scan using ix on sales.orders o", "exclusiveMs": null, "misestimate": 500, "hottest": false}
+  ]
+}

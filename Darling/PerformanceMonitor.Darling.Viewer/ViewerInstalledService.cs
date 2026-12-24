@@ -13,16 +13,11 @@ using Microsoft.Win32;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Finds the folder the installed Darling Windows service runs from (#6473), so a Viewer that lives in its own
-/// install folder can read the service's darling.json without being told where it is.
-///
-/// <para>Reads the service's registered <c>ImagePath</c> from <c>HKLM\SYSTEM\CurrentControlSet\Services</c>, the
-/// same value install-darling.ps1's <c>Get-DarlingInstallRootFromService</c> reads through WMI. The Services key
-/// is readable by an ordinary account, so looking needs no elevation and starts nothing: it never asks the
-/// Service Control Manager to open the service (which would need rights an operator may not have).</para>
-///
-/// <para>The Viewer does not reference the service project, so the service name is repeated here. It mirrors
-/// the name install-darling.ps1 registers and <c>DarlingCliCommands.ServiceName</c> and must change with them.</para>
+/// The folder the installed Darling service runs from (#6473), so a Viewer in its own folder can read the service's
+/// darling.json. Reads the registered <c>ImagePath</c> from the Services key, which an ordinary account can read, so no
+/// elevation and no Service Control Manager.
+/// <para>The Viewer does not reference the service project: the service name is repeated here and must change with
+/// install-darling.ps1 and <c>DarlingCliCommands.ServiceName</c>.</para>
 /// </summary>
 internal static class ViewerInstalledService
 {
@@ -31,14 +26,10 @@ internal static class ViewerInstalledService
     private const string ServicesKeyPath = @"SYSTEM\CurrentControlSet\Services";
 
     /// <summary>
-    /// The folder of the installed service's executable, or null when no such service is registered, its
-    /// ImagePath is empty or cannot be parsed, or the registry cannot be read. Never throws: a lookup that is
-    /// only a convenience must not be the thing that stops the Viewer starting.
+    /// The installed service executable's folder, or null when no such service is registered, its ImagePath is empty or
+    /// unparseable, or the registry cannot be read. Never throws: the lookup must not stop the Viewer starting.
     /// </summary>
-    /// <param name="servicesRoot">
-    /// The key that holds one subkey per service. Null means the machine's real Services key; tests pass a
-    /// scratch key so no real service is consulted.
-    /// </param>
+    /// <param name="servicesRoot">The key with one subkey per service. Null means the real Services key.</param>
     public static string? FindInstallFolder(RegistryKey? servicesRoot = null)
     {
         if (servicesRoot is null && !OperatingSystem.IsWindows())
@@ -75,9 +66,9 @@ internal static class ViewerInstalledService
     }
 
     /// <summary>
-    /// The folder of the executable named by a service <c>ImagePath</c>. The registered value is quoted when the
-    /// path has spaces and may carry arguments after the executable; an unquoted value with arguments is cut at
-    /// the first ".exe". Null for an empty value or a path that cannot be made absolute.
+    /// The folder of the executable named by a service <c>ImagePath</c>, which is quoted when the path has spaces and may carry
+    /// arguments. An unquoted value with arguments is cut at the first ".exe". Null for an empty value or a path that cannot be
+    /// made absolute.
     /// </summary>
     internal static string? ParseImagePathFolder(string? imagePath)
     {

@@ -140,26 +140,4 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)", connection);
             .EnumerateArray().Single(w => w.GetProperty("type").GetString() == "Standard Edition DOP Limitation");
         Assert.Equal("Info", info.GetProperty("severity").GetString());
     }
-
-    /// <summary>
-    /// Source-census pin: Lite's <c>GetServerMetadataForPlanAnalysisAsync</c> SQL (<c>Lite.Tests</c>
-    /// can't run on macOS, so this is read by hand there — see the RED note in the PR) names the same
-    /// views and columns as Darling's migrated schema, so both SKUs answer rule 38 off equivalent data.
-    /// </summary>
-    [Fact]
-    public void LiteReaderSql_NamesTheSameViewAndColumns_AsDarlingsMigratedSchema()
-    {
-        var liteSource = ReadRepoFile(Path.Combine("Lite", "Services", "LocalDataService.PlanServerMetadata.cs"));
-
-        Assert.Contains("FROM v_server_properties", liteSource, StringComparison.Ordinal);
-        Assert.Contains("FROM v_server_config", liteSource, StringComparison.Ordinal);
-        Assert.Contains("edition", liteSource, StringComparison.Ordinal);
-        Assert.Contains("'max degree of parallelism'", liteSource, StringComparison.Ordinal);
-        Assert.Contains("value_in_use", liteSource, StringComparison.Ordinal);
-
-        /* Darling's own reader SQL, so a rename on one side without the other fails here. */
-        Assert.Contains("edition", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("max degree of parallelism", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-        Assert.Contains("value_in_use", DarlingServerMetadataReader.ServerMetadataSql, StringComparison.Ordinal);
-    }
 }

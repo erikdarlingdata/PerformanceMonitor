@@ -13,21 +13,15 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Turns a severe error's <c>database_id</c> into the database name that id carried AT THE ERROR'S TIME (#5373).
-/// Shared by Lite, the Darling service's MCP tool and the Darling viewer, so all three say the same thing.
-///
-/// <para>SQL Server reuses the id of a dropped database. If database A had id 7, was dropped, and database B
-/// later got id 7, the server's LATEST id-to-name map names B for an error that happened in A. So each id keeps its
-/// history here, as the points where its name changed, read from the collected database-size snapshots:</para>
+/// Turns a severe error's <c>database_id</c> into the name it carried at the error's time (#5373), as SQL Server reuses the id of
+/// a dropped database. Shared by Lite, the Darling service's MCP tool and the Darling viewer. The name comes from:
 /// <list type="number">
-/// <item>the newest snapshot at or before the error's time that has the id decides the name (a snapshot taken at
-/// the same instant counts as before);</item>
-/// <item>if no snapshot at or before the error has the id, the OLDEST snapshot after the error that has it;</item>
-/// <item>if the id was never seen, <c>"database_id N"</c>, the raw id, rather than a silent blank.</item>
+/// <item>the newest snapshot at or before the error's time that has the id decides the name (same instant counts as before);</item>
+/// <item>if none, the oldest snapshot after the error that has it;</item>
+/// <item>if the id was never seen, <c>"database_id N"</c>, rather than a silent blank.</item>
 /// </list>
-/// A null or 0 id means "no database context" (error_reported often carries database_id 0; <c>DB_NAME(0)</c> is NULL
-/// server-side too) and resolves to an empty name. Times compare in UTC; an Unspecified kind is taken as UTC, which
-/// is how both stores hold them.
+/// A null or 0 id means no database context (<c>DB_NAME(0)</c> is NULL too) and resolves to an empty name. Times compare
+/// in UTC, an Unspecified kind is taken as UTC.
 /// </summary>
 public sealed class DatabaseNameHistory
 {
@@ -89,11 +83,9 @@ public sealed class DatabaseNameHistory
         return changes[found].DatabaseName;
     }
 
-    /// <summary>True when the name <paramref name="databaseId"/> carried at <paramref name="eventTime"/> (the same
-    /// <see cref="Resolve"/> rule the rows show) is one of <paramref name="chosen"/>, compared ordinally (#5244). An id
-    /// with no database context (null or 0) or one this history never saw resolves to no name, so it is in no chosen
-    /// database. A database that was dropped and whose id a second database reused matches by the name each error
-    /// carried, not by the id's latest name.</summary>
+    /// <summary>True when the name <paramref name="databaseId"/> carried at <paramref name="eventTime"/> (per
+    /// <see cref="Resolve"/>) is one of <paramref name="chosen"/>, compared ordinally (#5244). An id with no database
+    /// context (null or 0) or never seen is in no chosen database.</summary>
     public bool IsIn(int? databaseId, DateTime? eventTime, IEnumerable<string> chosen)
     {
         if (databaseId is not { } id || id == 0 || !_byId.TryGetValue(id, out var changes) || changes.Length == 0)

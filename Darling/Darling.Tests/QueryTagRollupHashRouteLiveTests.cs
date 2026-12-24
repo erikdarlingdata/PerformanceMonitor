@@ -556,7 +556,7 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
     }
 
     [Fact]
-    public async Task OneServer_AStoreWithoutTheTable_AndAStoreWhereNoHourIsValid_KeepTheWideStatement()
+    public async Task AStoreWithoutTheTable_AndAStoreWhereNoHourIsValid_KeepTheWideStatement_ForOneServerAndTheFleet()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to run this.");
         var ct = TestContext.Current.CancellationToken;
@@ -564,8 +564,9 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
         var bodySucceeded = false;
         try
         {
+            /* #11774: one server takes the route too, with its true start, so its answer is today's statement's. */
             var one = await FleetAsync(a, [1], a.Start, a.End, ct);
-            Assert.False(one.UsedHashHourly, "one allowed server reads today's statement");
+            Assert.True(one.UsedHashHourly, "one allowed server takes the route over built hours");
             Assert.Equal(Canon(await TodaysAsync(a, one.Allowed, a.End, ct)), Canon(one.Facts));
             Assert.Null(one.WindowEdgesNote);
 
@@ -584,13 +585,188 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
             Assert.Null(stale.RoutedStarts);
             Assert.Null(stale.WindowEdgesNote);
             Assert.Equal(exactText, Canon(stale.Facts));
+            var staleOne = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.False(staleOne.UsedHashHourly, "no table hour answers: one server reads today's statement");
+            Assert.Null(staleOne.RoutedStarts);
+            Assert.Equal(Canon(await TodaysAsync(a, staleOne.Allowed, a.End, ct)), Canon(staleOne.Facts));
 
             /* A store below 221 has no table. */
             await ExecAsync(a.Connection, "DROP TABLE collect.query_store_hash_hourly", ct);
+            var belowOne = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.False(belowOne.UsedHashHourly);
+            Assert.Equal(Canon(await TodaysAsync(a, belowOne.Allowed, a.End, ct)), Canon(belowOne.Facts));
             var below = await FleetAsync(a, Servers, a.Start, a.End, ct);
             Assert.False(below.UsedHashHourly);
             Assert.Null(below.WindowEdgesNote);
             Assert.Equal(exactText, Canon(below.Facts));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(a, bodySucceeded);
+        }
+    }
+
+    private static async Task<JsonDocument> OneServerToolAsync(Arranged a, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpQueryTagRollupTools.GetResourceUseByTagCore(
+            a.Source, "srv1", 24, null, 25, a.End.ToString("o", CultureInfo.InvariantCulture) + "Z", null, ct));
+
+    /// <summary>The wide statement for the starts the gate gave, with a first-execution margin of its own (<see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/>).</summary>
+    private static async Task<List<QueryTagRollupFact>> TodaysWithMarginAsync(Arranged a, Dictionary<int, DateTime> allowed, DateTime end, TimeSpan margin, CancellationToken ct)
+    {
+        var ordered = allowed.OrderBy(x => x.Key).ToArray();
+        var sql = QueryStoreIntervalWide.WithEdgeMargin(QueryTagRollupSql.QueryStoreSql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin));
+        await using var command = new NpgsqlCommand(sql, a.Connection) { CommandTimeout = 120 };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ordered.Select(x => x.Key).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = ordered.Select(x => DateTime.SpecifyKind(x.Value, DateTimeKind.Unspecified)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(ordered.Min(x => x.Value), DateTimeKind.Unspecified) });
+        var facts = new List<QueryTagRollupFact>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var ordinals = QueryTagRollupSection.QueryStore.Measures.Select(m => reader.GetOrdinal(m.Name)).ToArray();
+        while (await reader.ReadAsync(ct))
+        {
+            var values = ordinals.Select(o => reader.IsDBNull(o) ? 0 : Convert.ToDouble(reader.GetValue(o), CultureInfo.InvariantCulture)).ToArray();
+            facts.Add(new QueryTagRollupFact(reader.GetInt32(reader.GetOrdinal("server_id")), reader.IsDBNull(reader.GetOrdinal("tag_id")) ? null : reader.GetInt32(reader.GetOrdinal("tag_id")), values));
+        }
+
+        return facts;
+    }
+
+    /// <summary>
+    /// #11774: a one-server read takes the route and keeps its true start. The window starts 17 minutes into an hour and ends 40 minutes into
+    /// one. A row in the partial first hour (after the start) is in the answer, a row before the start is not, and the answer equals the wide
+    /// statement's value for value. The route that snapped the start up would drop the first one. The section names the hash tables, says
+    /// nothing was dropped (no start-edge note, no dropped-from field, the true start as the effective start), in the tool and in the Viewer.
+    /// </summary>
+    [Fact]
+    public async Task OneServer_TheRoutedRead_KeepsThePartialFirstHour_EqualsTheWideStatement_AndNamesTheHashTables()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to run this.");
+        var ct = TestContext.Current.CancellationToken;
+        var a = await ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var firstHour = a.HourNow.AddHours(-24);
+            await ComposeStampLiveSupport.InsertRowAsync(a.Connection, 1, firstHour.AddMinutes(40), 710_001, ct);
+            await ComposeStampLiveSupport.InsertRowAsync(a.Connection, 1, firstHour.AddMinutes(5), 710_002, ct);
+
+            var one = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.True(one.UsedHashHourly, "one server over built hours takes the route");
+            Assert.Equal(a.Start, one.RoutedStarts![1]);
+            Assert.Null(one.WindowEdgesNote);
+            Assert.Null(one.StartDroppedFrom);
+            Assert.Equal(0, one.BacklogHoursWaiting);
+            var routed = Canon(one.Facts);
+            Assert.Equal(Canon(await TodaysAsync(a, one.Allowed, a.End, ct)), routed);
+
+            /* The same read from the snapped start differs: the partial first hour is real data and the route keeps it. */
+            var snapped = new Dictionary<int, DateTime> { [1] = firstHour.AddHours(1) };
+            Assert.NotEqual(routed, Canon(await TodaysAsync(a, snapped, a.End, ct)));
+
+            var toolStart = a.End.AddHours(-24);
+            var section = QueryStoreSection(await OneServerToolAsync(a, ct));
+            Assert.Equal(QueryTagRollupHashRoute.RoutedSourceName, section.GetProperty("source").GetString());
+            Assert.Equal("hourly+tail", section.GetProperty("tier").GetString());
+            Assert.Equal(McpHelpers.FormatEffectiveStart(toolStart), section.GetProperty("effective_start").GetString());
+            Assert.True(!section.TryGetProperty("window_edges_note", out var note) || note.ValueKind == JsonValueKind.Null);
+            Assert.True(!section.TryGetProperty("start_dropped_from", out var dropped) || dropped.ValueKind == JsonValueKind.Null);
+
+            await using var viewer = new ViewerDataService(a.Scratch.ConnectionString);
+            var viewed = await viewer.GetQueryTagRollupDataAsync([1], toolStart, a.End, ct);
+            Assert.False(viewed.Notes.ContainsKey(QueryTagRollupSection.QueryStore.Name));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(a, bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// #11774: a one-server read with a stale pair (interval moved after the build, a late row), the newest two hours never built and a backlog
+    /// hour (stale only for the hash table) still equals the wide statement. The backlog hour is read from the wide table, not cut out: the start
+    /// stays the true start and no hour is reported waiting.
+    /// </summary>
+    [Fact]
+    public async Task OneServer_AStalePairAnUnbuiltHourAndABacklogHour_StillEqualTheWideStatement()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to run this.");
+        var ct = TestContext.Current.CancellationToken;
+        var a = await ArrangeAsync(ct, tailOfNewestTwoHours: true);
+        var bodySucceeded = false;
+        try
+        {
+            var from = a.HourNow.AddHours(-12);
+            await ExecAsync(a.Connection, $@"
+UPDATE collect.query_store_interval_wide
+SET collection_time = collection_time + interval '1 hour', avg_logical_io_reads = 4000
+WHERE server_id = 1 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At(from)}' AND collection_time < TIMESTAMP '{At(from.AddHours(1))}'", ct);
+            await ComposeStampLiveSupport.InsertRowAsync(a.Connection, 1, a.HourNow.AddHours(-6).AddMinutes(7), 720_001, ct);
+            await ComposeStampLiveSupport.InsertRowAsync(a.Connection, 1, a.HourNow.AddHours(-24).AddMinutes(40), 720_002, ct);
+            var backlogHour = a.HourNow.AddHours(-18);
+            await ExecAsync(a.Connection, $"UPDATE collect.query_store_compose_stamp_built SET hash_built_seq = NULL WHERE server_id = 1 AND hour = TIMESTAMP '{At(backlogHour)}'", ct);
+
+            var one = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.True(one.UsedHashHourly);
+            Assert.Equal(a.Start, one.RoutedStarts![1]);
+            Assert.Equal(0, one.BacklogHoursWaiting);
+            Assert.Equal(0, one.BacklogHoursLeftOut);
+            Assert.Null(one.WindowEdgesNote);
+            Assert.Equal(Canon(await TodaysAsync(a, one.Allowed, a.End, ct)), Canon(one.Facts));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(a, bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// #11774: a one-server read bounds <c>first_execution_time</c> by the server's trusted margin. The seed gives the server health captures at
+    /// a 60-minute interval (a margin under the full one). A row collected early in the window whose first execution is ten hours earlier is
+    /// outside a trusted margin and inside the full one, so the read leaves it out. Where the interval length is not trusted (no capture) the
+    /// full margin applies and the read keeps it. Each read equals the wide statement with the margin the read resolved.
+    /// </summary>
+    [Fact]
+    public async Task OneServer_TheTrustedMargin_BoundsTheWideRanges_AndAnUntrustedServerKeepsTheFullMargin()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to run this.");
+        var ct = TestContext.Current.CancellationToken;
+        var a = await ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var early = a.HourNow.AddHours(-24).AddMinutes(40);
+            await ExecAsync(a.Connection, $@"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us, runtime_stats_interval_id)
+VALUES (TIMESTAMP '{At(early)}', 1, 'dbX', 98, 98, 'Regular', TIMESTAMP '{At(early.AddHours(-10))}', TIMESTAMP '{At(early)}',
+        'modX', 'hashOld', 11, 1000, 500, 2000, 900, 730001)", ct);
+
+            /* Untrusted: no health capture for the server, so the full margin. */
+            var untrusted = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.True(untrusted.UsedHashHourly);
+            Assert.Equal(QueryStoreIntervalWide.PurgeEdgeMargin, await QueryStoreIntervalWide.ResolveEdgeMarginAsync(a.Connection, 1, a.Start, a.End, 60, ct));
+            var untrustedText = Canon(untrusted.Facts);
+            Assert.Equal(Canon(await TodaysAsync(a, untrusted.Allowed, a.End, ct)), untrustedText);
+
+            /* Trusted: captures every six hours from two days before the start, a 60-minute interval for every database the server holds. */
+            await ExecAsync(a.Connection, $@"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 500000 + row_number() OVER (), c.c, 1, 'srv1', d.database_name, 60
+FROM generate_series(TIMESTAMP '{At(a.Start.AddDays(-2))}', TIMESTAMP '{At(a.End)}', interval '6 hours') AS c(c)
+CROSS JOIN (SELECT DISTINCT database_name FROM collect.query_store_interval_wide WHERE server_id = 1) AS d", ct);
+            var margin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(a.Connection, 1, a.Start, a.End, 60, ct);
+            Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the seeded captures must give a trusted margin, got " + margin);
+
+            var trusted = await FleetAsync(a, [1], a.Start, a.End, ct);
+            Assert.True(trusted.UsedHashHourly);
+            var trustedText = Canon(trusted.Facts);
+            Assert.NotEqual(untrustedText, trustedText);
+            Assert.Equal(Canon(await TodaysWithMarginAsync(a, trusted.Allowed, a.End, margin, ct)), trustedText);
             bodySucceeded = true;
         }
         finally
@@ -1400,11 +1576,11 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
         Assert.Equal(3, starts.Values.Distinct().Count());
         foreach (var (server, start) in starts)
         {
-            /* The routed fleet read starts each server on the hour, so the one-server read it is compared with starts there too. */
-            var own = await FleetFromAsync(a, new Dictionary<int, DateTime> { [server] = expectRouted ? QueryTagRollupHashRoute.CeilHour(start) : start }, ct);
-            Assert.False(own.UsedHashHourly, "a one-server read uses today's statement");
-            Assert.NotEmpty(own.Facts);
-            Assert.Equal(Canon(own.Facts), Canon(fleet.Facts.Where(f => f.ServerId == server)));
+            /* The routed fleet read starts each server on the hour, so the wide statement it is compared with starts there too. A one-server
+               read routes since #11774, so the reference is the plain statement itself. */
+            var own = await TodaysAsync(a, new Dictionary<int, DateTime> { [server] = expectRouted ? QueryTagRollupHashRoute.CeilHour(start) : start }, a.End, ct);
+            Assert.NotEmpty(own);
+            Assert.Equal(Canon(own), Canon(fleet.Facts.Where(f => f.ServerId == server)));
         }
     }
 

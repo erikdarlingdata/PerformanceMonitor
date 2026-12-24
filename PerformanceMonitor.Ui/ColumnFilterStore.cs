@@ -11,21 +11,18 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Keeps the active column filters across a restart (#5565): per server + grid + column, active filters only,
-/// removed when cleared. One JSON file, written debounced and atomically (temp file, then replace). Bounded: at
-/// most <see cref="MaxGrids"/> grids are kept (the least recently used go first), and a column whose value list
-/// names more than <see cref="MaxValuesPerColumn"/> values keeps its text match and loses only the value part. The
-/// file holds only what the user ticked or typed, plus the server, grid and column names that key it: no row data
-/// beyond those values, and no text match on a column that never gets a list (query, statement, plan, XML and
-/// prose columns: a term typed there is kept for the session only). Every limit applies when the file is read as
-/// well as when it is written, and an entry that is null or of the wrong type is skipped. A file that cannot be
-/// read is reported once and ignored; a grid is never blocked by the store.
+/// Keeps active column filters across restarts (#5565), per server, grid and column, removed when cleared. One JSON file,
+/// written debounced and atomically. Bounded by <see cref="MaxGrids"/> (least recently used go first) and
+/// <see cref="MaxValuesPerColumn"/> (the text match stays, the values go). Holds only what the user ticked or typed plus the
+/// keying names, and no text match on never-listed columns (query, statement, plan, XML, prose). Limits apply on read and write,
+/// bad entries are skipped, and an unreadable file is reported once and ignored.
 /// </summary>
 public sealed class ColumnFilterStore : IDisposable
 {
@@ -74,9 +71,9 @@ public sealed class ColumnFilterStore : IDisposable
     }
 
     /// <summary>
-    /// The Viewer first kept its file under the roaming profile, which copies the logins, hosts and application names
-    /// it holds to a profile server. It now lives under local application data like Lite's. A file found at the old
-    /// place becomes the new one when there is none yet (so the filters survive the move), and is deleted either way.
+    /// The Viewer's file moved from the roaming profile, which copies the logins, hosts and application names it holds to a
+    /// profile server, to local application data like Lite's. A file at the old place becomes the new one when there is none yet,
+    /// and is deleted either way.
     /// </summary>
     public static void MigrateLegacyFile(string legacyFilePath, string filePath, Action<string>? warn = null)
     {
@@ -387,9 +384,8 @@ public sealed class ColumnFilterStore : IDisposable
     }
 
     /// <summary>
-    /// One column of the file, field by field. A text match that is too long is left out, and so is a value part with
-    /// too many values, a value that is too long or a mode this version does not know (the same rules the web copy
-    /// keeps); a column with nothing left, or one that never gets a list, is null.
+    /// One column of the file, field by field. A too-long text match, a value part with too many values, a too-long value or an
+    /// unknown mode is left out (the same rules the web copy keeps). A column with nothing left, or one that never gets a list, is null.
     /// </summary>
     private static ColumnFilterState? ReadColumn(JsonElement column)
     {
@@ -398,10 +394,21 @@ public sealed class ColumnFilterStore : IDisposable
             return null;
 
         var filter = new ColumnFilterState { ColumnName = name };
-        if (TryText(column, nameof(ColumnDto.Operator), 64, out var op) &&
-            Enum.TryParse<FilterOperator>(op, out var parsedOp) && Enum.IsDefined(parsedOp))
+        /* An operator this build does not know (a file a newer build wrote) drops the column. Reading it as Contains and
+           keeping the text would turn a filter into something else (#11288). A column with no operator at all keeps the
+           default, Contains. */
+        if (column.TryGetProperty(nameof(ColumnDto.Operator), out _))
+        {
+            if (!TryText(column, nameof(ColumnDto.Operator), 64, out var op) ||
+                !Enum.TryParse<FilterOperator>(op, out var parsedOp) || !Enum.IsDefined(parsedOp))
+                return null;
             filter.Operator = parsedOp;
-        if (TryText(column, nameof(ColumnDto.Value), MaxValueLength, out var text))
+        }
+
+        /* Does not contain keeps its text in a field of its own, which an older build does not read, so the older build finds
+           no text on the column and drops it instead of reading it as Contains (#11288). */
+        var textField = filter.Operator == FilterOperator.DoesNotContain ? nameof(ColumnDto.DoesNotContainValue) : nameof(ColumnDto.Value);
+        if (TryText(column, textField, MaxValueLength, out var text))
             filter.Value = text;
 
         if (TryText(column, nameof(ColumnDto.ValueMode), 64, out var mode) &&
@@ -445,9 +452,8 @@ public sealed class ColumnFilterStore : IDisposable
     }
 
     /// <summary>
-    /// What the store keeps of a column's filter, or null for nothing. A column that never gets a list (query,
-    /// statement, plan, XML and prose columns) keeps nothing: a term typed or pasted there is for the session only.
-    /// A value part naming more than <see cref="MaxValuesPerColumn"/> values (or a value longer than
+    /// What the store keeps of a column's filter, or null. A column that never gets a list (query, statement, plan, XML and prose
+    /// columns) keeps nothing. A value part over <see cref="MaxValuesPerColumn"/> values (or a value over
     /// <see cref="MaxValueLength"/>) is dropped and the text match stays, since a cut set would change what it hides.
     /// </summary>
     private static ColumnFilterState? Storable(ColumnFilterState f)
@@ -481,7 +487,8 @@ public sealed class ColumnFilterStore : IDisposable
     {
         Column = f.ColumnName,
         Operator = f.Operator.ToString(),
-        Value = f.Value,
+        Value = f.Operator == FilterOperator.DoesNotContain ? string.Empty : f.Value,
+        DoesNotContainValue = f.Operator == FilterOperator.DoesNotContain ? f.Value : null,
         ValueMode = f.ValueMode.ToString(),
         Values = f.Values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList(),
         ValueBlank = f.ValueBlank
@@ -505,6 +512,11 @@ public sealed class ColumnFilterStore : IDisposable
         public string? Column { get; set; }
         public string? Operator { get; set; }
         public string? Value { get; set; }
+
+        /// <summary>The text of a Does not contain filter (#11288), written only for that operator and read by no earlier build.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? DoesNotContainValue { get; set; }
+
         public string? ValueMode { get; set; }
         public List<string>? Values { get; set; }
         public bool ValueBlank { get; set; }

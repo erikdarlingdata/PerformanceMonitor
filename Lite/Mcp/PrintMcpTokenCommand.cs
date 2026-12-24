@@ -13,11 +13,9 @@ namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
 /// #9185: <c>PerformanceMonitorLite.exe --print-mcp-token</c> prints the stored MCP token to standard output and exits, like
-/// Darling's <c>--print-mcp-token</c>. The token is kept in the Credential Manager of the Windows user that runs Lite, and a
-/// headless install runs as a user nobody signs in as, so there is no Settings window to read it from. The switch is run as that
-/// user. It only reads: it never makes, replaces or saves a token, and it starts nothing (no window, no tray icon, no data folder,
-/// no single-instance lock, no log file), so it does not disturb a Lite that is running. The token goes to standard output
-/// and nowhere else: not the log, not standard error, not a message.
+/// Darling's. A headless install runs under a user nobody signs in with, so there is no Settings window to read it from.
+/// Run it under that user. It only reads and starts nothing (no window, tray icon, data folder, instance lock or log file).
+/// The token goes to standard output only.
 /// </summary>
 internal static class PrintMcpTokenCommand
 {

@@ -13,14 +13,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Models;
 
 /// <summary>
-/// A named, reusable credential that many <see cref="ServerConnection"/> entries can reference
-/// via <see cref="ServerConnection.CredentialProfileId"/>. One identity (a shared SQL login or a
-/// single Azure service principal / managed identity) can then cover a whole fleet of servers
-/// without per-server secret entry.
+/// A named, reusable credential that many <see cref="ServerConnection"/> entries reference via
+/// <see cref="ServerConnection.CredentialProfileId"/>, so one identity covers a fleet without per-server secret entry.
 ///
-/// SECURITY: this type holds NO secret. The SQL password / SP client secret lives ONLY in Windows
-/// Credential Manager (DPAPI) under the key <c>PerformanceMonitorLite_profile_{Id}</c>, mirroring
-/// the secret-free discipline of <see cref="ServerConnection"/>. profiles.json never stores a secret.
+/// SECURITY: this type holds no secret. The password or client secret lives only in Windows Credential Manager (DPAPI) under
+/// <c>PerformanceMonitorLite_profile_{Id}</c>. profiles.json never stores one.
 /// </summary>
 public class CredentialProfile
 {
@@ -36,10 +33,8 @@ public class CredentialProfile
     public string Name { get; set; } = string.Empty;
 
     /// <summary>
-    /// Authentication type. Only the three profile-eligible modes are valid:
-    /// <see cref="AuthenticationTypes.SqlServer"/>, <see cref="AuthenticationTypes.ServicePrincipal"/>,
-    /// or <see cref="AuthenticationTypes.ManagedIdentity"/>. Windows (no credential) and EntraMFA
-    /// (interactive, per-user) are NOT profile-eligible — a shared profile is meaningless for them.
+    /// Authentication type: <see cref="AuthenticationTypes.SqlServer"/>, <see cref="AuthenticationTypes.ServicePrincipal"/> or
+    /// <see cref="AuthenticationTypes.ManagedIdentity"/>. Windows and EntraMFA are not profile-eligible: a shared profile means nothing for them.
     /// </summary>
     public string AuthType { get; set; } = AuthenticationTypes.SqlServer;
 

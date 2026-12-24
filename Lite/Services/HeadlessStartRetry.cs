@@ -14,11 +14,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #9184: a headless start whose store fails to open (a file another process holds, a store that is being repaired) used to
-/// exit with code 3 and stay down, because Task Scheduler's restart-on-failure setting does not restart a task whose action ran
-/// and returned a nonzero code. So the process retries the open itself, waiting 10 seconds, then twice as long each time up to
-/// 5 minutes, for 30 minutes in all. Only when that window is spent does it hand the last error back, and the start ends with
-/// exit code 3 as before.
+/// #9184: a headless start whose store fails to open (a file another process holds, a store being repaired) retries the open
+/// itself, because Task Scheduler's restart-on-failure does not restart a task whose action returned a nonzero code. The wait
+/// starts at 10 seconds and doubles to a 5 minute cap, for 30 minutes in all. Then the last error goes back and the start
+/// ends with exit code 3.
 /// </summary>
 public static class HeadlessStartRetry
 {
@@ -37,20 +36,17 @@ public static class HeadlessStartRetry
     }
 
     /// <summary>
-    /// Runs <paramref name="attempt"/> until it succeeds or the window is spent. A failed attempt logs one line with its number,
-    /// its error and the next delay. The last delay is cut to what is left of the window, so the final attempt runs when the
-    /// window ends. The attempt that ends the window logs that no retry is left, then a line saying Lite is giving up, and its
-    /// exception is rethrown.
+    /// Runs <paramref name="attempt"/> until it succeeds or the window is spent. Each failure is logged, the last delay is cut to
+    /// the remainder, and the final exception is rethrown.
     /// </summary>
     /// <param name="attempt">One try at the step. A throw is a failed attempt.</param>
     /// <param name="beforeWait">Runs before each wait. The caller opens the stop listener here, so <c>--stop</c> reaches a
-    /// start that is waiting.</param>
-    /// <param name="afterWait">Runs after each wait, including one that ends because <paramref name="stopRequested"/> was
-    /// cancelled, and finishes before the next attempt starts. The caller closes the stop listener here, because an attempt
-    /// opens the store and a newer build that finds the listener open kills the process after 20 seconds. Each of the two
-    /// callbacks must be safe to call when its work is already done.</param>
-    /// <param name="stopRequested">Cancelled when <c>--stop</c> asks this instance to exit. It ends a wait at once and ends the
-    /// retry without another attempt: <see cref="OperationCanceledException"/> is thrown.</param>
+    /// waiting start.</param>
+    /// <param name="afterWait">Runs after each wait, even a cancelled one. The caller closes the stop listener here, because a
+    /// newer build that finds it open during the store open kills the process. Each callback must be safe to call when its work is already
+    /// done.</param>
+    /// <param name="stopRequested">Cancelled by <c>--stop</c>. Ends a wait and the retry at once with
+    /// <see cref="OperationCanceledException"/>.</param>
     public static async Task RunAsync(
         Func<Task> attempt, Timing timing, Action<string> log, Action beforeWait, Action afterWait, CancellationToken stopRequested)
     {

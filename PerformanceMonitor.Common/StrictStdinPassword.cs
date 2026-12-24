@@ -13,11 +13,10 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #9689, #9753: reads the one password line that a pipe or a file hands to a command-line verb, as BYTES, so the characters
-/// saved are the UTF-8 characters sent on every platform. Darling's <c>--set-login-password</c> and <c>--add-server</c> and Lite's
-/// <c>--add-server</c> flag form share it, so the same stdin is accepted or refused the same way in each. A text reader over the
-/// console would take a byte order mark as the first character of the password, decode UTF-16 from a Windows pipe into noise,
-/// drop a second line without a word and decode non-ASCII text through the console code page.
+/// Reads the one password line a pipe or file hands to a command-line verb, as bytes, so the saved characters are the
+/// UTF-8 characters sent on every platform (#9689, #9753). A text reader would take a byte order mark as part of the
+/// password, decode UTF-16 from a Windows pipe into noise, drop a second line silently and use the console code page.
+/// Shared by Darling's <c>--set-login-password</c> and <c>--add-server</c> and Lite's <c>--add-server</c>.
 /// </summary>
 public static class StrictStdinPassword
 {
@@ -43,13 +42,11 @@ public static class StrictStdinPassword
     private static readonly byte[] s_utf8ByteOrderMark = [0xEF, 0xBB, 0xBF];
 
     /// <summary>
-    /// Reads the one password line from <paramref name="stdin"/>. At most <paramref name="maxPasswordBytes"/> plus a line ending are
-    /// read (more is refused with <paramref name="tooLongRefusal"/>, so a pipe of any size is never held), a byte order mark, a NUL
-    /// byte, a lone carriage return and a byte sequence that is not UTF-8 (refused with <paramref name="badCharactersRefusal"/>) are
-    /// each refused with a sentence that does not repeat the text, and the text must hold one non-empty line. Blank lines and the
-    /// line ending (<c>\n</c> or <c>\r\n</c>) are nothing. A refusal sets <paramref name="refusal"/> and returns null. Empty stdin
-    /// returns null with no refusal, and the caller says that no password was given. The line is used as read, never trimmed. A pipe
-    /// is read to its end, so a command that keeps stdin open and prints nothing more makes the verb wait for it to close.
+    /// Reads the one password line from <paramref name="stdin"/>. At most <paramref name="maxPasswordBytes"/> plus a
+    /// line ending are read, so a pipe of any size is never held. Too long, a byte order mark, a NUL byte, a lone
+    /// carriage return, bad UTF-8 and more than one non-empty line are each refused with a sentence that does not
+    /// repeat the text. A refusal sets <paramref name="refusal"/> and returns null. Empty stdin returns null with no
+    /// refusal. The line is never trimmed. A pipe is read to its end, so a command that keeps stdin open blocks the verb.
     /// </summary>
     public static string? Read(Stream stdin, int maxPasswordBytes, string tooLongRefusal, string badCharactersRefusal, out string? refusal)
     {

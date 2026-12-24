@@ -16,14 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The System Events tab's two SYSTEM-component counter-chart sub-tabs — Corruption Events and Contention
-/// Events. Both sub-tabs read the ONE SYSTEM-component feed (<see cref="ViewerDataService.GetSystemHealthAsync"/>)
-/// and select their own columns, so a single load renders all eight charts — exactly as the Dashboard's
-/// <c>RefreshSystemHealthAsync</c> feeds both tabs. Unlike the grid categories these plot EVERY collected
-/// snapshot over time (no significance filter); counts floor at 0 and the time axis is bound to the toolbar's
-/// settable window (<see cref="ViewerServerTab.GetWindowUtc"/>). The chart BODIES are the shared
-/// <see cref="SystemHealthChartRenderer"/> (byte-identical to Lite's); this partial keeps the per-app data
-/// read, the hover wiring, and the display-time projection it hands the renderer.
+/// The System Events tab's two chart sub-tabs, Corruption Events and Contention Events. Both read the one SYSTEM-component
+/// feed (<see cref="ViewerDataService.GetSystemHealthAsync"/>), so a single load draws all eight charts. They plot every
+/// collected snapshot (no significance filter) over the toolbar window (<see cref="ViewerServerTab.GetWindowUtc"/>).
+/// The chart bodies are the shared <see cref="SystemHealthChartRenderer"/>.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -67,23 +63,24 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads both Corruption + Contention chart sub-tabs from a single SYSTEM-component read over the
-    /// toolbar's settable window (the reads are already bounded on both ends, so no client-side end-trim
-    /// is needed unlike the start-only CPU/tempdb reads). Mirrors the Dashboard's one-refresh-feeds-both.
+    /// Loads both chart sub-tabs from one SYSTEM-component read over the toolbar window. The read is bounded on both
+    /// ends, so no client-side end-trim is needed.
     /// </summary>
     private async Task LoadSystemHealthChartsAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         /* #9112: the read is named on the load's clock, and the eight chart draws are one named client step. */
         var data = await Timed(timer, "System Health read", _dataService.GetSystemHealthAsync(_server.ServerId, startUtc, endUtc));
+        /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
+        var unwatched = data.Count > 0 ? null : await EmptyRangeNoteAsync("system_health_events", startUtc, endUtc);
 
         double xMin = ChartXStart(startUtc, endUtc);
         double xMax = endUtc.ToOADate();
 
-        ClientStep(timer, "System Health chart draw", () => DrawSystemHealthCharts(data, startUtc, endUtc, xMin, xMax));
+        ClientStep(timer, "System Health chart draw", () => DrawSystemHealthCharts(data, startUtc, endUtc, xMin, xMax, unwatched));
     }
 
-    private void DrawSystemHealthCharts(List<SystemHealthRecord> data, DateTime startUtc, DateTime endUtc, double xMin, double xMax)
+    private void DrawSystemHealthCharts(List<SystemHealthRecord> data, DateTime startUtc, DateTime endUtc, double xMin, double xMax, string? unwatched)
     {
         // Corruption Events (2x2).
         SysHealthRenderer.RenderCounterChart(BadPagesChart, _badPagesHover, data, d => d.BadPagesDetected, "Bad Pages",
@@ -120,26 +117,26 @@ public partial class ViewerServerTab
         KeepPlottedInView(SickSpinlocksChart, startUtc, endUtc);
         KeepPlottedInView(CpuComparisonChart, startUtc, endUtc);
 
-        ShowSystemHealthChartsNote();
+        ShowSystemHealthChartsNote(unwatched);
     }
 
     /// <summary>
-    /// The two chart sub-tabs where the system_health_events collector cannot run (an Azure SQL Database): the charts are
-    /// hidden and its note shows in their place, since nothing can ever be plotted there. Anywhere else the charts show
-    /// and the note stays hidden.
+    /// Where system_health_events cannot run (an Azure SQL Database), or where an empty range was not watched to its end
+    /// (<paramref name="unwatched"/>, #13043), hides the two chart sub-tabs' charts and shows the note instead. Elsewhere the
+    /// charts show and the note stays hidden.
     /// </summary>
-    private void ShowSystemHealthChartsNote()
+    private void ShowSystemHealthChartsNote(string? unwatched)
     {
-        var gap = SystemHealthGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind);
-        foreach (var (note, charts) in new (System.Windows.Controls.TextBlock, System.Windows.Controls.Grid)[]
+        var note = SystemHealthGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind) ?? unwatched;
+        foreach (var (message, charts) in new (System.Windows.Controls.TextBlock, System.Windows.Controls.Grid)[]
                  {
                      (CorruptionEventsNoDataMessage, CorruptionEventsCharts),
                      (ContentionEventsNoDataMessage, ContentionEventsCharts),
                  })
         {
-            note.Text = gap ?? "";
-            note.Visibility = gap is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            charts.Visibility = gap is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            message.Text = note ?? "";
+            message.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            charts.Visibility = note is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         }
     }
 

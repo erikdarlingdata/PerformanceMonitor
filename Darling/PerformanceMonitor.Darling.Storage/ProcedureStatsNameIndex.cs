@@ -15,22 +15,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #8570: <c>idx_procedure_stats_server_db_name_time</c> on <c>collect.procedure_stats (server_id, database_name, the procedure's full
-/// name, collection_time)</c>, the index the one-procedure duration trend seeks its procedure's rows through
-/// (<see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> with <c>procedureRowsByName</c>, and the WHERE of
-/// <see cref="DurationTrendRouting.BuildProcedureAvgCpuSql"/>). The third key is the expression the reads compare
-/// (<see cref="DurationTrendRouting.ProcedureFullNameSql"/>), so the planner matches the predicate to the key. Every other index on the
-/// table leads on the server and the time, or on the time alone, so without this one a read of one procedure fetches every row the
-/// server stored in the window and keeps a few of them.
+/// #8570: <c>idx_procedure_stats_server_db_name_time</c> on <c>collect.procedure_stats (server_id, database_name, full name,
+/// collection_time)</c>, which the one-procedure duration trend seeks (<see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/>
+/// with <c>procedureRowsByName</c>, and <see cref="DurationTrendRouting.BuildProcedureAvgCpuSql"/>). The third key is the expression
+/// the reads compare (<see cref="DurationTrendRouting.ProcedureFullNameSql"/>), so the planner matches it.
 ///
-/// <para>#9280: the top-procedures read's mid route uses it the same way. Its wide pass seeks each winner's rows through this index on the
-/// uncompressed chunks (<c>DarlingDataReader.TopProceduresMidSeekWideSql</c>) instead of reading every row the server wrote there, and
-/// keeps its one-statement join where this index is missing.</para>
+/// <para>#9280: the top-procedures mid route also seeks it on uncompressed chunks
+/// (<c>DarlingDataReader.TopProceduresMidSeekWideSql</c>) and keeps its one-statement join where it is missing.</para>
 ///
-/// <para><b>What it holds.</b> A compressed chunk keeps no rows in a B-tree, so the index holds the uncompressed chunks' rows and its
-/// size follows the uncompressed window, not the table. The read takes a compressed chunk through its batches, as every read of the
-/// table does. The service's start path builds it before the collectors start (<see cref="PgTableTuning.Statements"/>), and
-/// <see cref="IsPresentAsync"/> is how a reader learns that the store it is talking to has it.</para>
+/// <para>A compressed chunk keeps no B-tree rows, so the index covers uncompressed chunks only. The service builds it before the
+/// collectors start (<see cref="PgTableTuning.Statements"/>), and <see cref="IsPresentAsync"/> says whether the store has it.</para>
 /// </summary>
 public static class ProcedureStatsNameIndex
 {
@@ -62,10 +56,10 @@ public static class ProcedureStatsNameIndex
     private static readonly ConditionalWeakTable<NpgsqlDataSource, object> s_present = new();
 
     /// <summary>
-    /// Whether the store behind <paramref name="postgres"/> has the index. A store that has it is remembered for the life of the data
-    /// source: nothing in the service drops the index, and a read that expects it and finds it gone returns the same rows, slower.
-    /// A store that lacks it is asked again on the next call, one catalog lookup, so an index built after the first read (by another
-    /// instance's start, or by hand) is picked up without a restart. A probe that fails answers false, which is the read that needs no index.
+    /// Whether the store behind <paramref name="postgres"/> has the index. A store that has it is remembered for the life of the
+    /// data source, because a read that expects it and finds it gone returns the same rows, slower. A store that lacks it is asked
+    /// again on the next call (one catalog lookup), so an index built later is picked up without a restart. A failed probe answers
+    /// false, which is the read that needs no index.
     /// </summary>
     public static async ValueTask<bool> IsPresentAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {

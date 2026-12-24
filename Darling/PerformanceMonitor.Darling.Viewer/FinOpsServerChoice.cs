@@ -13,15 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Which server the FinOps tab shows, how its picker names it, and whether its reads apply to it. The web FinOps page
-/// opens on the first SQL Server target, labels a PostgreSQL target "(PostgreSQL)" in its server list, and says "Not
-/// collected for PostgreSQL" on a panel a PostgreSQL target cannot answer (<c>finops/gate.js</c>); this is the same
-/// rule for the Viewer, kept out of the window so it can be tested without one.
+/// Which server the FinOps tab shows, how its picker names it, and whether its reads apply to it. Mirrors the web FinOps page
+/// (<c>finops/gate.js</c>), kept out of the window so it can be tested without one.
 ///
-/// <para>Almost every FinOps panel reads SQL Server data (query stats, wait stats, database files, memory grants).
-/// Run for a PostgreSQL target, each of those reads came back empty and the tab showed "No Data" or an empty grid with
-/// nothing saying why. Server Inventory is the exception: it lists the whole fleet, PostgreSQL targets included,
-/// whichever server the picker shows, so it keeps loading.</para>
+/// <para>Almost every FinOps panel reads SQL Server data, so for a PostgreSQL target each read is empty. Server Inventory lists the
+/// whole fleet, so it keeps loading.</para>
 /// </summary>
 internal static class FinOpsServerChoice
 {
@@ -36,11 +32,9 @@ internal static class FinOpsServerChoice
     }
 
     /// <summary>
-    /// The server the FinOps picker shows after its list is built or rebuilt: the server it showed before while that
-    /// one is still listed (a rebuild is not the user choosing a server, and a PostgreSQL target the user picked stays);
-    /// else the sidebar's server when that is a SQL Server target; else the first SQL Server target in the shell's
-    /// order. A list with no SQL Server target falls back to the sidebar's server, then the first one, and the tab says
-    /// "Not collected for PostgreSQL" for it. Null for an empty list.
+    /// The server the FinOps picker shows after its list is built or rebuilt: the one it showed before while still listed (a rebuild
+    /// is not the user choosing a server), else the sidebar's server when that is a SQL Server target, else the first SQL Server
+    /// target. A list with no SQL Server target falls back to the sidebar's server, then the first. Null for an empty list.
     /// </summary>
     internal static DarlingServer? Selection(IReadOnlyList<DarlingServer> servers, int? previousServerId, int? sidebarServerId)
     {
@@ -67,9 +61,8 @@ internal static class FinOpsServerChoice
     }
 
     /// <summary>
-    /// The line to show in place of a sub-tab's data, or null when its reads run. A PostgreSQL target gets
-    /// <see cref="PostgresNotCollected"/> for every sub-tab that reads one server's SQL Server data; a sub-tab that
-    /// reads the whole fleet (<paramref name="crossServer"/>, Server Inventory) always runs.
+    /// The line to show in place of a sub-tab's data, or null when its reads run. A sub-tab that reads the whole fleet
+    /// (<paramref name="crossServer"/>, Server Inventory) always runs.
     /// </summary>
     internal static string? NotCollectedLine(DarlingServer? server, bool crossServer)
     {
@@ -90,9 +83,8 @@ internal static class FinOpsServerChoice
 }
 
 /// <summary>
-/// Newest request wins (#5492 round 2), the Viewer's form of the web FinOps tab's <c>seq</c> guard. Each load takes a
-/// token before its reads; when the reads finish it applies its result only if no later load has begun, so a slow read
-/// for "Show removed servers" ticked that finishes after the box was cleared cannot put removed servers back in the grid.
+/// Newest request wins (#5492), the Viewer's form of the web FinOps tab's <c>seq</c> guard. A load applies its result only if no
+/// later load has begun, so a slow read cannot put removed servers back in the grid.
 /// </summary>
 internal sealed class FinOpsLoadSequence
 {

@@ -6,9 +6,8 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Resolves and runs the tables named by `--also`/manual `--tables` optional names, and folds the result into the
-/// separate optional manifest. This file is the seam that ties together the registry/<see
-/// cref="SqlBuilder.BuildOptionalSelect"/> and the optional-table <see cref="OptionalTableExporter"/>.
+/// Resolves and runs the tables named by `--also` or optional `--tables` names and folds the result into the separate
+/// optional manifest.
 /// </summary>
 public static class OptionalTableRunner
 {
@@ -47,10 +46,9 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// Runs every requested optional table, in registry order, against the store named by
-    /// <paramref name="connectionStringBuilder"/>. A table absent on the store (`to_regclass` is null) is
-    /// skipped with reason "absent"; every other failure lands in <c>failed_optional</c> and stops that table
-    /// only -- the rest of the optional run, and the core export it followed, are unaffected.
+    /// Runs every requested optional table in registry order against the store of <paramref name="connectionStringBuilder"/>.
+    /// A table absent on the store (`to_regclass` is null) is skipped with reason "absent". Any other failure lands in
+    /// <c>failed_optional</c> and stops only that table.
     /// </summary>
     public static async Task<OptionalRunResult> RunAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -369,10 +367,9 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// Runs a Grain.Change table through <see cref="ChangeOnlyExporter"/>: opens (or skips, under
-    /// <c>--ignore-state</c>) the <see cref="ChangeStateStore"/> at <c>options.StateDir</c>, discovers columns, builds
-    /// the store SELECT through <see cref="SqlBuilder.BuildOptionalSelect"/> exactly like the Event path, and folds
-    /// the result into one manifest entry with <c>grain:"change"</c>.
+    /// Runs a Grain.Change table through <see cref="ChangeOnlyExporter"/>: opens (or skips, under <c>--ignore-state</c>) the
+    /// <see cref="ChangeStateStore"/> at <c>options.StateDir</c>, discovers columns, builds the SELECT through
+    /// <see cref="SqlBuilder.BuildOptionalSelect"/> and folds the result into one manifest entry with <c>grain:"change"</c>.
     /// </summary>
     private static async Task RunChangeOnlyAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -483,12 +480,11 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// Routes `pg_statement_text`: computes the (server_name, queryid) key set in DuckDB from the SAME run's
-    /// `pg_statement_stats` Parquet parts (never a second store read of that table), drops keys already recorded in
-    /// the StateStore's `pg_text_keys`, fetches the unknown ones from `collect.pg_statement_text` in paced batches,
-    /// writes a Parquet part, and adds the new keys to <paramref name="pgTextKeys"/>. It never records them itself:
-    /// the caller records them once the optional manifest is written and, with `--upload`, uploaded, so a failed
-    /// upload leaves the keys unknown and the next run fetches that text again.
+    /// Routes `pg_statement_text`: computes the (server_name, queryid) keys in DuckDB from the SAME run's `pg_statement_stats`
+    /// parts (never a second store read), drops keys already in the StateStore's `pg_text_keys`, fetches the rest from
+    /// `collect.pg_statement_text` in paced batches, writes a part and adds the new keys to <paramref name="pgTextKeys"/>.
+    /// It does not record them: the caller does after the manifest is published and uploaded, so a failed upload leaves
+    /// the keys unknown and the next run fetches the text again.
     /// </summary>
     private static async Task RunPgStatementTextAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -681,9 +677,9 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// Appends the fetched `pg_statement_text` rows in the column order of the output table (source_store, server_name, queryid,
-    /// query_text, first_seen, last_seen, own_entries). A row whose server did not resolve is skipped. A NULL `own_entries` (no entry
-    /// of the queryid is known to be the service's) is appended as NULL, not as an empty or "null" string.
+    /// Appends the fetched `pg_statement_text` rows in the output table's column order (source_store, server_name, queryid,
+    /// query_text, first_seen, last_seen, own_entries). A row whose server did not resolve is skipped. A NULL `own_entries`
+    /// is appended as NULL, not as an empty or "null" string.
     /// </summary>
     internal static void AppendPgStatementTextRows(
         DuckDBAppender appender, string store, IEnumerable<PgStatementTextExporter.TextRow> rows, IReadOnlyDictionary<int, string?> nameByServerId)
@@ -708,9 +704,9 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// One `query_snapshots` run output's manifest entry. <paramref name="outputPath"/> is the file's on-disk path
-    /// under `&lt;out&gt;/&lt;store&gt;/&lt;outputTable&gt;/`; the entry names it the way every other entry does, as
-    /// `&lt;table&gt;/&lt;file&gt;` relative to the store folder, always with `/`.
+    /// One `query_snapshots` run output's manifest entry. <paramref name="outputPath"/> is the on-disk path under
+    /// `&lt;out&gt;/&lt;store&gt;/&lt;outputTable&gt;/`. The entry names it `&lt;table&gt;/&lt;file&gt;` relative to the store
+    /// folder, always with `/`.
     /// </summary>
     internal static ManifestTableEntry BuildQuerySnapshotsEntry(
         OptionalTable table, string outputTable, string outputPath, long rowCount, string? part,
@@ -749,10 +745,9 @@ public static class OptionalTableRunner
         Path.Combine(options.OutDir, options.Store, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
     /// <summary>
-    /// Runs one Hourly-grain table: the window's single raw read into <see cref="HourlyRollupExporter"/>, which rolls
-    /// it up and writes exactly one part named after <see cref="OptionalTable.RollupName"/>. Returns the absolute path
-    /// of that part when the export ran, so the caller can feed it to <c>pg_statement_text</c> in place of the (now
-    /// nonexistent) raw part. Absence and column discovery use the same checks the Event path uses.
+    /// Runs one Hourly-grain table: the window's single raw read goes into <see cref="HourlyRollupExporter"/>, which writes one
+    /// part named after <see cref="OptionalTable.RollupName"/>. Returns that part's absolute path when the export ran, so the
+    /// caller can feed it to <c>pg_statement_text</c> in place of the raw part, which does not exist.
     /// </summary>
     private static async Task<string?> RunHourlyRollupAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -852,21 +847,20 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
-    /// True for the daily-snapshot read of a Daily-grain, Window-kind table: its range is the lookback before the
-    /// window's own 00:00Z (at most a day), whichever window of the day runs it. After a long export outage a later
-    /// day's window reads the day before, which Timescale compresses roughly a day after it closes; refusing that read
-    /// loses the day for good (the scheduler treats the resulting exit 3 as a success). These tables are low-rate
-    /// (one snapshot cycle per server per day), so decompressing one day of one is cheap and the guard's reason, a large
-    /// hypertable window, does not apply. A manual `--allow-compressed` keeps working for every other table.
+    /// True for the daily-snapshot read of a Daily-grain, Window-kind table: its range is the lookback before the window's own
+    /// 00:00Z (at most a day). After a long export outage a later window reads the day before, which Timescale compresses about
+    /// a day after it closes, and refusing that read loses the day for good (the scheduler treats the resulting exit 3 as a
+    /// success). These tables write one snapshot per server per day, so decompressing a day is cheap. A manual
+    /// `--allow-compressed` still applies to every other table.
     /// </summary>
     internal static bool AllowsCompressedDailyRead(OptionalTable table) =>
         table.Grain == ExportGrain.Daily && table.Kind == OptionalTableKind.Window && table.DailyLookbackHours is > 0 and <= 24;
 
     /// <summary>
-    /// Opens a reader for a table's own read range rather than the caller's window: a Daily-grain table's lookback
-    /// range, or an Hourly-grain table's window plus its counter bridge lookback. The chunk guard and the @from/@to
-    /// parameters are both bound to <paramref name="readFrom"/>/ <paramref name="readTo"/>.
-    /// <paramref name="allowCompressed"/> lets this one read pass the compressed-chunk guard, as `--allow-compressed` does.
+    /// Opens a reader for a table's own read range rather than the caller's window: a Daily-grain lookback range, or an
+    /// Hourly-grain window plus its counter bridge lookback. The chunk guard and the @from/@to parameters bind to
+    /// <paramref name="readFrom"/>/<paramref name="readTo"/>.
+    /// <paramref name="allowCompressed"/> lets this read pass the compressed-chunk guard, as `--allow-compressed` does.
     /// </summary>
     private static async Task<System.Data.Common.DbDataReader> OpenRangeReaderAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, string sql, DateTime readFrom, DateTime readTo,
@@ -918,11 +912,9 @@ public static class OptionalTableRunner
     }
 }
 
-/// <summary>The result of one optional-table run: the manifest entries for tables that succeeded, plus skipped/failed.
-/// <see cref="DeniedCount"/> is the number of requested names rejected by the deny-list; the caller exits 3 when it is
-/// greater than zero, even if everything else in the run succeeded. <see cref="PgTextKeys"/> are the
-/// `pg_statement_text` keys fetched this run and not yet recorded in the state store; the caller records them after the
-/// optional manifest is published.</summary>
+/// <summary>The result of one optional-table run: manifest entries for tables that succeeded, plus skipped and failed.
+/// <see cref="DeniedCount"/> counts names rejected by the deny-list: the caller exits 3 when it is above zero.
+/// <see cref="PgTextKeys"/> are the `pg_statement_text` keys fetched this run and not yet recorded in the state store.</summary>
 public sealed record OptionalRunResult(
     List<ManifestTableEntry> Entries,
     List<SkippedOptionalTable> Skipped,

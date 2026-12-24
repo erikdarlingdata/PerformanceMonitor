@@ -26,7 +26,7 @@ namespace Darling.Tests;
 ///
 /// <para>Since #3897 the family is the SERIES — every LCK type's wait summed per collection, bucketed — and the
 /// types are a LEGEND of the ones that waited, with the ones that never did counted. It was a row per (collection,
-/// type), which grew with every lock type a server had ever waited on and was 96% zeros on DARLING01.</para>
+/// type), which grew with every lock type a server had ever waited on and was mostly zeros (#3897).</para>
 ///
 /// <para>The properties that carry the weight, none of them "the SQL runs".</para>
 ///
@@ -101,12 +101,19 @@ public sealed class DarlingLockWaitTrendTests
             /* #7167: the only wait row is 30 minutes old, so a 4-hour read reaches back past anything the store holds. The all-clear needs the
                store to cover the window, and a cut window says nothing was read instead. */
             var cut = JsonDocument.Parse(await DarlingMcpBlockingTools.GetLockWaitTrend(dataSource, ServerName, 4));
-            Assert.Equal("empty", cut.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", cut.RootElement.GetProperty("status").GetString());
             Assert.True(cut.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.DoesNotContain("this window was quiet", cut.RootElement.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
             /* A server monitored since before the window starts is covered, and the same empty read is a true all-clear. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(MinutesAgo(2 * 24 * 60)));
+
+            /* #12948: and its waits were collected over the whole window, up to now. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT (SELECT COALESCE(MAX(log_id), 0) FROM collection_log) + n, $1, $2, 'wait_stats', $3 - n * INTERVAL '5 minutes', 12, 'SUCCESS', 1
+FROM generate_series(1, 54) AS n",
+                ServerId, ServerName, DarlingMcpTestData.Naive(MinutesAgo(0)));
 
             var noLocks = await DarlingMcpBlockingTools.GetLockWaitTrend(dataSource, ServerName, 4);
             var noLocksDoc = JsonDocument.Parse(noLocks);
@@ -292,6 +299,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM wait_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

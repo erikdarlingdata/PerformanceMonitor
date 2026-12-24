@@ -20,24 +20,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10435: the writer of <see cref="OverviewBaselineEntries.Table"/>, a tenant of the hourly store-maintenance tick. From the first tick
-/// at or after <see cref="WriteMargin"/> past the UTC midnight, each tick writes the entries still missing for today's key day: the I/O
-/// lane for every server with file I/O rows in the last day, then the CPU lane for every server with CPU rows in the last day, one serial
-/// pass that skips the entries already written. A tick after a service restart catches up the same way, and a compute that failed or timed
-/// out is not written, so the next tick computes it again.
-///
-/// <para>Each tick stops starting entries once <see cref="TickBudget"/> has passed and leaves the rest to the next tick, so a tick is held
-/// for the budget plus the one compute under way at most (that compute's own limit is <see cref="PgBaselineProvider.SharedComputeTimeout"/>).
-/// The pass holds one store connection for its candidate reads and upserts. A failed entry that leaves it closed is followed by a reopen
-/// (the #10431 pattern), so the entries after it still run.</para>
+/// The writer of <see cref="OverviewBaselineEntries.Table"/>, run on the hourly store-maintenance tick (#10435). From the first
+/// tick at or after <see cref="WriteMargin"/> past UTC midnight, each tick writes the day's missing entries: the I/O lane (servers
+/// with file I/O rows in the last day), then the CPU lane, serially, skipping written ones. A failed or timed-out compute is not
+/// written and is retried next tick.
+/// <para>No entry starts once <see cref="TickBudget"/> has passed, so a tick runs that long plus the compute under way
+/// (<see cref="PgBaselineProvider.SharedComputeTimeout"/>). One store connection is held, and reopened if a failed entry leaves
+/// it closed (#10431).</para>
 /// </summary>
 internal static class OverviewBaselineWriter
 {
     /// <summary>
-    /// How long after the UTC midnight the first write of the day waits, so the collection lag of the day's last rows has passed for an
-    /// entry the writer computes itself. The compute goes through the service's shared baseline cache, so when the web Overview or the
-    /// analysis pass computed today's key before the write, the writer stores that cached entry: the stored entry is the answer the service
-    /// serves all day, not necessarily one computed after the margin.
+    /// How long after the UTC midnight the first write of the day waits, so the collection lag of the day's last rows has passed for an entry the
+    /// writer computes itself. The compute goes through the shared baseline cache, so an entry the web Overview or analysis pass computed earlier
+    /// is stored as it is.
     /// </summary>
     internal static readonly TimeSpan WriteMargin = TimeSpan.FromMinutes(15);
 

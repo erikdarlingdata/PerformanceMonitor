@@ -17,11 +17,10 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>What a plan force or unforce did, read from its journal rows (#5632, step 9): the query and plan, the state the agent read before
-/// it wrote (<see cref="BeforeForcedPlanId"/> is the plan that was forced then, how it was forced is <see cref="BeforeForcingType"/>, and
-/// <see cref="BeforeQueryHash"/> is the query's <c>query_hash</c> as <c>0x</c> text, null on an image journaled without one), and how the call ended.
-/// <see cref="BeforePlanHash"/> is the <c>query_plan_hash</c> of the plan the call named and <see cref="BeforeForcedPlanHash"/> that of the plan forced then, both as
-/// the image recorded them, null on an image journaled without one.</summary>
+/// <summary>What a plan force or unforce did, read from its journal rows (#5632): the query and plan, the state read before the write, and how the call ended.
+/// <see cref="BeforeForcedPlanId"/> is the plan forced then, <see cref="BeforeForcingType"/> how, and <see cref="BeforeQueryHash"/> the
+/// <c>query_hash</c> as <c>0x</c> text. <see cref="BeforePlanHash"/> and <see cref="BeforeForcedPlanHash"/> are the <c>query_plan_hash</c> of the
+/// named and the forced plan. Each hash is null on an image journaled without one.</summary>
 public sealed record PlanChangeFacts(
     long CalledId,
     Guid RequestId,
@@ -147,9 +146,8 @@ LEFT JOIN config.investigation_requests AS r ON r.request_id = c.request_id
 WHERE c.journal_id = $1 AND c.event = 'action_called'";
 
     /// <summary>
-    /// Opens a person's undo of the plan force or unforce <paramref name="calledId"/> (#5632, step 9). One store transaction that takes the same
-    /// advisory lock on the call's id as <see cref="UndoAsync"/>, so two clicks cannot both write: the second waits, then reads
-    /// <c>already_undone</c>. The caller (the service's plan force code) reads the server, decides, writes there, then journals through the session.
+    /// Opens a person's undo of the plan force or unforce <paramref name="calledId"/> (#5632). One store transaction that takes the
+    /// same advisory lock as <see cref="UndoAsync"/>, so a second click waits, then reads <c>already_undone</c>.
     /// Throws <see cref="ArgumentException"/> for a login that cannot be recorded. Never throws for a refusal.
     /// </summary>
     public async Task<PlanUndoBegin> BeginPlanUndoAsync(long calledId, string login, CancellationToken cancellationToken = default)
@@ -282,9 +280,8 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         public string Actor { get; }
 
         /// <summary>
-        /// The permit for one write or read on the server, after the two server-side conditions only (#5632, step 9, rule 2): the server's
-        /// <c>force_plan</c> switch and an <c>env:</c> or <c>file:</c> remediation login. The agent-only conditions (the service's agent switch, a claim,
-        /// a Level 3 request) are not asked. A refusal is journaled with the person as the actor, once per call, code and hour.
+        /// The permit for one write or read on the server, after the two server-side conditions only (#5632): the server's
+        /// <c>force_plan</c> switch and an <c>env:</c> or <c>file:</c> remediation login. A refusal is journaled once per call, code and hour.
         /// <paramref name="planId"/> is the plan the permit is for: the executor refuses a write on any other.
         /// </summary>
         public Task<ServerActionDecision> AuthorizeAsync(long planId, NpgsqlDataSource ownerSource, CancellationToken cancellationToken = default) =>
@@ -328,12 +325,10 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         }
 
         /// <summary>
-        /// The undo's write was sent and its reply was lost, or the call was cancelled while it ran (#5632): the plan may have changed. Journals the
-        /// attempt as an <c>action_called</c> row of kind <see cref="AgentChangeKinds.PlanUndo"/> with the person as the actor and no result row,
-        /// the way a kill whose reply was lost is journaled, so the Agent changes list reads it as "result unknown" next to the change it tried to
-        /// undo. It is written and committed here with no cancellation (the caller's token may be the thing that fired), on a fresh connection when
-        /// the session's own cannot take it. The change itself stays offered: its next undo reads the server first. Best effort: a store that
-        /// cannot be written leaves only the service log.
+        /// The undo's write was sent and its reply was lost, or the call was cancelled while it ran (#5632): the plan may have changed.
+        /// Journals an <c>action_called</c> row of kind <see cref="AgentChangeKinds.PlanUndo"/> with no result row, so the list reads
+        /// "result unknown". Written with no cancellation (the caller's token may be what fired), on a fresh connection when the
+        /// session's cannot take it. The change stays offered: the next undo reads the server first. Best effort.
         /// </summary>
         public async Task RecordOutcomeUnknownAsync(string statement)
         {
@@ -415,10 +410,9 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         }
 
         /// <summary>
-        /// Journals <c>action_undone</c> (#5632, step 9, rule 7) with the call's own <c>request_id</c> and <c>server_id</c> and <c>detail.called_id</c> as
-        /// a JSON number, the shape step 8's readers and the list match on. <paramref name="replaced"/> is the state read before the write,
-        /// <paramref name="restored"/> the state read after it. After <see cref="MarkServerChangedAsync"/> a failure of the insert is recorded late and
-        /// not thrown (a cancellation is thrown after the late row).
+        /// Journals <c>action_undone</c> (#5632) with the call's <c>request_id</c>, <c>server_id</c> and <c>detail.called_id</c> as a JSON number.
+        /// <paramref name="replaced"/> is the state read before the write, <paramref name="restored"/> the state read after it. After
+        /// <see cref="MarkServerChangedAsync"/> an insert failure is recorded late and not thrown (a cancellation is thrown after the late row).
         /// </summary>
         public async Task JournalUndoneAsync(string statement, JsonNode? replaced, JsonNode? restored, string? restoredAs, CancellationToken cancellationToken = default)
         {
@@ -459,10 +453,9 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         }
 
         /// <summary>
-        /// Writes <c>action_undone</c> with <c>recorded_late</c>, at most <see cref="InvestigationRequestStore.AgentActionLateAttempts"/> times, under the
-        /// call's advisory lock, as one statement that skips a call that already has its row (#5632). The first attempt runs on this session's own
-        /// connection, which still holds the lock (<see cref="MarkServerChangedAsync"/>), so a second undo waiting on the call stays waiting until the
-        /// row exists and then reads <c>already_undone</c>. If that connection is gone the next attempt opens a fresh one and takes the lock there.
+        /// Writes <c>action_undone</c> with <c>recorded_late</c>, at most <see cref="InvestigationRequestStore.AgentActionLateAttempts"/> times,
+        /// under the call's advisory lock, skipping a call that already has its row (#5632). The first attempt uses the session's connection,
+        /// which still holds the lock, so a waiting second undo reads <c>already_undone</c>. If it is gone, the next attempt takes the lock on a fresh one.
         /// </summary>
         private async Task RecordLateAsync(string storeError)
         {

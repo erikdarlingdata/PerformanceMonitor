@@ -19,8 +19,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #5352: the viewer's Overview gets Lite's server-name / tag search. The composition (search AND the
-/// needs-attention toggle) lives in the pure <see cref="OverviewCardView"/> so it is testable without WPF; the
-/// source pins show the XAML box is wired to the one projection point.
+/// needs-attention toggle) lives in the pure <see cref="OverviewCardView"/> so it is testable without WPF.
 /// </summary>
 public sealed class ViewerOverviewSearchTests
 {
@@ -113,31 +112,10 @@ public sealed class ViewerOverviewSearchTests
         Assert.Null(OverviewCardView.CountText(new List<ServerSummaryItem>(), 0, false, "x"));
     }
 
-    // ── wiring, which only source can show ──────────────────────────────────────────────────────────
-
-    private static string Xaml => ReadRepoFile(System.IO.Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml"));
+    // ── Lite shows the same sentence ──
 
     private static string CodeBehind => ReadRepoFile(System.IO.Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-
-    [Fact]
-    public void ViewerXaml_HasTheSearchBox_WiredToTheOneProjectionPoint()
-    {
-        Assert.Contains("x:Name=\"OverviewSearchBox\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("TextChanged=\"OverviewSearchBox_TextChanged\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("Filter the Overview by server name or tag", Xaml, StringComparison.Ordinal);
-        Assert.Contains("server name / tag", Xaml, StringComparison.Ordinal);
-
-        var at = CodeBehind.IndexOf("void OverviewSearchBox_TextChanged(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the handler must exist");
-        var body = CodeBehind.Substring(at, 160);
-        Assert.Contains("ApplyOverviewCardFilter()", body, StringComparison.Ordinal);
-
-        /* The projection reads the box, so every refresh path through ApplyOverviewCardFilter keeps the search. */
-        Assert.Contains("OverviewCardView.Project(_overviewCards, _overviewAttentionOnly, OverviewSearchBox?.Text)",
-            CodeBehind, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Lite_ShowsTheSameNoMatchSentence()

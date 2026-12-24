@@ -44,6 +44,7 @@ import argparse
 import concurrent.futures
 import datetime
 import gzip
+import importlib.util
 import json
 import os
 import re
@@ -523,8 +524,9 @@ def _walk_classes(root: str):
             yield suite, relfile, name, set(traits)
 
 
-def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
-    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources."""
+def scan_classes(root: str = ROOT, reads: bool = True) -> dict[str, dict[str, set[str]]]:
+    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources. reads=False leaves out the Reads=Lite and
+    Reads=Darling traits (#11284): finding them blanks the strings and comments of every source file, which is most of the cost."""
     out: dict[str, dict[str, set[str]]] = {suite: {} for suite in SUITE_DIRS}
     for suite, _file, name, traits in _walk_classes(root):
         out[suite].setdefault(name, set()).update(traits)
@@ -544,7 +546,8 @@ def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
             if c not in holds:
                 t.add(NO_TESTS_TRAIT)
     # #5961: Reads=Lite / Reads=Darling are derived from the source, not read off a [Trait] attribute.
-    with_reads_traits(out, root)
+    if reads:
+        with_reads_traits(out, root)
     return out
 
 
@@ -819,21 +822,26 @@ def _rc_brace_end(code: str, open_at: int) -> int:
     return len(code)
 
 
-def _rc_call_args(code: str, start: int) -> "list[str]":
-    args, depth, frm = [], 0, start
+def _rc_call_arg_spans(code: str, start: int) -> "list[tuple[int, int]]":
+    """(from, to) of each argument of the call whose "(" ends just before `start`; [] when the call never closes."""
+    spans, depth, frm = [], 0, start
     for i in range(start, len(code)):
         c = code[i]
         if c in "([{":
             depth += 1
         elif c in ")]}":
             if depth == 0:
-                args.append(code[frm:i])
-                return args
+                spans.append((frm, i))
+                return spans
             depth -= 1
         elif c == "," and depth == 0:
-            args.append(code[frm:i])
+            spans.append((frm, i))
             frm = i + 1
     return []
+
+
+def _rc_call_args(code: str, start: int) -> "list[str]":
+    return [code[a:b] for a, b in _rc_call_arg_spans(code, start)]
 
 
 def enumerates_repo_root_recursively(code: str, root_re: "re.Pattern[str]") -> bool:
@@ -852,6 +860,82 @@ def enumerates_repo_root_recursively(code: str, root_re: "re.Pattern[str]") -> b
         if from_root and recursive:
             return True
     return False
+
+
+_RC_COMBINE = re.compile(r"^Path\.Combine\s*\(")
+_RC_DEPTH = 4
+
+
+_RC_PATH_HELPER = re.compile(r"^(?:\w+\.)*(?:RepoPath|PathTo)\s*\(")
+
+
+def _rc_literal(code: str, literals: "dict[int, str]", a: int, b: int, depth: int) -> "str | None":
+    """The text of the expression code[a:b] when it is one string literal, or a name the file sets to one (a const)."""
+    inside = [body for start, body in literals.items() if a <= start < b]
+    if len(inside) == 1 and not code[a:b].strip():
+        return inside[0]
+    name = code[a:b].strip()
+    if depth > _RC_DEPTH or not re.fullmatch(r"\w+", name):
+        return None
+    sets = [m for m in _RC_ASSIGN.finditer(code) if m.group(1) == name]
+    got = {_rc_literal(code, literals, m.start(2), m.end(2), depth + 1) for m in sets}
+    return got.pop() if len(got) == 1 else None
+
+
+def _rc_folders(code: str, literals: "dict[int, str]", a: int, b: int, root_re: "re.Pattern[str]", depth: int = 0) -> "tuple[str, ...] | None":
+    """The repo folder (segments; () is the repo root itself) the expression code[a:b] names, or None when it is not a repo root
+    followed by string literals: Path.Combine(<root or a variable of one>, "a", "b/c"), or a variable set to one above its use."""
+    if depth > _RC_DEPTH:
+        return None
+    while a < b and code[a].isspace():
+        a += 1
+    while b > a and code[b - 1].isspace():
+        b -= 1
+    expr = code[a:b]
+    if root_re.match(expr):
+        return ()
+    combine = _RC_COMBINE.match(expr) or _RC_PATH_HELPER.match(expr)
+    if combine:
+        spans = _rc_call_arg_spans(code, a + combine.end())
+        helper = combine.re is _RC_PATH_HELPER  # RepoPath("Darling") and PathTo("Darling", "x") start at the repo root themselves
+        if len(spans) < (1 if helper else 2):
+            return None
+        base: "tuple[str, ...] | None" = ()
+        if not helper:
+            base = _rc_folders(code, literals, spans[0][0], spans[0][1], root_re, depth + 1)
+        segs: list[str] = []
+        for fa, fb in spans[0 if helper else 1:]:
+            got = _rc_literal(code, literals, fa, fb, depth + 1)
+            if base is None or got is None:
+                return None
+            segs += [x for x in re.split(r"[\\/]+", got.strip()) if x]
+        return base + tuple(segs)
+    if re.fullmatch(r"\w+", expr):
+        # the assignment just above the use: a name such as `dir` is a different folder in another method of the same file
+        before = [m for m in _RC_ASSIGN.finditer(code, 0, a) if m.group(1) == expr]
+        return _rc_folders(code, literals, before[-1].start(2), before[-1].end(2), root_re, depth + 1) if before else None
+    return None
+
+
+def tree_read_folders(text: str, root_re: "re.Pattern[str]" = _RC_ROOT_DARLING) -> "list[str] | None":
+    """The repo folders a test source enumerates (#11389), from the first argument of each Directory.EnumerateFiles / GetFiles call
+    in it: a Path.Combine of the repo root and string literals ("Darling", "PerformanceMonitor.Darling.Storage"), or a variable
+    the file sets to one. None when the file has no such call, or any call's folder is not one of those (a helper, a repo-root
+    walk), so the caller keeps it out as a class that reads the whole tree."""
+    code, bodies = cs_code_and_literals(text)
+    literals = dict(bodies)
+    folders: set[str] = set()
+    calls = 0
+    for call in _RC_ENUM_CALL.finditer(code):
+        spans = _rc_call_arg_spans(code, call.end())
+        if not spans:
+            return None
+        calls += 1
+        got = _rc_folders(code, literals, spans[0][0], spans[0][1], root_re)
+        if not got:  # None (not derivable) or () (the repo root)
+            return None
+        folders.add("/".join(got))
+    return sorted(folders) if calls else None
 
 
 def _rc_bare_literal_is_a_path(text: str, start: int) -> bool:
@@ -1183,14 +1267,25 @@ def restore_input(path: str) -> bool:
 PR_WORKFLOW = ".github/workflows/pr.yml"
 
 
+def dev_line(base_ref: str) -> bool:
+    """Whether a pull request's base branch is one whose pull requests plan from the changed files: dev, or a `release/**` branch
+    (#11283). A release branch is cut from a dev commit of a clean nightly and takes fixes by pull request, so a fix is planned
+    as a pull request into dev is, against its own base. `main` is not on the line: the release pull request runs everything."""
+    ref = (base_ref or "").strip()
+    if ref.startswith("refs/heads/"):
+        ref = ref[len("refs/heads/"):]
+    return ref == "dev" or ref.startswith("release/")
+
+
 def exporter_run(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
     """Whether pr.yml's exporter job runs: an event that is not a pull request or a push, a plan of every area, a base other than
-    dev, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to pr.yml itself."""
+    dev or a release branch, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to
+    pr.yml itself."""
     areas = Rules().areas(files)
     return (
         event not in ("pull_request", "push")
         or plan_areas == "all"
-        or base_ref != "dev"
+        or not dev_line(base_ref)
         or not files
         or any(f.startswith("unknown/") for f in files)
         or bool(areas["exporter"])
@@ -1204,12 +1299,12 @@ def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]
     """Whether pr.yml's build job restores the WPF smoke harness in locked mode.
 
     True when a changed file is a restore input, a file of the harness itself or pr.yml (the job is defined there, #10543). Also true on every run whose file list
-    cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev,
-    an empty list, and a list that cannot be trusted (an unknown/ path)."""
+    cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev or a
+    release branch, an empty list, and a list that cannot be trusted (an unknown/ path)."""
     return (
         event not in ("pull_request", "push")
         or plan_areas == "all"
-        or base_ref != "dev"
+        or not dev_line(base_ref)
         or not files
         or any(f.startswith("unknown/") for f in files)
         or any(restore_input(f) or f.startswith(HARNESS_DIR) for f in files)
@@ -2011,7 +2106,7 @@ MAIN_BRANCH = "main"
 
 def narrows(event: str, base_ref: str = "") -> bool:
     """Whether a run may run less than everything: only a pull_request whose base branch is not `main` (#5459).
-    A pull request into main is the release gate (dev to main), so it runs every class, Cost=Slow ones included.
+    A pull request into main is the release gate (a release branch, or dev, into main), so it runs every class, Cost=Slow ones included.
     An empty or absent base ref keeps the old behaviour: the replay corpus rows carry none."""
     if event != "pull_request":
         return False
@@ -2090,6 +2185,343 @@ def text_pattern_classes(test_map: object, changed: list[str], doc_patterns: "tu
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------
+# #11437: the rung-only rule. A pull request whose only edits to PgMigrations.cs, StorageVersion.cs and ViewerDataService.StoreSchema.cs
+# are a new migration rung (an entry at the end of the ladder, its SQL declaration, the version constant, a new probe sentinel
+# and probe arm) selects a fixed set of store classes for those three files instead of every class the map says ran them.
+# Any file that fails its shape sends the whole pull request back to the map walk. The detector reads the file before and
+# after the change, so a parse it is unsure of answers "no".
+# ---------------------------------------------------------------------------------------------------------
+
+RUNG_STORAGE_DIR = "Darling/PerformanceMonitor.Darling.Storage/"
+RUNG_MIGRATIONS = RUNG_STORAGE_DIR + "PgMigrations.Ladder.cs"  # the Scripts ladder and the V<n>Sql static readonly fields (#12489 split)
+RUNG_VERSION = RUNG_STORAGE_DIR + "StorageVersion.cs"
+RUNG_VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.StoreSchema.cs"
+RUNG_FILES = (RUNG_MIGRATIONS, RUNG_VERSION, RUNG_VIEWER)
+RUNG_NAME_SETS = (
+    re.compile(r"\b(?:MapProbedSchemaVersion|StoreSchemaProbeSql|GetStoreSchemaVersionAsync)\b"),  # probe
+    re.compile(r"\bStorageVersion\.SchemaVersion\b"),                                                # version
+    re.compile(r"\bPgMigrations\.(?:Scripts|All|Migrations)\b"),                                      # ladder
+)
+_RUNG_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_RUNG_ENTRY = re.compile(r'^\s*new\s+Migration\(\s*(\d+|[A-Za-z_]\w*\.\w+)\s*,\s*"[^"]*"\s*,\s*[A-Za-z_][\w.]*\s*\),\s*$')
+_RUNG_DECL = re.compile(r"^\s*(?:(?:private|internal)\s+)?static\s+readonly\s+string\s+V(\d+)Sql\s*=\s*;?\s*$")
+_RUNG_VERSION_LINE = re.compile(r"(\bconst\s+int\s+SchemaVersion\s*=\s*)([^;]+)(;)")
+_RUNG_ARM_RET = re.compile(r"\s*\{\s*return\s+([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*;\s*\}")
+
+
+class _NoRung(Exception):
+    """The change does not fit the rung shape: the reason says which part."""
+
+
+def _rung_hunks(diff: str) -> "list[tuple[int, int, int, int, list[str], list[str]]]":
+    """(old_start, old_count, new_start, new_count, removed, added) of each hunk of one file's `-U0` diff."""
+    out: list = []
+    for ln in diff.split("\n"):
+        m = _RUNG_HUNK.match(ln)
+        if m:
+            o, oc, n, nc = int(m.group(1)), m.group(2), int(m.group(3)), m.group(4)
+            out.append((o, 1 if oc is None else int(oc), n, 1 if nc is None else int(nc), [], []))
+        elif out and ln.startswith("-") and not ln.startswith("---"):
+            out[-1][4].append(ln[1:])
+        elif out and ln.startswith("+") and not ln.startswith("+++"):
+            out[-1][5].append(ln[1:])
+    return out
+
+
+def _rung_line_starts(text: str) -> "list[int]":
+    starts, pos = [0], 0
+    for ln in text.split("\n"):
+        pos += len(ln) + 1
+        starts.append(pos)
+    return starts
+
+
+def _rung_paren_end(code: str, i: int) -> int:
+    """Index just past the parenthesis that opens at code[i]; -1 when it never closes."""
+    depth = 0
+    for k in range(i, len(code)):
+        if code[k] == "(":
+            depth += 1
+        elif code[k] == ")":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return -1
+
+
+def _rung_args(text: str) -> "list[str]":
+    out, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([{<" and ch != "<":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def _rung_migrations(diff: str, base: str, head: str, resolve, base_high: int) -> "list[int]":
+    """The versions the diff of PgMigrations.cs adds, oldest first. Raises _NoRung unless every hunk only adds comments, new
+    `V<n>Sql` declarations, or `new Migration(...)` entries at the very end of the ladder."""
+    hunks = _rung_hunks(diff)
+    if not hunks:
+        raise _NoRung("PgMigrations.cs has no readable hunk")
+    base_lines, head_lines = base.split("\n"), head.split("\n")
+    start = next((i for i, ln in enumerate(base_lines) if re.search(r"IReadOnlyList<Migration>\s+Scripts\s*\{\s*get;\s*\}\s*=\s*new\[\]", ln)), -1)
+    close = next((i for i in range(start + 1, len(base_lines)) if base_lines[i].rstrip() == "    };"), -1) if start >= 0 else -1
+    if close < 0:
+        raise _NoRung("the ladder's closing line was not found in PgMigrations.cs")
+    base_code, base_bodies = cs_code_and_literals(base)
+    head_code, _hb = cs_code_and_literals(head)
+    base_spans = [(s, s + len(b)) for s, b in base_bodies]
+    b_starts, h_code_lines = _rung_line_starts(base), head_code.split("\n")
+    if len(h_code_lines) != len(head_lines):
+        raise _NoRung("PgMigrations.cs lines do not align")
+    added_heads: set[int] = set()
+    versions: list[int] = []
+    for old_start, old_count, new_start, new_count, removed, added in hunks:
+        if old_count or removed:
+            raise _NoRung("PgMigrations.cs removes a line")
+        at_end = old_start == close  # inserted after 1-based line `close`, which is the line before `    };` (0-based close)
+        off = b_starts[old_start] if old_start < len(b_starts) else len(base)
+        if any(s < off <= e for s, e in base_spans):
+            raise _NoRung("PgMigrations.cs: an addition lands inside a string")
+        for k in range(new_count):
+            hn = new_start - 1 + k
+            added_heads.add(hn)
+            code_line, line = h_code_lines[hn].strip(), head_lines[hn]
+            if not code_line:
+                continue  # blank, a comment, or the body of a string a declaration above opened
+            if at_end:
+                m = _RUNG_ENTRY.match(line)
+                if not m or not code_line.startswith("new Migration("):
+                    raise _NoRung("PgMigrations.cs adds more than a migration entry at the end of the ladder")
+                v = resolve("head", m.group(1))
+                if v is None or v <= base_high or (versions and v <= versions[-1]):
+                    raise _NoRung("a migration entry's version is not above the base's highest")
+                versions.append(v)
+            else:
+                m = _RUNG_DECL.match(code_line)
+                if m:
+                    n = int(m.group(1))
+                    if n <= base_high or re.search(rf"\bV{n}Sql\b", base):
+                        raise _NoRung("a new V<n>Sql declaration is not above the base's highest or its name exists")
+                elif code_line != ";":
+                    raise _NoRung("PgMigrations.cs adds code that is not a V<n>Sql declaration")
+    kept_h = [c for i, c in enumerate(h_code_lines) if i not in added_heads]
+    if kept_h != base_code.split("\n"):
+        raise _NoRung("an addition to PgMigrations.cs changes how the lines around it read")
+    return versions
+
+
+def _rung_version(base: str, head: str, resolve) -> "tuple[int, int]":
+    """(base's SchemaVersion, head's). Raises _NoRung unless the SchemaVersion line is the only edit."""
+    mb, mh = _RUNG_VERSION_LINE.search(base), _RUNG_VERSION_LINE.search(head)
+    if not mb or not mh:
+        raise _NoRung("StorageVersion.cs has no SchemaVersion line")
+    fix = lambda m: m.group(1) + "@" + m.group(3)  # noqa: E731
+    if _RUNG_VERSION_LINE.sub(fix, base) != _RUNG_VERSION_LINE.sub(fix, head):
+        raise _NoRung("StorageVersion.cs changes more than its SchemaVersion line")
+    vb, vh = resolve("base", mb.group(2)), resolve("head", mh.group(2))
+    if vb is None or vh is None:
+        raise _NoRung("SchemaVersion's value is not a rung's version")
+    return vb, vh
+
+
+def _rung_viewer_parts(text: str) -> "tuple[str, list[str], list[str], list[str], list[tuple[str, str, str]], list[str], int]":
+    """(file with the call's arguments, the signature's parameters and the probe's arm bodies set aside, the call's arguments, the
+    parameters, the ladder body with each probe arm replaced by a mark, the arms (condition, class, member), the string bodies)."""
+    code, bodies = cs_code_and_literals(text)
+    norm = lambda s: re.sub(r"\s+", " ", s).strip()  # noqa: E731
+    sig = re.search(r"\binternal\s+static\s+int\s+MapProbedSchemaVersion\s*\(", code)
+    call = re.search(r"\breturn\s+MapProbedSchemaVersion\s*\(", code)
+    if not sig or not call or len(re.findall(r"\bMapProbedSchemaVersion\s*\(", code)) != 2:
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's call or signature was not found")
+    p_open, c_open = sig.end() - 1, call.end() - 1
+    p_end, c_end = _rung_paren_end(code, p_open), _rung_paren_end(code, c_open)
+    brace = code.find("{", p_end)
+    if p_end < 0 or c_end < 0 or brace < 0 or code[p_end:brace].strip():
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's signature does not parse")
+    b_end = _rc_brace_end(code, brace)
+    if b_end >= len(code) and not code.rstrip().endswith("}"):
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's body does not close")
+    body = code[brace:b_end]
+    arms: list[tuple[str, str, str]] = []
+    pieces, last = [], 0
+    for m in re.finditer(r"\bif\s*\(", body):
+        if m.start() < last:
+            continue
+        e = _rung_paren_end(body, m.end() - 1)
+        r = _RUNG_ARM_RET.match(body, e) if e > 0 else None
+        if r:
+            arms.append((norm(body[m.end():e - 1]), r.group(1), r.group(2)))
+            pieces.append(body[last:m.start()])
+            last = r.end()
+    pieces.append(body[last:])
+    decl = re.search(r"\bStoreSchemaProbeSql\s*=", code)
+    # The probe's SQL is one declaration of several literals joined by `+ X.ProbeSentinelSql +`: the text a rung appends goes at the
+    # end of the last of them, so that is the one literal that may grow.
+    semi = code.find(";", decl.end()) if decl else -1
+    probe = max((i for i, (s, _b) in enumerate(bodies) if decl and decl.end() < s < semi), default=-1)
+    spans = sorted([(p_open, p_end), (c_open, c_end), (brace, b_end)])
+    rest, prev = "", 0
+    for a, b in spans:
+        rest += code[prev:a] + "@"
+        prev = b
+    rest += code[prev:]
+    return (norm(rest), _rung_args(code[c_open + 1:c_end - 1]), _rung_args(code[p_open + 1:p_end - 1]),
+            pieces, arms, [b for _s, b in bodies], probe)
+
+
+def _rung_viewer(base: str, head: str, resolve, added: "list[int]") -> None:
+    """Raises _NoRung unless ViewerDataService.StoreSchema.cs differs only by comments, probe text appended to StoreSchemaProbeSql, reader
+    arguments and signature parameters appended to the probe call, and new `if (...) { return X.Version; }` arms above the old top arm."""
+    rb, ab, pb, piecesb, armsb, litb, probe = _rung_viewer_parts(base)
+    rh, ah, ph, piecesh, armsh, lith, probe_h = _rung_viewer_parts(head)
+    if rb != rh:
+        raise _NoRung("ViewerDataService.StoreSchema.cs changes code beside the probe's call, signature and ladder")
+    if len(lith) != len(litb) or probe < 0 or probe != probe_h:
+        raise _NoRung("ViewerDataService.StoreSchema.cs adds or removes a string, or the probe's SQL was not found")
+    for i, (x, y) in enumerate(zip(litb, lith)):
+        if i == probe:
+            if y != x and not y.startswith(x + ","):
+                raise _NoRung("the probe SQL changes beyond text appended after a comma")
+        elif x != y:
+            raise _NoRung("ViewerDataService.StoreSchema.cs edits a string")
+    if ah[:len(ab)] != ab or ph[:len(pb)] != pb or len(ah) - len(ab) != len(ph) - len(pb):
+        raise _NoRung("the probe call or signature changes beyond appended arguments")
+    for k, a in enumerate(ah[len(ab):]):
+        if a.replace(" ", "") != f"reader.GetBoolean({len(ab) + k})":
+            raise _NoRung("the probe call gains an argument that is not the next reader column")
+    # a parameter is `bool hasX = false`: the default keeps every older caller compiling.
+    names = {re.sub(r"\s*=.*$", "", re.sub(r"^bool\s+", "", p)) for p in pb}
+    for p in ph[len(pb):]:
+        m = re.fullmatch(r"bool\s+(has\w+)(?:\s*=\s*false)?", p)
+        if not m or m.group(1) in names:
+            raise _NoRung("the probe signature gains something other than a new bool hasX")
+        names.add(m.group(1))
+    n_new = len(armsh) - len(armsb)
+    if n_new < 0 or armsh[n_new:] != armsb:
+        raise _NoRung("an old probe arm changed or the new arms are not above the old top arm")
+    squeeze = lambda t: re.sub(r"\s+", "", t)  # noqa: E731
+    head_body = "".join(piecesh[:n_new + 1]) + "".join("@ARM@" + p for p in piecesh[n_new + 1:])
+    if squeeze(head_body) != squeeze("@ARM@".join(piecesb)):
+        raise _NoRung("the probe ladder changes beyond new arms")
+    for cond, cls, mem in armsh[:n_new]:
+        if not re.fullmatch(r"[\w\s&|!()]+", cond) or not {w for w in re.findall(r"\w+", cond)} <= names | {"true", "false"}:
+            raise _NoRung("a new probe arm reads something other than the probe's bool parameters")
+        v = resolve("head", f"{cls}.{mem}")
+        if v is None or v not in added:
+            raise _NoRung("a new probe arm returns a version no new migration entry adds")
+
+
+def rung_rule(changed: "list[str]", diffs: "dict[str, str]", base: "dict[str, str]", head: "dict[str, str]", resolve) -> dict:
+    """{"ok": bool, "reason": str, "files": [the rung files the change holds], "versions": [rungs added]}. `diffs`, `base` and `head`
+    are the `-U0` diff text and the text before and after of each rung file; `resolve(side, expr)` gives the int an expression
+    (a literal or `Class.Const`) names on the "base" or "head" side, or None. Any file that fails its shape, or any doubt, is "ok": False
+    and the whole pull request goes through the map walk as before."""
+    files = [f for f in RUNG_FILES if f in changed]
+    if not files:
+        return {"ok": False, "reason": "no rung file changed", "files": [], "versions": []}
+    try:
+        norm = lambda d: {k: (v or "").replace("\r\n", "\n") for k, v in d.items()}  # noqa: E731
+        diffs, base, head = norm(diffs), norm(base), norm(head)
+        for f in RUNG_FILES:
+            if f not in base or f not in head or (f in files and f not in diffs):
+                raise _NoRung(f"the text of {f} was not read")
+        vb, vh = _rung_version(base[RUNG_VERSION], head[RUNG_VERSION], resolve)
+        added: list[int] = []
+        if RUNG_MIGRATIONS in files:
+            added = _rung_migrations(diffs[RUNG_MIGRATIONS], base[RUNG_MIGRATIONS], head[RUNG_MIGRATIONS], resolve, vb)
+        if (RUNG_VERSION in files) != bool(added) or (added and vh != max(added)):
+            raise _NoRung("SchemaVersion does not name the newest added rung")
+        if not added and vh != vb:
+            raise _NoRung("SchemaVersion moves with no rung added")
+        if RUNG_VIEWER in files:
+            _rung_viewer(base[RUNG_VIEWER], head[RUNG_VIEWER], resolve, added)
+        return {"ok": True, "reason": "", "files": files, "versions": added}
+    except _NoRung as exc:
+        return {"ok": False, "reason": str(exc), "files": files, "versions": []}
+    except Exception as exc:  # unsure means no
+        return {"ok": False, "reason": f"the rung check failed ({type(exc).__name__})", "files": files, "versions": []}
+
+
+def rung_resolver(root: str, base_rev: str, head_rev: str):
+    """resolve(side, expr) for rung_rule(): an integer literal, or `Class.Const` read from the class's source in the Storage project."""
+    def resolve(side: str, expr: str) -> "int | None":
+        expr = expr.strip()
+        if re.fullmatch(r"\d+", expr):
+            return int(expr)
+        m = re.fullmatch(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", expr)
+        if not m:
+            return None
+        cls, member = m.groups()
+        rev = base_rev if side == "base" else head_rev
+        text = _git(root, "show", f"{rev}:{RUNG_STORAGE_DIR}{cls}.cs")
+        if text is None:
+            hit = [ln for ln in (_git(root, "grep", "-l", "-E", rf"\bclass {cls}\b", rev, "--", RUNG_STORAGE_DIR) or "").split("\n") if ln.strip()]
+            text = _git(root, "show", hit[0]) if len(hit) == 1 else None
+        if text is None:
+            return None
+        found = re.findall(rf"\bconst\s+int\s+{member}\s*=\s*(\d+)\s*;", cs_code_and_literals(text)[0])
+        return int(found[0]) if len(found) == 1 else None
+    return resolve
+
+
+def rung_check(root: str, base_rev: str = "HEAD^1", head_rev: str = "HEAD", changed: "list[str] | None" = None) -> dict:
+    """rung_rule() over a git range of `root`. `changed` is the range's file list (None reads it)."""
+    names = changed if changed is not None else (_git(root, "diff", "--name-only", "--no-renames", base_rev, head_rev) or "").split("\n")
+    names = [n.strip() for n in names if n.strip()]
+    if not any(f in names for f in RUNG_FILES):
+        return {"ok": False, "reason": "no rung file changed", "files": [], "versions": []}
+    diffs, base, head = {}, {}, {}
+    for f in RUNG_FILES:
+        base[f] = _git(root, "show", f"{base_rev}:{f}") or ""
+        head[f] = _git(root, "show", f"{head_rev}:{f}") or ""
+        if f in names:
+            diffs[f] = _git(root, "diff", "-U0", "--no-renames", base_rev, head_rev, "--", f) or ""
+    return rung_rule(names, diffs, base, head, rung_resolver(root, base_rev, head_rev))
+
+
+def bootstrap_classes() -> "tuple[str, ...]":
+    """test-map.py's BOOTSTRAP_CLASSES: the live smoke classes of the cloned template."""
+    spec = importlib.util.spec_from_file_location("test_map_rung", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-map.py"))
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules.setdefault("test_map_rung", mod)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return tuple(mod.BOOTSTRAP_CLASSES)
+
+
+def rung_classes(root: str = ROOT, bootstrap: "tuple[str, ...] | None" = None) -> "dict[str, list[str]]":
+    """{suite: [class names]} the rung rule selects, built from the tree: the classes whose test source names the probe, the version
+    constant or the ladder, and the bootstrap classes."""
+    found: "list[tuple[str, str]]" = []
+    for suite in SYMBOL_SUITES:
+        for dp, dn, fn in os.walk(os.path.join(root, SUITE_DIRS[suite])):
+            dn[:] = [d for d in dn if d not in ("bin", "obj")]
+            found += [(suite, os.path.join(dp, f)) for f in fn if f.endswith(".cs")]
+    prefetch_sources([p for _s, p in found], "replace")
+    out: dict[str, set[str]] = {s: set() for s in SYMBOL_SUITES}
+    for suite, path in found:
+        try:
+            text = read_source(path, "replace")
+        except OSError:
+            continue
+        if _TEST_ATTRIBUTE.search(text) is None and not any(_TEST_ATTRIBUTE.match(ln.strip()) for ln in text.split("\n")):
+            continue
+        if any(rx.search(text) for rx in RUNG_NAME_SETS):
+            out[suite] |= {m.group(1) for m in (_CLASS_DECL.match(ln) for ln in text.split("\n")) if m}
+    out["darling"] |= set(bootstrap if bootstrap is not None else bootstrap_classes())
+    return {s: sorted(v) for s, v in out.items()}
+
+
 def map_select(test_map: object, changed: list[str], drift: "list[str] | None", discovered: dict,
                *, event: str = "pull_request", keep_full: "tuple[str, ...] | list[str]" = KEEP_FULL,
                doc_patterns: "tuple[str, ...] | list[str]" = DOC_PATTERNS,
@@ -2098,7 +2530,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
                named: "dict[str, set[str]] | None" = None, guard_stage_separate: bool = False,
                shared_diff: "str | None" = None, shared_dirs: "tuple[str, ...]" = SHARED_PROJECT_DIRS,
                listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None,
-               compiled: "dict | None" = None) -> dict:
+               compiled: "dict | None" = None, rung: "dict | None" = None) -> dict:
     """Which test classes a pull request runs, from a class-to-file map. Pure: no file, git or clock access
     (`now` is the clock; `max_age_days=None` turns the age check off, for a replay of old runs).
 
@@ -2145,6 +2577,9 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     change is not FULL: it selects by the map's edges as any shared change does, plus every class `compiled` names and every
     class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
     cannot be read stays FULL. None keeps the const and enum rule FULL.
+    `rung` (#11437) is {"files": [...], "classes": {suite: [Class, ...]}} once rung_check() has found that the change to
+    PgMigrations.cs, StorageVersion.cs and ViewerDataService.StoreSchema.cs only adds a migration rung: those files select no class by the map's
+    edges (their text patterns and own classes still count) and the fixed `classes` run instead. None walks them as any other file.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "reach": {suite: {Class: reason}} (#10590: the first QUARANTINE_REACH reason that reaches each class, kept whatever `why` shows, so a class `why` explains by "reads the tree", the guard stage or the environment gate still shows the change that reaches it),
@@ -2189,7 +2624,8 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     for f in changed:
         if any(matches(p, f) for p in keep_full):
             return _full(f"{f} is a keep-full file")
-    shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md")]
+    rung_files = set((rung or {}).get("files", ()))
+    shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md") and f not in rung_files]
     compiled_why = ""
     if shared:
         why_shared = shared_change_reason(shared, shared_diff)
@@ -2230,6 +2666,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     effective = list(dict.fromkeys(list(changed) + (list(drift) if drift_applies else [])))
     live = [f for f in effective if not any(matches(p, f) for p in doc_patterns)]
     live_names = set(live)
+    walk = [f for f in live if f not in rung_files]  # #11437: the rung files select by their own classes and patterns, not the edges
     docs_changed = [f for f in effective if f not in live_names]
 
     def text_hit(cls: str) -> bool:
@@ -2277,7 +2714,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         if entries and not discovered.get(suite):
             return _full(f"no test class was found in the tree for suite {suite}")
 
-    live_set = set(live)
+    live_set, walk_set = set(live), set(walk)
     via: dict[str, dict[str, str]] = {}
     selected: dict[str, list[str]] = {}
     why: dict[str, dict[str, str]] = {}
@@ -2301,10 +2738,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         for cls, (own, covered) in mapped.items():
             if live_set & own:
                 give(cls, "own file changed")
-            elif live_set & covered:
+            elif walk_set & covered:
                 give(cls, "covers a changed file")
                 # #5872: the changed file (a shared base class, fixture or product file) the dependency walk came from.
-                via.setdefault(suite, {})[cls] = sorted(live_set & covered)[0]
+                via.setdefault(suite, {})[cls] = sorted(walk_set & covered)[0]
             elif text_hit(cls):
                 give(cls, "reads the tree" if globs.get(cls) == "tree" else "text pattern")
         for cls, traits in ([] if docs_only else found.items()):
@@ -2335,6 +2772,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         for cls in sorted({} if docs_only else (named or {}).get(suite, ())):
             if cls in mapped or cls in found:
                 give(cls, "names a changed symbol")
+        # #11437: the fixed classes of a change that only adds a migration rung.
+        for cls in sorted((rung or {}).get("classes", {}).get(suite, ())):
+            if cls in mapped or cls in found:
+                give(cls, "migration rung rule")
         # #10543: a changed shared const or enum is compiled into each caller, so its readers run: the classes whose source
         # names it, and the classes that ran code from a file that names it.
         if compiled_why:
@@ -3265,6 +3706,179 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 
 
 # ---------------------------------------------------------------------------------------------------------
+# The pre-push gate's stop subset (#11389). When the gate's selection is the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's
+# map answers FULL) it used to run only the Stage=Guard trait, so a class that reads or calls the changed files first failed in
+# CI: StorageCommandTimeoutTests and RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383). The subset is
+# the most specific classes the gate can still run before it stops, capped per suite.
+# ---------------------------------------------------------------------------------------------------------
+
+STOP_SUBSET_CAP = 25
+STOP_SUBSET_WORD_CLASSES = 60
+STOP_SUBSET_REASONS = ("own file changed", "text pattern", "covers a changed file", "names a changed symbol")
+
+
+def tree_class_folders(test_map: dict, root: str, index: list) -> "dict[tuple[str, str], list[str]]":
+    """{(suite, Class): [folder, ...]} of the map's "tree" classes whose source enumerates only folders it names (#11389):
+    tree_read_folders() of the test file that declares the class. A class with no such folder is left out: it reads the whole
+    tree, or reads it through a helper, and any change could be its change."""
+    patterns, classes = test_map.get("text_patterns"), test_map.get("classes")
+    if not isinstance(patterns, dict) or not isinstance(classes, dict):
+        return {}
+    out: dict[tuple[str, str], list[str]] = {}
+    for suite, rel, names, _rig, _words in index:
+        trees = [c for c in names if patterns.get(c) == "tree" and c in (classes.get(suite) or {})]
+        if not trees:
+            continue
+        try:
+            text = read_source(os.path.join(root, *rel.split("/")), "replace")
+        except OSError:
+            continue
+        # a top-level folder (Darling, Lite) is nearly the repo root: any change under it could be the class's change, as for a root walk
+        folders = [f for f in tree_read_folders(text, _RC_ROOT_LITE if suite == "lite" else _RC_ROOT_DARLING) or () if "/" in f]
+        if folders:
+            out.update({(suite, c): folders for c in trees})
+    return out
+
+
+_NAME_TOKEN = re.compile(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])|[a-z0-9]+")
+# words in a lot of file and class names that say nothing about what a class tests
+STOP_SUBSET_GENERIC = frozenset({"darling", "lite", "viewer", "service", "tests", "test", "live", "data", "store", "helper"})
+
+
+def _name_tokens(name: str) -> "list[str]":
+    """The lower-case CamelCase words of a file or class name (DarlingWorker.Passes.cs gives darling, worker, passes, cs)."""
+    return [t.lower() for t in _NAME_TOKEN.findall(os.path.splitext(name)[0])]
+
+
+def _cover_rows(test_map: dict, changed: list[str], doc_patterns: "tuple[str, ...] | list[str]") -> "dict[str, list[tuple[int, str]]]":
+    """{suite: [(files the class covers, Class), ...]} of the map's classes that cover a changed product file (a file outside
+    the test projects and the documentation). Name affinity first: a test class is named for what it tests, so a class whose
+    name carries the distinctive words of a changed file's name (DarlingRetention.cs and RetentionCollectionYieldLiveTests share
+    "retention") leads, the more of that file's words it carries the better. A word is distinctive when it is not a generic one
+    (STOP_SUBSET_GENERIC, under 3 letters) and few classes of the suite carry it (STOP_SUBSET_WORD_CLASSES): a migration file
+    that nearly every store test covers (2,185 of 4,400 classes) gives "fewest covered files" no signal. Among equal affinity
+    the class that covers the fewest files comes first: one that touches a few files is more likely to be about the changed one
+    than a census that touches thousands."""
+    universe, classes = test_map.get("files"), test_map.get("classes")
+    if not isinstance(universe, list) or not isinstance(classes, dict):
+        return {}
+    product = {f for f in changed if not _TEST_PROJECT_FILE.search(f) and not any(matches(p, f) for p in doc_patterns)}
+    file_words = [{w for w in _name_tokens(os.path.basename(f)) if len(w) >= 3 and w not in STOP_SUBSET_GENERIC} for f in sorted(product)]
+    file_words = [w for w in file_words if w]
+    out: dict[str, list[tuple[float, int, str]]] = {}
+    for suite, entries in classes.items():
+        if not isinstance(entries, dict):
+            continue
+        carrying: dict[str, int] = {}
+        for cls in entries:
+            for w in set(_name_tokens(cls)):
+                carrying[w] = carrying.get(w, 0) + 1
+        distinct = [{w for w in ws if carrying.get(w, 0) <= STOP_SUBSET_WORD_CLASSES} for ws in file_words]
+        for cls, e in entries.items():
+            if not isinstance(e, dict):
+                continue
+            covered = _ids(e.get("files"), universe) | _ids(e.get("own"), universe)
+            if covered & product:
+                have = set(_name_tokens(cls))
+                affinity = max((len(ws & have) / len(ws) for ws in distinct if ws), default=0.0)
+                out.setdefault(suite, []).append((-affinity, len(covered), cls))
+    return {s: [(n, c) for _a, n, c in sorted(rows)] for s, rows in out.items()}
+
+
+def stop_subset_rows(own: "list[tuple[str, str]]", pattern: "list[tuple[str, str]]", cover: "list[tuple[str, str]]",
+                     named: "list[tuple[str, str]]", cap: int) -> "list[tuple[str, str, str]]":
+    """(suite, Class, reason) rows: the four lists in that order (a changed test file's own classes, the map's text-pattern
+    classes, the classes that cover a changed product file, the classes that name a changed symbol), a class once, at its first
+    reason, and at most `cap` of each suite. The cap is shared out one class a group at a time (a round of the four groups, then
+    the next round), so a group of hundreds, as the covering classes of a widely covered file are, cannot take every slot from
+    the others; the rows come back in group order."""
+    seen: set[tuple[str, str]] = set()
+    taken: dict[str, int] = {}
+    picked: list[list[tuple[str, str]]] = [[] for _ in STOP_SUBSET_REASONS]
+    cursor = [0] * len(STOP_SUBSET_REASONS)
+    groups = (own, pattern, cover, named)
+    progress = True
+    while progress:
+        progress = False
+        for i, group in enumerate(groups):
+            while cursor[i] < len(group):
+                suite, cls = group[cursor[i]]
+                cursor[i] += 1
+                if (suite, cls) in seen or taken.get(suite, 0) >= cap:
+                    continue
+                seen.add((suite, cls))
+                taken[suite] = taken.get(suite, 0) + 1
+                picked[i].append((suite, cls))
+                progress = True
+                break
+    return [(s, c, reason) for reason, rows in zip(STOP_SUBSET_REASONS, picked) for s, c in rows]
+
+
+def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = STOP_SUBSET_CAP) -> "tuple[int, list[tuple[str, str, str]], list[str]]":
+    """The `stop-subset` answer (#11389) as (exit code, rows, notes): the classes the pre-push gate runs when it stops because
+    its selection is the whole suite. In order: a changed test file's own classes, the classes whose text patterns in the map
+    match a changed file (a class that names one exactly first, then a "tree" class that enumerates only a folder holding one),
+    the map's classes that cover a changed product file (fewest covered files first), then the classes that
+    name a changed symbol in local-classes' order. Each class once, at most `cap` per suite, Stage=Guard classes left out (the
+    gate ran them already). Without `map_path` only the first and last groups exist."""
+    diff = symbol_diff(root, base)
+    if diff is None:
+        return 2, [], [f"stop-subset: git could not diff the working tree against the merge base of {base} and HEAD"]
+    mb, text, paths = diff
+    tokens, test_files = changed_symbols(text)
+    index = test_file_index(root)
+    match = symbol_matches(tokens, test_files, index, None)
+    holders = _test_holders(root, index, {rel for _s, rel, _c, _r, _w in index
+                                          if rel in test_files or match["hits"].keys() & {(_s, c) for c in _c}})
+    discovered = scan_classes(root)
+
+    def runnable(suite: str, cls: str) -> bool:
+        return cls in discovered.get(suite, {}) and "Stage=Guard" not in discovered[suite][cls]
+
+    ranked = ordered_hits(match)
+    own = [(s, c) for s, c, h in ranked if h["own"] and c in holders and runnable(s, c)]
+    named = [(s, c) for s, c, h in ranked if not h["own"] and c in holders and runnable(s, c)]
+    named += [(s, c) for s, cs_ in sorted(description_classes(paths, root, discovered).items()) for c in sorted(cs_)
+              if (s, c) not in named and runnable(s, c)]
+    pattern: list[tuple[str, str]] = []
+    cover: list[tuple[str, str]] = []
+    folder_read: set[str] = set()  # the "tree" classes that joined for a folder they read
+    notes = [f"stop-subset: merge base {mb[:10]} of {base}, {len(paths)} changed files, cap {cap} per suite"]
+    if map_path:
+        test_map = load_map(map_path)
+        if isinstance(test_map, dict):
+            doc_patterns = selection_args(Rules())["doc_patterns"]
+            hits = text_pattern_classes(test_map, paths, doc_patterns)
+            # A class that names changed files exactly reads them on purpose; one with a wider glob (Lite/**) reads a folder. The
+            # more changed files a class reads, the more likely the change is its change: a "tree" class that enumerates only
+            # folders it names (#11389) reads the changed files under them, a class with exact patterns the ones it names. One
+            # that reads the same number sorts exact names first, then fewer patterns (the more specific reader), then the name.
+            globs = test_map.get("text_patterns", {})
+            reach = {c: len({p for p in globs.get(c, ()) if "*" not in p and p in paths}) for s in hits for c in hits[s]}
+            live = [f for f in paths if not any(matches(p, f) for p in doc_patterns)]
+            for (s, c), folders in tree_class_folders(test_map, root, index).items():
+                under = {f for d in folders for f in live if f.startswith(d + "/")}
+                if under:
+                    hits.setdefault(s, set()).add(c)
+                    reach[c] = len(under)
+                    folder_read.add(c)
+            pattern = [(s, c) for s in sorted(hits)
+                       for c in sorted(hits[s], key=lambda c: (-reach[c], c in folder_read, len(globs.get(c, ())), c))
+                       if runnable(s, c)]
+            covers = _cover_rows(test_map, paths, doc_patterns)
+            cover = [(s, c) for s in sorted(covers) for _n, c in covers[s] if runnable(s, c)]
+        else:
+            notes.append("stop-subset: the test map could not be read: no text-pattern or covering classes")
+    else:
+        notes.append("stop-subset: no --map: no text-pattern or covering classes")
+    rows = stop_subset_rows(own, pattern, cover, named, cap)
+    for suite in SYMBOL_SUITES:
+        by_reason = {r: sum(1 for s, _c, why in rows if s == suite and why == r) for r in STOP_SUBSET_REASONS}
+        notes.append(f"stop-subset: {suite} {sum(by_reason.values())} classes (" + ", ".join(f"{k} {v}" for k, v in by_reason.items()) + ")")
+    return 0, rows, notes
+
+
+# ---------------------------------------------------------------------------------------------------------
 # The CI quarantine (#5942, #10400): a test with a live line in .github/ci-quarantine.txt (an open issue, under 72 hours) is left
 # out of an unrelated pull request, and a failure of it alone does not fail a dev run.
 # ---------------------------------------------------------------------------------------------------------
@@ -3283,8 +3897,6 @@ QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
 # into TestResults/*-runner-*.log, CRLF ended and with no time stamp): a test result is indented 4 spaces, its output and stack
 # trace 6, so a `[FAIL]` printed by a test's own output is not a result line. The runner prints its banner once per host start
 # and `=== TEST EXECUTION SUMMARY ===` plus one `<assembly>  Total: .., Errors: .., Failed: .., ..` line at the end of a run.
-_FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
-_PASS_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[PASS\]\s*$")
 _RUNNER_BANNER = re.compile(r"^xUnit\.net v3 In-Process Runner\b")
 _SUMMARY_HEADER = re.compile(r"^=== TEST EXECUTION SUMMARY ===\s*$")
 _SUMMARY_LINE = re.compile(r"^\s+\S+\s+Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+),")
@@ -3326,18 +3938,29 @@ def _log_lines(text: str) -> "list[str]":
     return [_ANSI.sub("", ln).lstrip("\ufeff") for ln in text.splitlines()]
 
 
+def _result_name(line: str, mark: str) -> "str | None":
+    """The test name of a result line `    <name> <mark>` (4 spaces, a name that starts with a non-space, white space, `mark`), or None.
+    A string check, the rule ci-record.py failed_tests_of_log reads a result line by (#12250)."""
+    s = line.rstrip()
+    if not (s.endswith(mark) and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
+        return None
+    body = s[4:-len(mark)]
+    name = body.rstrip()
+    return name if name and len(name) < len(body) else None
+
+
 def _test_name(raw: str) -> str:
     """A result line's test, with the arguments of a theory case in parentheses left off."""
     return raw.split("(")[0].strip()
 
 
 def failed_tests_of_log(text: str) -> "set[str]":
-    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _FAIL_LINE)."""
+    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _result_name)."""
     out: "set[str]" = set()
     for line in _log_lines(text):
-        m = _FAIL_LINE.match(line)
-        if m:
-            out.add(_test_name(m.group("name")))
+        name = _result_name(line, "[FAIL]")
+        if name is not None:
+            out.add(_test_name(name))
     return out
 
 
@@ -3363,8 +3986,8 @@ def judge_segment(lines: "list[str]") -> "dict | None":
     m = _SUMMARY_LINE.match(lines[at + 1])
     if not m:
         return None
-    names = [_test_name(f.group("name")) for f in map(_FAIL_LINE.match, lines[:at]) if f]
-    passed = {_test_name(f.group("name")) for f in map(_PASS_LINE.match, lines[:at]) if f}
+    names = [_test_name(n) for n in (_result_name(ln, "[FAIL]") for ln in lines[:at]) if n is not None]
+    passed = {_test_name(n) for n in (_result_name(ln, "[PASS]") for ln in lines[:at]) if n is not None}
     return {"errors": int(m.group("errors")), "failed": int(m.group("failed")), "names": names, "passed": passed}
 
 
@@ -3523,7 +4146,8 @@ def pinned_classes(root: str, files: "list[str]", limit: int = PINNED_CLASS_LIMI
             continue
     if not live:
         return [], [f"{len(changed)} Darling.Tests file(s) changed, none of them a live class (no DARLING_TEST_PG or LiveClock)"]
-    discovered = scan_classes(root)["darling"]
+    # #11284: only NO_TESTS_TRAIT is read below, so skip the Reads=Lite scan, which is most of the cost of a class scan.
+    discovered = scan_classes(root, reads=False)["darling"]
     listed = listed_checker(root)
     names = sorted({name for suite, rel, name, _t in _walk_classes(root)
                     if suite == "darling" and rel in live and NO_TESTS_TRAIT not in discovered.get(name, set())
@@ -3618,6 +4242,12 @@ def main(argv: list[str]) -> int:
     lf.add_argument("--map", help="the nightly test map (JSON, or .gz), for CI's whole answer")
     lf.add_argument("--cap", type=int, help="as local-classes --cap")
     lf.add_argument("--root", default=ROOT, help="the repository (default: this one)")
+
+    ss = sub.add_parser("stop-subset", help="the capped classes the pre-push gate runs when its selection is the whole suite (#11389)")
+    ss.add_argument("--base", default="origin/dev", help="diff the working tree against the merge base of this and HEAD")
+    ss.add_argument("--map", help="the nightly test map (JSON, or .gz): without it only the changed test files' and the changed symbols' classes")
+    ss.add_argument("--cap", type=int, default=STOP_SUBSET_CAP, help="the most classes of one suite (default %(default)s)")
+    ss.add_argument("--root", default=ROOT, help="the repository (default: this one)")
 
     mk = sub.add_parser("map-keep", help="the classes a shard keeps from a selection; FULL when it cannot be trusted (workflow step)")
     mk.add_argument("--selection", required=True, help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3729,6 +4359,13 @@ def main(argv: list[str]) -> int:
         print("\n".join(notes), file=sys.stderr)
         if lines:
             print("\n".join(lines))
+        return code
+    if args.cmd == "stop-subset":
+        code, rows, notes = stop_subset(args.root, args.base, args.map, args.cap)
+        print("\n".join(notes), file=sys.stderr)
+        sys.stdout.reconfigure(newline="\n")  # the gate reads these lines in bash: no CR
+        for suite, cls, why in rows:
+            print(f"{suite}\t{cls}\t{why}")
         return code
     if args.cmd == "pinned-classes":
         with open(args.files_from, encoding="utf-8") as fh:

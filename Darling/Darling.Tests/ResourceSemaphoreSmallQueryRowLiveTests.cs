@@ -165,6 +165,7 @@ VALUES ($1,$2,$3,$4,$5,1,8000,12000,8000,50,$6,$6,2,$7,0,0,$8,$9,60)",
                     Assert.Equal(4L, reader.GetInt64(2));
                     Assert.Equal(2L, reader.GetInt64(3));
                     Assert.Equal(100d, reader.GetDouble(4));
+                    Assert.Equal(t, reader.GetDateTime(5));
                 }
                 Assert.True(found);
             }

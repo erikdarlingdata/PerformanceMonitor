@@ -11,9 +11,8 @@ using System.Windows;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: the XAML switch for charts that are shown together. Set <c>ui:ChartGroup.IsAligned="True"</c> on the container
-/// that holds them (a Grid, a StackPanel) and its charts share one plot rectangle (<see cref="ChartGroupAligner"/>). A
-/// <see cref="ChartGridPanel"/> is a group without it.
+/// #7385: set <c>ui:ChartGroup.IsAligned="True"</c> on a container so its charts share one plot rectangle
+/// (<see cref="ChartGroupAligner"/>). A <see cref="ChartGridPanel"/> is a group without it.
 /// </summary>
 public static class ChartGroup
 {

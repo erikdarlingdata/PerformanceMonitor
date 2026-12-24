@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -18,15 +19,14 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    /// <summary>The marker in <see cref="DailySummaryRangeSql"/> that the <c>queries</c> CTE's source text replaces (#11500).</summary>
+    private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
+
     /// <summary>
-    /// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
-    /// [fromDate, toDate) window. One row is returned for every day that had ANY collection (present in
-    /// the collection log or any source view); days with no collection are simply absent, which the
-    /// calendar renders as <see cref="DailyHealthBand.NoData"/>. Each row's composite band is computed by
-    /// the shared <see cref="DailyHealthBandCalculator"/> so it bands identically to the Darling viewer.
-    ///
-    /// This is the single source of truth for the daily aggregate; <see cref="GetDailySummaryAsync"/>
-    /// (single day) delegates here so the calendar cell and the drilled-in day can never disagree.
+    /// The Performance Calendar / Daily Summary aggregate, one row per day over a half-open [fromDate, toDate) window. A day appears when ANY
+    /// source had a collection, and days without one are absent, which the calendar renders as <see cref="DailyHealthBand.NoData"/>.
+    /// <see cref="DailyHealthBandCalculator"/> computes the band, shared with the Darling viewer. <see cref="GetDailySummaryAsync"/>
+    /// delegates here so the calendar cell and the drilled-in day agree.
     /// </summary>
     private static readonly string DailySummaryRangeSql = @"
 WITH wait_per_type AS (
@@ -41,13 +41,17 @@ waits AS (
     GROUP BY d
 ),
 queries AS (
-    SELECT date_trunc('day', collection_time) AS d, COUNT(DISTINCT query_hash) AS c
-    FROM v_query_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-      /* #8651: unique queries counts queries with credited executions in the window. A restart row (sample_interval_seconds = 0:
-         a first sighting, an uncredited counter reset or a gap, stored beside a 0 delta) does not count its hash. A NULL interval
-         (a row from before the column) passes. Darling's twin is the queries CTE in DailySummarySql. */
-      AND sample_interval_seconds IS DISTINCT FROM 0
+    /* #11500: DISTINCT (day, hash) first, then COUNT(query_hash), which skips a NULL hash as COUNT(DISTINCT query_hash) does. */
+    SELECT d, COUNT(query_hash) AS c
+    FROM (
+        SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash
+        FROM " + DailyQueriesSourceMarker + @"
+        WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+          /* #8651: unique queries counts queries with credited executions in the window. A restart row (sample_interval_seconds = 0:
+             a first sighting, an uncredited counter reset or a gap, stored beside a 0 delta) does not count its hash. A NULL interval
+             (a row from before the column) passes. Darling's twin is the queries CTE in DailySummarySql. */
+          AND sample_interval_seconds IS DISTINCT FROM 0
+    )
     GROUP BY 1
 ),
 deadlocks AS (
@@ -192,31 +196,17 @@ ORDER BY s.d";
 
     /// <summary>
     /// Returns one <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate)
-    /// window (dates normalized to their date component). Powers the Performance Calendar month grid.
+    /// window (dates normalized to their date component). Powers the Performance Calendar month grid. <paramref name="formatTime"/> writes the
+    /// times of a partly watched day's sentence (null: UTC).
     /// </summary>
-    public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(int serverId, DateTime fromDate, DateTime toDate, DateTime? asOfUtc = null)
+    public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(int serverId, DateTime fromDate, DateTime toDate, DateTime? asOfUtc = null,
+        Func<DateTime, string>? formatTime = null)
     {
         /* An Azure SQL Database master's separately monitored databases show on their own days; master's days
            count only its own events. A null or empty list leaves today's SQL untouched. */
         var separate = AnalysisService.ResolveSeparatelyMonitoredDatabases(serverId);
         var scoped = separate is { Count: > 0 };
         using var _q = TimeQuery("GetDailySummaryRangeAsync", "daily summary range aggregation");
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
-        command.CommandText = scoped
-            ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
-            : DailySummaryRangeSql;
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });
-        command.Parameters.Add(new DuckDBParameter { Value = toDate.Date });
-        SeparatelyMonitoredScope.AddParameters(command, separate);
-
-        /* Deadlocks per day: one row per stored identity, minus those wholly inside the separately monitored
-           databases (every process considered). They replace the SQL's per-day count before the band reads it. */
-        Dictionary<DateTime, long>? scopedDeadlocks = scoped
-            ? await SeparatelyMonitoredScope.CountDeadlocksByDayAsync(connection, serverId, fromDate.Date, toDate.Date, separate!, System.Threading.CancellationToken.None)
-            : null;
 
         /* #3525 review: the still-forming day's window clamps against the read's own clock — the anchored
            MCP read hands its resolved window end so a backdated as_of never clamps against the process
@@ -231,26 +221,114 @@ ORDER BY s.d";
            and the same day is judged the same way on both. */
         var retentionHorizon = DailySummaryRetentionHorizon(ReaderUtcNow());
 
-        var results = new List<DailySummaryRow>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        async Task<List<DailySummaryRow>> ReadAsync(string queriesSource)
         {
-            results.Add(ReadDailySummaryRow(reader, referenceUtc, retentionHorizon, scopedDeadlocks));
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+
+            var sql = scoped
+                ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
+                : DailySummaryRangeSql;
+            command.CommandText = sql.Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });
+            command.Parameters.Add(new DuckDBParameter { Value = toDate.Date });
+            SeparatelyMonitoredScope.AddParameters(command, separate);
+
+            /* Deadlocks per day: one row per stored identity, minus those wholly inside the separately monitored
+               databases (every process considered). They replace the SQL's per-day count before the band reads it. */
+            Dictionary<DateTime, long>? scopedDeadlocks = scoped
+                ? await SeparatelyMonitoredScope.CountDeadlocksByDayAsync(connection, serverId, fromDate.Date, toDate.Date, separate!, System.Threading.CancellationToken.None)
+                : null;
+
+            var results = new List<DailySummaryRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                results.Add(ReadDailySummaryRow(reader, referenceUtc, retentionHorizon, scopedDeadlocks));
+            }
+
+            return results;
         }
 
-        return results;
+        /* #11500: the unique-queries count reads the hot table and only the archive files that can hold a row at or after the
+           window start. The v_query_stats view binds the footer of every archive file on every read, which the window never
+           prunes. The generation is sampled before the listing, so an archive move that lands between the listing and the read
+           sends the read to the view. A listing that fails, or a read of the cut list that fails, reads the view too. */
+        var generation = _duckDb.ArchiveViewGeneration;
+        string? cutSource = null;
+        try
+        {
+            cutSource = DailyQueriesSource(_duckDb.ArchiveFilesFrom("query_stats", fromDate.Date));
+            if (DailyArchiveListedForTests is { } held)
+            {
+                await held();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppLogger.Warn("DailySummary", $"Could not list the query_stats archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+        }
+
+        if (cutSource is not null)
+        {
+            try
+            {
+                var cut = await ReadAsync(cutSource);
+                if (_duckDb.ArchiveViewGeneration == generation)
+                {
+                    return await WithWatchAsync(cut);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("DailySummary", $"Could not read the cut query_stats archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            }
+        }
+
+        return await WithWatchAsync(await ReadAsync("v_query_stats"));
+
+        /* #13018: a zero counts only over what was watched, so the days inside the horizon are judged together and banded again. */
+        async Task<List<DailySummaryRow>> WithWatchAsync(List<DailySummaryRow> rows)
+        {
+            var judged = rows.Where(r => r.DataState is DailySummaryDataState.Collected or DailySummaryDataState.NoRunRecord).ToList();
+            var watches = await JudgeWatchedDaysAsync(serverId, judged.ConvertAll(r => r.SummaryDate.Date), referenceUtc, formatTime);
+            foreach (var row in judged)
+            {
+                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date);
+                row.DataState = DailySummaryRetention.WithWatch(row.DataState, row.Watch);
+                row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals());
+            }
+
+            return rows;
+        }
     }
 
+    /// <summary>The text the Daily statement's <c>queries</c> CTE reads in place of <see cref="DailyQueriesSourceMarker"/> (#11500): the hot
+    /// <c>query_stats</c> table and a <c>read_parquet</c> over <paramref name="files"/>, each projecting the four columns the CTE reads.
+    /// With no files it is the hot table alone. File paths are quoted by <see cref="DuckDbInitializer.ParquetSourceSql"/>, the quoting the
+    /// archive views use.</summary>
+    internal static string DailyQueriesSource(IReadOnlyList<ArchiveFileStamp> files)
+    {
+        const string columns = "server_id, collection_time, query_hash, sample_interval_seconds";
+        if (files.Count == 0)
+        {
+            return $"(SELECT {columns} FROM query_stats)";
+        }
+
+        var source = DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList());
+        return $"(SELECT {columns} FROM query_stats UNION ALL BY NAME SELECT {columns} FROM read_parquet({source}, union_by_name=true))";
+    }
+
+    /// <summary>Test-only. Runs after the archive files are listed and before the read, so a test changes the archive view generation
+    /// in that gap.</summary>
+    internal Func<Task>? DailyArchiveListedForTests { get; set; }
+
     /// <summary>
-    /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9):
-    /// <see cref="RetentionService.OldestRetainedInstant"/>, the first month start at or after the archive
-    /// retention's cutoff. It is not the cutoff day itself: the cleanup deletes an archive file whole once the
-    /// month it is named for falls before the cutoff, so the rows between the cutoff and the next month start
-    /// are gone with it, and a horizon at the cutoff read those days as held and uncollected rather than
-    /// purged. The Overview freshness band reads the same instant (#3967), so the two surfaces agree on when
-    /// Lite's history ends. Month arithmetic rather than <see cref="DailySummaryRetention.HorizonFor"/>'s
-    /// day count, because Lite's horizon is DECLARED in months
-    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>).
+    /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9): <see cref="RetentionService.OldestRetainedInstant"/>,
+    /// the first month start at or after the archive retention's cutoff. Not the cutoff day itself: cleanup deletes an archive file whole once
+    /// its month falls before the cutoff, so the days up to the next month start are gone too. The Overview freshness band reads the same
+    /// instant (#3967). Month arithmetic, not <see cref="DailySummaryRetention.HorizonFor"/>'s day count, because Lite's horizon is declared in months.
     /// </summary>
     internal static DateTime DailySummaryRetentionHorizon(DateTime utcNow) =>
         RetentionService.OldestRetainedInstant(utcNow);
@@ -263,11 +341,8 @@ ORDER BY s.d";
 
     private DateTime ReaderUtcNow() => ClockForTests?.Invoke() ?? DateTime.UtcNow;
 
-    /// <summary>
-    /// Gets the daily summary for a specific date (or today if null). Delegates to the range query for a
-    /// single day so the single-day contract shares the one aggregate; returns a No-Data row when the day
-    /// had no collection.
-    /// </summary>
+    /// <summary>Gets the daily summary for one date (today if null) through the range query, so the day and range contracts share one aggregate.
+    /// Returns a No-Data row when the day had no collection.</summary>
     public async Task<DailySummaryRow?> GetDailySummaryAsync(int serverId, DateTime? summaryDate = null)
     {
         var targetDate = summaryDate?.Date ?? ReaderUtcNow().Date;
@@ -373,6 +448,9 @@ public class DailySummaryRow
     /// (the tests' hand-built rows) bands as it always did.</summary>
     public DailySummaryDataState DataState { get; set; } = DailySummaryDataState.Collected;
 
+    /// <summary>What was watched of the day (#13018). Null on a day nobody judged, or when that read failed.</summary>
+    public DailySummaryWatch? Watch { get; set; }
+
     /// <summary>The horizon <see cref="DataState"/> was judged against; null on a row nobody judged.</summary>
     public DateTime? RetentionHorizon { get; set; }
 
@@ -395,15 +473,18 @@ public class DailySummaryRow
     /// <summary>Multi-line hover text summarizing the day's signals, for the calendar cell tooltip — with the
     /// retention state spoken (#3653, twinned with the Darling viewer): a purged cell says retention took the
     /// day, not "No data collected."</summary>
-    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent);
+    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent, Watch);
 
     /// <summary>Projects this row's counts into the shared banding input.</summary>
     public DailyHealthSignals ToSignals() => new()
     {
         /* #3541 A9: a purged or past-horizon day is a NoData day to the band, whatever the spine still holds
            for it — its COALESCEd zeros may be absences, and measured-zero-Healthy was the lie. Inside retention
-           (Collected, NoRunRecord) a zero IS a measurement and the band stands. */
+           a zero is a measurement of the watched part, and TooLittleWatched says when that is too short (#13018). */
         HasData = HasData && DataState is not (DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
+        TooLittleWatched = Watch?.TooShortForVerdict == true,
+        BlockingWatched = Watch?.BlockingWatched,
+        DeadlocksWatched = Watch?.DeadlocksWatched,
         Deadlocks = DeadlockCount,
         CollectionErrors = CollectionErrors,
         CollectionRuns = CollectionRuns,

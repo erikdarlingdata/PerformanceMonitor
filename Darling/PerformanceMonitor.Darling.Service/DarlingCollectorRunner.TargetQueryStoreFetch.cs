@@ -32,15 +32,9 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
-    /// The cycle's distinct referenced plans with their live hashes — the probe's whole input (#2312).
-    /// Generic because the dispatch loop is; any batch that is not query_store rows extracts nothing, which
-    /// #2902 measured happening on every cycle — <c>CapturePlanXml</c> is a SKU flag, so it gates the SKU
-    /// and not the collector, and all five enumerating collectors reach this. Extracting nothing is the
-    /// right answer for them; what was wrong is that the fetch then read a carryover key they shared.
-    ///
-    /// <para>When one plan appears in several rows (several intervals), a non-null hash wins over a null
-    /// one — the probe compares against whatever the engine reported, and null only means the payload row
-    /// predated the hash column.</para>
+    /// The cycle's distinct referenced plans with their live hashes, the probe's whole input (#2312). Generic because the
+    /// dispatch loop is: a batch that is not query_store rows extracts nothing (#2902). When one plan appears in several rows,
+    /// a non-null hash wins over a null one, since null only means the payload row predated the hash column.
     /// </summary>
     private static IReadOnlyList<(long PlanId, string? PlanHash)> ExtractPlanReferences<TRow>(List<TRow> batch, HashSet<long>? onlyPlanIds = null)
     {
@@ -71,6 +65,33 @@ public sealed partial class DarlingCollectorRunner
 
         references.Sort((a, b) => a.PlanId.CompareTo(b.PlanId));
         return references;
+    }
+
+    /// <summary>
+    /// #11365: the text references of the batch, plus the queries of the idle persistent plans the plan pass admitted (their ids were added to <c>QueryIds</c>). Such a plan is in no batch,
+    /// so its query is not among the batch's references and its text would never be probed. The hash is null: nothing in this run carries it.
+    /// </summary>
+    private static IReadOnlyList<(long QueryId, string? QueryHash)> TextReferencesWithIdlePersistent<TRow>(List<TRow> batch, QueryStoreFetchSelection.Selection? selection)
+    {
+        var references = ExtractTextReferences(batch);
+        if (selection?.PersistentIdlePlanIds is not { Count: > 0 } idle || selection.PersistentQueryIds is not { } queryOf)
+        {
+            return references;
+        }
+
+        var known = new HashSet<long>(references.Select(r => r.QueryId));
+        var extra = idle.Where(id => queryOf.TryGetValue(id, out var query) && query > 0 && selection.QueryIds.Contains(query) && known.Add(query))
+            .Select(id => (QueryId: queryOf[id], QueryHash: (string?)null))
+            .ToList();
+        if (extra.Count == 0)
+        {
+            return references;
+        }
+
+        var all = new List<(long QueryId, string? QueryHash)>(references);
+        all.AddRange(extra);
+        all.Sort((a, b) => a.QueryId.CompareTo(b.QueryId));
+        return all;
     }
 
     /// <summary>Text twin of <see cref="ExtractPlanReferences"/>, keyed by query_id with query_hash.</summary>
@@ -106,16 +127,11 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Clears this database's plan-fetch backoff (#2776) without disturbing the size it learned.
+    /// Clears this database's plan-fetch backoff (#2776), keeping the learned average size.
     /// </summary>
     /// <remarks>
-    /// Called from the "nothing to fetch this cycle" early returns, which are the two ways a pass can end
-    /// well without reaching the success line at the bottom of the fetch. Without this a database that
-    /// failed once and then went quiet would keep the count pinned — nothing resets it, because nothing
-    /// runs — and the first pass after the work came back, possibly hours later and against a completely
-    /// different store, would be narrowed for a reason that expired long ago. Only the counter is cleared;
-    /// the learned average is the expensive part and it stays. Advisory, so a lost race is fine: the next
-    /// idle cycle clears it again.
+    /// Called from the "nothing to fetch" returns, so a quiet database does not carry an old failure count into its next
+    /// pass. Advisory, so a lost race is fine.
     /// </remarks>
     private void ClearPlanFetchBackoff((int ServerId, string Database, string Collector) carryKey)
     {
@@ -126,18 +142,10 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #7187: what a fetch that THREW does with the ids it still owes. The catch used to keep only the debt carried in
-    /// from earlier passes, so an id first found missing in the throwing pass (a plan or query that ran once, in a
-    /// batch the watermark has already moved past) was forgotten: nothing references it again, so nothing re-probes
-    /// it. This writes the whole owed set, the new ids included, as the carryover.
-    ///
-    /// <para>Not a plain write of the set. The carryover is retried in ascending id order and a pass takes its head,
-    /// so an id that makes the fetch throw every time would sit at the front and starve everything behind it, the
-    /// stall the uncut-pass cleanup guards against for ids the target no longer has. Each id in
-    /// <paramref name="issued"/> (the chunk whose target read threw) therefore counts one attempt, and an id that
-    /// reaches <see cref="MaxFetchThrowAttempts"/> is dropped. An id the throwing read did not hold keeps whatever
-    /// count it had, and a throw from the store write passes an empty <paramref name="issued"/>, so it carries
-    /// the owed set and counts against no id. Returns how many ids were dropped.</para>
+    /// #7187: after a fetch that threw, carries the whole owed set over, new ids included. Ids are retried in ascending
+    /// order, so each id in <paramref name="issued"/> counts an attempt and is dropped at
+    /// <see cref="MaxFetchThrowAttempts"/>, or one poisonous id starves the rest. A store-write throw passes an empty
+    /// <paramref name="issued"/>. Returns how many ids were dropped.
     /// </summary>
     internal static int CarryMissingAfterThrow(
         (int ServerId, string Database, string Collector) carryKey,
@@ -193,11 +201,75 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #7187: after a pass that did not throw, keeps a throw count only for ids still owed, and starts the count again
-    /// for every id the pass issued. An id that landed, or that the uncut-pass cleanup found gone from the target, no
-    /// longer needs its count. An id the pass issued that is still owed did not throw this time, so the run of throws
-    /// is broken and its count goes back to zero. An id the pass did not issue (the time budget cut it, or it sat
-    /// past the attempt cap) keeps its count: that pass neither ended nor extended its run.
+    /// #11334: the persistent twin of <see cref="CarryMissingAfterThrow"/>. Each id in <paramref name="issued"/> counts one
+    /// attempt. An id that reaches <see cref="MaxFetchThrowAttempts"/> is forgotten by the tracker. A persistent plan is never
+    /// carried as debt, so there is no carryover to write. Returns how many ids were dropped.
+    /// </summary>
+    internal static int CountPersistentThrow(
+        (int ServerId, string Database, string Collector) carryKey,
+        IEnumerable<long> issued,
+        QueryStorePersistentPlans persistentPlans,
+        ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> throwAttempts)
+    {
+        var counts = throwAttempts.TryGetValue(carryKey, out var prior) ? new Dictionary<long, int>(prior) : new Dictionary<long, int>();
+        var dropped = 0;
+        foreach (var id in issued)
+        {
+            var count = (counts.TryGetValue(id, out var earlier) ? earlier : 0) + 1;
+            if (count >= MaxFetchThrowAttempts)
+            {
+                persistentPlans.Forget(id);
+                counts.Remove(id);
+                dropped++;
+            }
+            else
+            {
+                counts[id] = count;
+            }
+        }
+
+        if (counts.Count > 0)
+        {
+            throwAttempts[carryKey] = counts;
+        }
+        else
+        {
+            throwAttempts.TryRemove(carryKey, out _);
+        }
+
+        return dropped;
+    }
+
+    /// <summary>#11334: a pass that completed ends the run of throws for each persistent id it issued, as <see cref="PruneThrowAttempts"/> does for debt ids.</summary>
+    internal static void ResetPersistentThrowAttempts(
+        (int ServerId, string Database, string Collector) carryKey,
+        IEnumerable<long> issued,
+        ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> throwAttempts)
+    {
+        if (!throwAttempts.TryGetValue(carryKey, out var prior))
+        {
+            return;
+        }
+
+        var counts = new Dictionary<long, int>(prior);
+        foreach (var id in issued)
+        {
+            counts.Remove(id);
+        }
+
+        if (counts.Count > 0)
+        {
+            throwAttempts[carryKey] = counts;
+        }
+        else
+        {
+            throwAttempts.TryRemove(carryKey, out _);
+        }
+    }
+
+    /// <summary>
+    /// #7187: after a pass that did not throw, keeps a throw count only for ids still owed and resets it to zero for every id
+    /// the pass issued. An id the pass did not issue (the budget cut it, or it sat past the attempt cap) keeps its count.
     /// </summary>
     internal static void PruneThrowAttempts(
         (int ServerId, string Database, string Collector) carryKey,
@@ -231,29 +303,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Puts the BORROWED store connection back into a usable state after a fetch faulted on it (#2819).
-    ///
-    /// <para><b>Why this is required rather than tidy.</b> The fetches swallow their own exceptions and
-    /// return normally, so <c>readItem</c> still hands the driver a non-null batch built from the target rows
-    /// it already read. <c>EnumeratedCollectorDriver.RunAsync</c> then calls <c>writeBatch</c> OUTSIDE its
-    /// per-item try/catch, and that path is documented to propagate — "a flush failure PROPAGATES, storage
-    /// failure is systemic". So a fetch that broke the connection would not cost one database its plan XML;
-    /// it would fail the runtime-stats write for that item and abort the REST OF THE SWEEP, every remaining
-    /// database for that collector this cycle. While the fetches held private connections that was
-    /// structurally impossible, and borrowing must not buy pool headroom at the price of a whole-cycle
-    /// abort.</para>
-    ///
-    /// <para><b>Takes no CancellationToken on purpose.</b> Every call site has one — query_store's per-item
-    /// wall-clock budget — and an expired budget is the likeliest reason this runs at all, so reopening
-    /// under it would fail on a token check before attempting a connection. Recovery of a connection SHARED
-    /// by every remaining database must not be abandoned because one slow database ran out of time.</para>
-    ///
-    /// <para>A transient fault — a cancelled command, a dropped socket — leaves the pooled connection
-    /// unusable but the store perfectly reachable, and that is the case this recovers: reopen, and the
-    /// caller's write proceeds as if the fetch had its own connection. If the reopen ALSO fails the store is
-    /// genuinely unreachable, which is exactly the systemic condition the driver's propagate-on-flush
-    /// behaviour exists for, so the failure is left to travel — swallowed here, surfaced there, unchanged
-    /// from before this borrowing.</para>
+    /// Reopens the borrowed store connection after a fetch faulted on it (#2819). The fetches swallow their errors, so a
+    /// broken connection would fail <c>writeBatch</c> outside the per-item catch and abort the remaining databases.
+    /// Takes no CancellationToken: an expired per-item budget is the likely cause. A failed reopen propagates.
     /// </summary>
     private async Task<bool> RestoreBorrowedStoreConnectionAsync(
         NpgsqlConnection storeConnection,
@@ -284,6 +336,9 @@ public sealed partial class DarlingCollectorRunner
                regardless, and this is one short reconnect, not a loop. */
             await storeConnection.OpenAsync(CancellationToken.None);
 
+            /* #11529: the reopen starts from the pool's name. Every borrowed connection is the Query Store collector's own. */
+            await StoreSessionNames.NameAsync(storeConnection, StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), CancellationToken.None);
+
             _logger?.LogWarning(
                 "Reopened the shared store connection after a Query Store fetch fault on '{Server}' database [{Database}] — the fetch borrows the collector body's connection, and leaving it broken would fail this item's runtime-stats write and abort the rest of the sweep.",
                 server.Config.DisplayName, databaseName);
@@ -304,21 +359,13 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// One Query Store database's two deferred fetches, run right after that database's runtime-statistics read
-    /// and on the connection that read it: the plan XML first (#2210), then the statement text (#2150). Shared by
-    /// both places that read a Query Store database - the enumerated per-item read (SQL Server, Managed Instance)
-    /// and the per-database loop Azure SQL Database takes, where <c>QueryStoreCollector.RunsPerDatabase</c> is
-    /// <c>IsAzureSqlDb</c>. That loop used to read and flush without calling either fetch; every scheduled run
-    /// nulls the payload's inline text and plan (see <see cref="CollectorContext.FetchQueryTextSeparately"/>), so
-    /// every Azure SQL Database row was stored with neither statement text nor plan.
-    ///
-    /// <para><paramref name="databaseName"/> is the database THIS read targeted, never the registration's initial
-    /// catalog. The by-ids queries run <c>EXECUTE [db].sys.sp_executesql</c>, which Azure SQL Database accepts only
-    /// when the named database is the connection's current one, and the per-database connection is exactly that.</para>
-    ///
-    /// <para>Each fetch isolates its own failures (it logs and returns), so neither costs the database its runtime
-    /// statistics. A budget expiry is the exception and propagates to the caller's budget handling. The caller
-    /// clears the readings first (<see cref="ClearFetchPhaseStamps"/>) and reads them after.</para>
+    /// One database's two deferred fetches, after its runtime-statistics read and on the same connection: plan XML
+    /// (#2210), then statement text (#2150). Scheduled runs null the inline text and plan
+    /// (<see cref="CollectorContext.FetchQueryTextSeparately"/>), so skipping a fetch stores rows with neither.
+    /// <para><paramref name="databaseName"/> is the database this read targeted, never the initial catalog: Azure SQL
+    /// Database accepts <c>EXECUTE [db].sys.sp_executesql</c> only for the current database.</para>
+    /// <para>Each fetch isolates its own failures and budget expiry propagates. The caller clears the readings first
+    /// (<see cref="ClearFetchPhaseStamps"/>).</para>
     /// </summary>
     private async Task FetchQueryStorePlansAndTextAsync<TRow>(
         ITargetProvider targetProvider,
@@ -366,7 +413,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStorePlansAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection?.PlanIds, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection, cancellationToken);
             }
             finally
             {
@@ -391,7 +438,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStoreQueryTextAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractTextReferences(batch), fetchSelection?.QueryIds, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, TextReferencesWithIdlePersistent(batch, fetchSelection), fetchSelection?.QueryIds, cancellationToken);
             }
             finally
             {
@@ -404,19 +451,13 @@ public sealed partial class DarlingCollectorRunner
     private static readonly TimeSpan s_alwaysFetchLookBack = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// #6211: the plans of one database's <c>query_store</c> batch that are worth a text and plan fetch this run, or <c>null</c> for "all of them".
-    ///
-    /// <para>The ranking itself is <see cref="QueryStoreFetchSelection"/>: the top N per database-hour on seven metrics, in the service, over the
-    /// rows already read (no statement on the monitored server, so nothing here touches a <c>sys.query_store_*</c> view). This method adds the two
-    /// store-side always-fetch sets: the queries with a forced plan in the newest forced-plans capture (#6221 judges a force by the stored XML of
-    /// the query's other plans, so every plan of such a query is kept) and the plans the plan-correction collector names (the regressed plan and
-    /// the last good plan: the only "regressed" signal Darling collects). A plan that does not rank is still "not stored" to the next run, so it
-    /// is fetched then if it ranks; nothing is carried for it, so the candidate list cannot grow with the unranked.</para>
-    ///
-    /// <para>Fails open: a store read that throws returns <c>null</c> and the run fetches everything, because skipping a forced plan on a fault
-    /// is worse than one expensive run.</para>
+    /// #6211: the plans of one <c>query_store</c> batch worth a text and plan fetch, or <c>null</c> for all of them.
+    /// Ranks by <see cref="QueryStoreFetchSelection"/>, then always adds every plan of a query with a forced plan (#6221
+    /// judges a force by the query's other plans) and the plan-correction plans (regressed and last good).
+    /// <para>Fails open: a store read that throws returns <c>null</c>, since skipping a forced plan is worse than one
+    /// expensive run.</para>
     /// </summary>
-    private async Task<QueryStoreFetchSelection.Selection?> SelectQueryStoreFetchAsync<TRow>(
+    internal async Task<QueryStoreFetchSelection.Selection?> SelectQueryStoreFetchAsync<TRow>(
         NpgsqlConnection storeConnection,
         ServerRuntime server,
         string databaseName,
@@ -425,9 +466,17 @@ public sealed partial class DarlingCollectorRunner
         CancellationToken cancellationToken)
     {
         var topN = StoreConfigProvider.ClampQueryStoreFetchTopN(_queryStoreFetchTopN());
-        if (topN <= 0 || batch is not List<QueryStoreCollector.Row> rows || rows.Count == 0)
+        if (topN <= 0 || batch is not List<QueryStoreCollector.Row> rows)
         {
             return null;
+        }
+
+        if (rows.Count == 0)
+        {
+            /* #11365: a database with no rows this run can still owe persistent plans the store is known to lack (a plan idle since before a restart is in no batch, and
+               the seed marked it missing). Nothing to rank, so no store read: the tracker alone says what is owed. A database that owes none keeps the null selection. */
+            var idleOnly = QueryStoreFetchSelection.Select(rows, topN, persistentPlans: PersistentPlansFor(server.ServerId, databaseName), nowUtc: context.CollectionTime);
+            return idleOnly.PersistentIdlePlanIds is { Count: > 0 } ? idleOnly : null;
         }
 
         try
@@ -483,12 +532,19 @@ AND   collection_time >= $3", storeConnection))
                 }
             }
 
+            /* #11365: the first pass per server after a start starts the restore of the plans that had qualified, in the background, and goes on at once. The read is
+               too slow to wait on (about 14 s cold on a large store), so this pass selects against whatever the trackers hold now and the seed lands when it finishes.
+               The start never throws, so it cannot turn this pass into "fetch everything". */
+            StartPersistentSeed(server.ServerId);
+
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
-            var selection = QueryStoreFetchSelection.Select(rows, topN, alwaysPlans, alwaysQueries, stored);
+            var persistentPlans = PersistentPlansFor(server.ServerId, databaseName);
+            var selection = QueryStoreFetchSelection.Select(rows, topN, alwaysPlans, alwaysQueries, stored, persistentPlans, context.CollectionTime);
             _logger?.LogDebug(
-                "  [{Server}] query_store [{Database}] fetch top {TopN}: {Selected} of {Considered} plan(s) selected ({Ranked} by rank, the rest forced or named by plan correction)",
-                server.Config.DisplayName, databaseName, topN, selection.PlanIds.Count, selection.ConsideredPlans, selection.RankedPlans);
+                "  [{Server}] query_store [{Database}] fetch top {TopN}: {Selected} of {Considered} plan(s) selected ({Ranked} by rank, the rest forced or named by plan correction), {Persistent} more qualify as persistent",
+                server.Config.DisplayName, databaseName, topN, selection.PlanIds.Count, selection.ConsideredPlans, selection.RankedPlans,
+                selection.PersistentPlanIds?.Count ?? 0);
             return selection;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -497,6 +553,211 @@ AND   collection_time >= $3", storeConnection))
                 "query_store fetch top-N selection on '{Server}' database [{Database}] could not read the forced or plan-correction plans; fetching every new plan this run.",
                 server.Config.DisplayName, databaseName);
             return null;
+        }
+    }
+
+    /// <summary>The wide table's coverage gate: $1 server, $2 the oldest instant the caller reads from. True when the table was filled from that instant and has no failed batch pending.</summary>
+    internal const string WideCoverageGateSql = @"
+SELECT EXISTS
+(
+    SELECT 1
+    FROM collect.query_store_interval_wide_coverage AS c
+    WHERE c.server_id = $1
+    AND   c.filled_since <= $2
+)
+AND NOT EXISTS
+(
+    SELECT 1
+    FROM collect.query_store_interval_wide_pending AS p
+    WHERE p.server_id = $1
+);";
+
+    /// <summary>
+    /// #11365: the restart seed read. $1 server, $2 the partition-pruning floor on <c>first_execution_time</c> (the window start less
+    /// <see cref="QueryStoreIntervalWide.IntervalStartSlack"/>), $3 the window start. One row per (database, plan, interval) of each
+    /// plan with no <c>query_store_plan_map</c> row (a NULL-digest marker is a map row) seen in at least two distinct intervals.
+    /// </summary>
+    internal const string PersistentSeedSql = @"
+SELECT s.database_name, s.plan_id, s.query_id, s.runtime_stats_interval_id, s.start_time
+FROM
+(
+    SELECT w.database_name,
+           w.plan_id,
+           max(w.query_id) AS query_id,
+           w.runtime_stats_interval_id,
+           min(w.interval_start_time_utc) AS start_time,
+           count(*) OVER (PARTITION BY w.database_name, w.plan_id) AS intervals
+    FROM collect.query_store_interval_wide AS w
+    WHERE w.server_id = $1
+    AND   w.first_execution_time >= $2
+    AND   w.interval_start_time_utc >= $3
+    AND   w.plan_id > 0
+    AND   w.database_name IS NOT NULL
+    AND   w.runtime_stats_interval_id IS NOT NULL
+    AND   NOT EXISTS
+    (
+        SELECT 1
+        FROM collect.query_store_plan_map AS m
+        WHERE m.server_id = w.server_id
+        AND   m.database_name = w.database_name
+        AND   m.plan_id = w.plan_id
+    )
+    GROUP BY w.database_name, w.plan_id, w.runtime_stats_interval_id
+) AS s
+WHERE s.intervals >= 2
+ORDER BY s.database_name, s.plan_id, s.start_time;";
+
+    /// <summary>
+    /// #11365: the seed's deadline in seconds, for each of its two statements and for the whole read. They run on their own
+    /// connection off the fetch pass, so <see cref="ServiceCommandDeadlines.CollectionSweepSeconds"/> does not bind them. The
+    /// anti-join over every <c>query_store_plan_map</c> row took about 14 s cold on a large store, past the 10 s sweep deadline.
+    /// Time waiting for <see cref="_persistentSeedGate"/> does not count against it.
+    /// </summary>
+    internal const int PersistentSeedDeadlineSeconds = 60;
+
+    /// <summary>
+    /// #11365: on the first Query Store fetch pass per server after a service start, starts the background restore of every
+    /// database's persistent-plan tracker from the store, so plans that had qualified and were waiting their turn are offered
+    /// again at once. The pass never waits on it. The server is flagged first, so a seed starts once per server per process and a
+    /// failed one is never retried. The task is kept for <see cref="PersistentSeedTaskFor"/>.
+    /// </summary>
+    internal void StartPersistentSeed(int serverId)
+    {
+        if (!_persistentSeeded.TryAdd(serverId, 0))
+        {
+            return;
+        }
+
+        /* Trackers of this server record what a pass marks done from here until the seed lands, so a seed read that began before the mark cannot revive the plan (see
+           QueryStorePersistentPlans.Seed). The flag is set before the trackers are listed, so one created after the listing sees it. */
+        _persistentSeedPending[serverId] = 0;
+        foreach (var (key, tracker) in _persistentPlans)
+        {
+            if (key.ServerId == serverId)
+            {
+                tracker.BeginSeedRead();
+            }
+        }
+
+        _persistentSeedTasks[serverId] = Task.Run(() => SeedPersistentPlansAsync(serverId));
+    }
+
+    /// <summary>#11365: the background seed task of one server, null when none was started. A test awaits it, because the seed runs off the pass.</summary>
+    internal Task<bool>? PersistentSeedTaskFor(int serverId) =>
+        _persistentSeedTasks.TryGetValue(serverId, out var task) ? task : null;
+
+    /// <summary>
+    /// #11365: the seed, one server at a time (<see cref="_persistentSeedGate"/>) so a service start does not put every
+    /// server's cold read on the store at once. Runs only when the wide table covers the whole window. A timeout or error
+    /// logs one warning and leaves the trackers. Returns true when it seeded.
+    /// </summary>
+    private async Task<bool> SeedPersistentPlansAsync(int serverId)
+    {
+        var stop = StopToken;
+        var holdsGate = false;
+        try
+        {
+            SeedQueuedHook?.Invoke(serverId);
+            await _persistentSeedGate.WaitAsync(stop);
+            holdsGate = true;
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            deadline.CancelAfter(TimeSpan.FromSeconds(PersistentSeedDeadlineSeconds));
+
+            if (SeedBeforeReadHook is { } hold)
+            {
+                await hold(serverId);
+            }
+
+            /* #11365: the window is anchored at the instant this read starts, not at the collection time of the pass that queued the seed. A seed queued behind other servers
+               would otherwise read a window that ended when it was queued, and seed the trackers with a floor that is already old. */
+            var readStart = PersistentSeedClockForTests();
+            var seedStartedAt = Stopwatch.GetTimestamp();
+            await using var storeConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), deadline.Token);
+
+            var windowStart = DateTime.SpecifyKind(readStart - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
+            bool covered;
+            using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
+            {
+                gate.CommandTimeout = PersistentSeedDeadlineSeconds;
+                gate.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
+                covered = (bool)(await gate.ExecuteScalarAsync(deadline.Token))!;
+            }
+
+            if (!covered)
+            {
+                /* #11403: a skip is one Information line, so the file log tells a skipped seed from one that never ran. The gate is false when the wide table was not filled from the
+                   window start or a failed batch is pending, and the line names both. */
+                _logger?.LogInformation(
+                    "query_store persistent-plan seed on server {ServerId} skipped: the store does not cover the {Hours} h window yet or holds a failed batch pending.",
+                    serverId, (int)QueryStoreFetchSelection.PersistentWindow.TotalHours);
+                return false;
+            }
+
+            var byPlan = new Dictionary<(string Database, long PlanId), (long QueryId, List<(long IntervalId, DateTime StartUtc)> Intervals)>();
+            using (var seed = new NpgsqlCommand(PersistentSeedSql, storeConnection))
+            {
+                seed.CommandTimeout = PersistentSeedDeadlineSeconds;
+                seed.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart - QueryStoreIntervalWide.IntervalStartSlack });
+                seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
+                await using var reader = await seed.ExecuteReaderAsync(deadline.Token);
+                while (await reader.ReadAsync(deadline.Token))
+                {
+                    var key = (reader.GetString(0), reader.GetInt64(1));
+                    if (!byPlan.TryGetValue(key, out var plan))
+                    {
+                        plan = (reader.IsDBNull(2) ? 0 : reader.GetInt64(2), new List<(long, DateTime)>());
+                        byPlan[key] = plan;
+                    }
+
+                    plan.Intervals.Add((reader.GetInt64(3), DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc)));
+                }
+            }
+
+            foreach (var database in byPlan.GroupBy(kv => kv.Key.Database))
+            {
+                PersistentPlansFor(serverId, database.Key).Seed(
+                    database.Select(kv => new QueryStorePersistentPlans.SeedPlan(kv.Key.Database, kv.Key.PlanId, kv.Value.QueryId, kv.Value.Intervals)),
+                    readStart);
+            }
+
+            /* #11403: Information, once per server per start, so the file log (Information and up) shows the restore. The elapsed time runs from the moment the seed holds the gate. */
+            _logger?.LogInformation(
+                "query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store in {ElapsedMs} ms.",
+                serverId, byPlan.Count, (long)Stopwatch.GetElapsedTime(seedStartedAt).TotalMilliseconds);
+            return true;
+        }
+        catch (Exception) when (stop.IsCancellationRequested)
+        {
+            /* The service is stopping: a running or queued seed ends quietly. */
+            return false;
+        }
+        catch (Exception ex)
+        {
+            /* The seed's own deadline cancels its linked token, which surfaces as a bare cancellation, so it is named here. */
+            var reason = ex is OperationCanceledException ? $"it ran past its {PersistentSeedDeadlineSeconds} s deadline" : ex.Message;
+            _logger?.LogWarning(
+                "query_store persistent-plan seed on server {ServerId} failed and leaves the persistent-plan trackers as they are ({Reason}).", serverId, reason);
+            return false;
+        }
+        finally
+        {
+            if (holdsGate)
+            {
+                _persistentSeedGate.Release();
+            }
+
+            /* Whatever the outcome, the trackers stop recording what a pass marks done: the seed has landed or never will. */
+            _persistentSeedPending.TryRemove(serverId, out _);
+            foreach (var (key, tracker) in _persistentPlans)
+            {
+                if (key.ServerId == serverId)
+                {
+                    tracker.EndSeedRead();
+                }
+            }
         }
     }
 
@@ -511,24 +772,12 @@ AND   first_execution_time >= $3
 AND   runtime_stats_interval_id = ANY($4)";
 
     /// <summary>
-    /// #6211: the hour's rows earlier runs already stored, so the rank is over the whole database-hour (see <see cref="QueryStoreFetchSelection"/>):
-    /// one row per (plan, interval, execution type, replica), the newest snapshot, for the intervals this batch names.
-    ///
-    /// <para><b>Wide table first.</b> This runs every cycle for every server. Raw <c>query_store_stats</c> holds several cumulative snapshots per
-    /// interval, so reading it needs a DISTINCT ON sort over all of them. <c>collect.query_store_interval_wide</c> (V145) already holds exactly the
-    /// latest snapshot per interval identity, every outcome, with the same columns, and is partitioned by day on <c>first_execution_time</c>
-    /// (the interval's own start at the earliest, never before it: <see cref="QueryStoreIntervalWide.IntervalStartSlack"/>). So the read is
-    /// one bounded range of the table: <c>server_id</c>, the database, the interval ids, and a <c>first_execution_time</c> floor that prunes
-    /// the partitions.</para>
-    ///
-    /// <para><b>Raw only where the wide table cannot answer</b> (its coverage gate): when this server has no coverage row, the row's
-    /// <c>filled_since</c> is later than the oldest interval start in the batch (the table was not yet filled for that hour, so right after
-    /// an install the first hour reads raw, which is small then), or the table has a pending batch (an apply that failed). Then the answer is
-    /// the raw read this method used first. The gate is conservative: a wide table that lags only leaves a competitor out of the rank, so the
-    /// batch plans rank higher and the selection takes more plans, never fewer.</para>
-    ///
-    /// <para>Rows with no <c>runtime_stats_interval_id</c> (collected before the column existed) are not read here and rank as one batch
-    /// (<see cref="QueryStoreFetchSelection"/>), which also selects more, never less.</para>
+    /// #6211: the hour's rows earlier runs stored, so the rank covers the whole database-hour: the newest snapshot per
+    /// (plan, interval, execution type, replica) for the batch's intervals.
+    /// <para>Reads <c>collect.query_store_interval_wide</c> (V145) first, partition-pruned on <c>first_execution_time</c>
+    /// (never before the interval start, <see cref="QueryStoreIntervalWide.IntervalStartSlack"/>).</para>
+    /// <para>Reads raw only where the wide table's coverage gate fails. A lagging wide table, and rows with no
+    /// <c>runtime_stats_interval_id</c>, only make the selection take more plans, never fewer.</para>
     /// </summary>
     internal static async Task<(List<QueryStoreCollector.Row> Rows, bool UsedWideTable)> ReadStoredHourRowsAsync(
         NpgsqlConnection storeConnection,
@@ -549,20 +798,7 @@ AND   runtime_stats_interval_id = ANY($4)";
         var floor = DateTime.SpecifyKind(starts.Count > 0 ? starts.Min() : collectionTime - s_alwaysFetchLookBack, DateTimeKind.Unspecified);
 
         bool wideCovers;
-        using (var gate = new NpgsqlCommand(@"
-SELECT EXISTS
-(
-    SELECT 1
-    FROM collect.query_store_interval_wide_coverage AS c
-    WHERE c.server_id = $1
-    AND   c.filled_since <= $2
-)
-AND NOT EXISTS
-(
-    SELECT 1
-    FROM collect.query_store_interval_wide_pending AS p
-    WHERE p.server_id = $1
-);", storeConnection))
+        using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
         {
             gate.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
             gate.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -618,10 +854,49 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
     }
 
     /// <summary>
-    /// Zeroes the plan-fetch and text-fetch readings on a context that is reused from one database to the next.
-    /// Called before each database is read, by both the enumerated per-item read and the Azure per-database loop,
-    /// so a database whose fetch is skipped or faults early cannot hand the previous database's split to the log
-    /// line or to the run's fetch sums as its own.
+    /// #11334: stamps the pending set of the plan fetch on the item's context, which the run's collection_log row sums. Pending is
+    /// the carried ranked debt (<paramref name="debt"/>) plus the persistent plans that qualify and were not fetched. The age of
+    /// the oldest counts from when a plan became owed: a debt id carries the time a pass first found it owed, a persistent plan the
+    /// start of the interval that made it qualify (#11365). The left-out count is the tracked plans that do not yet qualify.
+    /// </summary>
+    private void StampPlanFetchPending(
+        CollectorContext context,
+        (int ServerId, string Database, string Collector) carryKey,
+        QueryStorePersistentPlans persistentPlans,
+        SortedSet<long> debt)
+    {
+        var now = context.CollectionTime;
+        var previous = _planFetchOwedSince.TryGetValue(carryKey, out var known) ? known : null;
+        var since = new Dictionary<long, DateTime>(debt.Count);
+        foreach (var id in debt)
+        {
+            since[id] = previous is not null && previous.TryGetValue(id, out var first) ? first : now;
+        }
+
+        if (since.Count == 0)
+        {
+            _planFetchOwedSince.TryRemove(carryKey, out _);
+        }
+        else
+        {
+            _planFetchOwedSince[carryKey] = since;
+        }
+
+        var summary = persistentPlans.Summarize(now, debt);
+        var oldest = since.Count > 0 ? since.Values.Min() : (DateTime?)null;
+        if (summary.OldestQualifiedAt is { } persistentOldest && (oldest is null || persistentOldest < oldest))
+        {
+            oldest = persistentOldest;
+        }
+
+        context.PerItemPlanFetchPending = since.Count + summary.Qualifying;
+        context.PerItemPlanFetchOldestSeconds = oldest is { } o ? (int)Math.Clamp((now - o).TotalSeconds, 0, int.MaxValue) : 0;
+        context.PerItemPlanFetchLeftOut = summary.LeftOut;
+    }
+
+    /// <summary>
+    /// Zeroes the plan-fetch and text-fetch readings on a context reused from one database to the next, so a database whose fetch
+    /// is skipped or faults early cannot hand the previous database's split to the log line or the run's fetch sums.
     /// </summary>
     private static void ClearFetchPhaseStamps(CollectorContext context)
     {
@@ -640,6 +915,9 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         context.PerItemPlanChunks = 0;
         context.PerItemPlanIdsAttempted = 0;
         context.PerItemPlanProbeIds = 0;
+        context.PerItemPlanFetchPending = null;
+        context.PerItemPlanFetchOldestSeconds = null;
+        context.PerItemPlanFetchLeftOut = null;
         context.PerItemTextProbeMs = 0;
         context.PerItemTextTargetMs = 0;
         context.PerItemTextWriteMs = 0;
@@ -649,10 +927,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
     }
 
     /// <summary>
-    /// The plan-fetch and text-fetch sub-split lines for one database, each only when that fetch actually ran.
-    /// They ride their OWN lines rather than nesting inside the per-database row line, because that line is parsed
-    /// by tooling outside this repo and "don't break the parser" outranks "one line to grep". A text-only pass
-    /// prints one line and a collector that never fetches prints none. Debug, like the line they decompose (#3102).
+    /// The plan-fetch and text-fetch sub-split lines for one database, each only when that fetch ran. They ride their own lines
+    /// because the per-database row line is parsed by tooling outside this repo. Debug, like the line they decompose (#3102).
     /// </summary>
     private void LogFetchPhaseSplits(ServerRuntime server, string collectorName, string databaseName, CollectorContext context)
     {
@@ -676,24 +952,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
     }
 
     /// <summary>
-    /// The activity-driven plan-XML fetch for one database (#2312 Finding 2): touch-and-probe the store for
-    /// the cycle's referenced plans — which refreshes map/dim liveness (Finding 3's unwired TouchSql, now
-    /// the same round trip) and answers which plans are missing or hash-stale — then fetch exactly those by
-    /// id, budget-bounded, and land them into the shared dimension plus the map. The store is the
-    /// watermark: a caught-up database's missing set is EMPTY and no target query runs at all, which is the
-    /// property the retired catalog walk lacked (measured 23s per cycle to discover "nothing new").
-    ///
-    /// <para>Failure-isolated, and that is load-bearing rather than defensive: plan XML is an enrichment on
-    /// top of runtime statistics, so a fetch that throws must not cost the database its runtime stats. It
-    /// logs and returns; whatever did not land is still missing from the store, so the next cycle that
-    /// references it re-selects it by construction.</para>
-    ///
-    /// <para>Budget-deferred and capped ids go to <see cref="_planFetchCarryover"/>, because the probe's
-    /// input is each cycle's batch references: a plan referenced ONCE whose fetch was deferred would
-    /// otherwise never re-enter the probe. Ids the target no longer has (Query Store cleanup took the plan
-    /// between reference and fetch) are dropped from the debt — but only on a pass that provably completed
-    /// uncut, because inside a cut pass "absent from the result" and "excluded by the budget predicate" are
-    /// indistinguishable from the client.</para>
+    /// Plan-XML fetch for one database (#2312): touch-and-probe the store for the referenced plans (refreshing map/dim
+    /// liveness), then fetch the missing or hash-stale ones by id, within budget.
+    /// <para>A failed fetch is logged and costs no runtime stats. It is re-selected next cycle.</para>
+    /// <para>Deferred and capped ids go to <see cref="_planFetchCarryover"/>, since a plan referenced once never re-enters
+    /// the probe. Ids the target lost are dropped only on a pass that completed uncut: in a cut pass they look the same as
+    /// budget-excluded ids.</para>
     /// </summary>
     private async Task FetchAndStorePlansAsync(
         ITargetProvider targetProvider,
@@ -705,9 +969,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         CollectorContext context,
         int itemTimeout,
         IReadOnlyList<(long PlanId, string? PlanHash)> references,
-        HashSet<long>? fetchOnlyPlanIds,
+        QueryStoreFetchSelection.Selection? fetchSelection,
         CancellationToken cancellationToken)
     {
+        var fetchOnlyPlanIds = fetchSelection?.PlanIds;
+        var persistentPlans = PersistentPlansFor(server.ServerId, databaseName);
+
         /* Hoisted out of the try (#2776) so the catch can advance this database's backoff counter — the
            handler needs the same key the body uses. Carries the collector since #2902 — see
            FetchStateKey for why the database alone let four other collectors drain this one's debt. */
@@ -743,6 +1010,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         List<long>? attempt = null;
         var issued = 0;
         long[]? readingChunk = null;
+
+        /* #11334: the persistent plans this pass admitted. They are never carried as debt (a cut or thrown one re-qualifies on a later run that
+           references it), so the carried debt keeps its order: the debt first, then the ranked plans, then these. */
+        var persistentAdmitted = new HashSet<long>();
 
         try
         {
@@ -787,7 +1058,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             }
 
             var hasCarryover = _planFetchCarryover.TryGetValue(carryKey, out var carriedIds);
-            if (references.Count == 0 && !hasCarryover)
+            if (references.Count == 0 && !hasCarryover && fetchSelection?.PersistentIdlePlanIds is not { Count: > 0 })
             {
                 /* The steady quiet cycle: nothing referenced, nothing owed. Zero store reads, zero target
                    queries — the whole point of the reshape.
@@ -799,6 +1070,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                    free, not because its one real cost went unattributed. */
                 context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
                 ClearPlanFetchBackoff(carryKey);
+                StampPlanFetchPending(context, carryKey, persistentPlans, new SortedSet<long>());
                 return;
             }
 
@@ -837,6 +1109,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                measurement, while a reconnect above it does not vanish into the residual. */
 
             missing = new SortedSet<long>();
+            var persistentCandidates = new HashSet<long>();
+            QueryStoreFetchSelection.FetchOrder? fetchOrder = null;
             if (hasCarryover)
             {
                 foreach (var id in carriedIds!)
@@ -868,6 +1142,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         {
                             /* Cache-confirmed resolved and current: if it was carried debt, it is paid. */
                             missing.Remove(reference.PlanId);
+                            persistentPlans.Forget(reference.PlanId);
                         }
                     }
                 }
@@ -900,6 +1175,13 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                             {
                                 missing.Add(verdict.Id);
                             }
+                            else if (fetchSelection?.PersistentPlanIds is not null)
+                            {
+                                /* #11334: a plan that never ranked but keeps showing up. Whether it is fetched this run depends on the
+                                   room the cap leaves, which is known below. */
+                                persistentCandidates.Add(verdict.Id);
+                                persistentPlans.MarkProbedMissing(verdict.Id);
+                            }
                         }
                         else
                         {
@@ -908,6 +1190,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                                can skip the round trip too. The entry counts from the row's own stamp, so
                                it expires when the touch guard lets the row be written again. */
                             missing.Remove(verdict.Id);
+                            persistentPlans.Forget(verdict.Id);
                             _planProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], verdict.ConfirmedAtUtc(context.CollectionTime));
                         }
                     }
@@ -920,7 +1203,14 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
             probeStamped = true;
 
-            if (missing.Count == 0)
+            /* #11334: the qualifying ids the probe reports missing, computed BEFORE the quiet return. persistentCandidates holds every unranked plan the probe reports
+               missing, qualifying or not, and a busy target leaves thousands of one-interval ones unmapped on every run, so testing the candidates would skip the
+               completed-pass bookkeeping below on nearly every database. Only an id the tracker has seen in enough intervals can owe a fetch. */
+            var persistentOrdered = fetchSelection is not null
+                ? QueryStoreFetchSelection.OwedPersistent(fetchSelection, persistentCandidates)
+                : new List<long>();
+
+            if (missing.Count == 0 && persistentOrdered.Count == 0)
             {
                 /* The probe round-tripped the store and came back with nothing owed — a stronger proof of
                    store health than the quiet cycle above, since this one actually wrote touch timestamps.
@@ -928,6 +1218,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 _planFetchCarryover.TryRemove(carryKey, out _);
                 _planFetchThrowAttempts.TryRemove(carryKey, out _);
                 ClearPlanFetchBackoff(carryKey);
+                StampPlanFetchPending(context, carryKey, persistentPlans, new SortedSet<long>());
                 return;
             }
 
@@ -962,9 +1253,26 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 cap = backedOff;
             }
 
-            /* Ascending ids (SortedSet order) so the budget's in-SQL cut and the cross-chunk break are
-               deterministic — the same debt is retried in the same order until paid. */
-            attempt = missing.Take(cap).ToList();
+            /* #11334: the carried debt first (it is carried in the order it was owed), then this run's ranked plans in ascending id order so
+               the budget's in-SQL cut and the cross-chunk break are deterministic, then the persistent adds. The adds take only the room the cap
+               has left and at most QueryStoreFetchSelection.MaxPersistentPerRun, oldest qualification first. */
+            fetchOrder = QueryStoreFetchSelection.OrderForFetch(
+                hasCarryover ? carriedIds! : [], missing, persistentOrdered, cap);
+            attempt = fetchOrder.Attempt;
+            var owedCount = attempt.Count - fetchOrder.PersistentAdmitted.Count;
+            foreach (var id in fetchOrder.PersistentAdmitted)
+            {
+                persistentAdmitted.Add(id);
+                missing.Add(id);
+                if (fetchSelection?.PersistentQueryIds is { } persistentQueries
+                    && persistentQueries.TryGetValue(id, out var persistentQuery)
+                    && persistentQuery > 0)
+                {
+                    /* The admitted plan's statement text is fetched with it. */
+                    fetchSelection.QueryIds.Add(persistentQuery);
+                }
+            }
+
             var attempted = new List<long>(attempt.Count);
             var fetched = new List<FetchedPlan>();
             var shippedBytes = 0L;
@@ -982,7 +1290,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                per plan (QueryStoreReadBudget.PlanFetchWidth), so a slow database asks for fewer and fits, and
                the chunk runs under the time left as a linked token (shutdown and the item budget keep
                precedence), so a pass that is slower than predicted is still cut at the budget. Either way the
-               ids not received stay in `missing` and go to the carryover, which the next pass fetches first;
+               ids not received stay in `missing` and go to the carryover, which the next pass fetches first (#11334: the attempt order
+               puts the carried debt ahead of the new ids, and the carryover is written in that order);
                the uncut-only cleanup below stays off (brokeOnBudget), so no id the cut did not reach is
                dropped. */
             var planFetchClock = Stopwatch.StartNew();
@@ -1010,11 +1319,16 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     break;
                 }
 
-                var chunk = attempt.GetRange(offset, Math.Min(width, attempt.Count - offset)).ToArray();
+                /* #11334: the persistent adds close the attempt, and they never share a chunk with the owed ids. A chunk that throws counts an attempt against
+                   every id in it, so a persistent plan whose read always throws would otherwise get the owed ids in its chunk dropped for it. The owed ids end at
+                   owedCount, and the persistent adds start a chunk of their own after them. */
+                var span = offset < owedCount ? owedCount - offset : attempt.Count - offset;
+                var chunk = attempt.GetRange(offset, Math.Min(width, span)).ToArray();
                 offset += chunk.Length;
                 issued = offset;
                 readingChunk = chunk;
                 lastChunkWidth = chunk.Length;
+                var fetchedBeforeChunk = fetched.Count;
 
                 var query = QueryStoreCollector.Instance.BuildPlanFetchByIdsQuery(
                     databaseName, context, chunk, budget - shippedBytes);
@@ -1062,6 +1376,36 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 }
 
                 readingChunk = null;
+
+                /* #11365 follow-up: an id the target no longer has leaves the debt even when the pass is cut. The statement ships the plans that exist in ascending
+                   plan_id order and cuts as a prefix of that order (running_bytes over ORDER BY plan_id), so an id of the chunk that sits below a plan the statement did
+                   ship, and was not shipped, does not exist: a cut could not have skipped it and taken the higher plan. The end-of-pass cleanup below needs an uncut pass,
+                   and a backlog always fills the byte budget, so without this an evicted plan at the head of the debt was attempted every run and kept forever, its age
+                   growing with the clock. Ids above the highest shipped plan stay owed: the cut may have been what left them out. */
+                if (fetched.Count > fetchedBeforeChunk)
+                {
+                    var chunkReturned = new HashSet<long>();
+                    var highestShipped = long.MinValue;
+                    for (var i = fetchedBeforeChunk; i < fetched.Count; i++)
+                    {
+                        chunkReturned.Add(fetched[i].PlanId);
+                        highestShipped = Math.Max(highestShipped, fetched[i].PlanId);
+                    }
+
+                    foreach (var id in chunk)
+                    {
+                        if (id < highestShipped && !chunkReturned.Contains(id))
+                        {
+                            missing.Remove(id);
+
+                            /* #11365: a persistent plan the target no longer has leaves the pending set too, or it is admitted every run and counted forever. */
+                            if (persistentAdmitted.Contains(id))
+                            {
+                                persistentPlans.Forget(id);
+                            }
+                        }
+                    }
+                }
 
                 if (cutOnTime)
                 {
@@ -1125,6 +1469,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 foreach (var id in landed)
                 {
                     missing.Remove(id);
+                    persistentPlans.Forget(id);
                 }
 
                 foreach (var plan in fetched)
@@ -1146,15 +1491,20 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     if (!returned.Contains(id))
                     {
                         missing.Remove(id);
+                        if (persistentAdmitted.Contains(id))
+                        {
+                            persistentPlans.Forget(id);
+                        }
                     }
                 }
             }
 
+            /* #11334: a persistent add that did not land is not debt. The debt is written in the order the pass fetched it in. */
+            missing.ExceptWith(persistentAdmitted);
+
             if (missing.Count > 0)
             {
-                var owed = new long[missing.Count];
-                missing.CopyTo(owed);
-                _planFetchCarryover[carryKey] = owed;
+                _planFetchCarryover[carryKey] = fetchOrder.Owed.Where(missing.Contains).ToArray();
             }
             else
             {
@@ -1162,6 +1512,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             }
 
             PruneThrowAttempts(carryKey, missing, attempt.Take(issued), _planFetchThrowAttempts);
+            ResetPersistentThrowAttempts(carryKey, attempt.Take(issued).Where(persistentAdmitted.Contains), _planFetchPersistentThrowAttempts);
+
+            /* #11334: what this run leaves owed, for the run's collection_log row. The debt just written, plus the qualifying persistent plans still not fetched. */
+            StampPlanFetchPending(context, carryKey, persistentPlans, missing);
 
             /* #2776: the pass completed — restore full width. Recorded HERE rather than inside Learn
                because Learn runs before the store write, so a pass that threw would otherwise clear its own
@@ -1217,6 +1571,22 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                the chunk whose TARGET read threw counts an attempt, and one that has now thrown MaxFetchThrowAttempts
                times in a row is dropped, so a plan that throws every time cannot sit at the head of the sorted
                retry. A throw from the store write counts against no id: a slow store is not the id's fault. */
+            missing?.ExceptWith(persistentAdmitted);
+
+            /* #11334: a persistent add is never debt, so the count above cannot see it. Its own chunk is the only one that holds it, so a throw there
+               counts against the persistent ids alone, and one that reaches the cap leaves the persistent rule (Forget), so it is not admitted again. */
+            if (readingChunk is not null && persistentAdmitted.Count > 0)
+            {
+                var droppedPersistent = CountPersistentThrow(
+                    carryKey, readingChunk.Where(persistentAdmitted.Contains), persistentPlans, _planFetchPersistentThrowAttempts);
+                if (droppedPersistent > 0)
+                {
+                    _logger?.LogInformation(
+                        "query_store plan fetch on '{Server}' database [{Database}]: stopped fetching {Dropped} persistent plan id(s) that failed {Attempts} fetch attempts in a row that threw. They are not counted again while the plan keeps showing up.",
+                        server.Config.DisplayName, databaseName, droppedPersistent, MaxFetchThrowAttempts);
+                }
+            }
+
             var droppedPlans = missing is not null && probeStamped
                 ? CarryMissingAfterThrow(carryKey, missing, readingChunk ?? [], _planFetchCarryover, _planFetchThrowAttempts)
                 : 0;
@@ -1246,24 +1616,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
     }
 
     /// <summary>
-    /// One database's statement-text fetch, the sibling of <see cref="FetchAndStorePlansAsync"/> — the
-    /// #2150 split (text out of the runtime stream) driven the #2312 way (activity, not a watermark walk):
-    /// touch-and-probe <c>query_store_text</c> for the cycle's referenced query_ids, fetch exactly the
-    /// missing or hash-stale ones by id, land them. The hash-stale arm is the Query Store RESET detector —
-    /// ids renumber on a reset, so a stored hash differing from the live one means the id names a
-    /// different statement now, and its text is refetched within one cycle instead of waiting on the
-    /// retired daily re-walk.
-    ///
-    /// <para><b>A failure here is text-only.</b> Runtime statistics are already written by the time this
-    /// runs, and whatever did not land is still missing from the store — so a throw leaves the rows in
-    /// place with their text unresolved and the next cycle that references them re-selects them. That is
-    /// why this is a warning rather than a failure of the collector.</para>
-    ///
-    /// <para>Simpler than the plan fetch on purpose, in the same two ways the builders differ: no
-    /// candidate-cap estimator (DATALENGTH on text is cheap — no decompression to bound) and larger id
-    /// chunks. The budget, the carry-over debt, and the uncut-pass target-side-gone cleanup all work
-    /// exactly as the plan side documents, and since #6102 so does the per-database time budget
-    /// (<see cref="QueryStoreReadBudget.TextFetchBudget"/>).</para>
+    /// Statement-text fetch for one database, the sibling of <see cref="FetchAndStorePlansAsync"/> (#2150, #2312). A
+    /// differing stored hash detects a Query Store reset: ids renumber, so the id now names another statement.
+    /// <para>A failure is text-only and a warning: the next cycle re-selects the unresolved rows.</para>
+    /// <para>No candidate-cap estimator and larger id chunks. Budget, carry-over debt and cleanup match the plan side,
+    /// including <see cref="QueryStoreReadBudget.TextFetchBudget"/> (#6102).</para>
     /// </summary>
     private async Task FetchAndStoreQueryTextAsync(
         ITargetProvider targetProvider,

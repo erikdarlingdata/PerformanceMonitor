@@ -13,9 +13,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Renders a list of <see cref="MetricBarItem"/> as per-entity horizontal bar cards
-    /// (label | proportional entity-colored bar | value). Shared by both apps (lives in .Ui) so
-    /// the per-DB overview can't drift. Ported from PerformanceStudio's per-DB bar cards.
+    /// Renders a list of <see cref="MetricBarItem"/> as per-entity horizontal bar cards (label, proportional
+    /// entity-colored bar, value). Shared by both apps.
     /// </summary>
     public partial class MetricBarCards : UserControl
     {

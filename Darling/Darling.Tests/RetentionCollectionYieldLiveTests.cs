@@ -183,4 +183,78 @@ public sealed class RetentionCollectionYieldLiveTests
         Assert.Equal(SeededRows, unpaced.RowsDeleted);
         Assert.Equal(0L, await MapRowsAsync(connection, ct));
     }
+
+    /// <summary>
+    /// The purge record's table count on a paced pass whose budget is not spent (#11516): the plan content's legacy drain is one of the
+    /// tables the pass purged when it moves stamps, and is not counted on the pass after, when the legacy table is empty and it has nothing
+    /// to move. Every other table the two passes walk is the same, so the counts differ by exactly the drain.
+    /// </summary>
+    [Fact]
+    public async Task PurgeAsync_CountsTheLegacyDrainOnAPacedPassThatMovesStamps_AndNotOnThePassAfter()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #11516 live count test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        const int retentionDays = 30;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+
+        /* The rung is old enough for the move to be due, and one legacy plan row with a stamp that names no content day is recent enough
+           for the legacy GC to keep: the drain moves it into plan_content. */
+        await using (var rung = new NpgsqlCommand("UPDATE darling_schema_version SET applied_at = $1 WHERE version = $2", connection))
+        {
+            rung.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now.AddDays(-(retentionDays + 1 + PlanContentLegacyDrain.GraceDays + 1)));
+            rung.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, PlanContentPartitions.Version);
+            await rung.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var legacyRow = new NpgsqlCommand(
+            "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES (decode(repeat('ab', 32), 'hex'), '<ShowPlanXML/>', $1)", connection))
+        {
+            legacyRow.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);
+            await legacyRow.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var stamp = new NpgsqlCommand(
+            "INSERT INTO collect.query_plan_dim_seen (digest, last_seen) VALUES (decode(repeat('ab', 32), 'hex'), $1) ON CONFLICT (digest) DO NOTHING", connection))
+        {
+            stamp.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, now);
+            await stamp.ExecuteNonQueryAsync(ct);
+        }
+
+        async Task<PurgeSummary> PacedPassAsync()
+        {
+            var pacer = NoWaitPacer();
+            pacer.Yield = new RetentionCollectionYield(
+                new NeverBehind(), TimeSpan.FromHours(1), logger: null,
+                delay: (_, _) => Task.CompletedTask);
+            var summary = await DarlingRetention.PurgeWithPacerAsync(
+                postgres, timescaleAvailable: false, logger: null, ct,
+                retentionDaysFor: null, planContentRetentionDays: retentionDays, walPacer: pacer, nowUtc: now);
+            Assert.False(pacer.Yield.StoppedOnBudget);
+            return summary;
+        }
+
+        async Task<long> PlanContentRowsAsync()
+        {
+            await using var count = new NpgsqlCommand("SELECT COUNT(*) FROM collect.plan_content", connection);
+            return (long)(await count.ExecuteScalarAsync(ct))!;
+        }
+
+        var moving = await PacedPassAsync();
+        Assert.Equal(1L, await PlanContentRowsAsync());
+
+        var idle = await PacedPassAsync();
+        Assert.Equal(1L, await PlanContentRowsAsync());
+
+        Assert.Equal(idle.TablesPurged + 1, moving.TablesPurged);
+    }
 }

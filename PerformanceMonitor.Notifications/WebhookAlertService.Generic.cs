@@ -124,10 +124,10 @@ public partial class WebhookAlertService
         "Not sent: a generic webhook signing key could not be opened, and a signed destination is never sent unsigned.";
 
     /// <summary>
-    /// The signing keys for a generic send to <paramref name="destination"/> (#5998, decision D2): the route's own keys
-    /// when <paramref name="routeId"/> names the route whose generic URL it is, the settings row's keys when it is the
-    /// settings row's generic URL, and otherwise the keys of the route whose generic URL it is. None when no key is set.
-    /// A route URL is never signed with the settings row's keys.
+    /// The signing keys for a generic send to <paramref name="destination"/> (#5998): the route's own keys when
+    /// <paramref name="routeId"/> names the route whose generic URL it is, the settings row's keys when it is the settings
+    /// row's generic URL, otherwise the keys of the route whose generic URL it is. None when no key is set. A route URL
+    /// is never signed with the settings row's keys.
     /// </summary>
     internal static WebhookSigningKeys GenericSigningFor(IAlertSettings settings, int? routeId, string? destination)
     {
@@ -169,12 +169,11 @@ public partial class WebhookAlertService
                     .Any(r => r is not null && string.Equals(target, r.GenericUrl?.Trim(), StringComparison.Ordinal)));
     }
 
-    /// <summary>Whether the generic headers go to <paramref name="routeUrl"/> (#5366): it has the same scheme, host
-    /// and port as <paramref name="genericUrl"/>, and its path is the generic path or continues it at a "/"
-    /// boundary, so "/alerts" covers "/alerts" and "/alerts/team-a" but not "/alerts2" or "/other". Paths compare
-    /// case-sensitively after URI parsing; the query string is ignored. A generic URL whose path is "/" covers
-    /// only a route whose path is exactly "/", and a route path containing %2F or %5C (any case) matches nothing.
-    /// Text that is not an absolute URL matches nothing, not even itself.</summary>
+    /// <summary>Whether the generic headers go to <paramref name="routeUrl"/> (#5366): same scheme, host and port as
+    /// <paramref name="genericUrl"/>, and a path that is the generic path or continues it at a "/" boundary ("/alerts"
+    /// covers "/alerts" and "/alerts/team-a", not "/alerts2"). Paths compare case-sensitively after URI parsing and the
+    /// query is ignored. A generic path of "/" covers only a route path of exactly "/", and a route path containing %2F or
+    /// %5C (any case) matches nothing. Text that is not an absolute URL matches nothing.</summary>
     internal static bool HeadersApplyTo(string? routeUrl, string? genericUrl)
     {
         if (!Uri.TryCreate(routeUrl?.Trim(), UriKind.Absolute, out var a) || !Uri.TryCreate(genericUrl?.Trim(), UriKind.Absolute, out var b))
@@ -215,55 +214,15 @@ public partial class WebhookAlertService
         RecordChannelFailure(NotificationRouter.GenericChannel, entries, error);
 
     /// <summary>
-    /// Substitutes the alert's values into the operator's JSON body template. Every placeholder expands to
-    /// JSON-ESCAPED text: the tokens sit inside JSON string literals in the template
-    /// (<c>"server": "{{server}}"</c>), so a server name, wait type, or error message containing a quote or
-    /// backslash would otherwise terminate the literal early and corrupt — or inject into — the posted JSON.
-    /// The escaping goes through <see cref="JsonSerializer"/> (see <see cref="EscapeForJson"/>) — NOT
-    /// <c>JsonEncodedText.Encode</c>, which throws on the lone surrogates SQL Server names can carry — and the
-    /// two surrounding quotes are stripped to leave exactly the escaped INNER text a token inside a literal needs.
-    /// <para>
-    /// #2302: the three automation tokens are the exception, and two of them deliberately BYPASS the
-    /// escaping. <c>{{context_json}}</c> / <c>{{incidents_json}}</c> are raw JSON VALUES substituted
-    /// unquoted (<c>"context": {{context_json}}</c>) — escaping them would turn structure back into the
-    /// flattened string the token exists to replace. Their shape is the SAME
-    /// <see cref="AlertContextSerializer"/> projection persisted as the alert-history ContextJson, so a
-    /// consumer parses one shape whether it reads the webhook or the history row — except that code-block
-    /// bodies and remediation payloads are redacted first (<see cref="RedactForWebhook"/>): the copy-paste
-    /// T-SQL follows the same never-on-a-webhook rule as every other channel here. <c>{{dedup_key}}</c> is
-    /// an ordinary escaped string carrying the same key the PagerDuty channel derives — including its
-    /// stable metric+server fallback when an alert has no incident — so tickets correlate across channels.
-    /// A template that quotes a raw token anyway produces malformed JSON and is caught by the caller's
-    /// well-formedness check, surfacing as a config error rather than a silent bad post.
-    /// </para>
-    /// <para>
-    /// #2710: <c>{{resource_name}}</c> / <c>{{database}}</c> are ordinary escaped strings, empty when the
-    /// alert carries no fingerprintable incident — a template author already has the same data via
-    /// <c>{{incidents_json}}</c>, but these two save hand-parsing JSON for the common case of one
-    /// Datadog-shaped <c>resource_name:</c> tag. Same "first incident" derivation as every other channel
-    /// here (<see cref="DeriveResourceName"/> / <see cref="DeriveResourceDatabase"/>). <c>{{triage_url}}</c>
-    /// is likewise an ordinary escaped string — the SAME computed triage-page link the Teams/Slack/PagerDuty
-    /// channels carry (<see cref="TriageLink.Build"/>), empty when no <see cref="IAlertSettings.TriageBaseUrl"/>
-    /// is configured, so a template using it stays well-formed either way.
-    /// </para>
-    /// <para>
-    /// #3297: <c>{{detail}}</c> is the alert's flat prose detail — what happened and the operator action
-    /// that clears it — as an ordinary escaped string, empty when the alert carries no prose over and above
-    /// its structured context. It ALSO leads <c>{{context}}</c>: the default template and every template an
-    /// operator already saved carry <c>{{context}}</c> and none of them can carry a token that did not
-    /// exist when they were written, so a token alone would have left every existing generic-channel
-    /// deployment still dropping the detail. <c>{{detail}}</c> exists on top of that for a template that
-    /// needs the prose on its own — mapped into a ticket body field, say — rather than mixed with the
-    /// flattened structure.
-    /// </para>
-    /// <para>
-    /// #5821: <c>{{investigation_json}}</c> is the investigation request the alert opened or joined (Darling and, since #5820, Lite), as one
-    /// JSON object the caller has already composed and masked at <c>mcp.dataDetail</c>. It is the one token whose
-    /// rendering follows where the template puts it: unquoted (<c>"investigation": {{investigation_json}}</c>) it is the
-    /// raw object, and inside a string literal (<c>"investigation": "{{investigation_json}}"</c>) it is that object's text,
-    /// JSON-escaped, so both templates post well-formed JSON. With no request (no agent route, a muted alert, a report,
-    /// a recovery, a route at its limit) it is the empty string: <c>""</c> bare, nothing inside quotes.
-    /// </para>
+    /// Substitutes the alert's values into the operator's JSON body template. Placeholders expand to JSON-escaped text, so
+    /// a server name or message cannot break out of the literal or inject into the posted JSON (<see cref="EscapeForJson"/>).
+    /// <para>#2302: <c>{{context_json}}</c> and <c>{{incidents_json}}</c> are raw unquoted values, with code blocks and
+    /// remediation redacted first (<see cref="RedactForWebhook"/>). Quoting one gives malformed JSON, reported as a config
+    /// error.</para>
+    /// <para>#2710: <c>{{resource_name}}</c>, <c>{{database}}</c> and <c>{{triage_url}}</c> are empty when not available.</para>
+    /// <para>#3297: <c>{{detail}}</c> also leads <c>{{context}}</c>, for templates saved without it.</para>
+    /// <para>#5821: <c>{{investigation_json}}</c> is masked at <c>mcp.dataDetail</c>, raw when unquoted and escaped text
+    /// inside a string, empty when there is no request.</para>
     /// </summary>
     internal static string BuildGenericPayload(
         string metricName,
@@ -349,9 +308,9 @@ public partial class WebhookAlertService
 
     /// <summary>
     /// #6718: the generic webhook's <c>{{dedup_key}}</c> for an alert: the serverId-else-serverName identity and the default
-    /// <c>autoResolve = false</c> (#5469), so the paired-edge and per-replica rules never apply to it. The one place that
-    /// derivation lives. The fan-out calls it once on the delivery-filtered context and hands the result to the post and back
-    /// to the deliverer, so the resolution renders that value rather than deriving its own.
+    /// <c>autoResolve = false</c> (#5469), so the paired-edge and per-replica rules never apply. The fan-out calls it once
+    /// on the delivery-filtered context and hands the result to the post and back to the deliverer, so the resolution
+    /// renders that value.
     /// </summary>
     internal static string DeriveGenericDedupKey(string serverId, string serverName, string metricName, AlertContext? context) =>
         DerivePagerDutyDedupKey(string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, context);
@@ -402,14 +361,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Every token <see cref="BuildGenericPayload"/> substitutes, in the order the matcher tries them.
-    /// <para>context_json before context: alternation is ordered, and while the closing <c>}}</c> would
-    /// force a backtrack to the right answer anyway, longest-first means correctness never leans on it.</para>
-    /// <para>A LIST, and the matcher is built from it, because both apps' Settings windows print the token
-    /// set as help text and an operator cannot use a token they never learn exists. That help text has now
-    /// drifted twice — #2710 added <c>triage_url</c> to Darling's list and not Lite's, and #3297 added
-    /// <c>detail</c> to neither — so <c>Lite.Tests.GenericWebhookTests</c> checks both windows against this
-    /// list rather than against a second copy of it that would be free to drift the same way.</para>
+    /// Every token <see cref="BuildGenericPayload"/> substitutes, in match order (<c>context_json</c> before
+    /// <c>context</c>). Both Settings windows print it as help text, checked by <c>Lite.Tests.GenericWebhookTests</c>.
     /// </summary>
     internal static readonly string[] GenericBodyTokens =
     {
@@ -423,12 +376,10 @@ public partial class WebhookAlertService
             System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
-    /// Flattens the structured alert context into one plain-text line for <c>{{context}}</c> — the generic
-    /// endpoint has no card schema to render into. Follows the Teams/Slack rule: remediation T-SQL is never
-    /// inlined, it points at the email / in-app dialog.
-    /// <para>#3297: <paramref name="prose"/>, the alert's flat detail, leads the line when present. A
-    /// prose-only alert used to render this as the bare "Sent by ..." boilerplate — the whole alert body
-    /// reduced to a signature.</para>
+    /// Flattens the structured alert context into one plain-text line for <c>{{context}}</c>, since the generic endpoint
+    /// has no card schema. Remediation T-SQL is never inlined, as on Teams and Slack.
+    /// <para>#3297: <paramref name="prose"/>, the alert's flat detail, leads the line when present, so a prose-only alert
+    /// does not render as the bare "Sent by ..." signature.</para>
     /// </summary>
     private static string RenderContextForTemplate(AlertContext? context, AlertBranding branding, string? prose = null)
     {
@@ -475,17 +426,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// The webhook posture applied to structure (#2302 review catch): every channel in this file replaces
-    /// copy-paste remediation T-SQL with <see cref="TsqlWebhookHint"/> before anything leaves the process —
-    /// Teams, Slack, PagerDuty's custom_details, and this channel's own <c>{{context}}</c> flattening — and
-    /// a raw-JSON token is not an exception. Code-block items keep their heading and the flag (so a consumer
-    /// can see a remediation EXISTS) but carry the hint as their body and no <c>Remediation</c> payload; the
-    /// typed payload is likewise stripped from every item defensively. Returns a COPY — the same context
-    /// instance flows on to the other channels, and mutating it here would redact their email too.
-    /// <para>#3297: this covers the STRUCTURED context, which is the whole of what it has ever protected —
-    /// generated <c>FactRemediation</c> payloads. An alert's flat prose detail is delivered verbatim and
-    /// deliberately; see <see cref="AlertDetailText"/> for why, and for the pin that keeps a generated
-    /// command out of it.</para>
+    /// Replaces remediation T-SQL with <see cref="TsqlWebhookHint"/> before anything leaves the process (#2302) and strips
+    /// the typed payload. Returns a copy, so other channels keep theirs. #3297: covers structured context only, the prose
+    /// detail goes verbatim (<see cref="AlertDetailText"/>).
     /// </summary>
     private static AlertContext RedactForWebhook(AlertContext context)
     {
@@ -532,19 +475,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Escapes a value for interpolation INSIDE a JSON string literal — the escaped inner text, without the
-    /// surrounding quotes. HTML-sensitive and non-ASCII characters escape to <c>\uXXXX</c>; over-escaping is
-    /// still valid JSON and keeps the payload ASCII-safe.
-    /// <para>
-    /// Uses <see cref="JsonSerializer"/> rather than <see cref="JsonEncodedText.Encode(string)"/> deliberately:
-    /// SQL Server nvarchar/sysname can hold a LONE SURROGATE (e.g. an object or login name containing
-    /// <c>NCHAR(0xD800)</c>, or a RAISERROR message), and <c>JsonEncodedText.Encode</c> THROWS
-    /// <see cref="ArgumentException"/> on invalid UTF-16 — which would let a low-privileged user drop the
-    /// generic webhook for the very incident they cause while email/Teams/Slack (which use
-    /// <c>JsonSerializer</c>) still deliver. The serializer relaxes invalid UTF-16 to U+FFFD and never throws,
-    /// matching the sibling channels. The result is a quoted JSON string; strip the two surrounding quotes to
-    /// get the inner text a token inside a literal needs.
-    /// </para>
+    /// The escaped inner text of a JSON string literal.
+    /// <para>Uses <see cref="JsonSerializer"/>, not <see cref="JsonEncodedText.Encode(string)"/>, which throws on a lone
+    /// surrogate: a low-privileged user can put one in a name and so drop the webhook for the incident they cause.</para>
     /// </summary>
     private static string EscapeForJson(string? value)
     {
@@ -553,11 +486,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Validates the generic channel's headers JSON + body template without sending anything — for the
-    /// settings windows' Save path, so a typo is caught where the operator can fix it rather than silently
-    /// dropping every future alert. Returns null when the config is usable, else the error to show.
-    /// Both inputs are optional: empty headers mean "no custom headers", an empty template means
-    /// <see cref="DefaultGenericBodyTemplate"/>.
+    /// Validates the generic channel's headers JSON and body template without sending, for the settings windows' Save path.
+    /// Returns null when the config is usable, else the error to show. Empty headers mean no custom headers, and an empty
+    /// template means <see cref="DefaultGenericBodyTemplate"/>.
     /// </summary>
     public static string? ValidateGenericConfig(string? headersJson, string? bodyTemplate)
     {
@@ -580,12 +511,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// The stand-in context Save-time validation and the settings Test send render the raw tokens with.
-    /// Its serialization is guaranteed to contain double quotes (every JSON property name carries them),
-    /// so quoting a raw token in a template breaks <see cref="IsWellFormedJson"/> at Save/Test — where
-    /// the operator can see and fix it — instead of validating clean against the trivial <c>{}</c> and
-    /// failing silently into the log on the first deadlock alert with real structure. One incident, so
-    /// <c>{{incidents_json}}</c> is exercised the same way.
+    /// The stand-in context Save-time validation and the settings Test send render the raw tokens with. Its serialization
+    /// always contains double quotes (every JSON property name carries them), so quoting a raw token in a template fails
+    /// <see cref="IsWellFormedJson"/> at Save/Test instead of validating clean against <c>{}</c> and failing silently on
+    /// the first real alert. One incident, so <c>{{incidents_json}}</c> is exercised the same way.
     /// </summary>
     internal static AlertContext ValidationStandInContext() => new()
     {
@@ -604,10 +533,9 @@ public partial class WebhookAlertService
     };
 
     /// <summary>
-    /// True when the text is the built-in default body template (newline-insensitive), or empty. The settings
-    /// windows pre-fill the body box with <see cref="DefaultGenericBodyTemplate"/> when nothing is stored, so
-    /// Save uses this to persist the empty "use the default" sentinel instead of freezing a copy of today's
-    /// default — which would otherwise lock that operator out of future default improvements.
+    /// True when the text is the built-in default body template (newline-insensitive), or empty. The settings windows
+    /// pre-fill the body box with <see cref="DefaultGenericBodyTemplate"/>, so Save persists the empty "use the default"
+    /// sentinel instead of a frozen copy that would lock the operator out of default improvements.
     /// </summary>
     public static bool IsDefaultBodyTemplate(string? text)
     {
@@ -621,11 +549,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// True when the generic webhook would send credentials in the clear: an <c>http://</c> (not https) URL
-    /// carrying at least one header — the headers hold the <c>Authorization</c> bearer token, which a plaintext
-    /// POST exposes to anyone on the path. The settings windows use this to prompt a non-blocking confirm at
-    /// Save/Test (it is NOT blocked: a plaintext POST to a trusted LAN listener is legitimate). Returns false
-    /// for https, for a headerless http URL, and for a URL that does not parse (the send surfaces its own error).
+    /// True when the generic webhook would send credentials in the clear: an <c>http://</c> URL carrying at least one
+    /// header (the headers hold the <c>Authorization</c> bearer token). The settings windows use it for a non-blocking
+    /// confirm at Save/Test, because a plaintext POST to a trusted LAN listener is legitimate. False for https, for a
+    /// headerless http URL, and for a URL that does not parse (the send surfaces its own error).
     /// </summary>
     public static bool IsCleartextHttpWithHeaders(string? url, string? headersJson)
     {
@@ -641,9 +568,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Parses the operator's headers JSON object into request headers. An empty/whitespace value is valid
-    /// (no custom headers). Malformed JSON, a non-object root, or a non-string value returns false with a
-    /// clear message the caller reports — the alert loop never sees an exception.
+    /// Parses the operator's headers JSON object into request headers. Empty or whitespace is valid (no custom headers).
+    /// Malformed JSON, a non-object root, or a non-string value returns false with a message the caller reports, so the
+    /// alert loop never sees an exception.
     /// </summary>
     internal static bool TryParseHeaders(
         string? headersJson,
@@ -714,9 +641,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Validates the substituted body before it goes on the wire, so a typo in the operator's template is
-    /// reported as a config error (in the settings test, or the channel's health) rather than as an opaque
-    /// 400 from the endpoint.
+    /// Validates the substituted body before it goes on the wire, so a template typo is reported as a config error (in the
+    /// settings test, or the channel's health) and not as an opaque 400 from the endpoint.
     /// </summary>
     private static bool IsWellFormedJson(string payload, out string? error)
     {

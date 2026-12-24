@@ -21,11 +21,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// The start-up and <c>--validate-config</c> checks for agent dispatch (#6263, part of #5632): setups where
 /// <c>mcp.allowInvestigations</c> is on but no agent can work. One pure decision, so the service log and the CLI verb
-/// say the same thing. A <see cref="AgentDispatchSeverity.Warning"/> is a setup that cannot serve an agent as written. A
-/// <see cref="AgentDispatchSeverity.Note"/> is a setup that works but will open no request yet. Each message says
-/// what to change. Nothing here changes how the service starts or what <c>--validate-config</c> exits with: every one of
-/// these configs ran before this check existed (writes win and dispatch is simply not served), so an upgrade must not
-/// start failing on them. The tools stay off or served exactly as <see cref="DarlingMcpWritePolicy"/> decides.
+/// agree. A <see cref="AgentDispatchSeverity.Warning"/> is a setup that cannot serve an agent as written, and a
+/// <see cref="AgentDispatchSeverity.Note"/> works but will open no request yet. Nothing here changes how the service starts or
+/// what <c>--validate-config</c> exits with, so an upgrade does not start failing. Tools stay as <see cref="DarlingMcpWritePolicy"/> decides.
 /// </summary>
 internal static class DarlingAgentDispatchChecks
 {
@@ -57,9 +55,7 @@ internal static class DarlingAgentDispatchChecks
         "mcp.allowInvestigations is on, but no enabled notification route has an agent level above Off, so no alert " +
         "opens a request. In the Viewer's route editor, set Agent investigation to Investigate (or higher) on a route.";
 
-    /// <summary>
-    /// The findings for these settings.
-    /// </summary>
+    /// <summary>The findings for these settings.</summary>
     /// <param name="mcp">The <c>mcp</c> section.</param>
     /// <param name="mcpEnabled">Whether the MCP server runs: the store's switch once it exists, else <c>mcp.enabled</c>.</param>
     /// <param name="bearerToken">The resolved MCP bearer token; empty or null when none is set.</param>
@@ -193,11 +189,9 @@ internal static class DarlingAgentDispatchChecks
         return same;
     }
 
-    /// <summary>Every MCP token value an operator has given out (#7023): the legacy token when one is set, then each named <c>mcp.tokens</c>
-    /// entry whose value can be read, whatever its role and even when <see cref="DarlingMcpTokenSet.Check"/> refuses it (a role typo, a bad
-    /// <c>dataDetail</c>, a duplicate name, two entries reading the same secret). Refusing an entry stops the MCP host from serving it; it does
-    /// not take the value back from the person who holds it, and that person could otherwise sign in to the web as a person, as the legacy
-    /// token's holder could not (#6265). Values are never logged.</summary>
+    /// <summary>Every MCP token value an operator has given out (#7023): the legacy token, then each named <c>mcp.tokens</c> entry whose
+    /// value can be read, even when <see cref="DarlingMcpTokenSet.Check"/> refuses it. Refusing an entry stops the MCP host serving it but
+    /// does not take the value back from its holder, who could otherwise sign in to the web as a person (#6265). Values are never logged.</summary>
     internal static List<string> ResolveAllTokens(McpConfig mcp)
     {
         var values = new List<string>();

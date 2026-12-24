@@ -18,65 +18,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store reads behind <c>get_query_store_clutter</c> (#3797) — four arms over rows the collectors already
-/// write, and not one new query against a monitored server. The maintainer's design intent, verbatim spirit:
-/// <i>some sort of view of Query Store clutter; not a new query — analyse what we've already collected.</i>
-///
-/// <para><b>Here rather than in the service's <c>Mcp/</c> folder</b>, beside the <c>DarlingPg*Reader</c>
-/// family and for the reason that family moved (#2530): three surfaces answer this question — the MCP tool,
-/// the web server tab that reads it, and the WPF Viewer, which has no route to the service and runs these
-/// statements in process. The alternative is a second copy of four statements carrying a window floor, a
-/// discrete-percentile definition that has to agree with the C# beside it, and a replica gate read off one
-/// engine bit; the copy that drifts is never the one being read.</para>
-///
-/// <para><b>Why four separate statements rather than one composite.</b> Each arm has its own honest grain
-/// and its own retention. Read cost is per DATABASE per collector RUN and lives in <c>collection_log</c>
-/// (weeks of retention, small); plan churn is per DATABASE per plan and lives in <c>query_store_stats</c>
-/// (the raw tier, dropped at four days when the rollups are armed, large); configuration is per DATABASE
-/// per hourly capture in <c>query_store_health</c>; the overhead proxy is per SERVER and lives in
-/// <c>wait_stats</c> (raw tier) and <c>memory_clerks</c>. A single statement would have to pick one grain
-/// and one reach and would lie about the other three. The tool composes them and says, per arm, what span
-/// was actually observed.</para>
-///
-/// <para><b>Every statement takes <c>server_id = ANY($1::int[])</c>, deliberately.</b> The same text serves
-/// the one-server read (a one-element array) and the opt-in fleet read (every enabled SQL Server target), so
-/// the fleet reference is computed by the SAME arithmetic as the number it is a reference for — a second
-/// statement for the fleet would be a second definition of the statistic, and two definitions drift.
-/// <c>percentile_disc</c> throughout, never <c>percentile_cont</c>: a discrete percentile is a value some
-/// run really had, and it side-steps PostgreSQL's missing <c>round(double precision, integer)</c>
-/// (<c>DarlingOversizedPlanBacklogReader</c>'s reasoning).</para>
-///
-/// <para><b>What the read-cost arm can and cannot say, restated from V80.</b> <c>collection_log</c> keeps
-/// only the SLOWEST item of each fan-out run (<c>slowest_item</c> / <c>slowest_item_ms</c> /
-/// <c>fanout_item_count</c>, <c>PgMigrations</c> V80, #2472): the per-database distribution was declined
-/// as a hypertable at ~10% of <c>collection_log</c>'s volume forever. So this arm ranks databases by how
-/// OFTEN and by how MUCH they were the slowest, not by a per-database series that does not exist. The
-/// share arithmetic is <c>get_collection_health</c>'s (#3502): <c>slowest_item_ms / duration_ms</c> is the
-/// slowest item's share of the whole pass, and it is the width-versus-concentration verdict; a share near
-/// 100% is one database owning the pass. The cross-database ratio this reader adds — this database's median
-/// slowest cost against the pooled median of every OTHER database's slowest cost on the same server — is a
-/// different quantity from <c>get_collection_health</c>'s <c>dominance</c> (slowest × items / run), and the
-/// tool names it so it cannot be read as that one.</para>
-///
-/// <para><b>Plan churn counts <c>plan_id</c>, not <c>query_plan_hash</c>.</b> Three reasons, each sufficient.
-/// <c>plan_id</c> is the identity <c>MAX_PLANS_PER_QUERY</c> caps, so plans-per-query against that cap is
-/// the same unit on both sides; it is the key <c>query_store_plan_map</c> holds one row per, so distinct plans
-/// here is the number the plan dimension grows by; and it is in
-/// <c>idx_query_store_stats_server_db_query_plan_time</c> (<c>PgTableTuning</c>), so the whole arm is an
-/// index-only walk of one server's rows where a hash-keyed count would fetch every heap row in the window.
-/// A shape hash collapses parameter-sniffed recompiles into one value and would UNDER-count exactly the
-/// churn this arm exists to see (<c>PayloadDimensions</c>' first reason for not keying the dim on it).</para>
-///
-/// <para><b>Replicas are excluded by architecture, read off the engine's own bit.</b>
-/// <c>readonly_reason &amp; 8</c> is SQL Server saying "read-only BECAUSE this database is a readable
-/// secondary" — the mechanism-agnostic flag (AG, RDS read replica, geo-secondary alike) that
-/// <c>QueryStoreCollector</c>'s enumeration already gates on (<c>readonly_reason &amp; 8 = 0</c>, #1558),
-/// which is why a replica has no <c>query_store_stats</c> rows and no fan-out runs to begin with. The
-/// health row still exists for it, and the tool reads the bit off that row rather than off
-/// <c>server_properties.ag_replica_role</c>, which only knows Always On (<c>'Secondary'</c>) and reads
-/// <c>'Standalone'</c> on an RDS read replica. The topology ruling (2026-09-20): a replica's Query Store is
-/// its primary's, its READ_ONLY is by design and never a defect, and any QS-shaped finding excludes it
-/// with the reason on the row.</para>
+/// The store reads behind <c>get_query_store_clutter</c> (#3797), shared by the MCP tool, web tab and Viewer (#2530).
+/// Four statements because each arm has its own grain and retention. All take <c>server_id = ANY($1::int[])</c>.
+/// <para><c>collection_log</c> keeps only the SLOWEST item per fan-out run (#2472), so databases are ranked by that.
+/// Plan churn counts <c>plan_id</c>, the thing <c>MAX_PLANS_PER_QUERY</c> caps, not <c>query_plan_hash</c>.</para>
+/// <para>Replicas are excluded by <c>readonly_reason &amp; 8</c> (#1558): their Query Store is the primary's, so READ_ONLY
+/// there is no defect, and <c>ag_replica_role</c> misses an RDS read replica.</para>
 /// </summary>
 public static class DarlingQueryStoreClutterReader
 {
@@ -95,17 +42,16 @@ public static class DarlingQueryStoreClutterReader
 
     /* ─────────────────────────── rows ─────────────────────────── */
 
-    /// <summary>One database's read-cost figures on one server: how often it was the slowest item of a
-    /// <c>query_store</c> fan-out run, and how expensive it was when it was.</summary>
-    /// <param name="RunsObserved">Fan-out runs on this SERVER in the window (the denominator, identical on every row of a server).</param>
+    /// <summary>One database's read-cost figures on one server, over <c>query_store</c> fan-out runs.</summary>
+    /// <param name="RunsObserved">Fan-out runs on this SERVER in the window (the denominator).</param>
     /// <param name="RunsSlowest">Runs on which THIS database was <c>slowest_item</c>.</param>
     /// <param name="SlowestItemMsP50">Discrete median of <c>slowest_item_ms</c> over those runs.</param>
     /// <param name="SlowestItemMsP95">Discrete 95th percentile of the same.</param>
     /// <param name="RunDurationMsP50">Discrete median of the whole run's <c>duration_ms</c> over those runs, for scale.</param>
-    /// <param name="SlowestSharePctP50">Discrete median of <c>100 × slowest_item_ms / duration_ms</c> over those runs — the slowest item's share of the pass (#3502's verdict figure).</param>
+    /// <param name="SlowestSharePctP50">Discrete median of <c>100 × slowest_item_ms / duration_ms</c> over those runs (#3502).</param>
     /// <param name="FanoutItemsMax">The widest fan-out among those runs.</param>
     /// <param name="LastSlowestAt">The newest run on which it was slowest.</param>
-    /// <param name="OthersSlowestItemMsP50">Discrete median of <c>slowest_item_ms</c> pooled over every run on which a DIFFERENT database was slowest; null when no other database was ever slowest.</param>
+    /// <param name="OthersSlowestItemMsP50">Median where a DIFFERENT database was slowest, null when none was.</param>
     public sealed record ReadCostRow(
         int ServerId, string DatabaseName, int RunsObserved, int RunsSlowest,
         int SlowestItemMsP50, int SlowestItemMsP95, int RunDurationMsP50, double SlowestSharePctP50,
@@ -114,8 +60,8 @@ public static class DarlingQueryStoreClutterReader
     /// <summary>One database's plan-churn figures on one server over the window's raw <c>query_store_stats</c>.</summary>
     /// <param name="CollectionsObserved">Distinct <c>collection_time</c> values that carried rows for this database.</param>
     /// <param name="PlansPerQueryP95">Discrete 95th percentile, over the database's queries, of distinct plans per query.</param>
-    /// <param name="PlansSeenOnce">Plans whose rows appear under exactly ONE collection_time — the one-shot population.</param>
-    /// <param name="PlansFirstSeenAfterFirstCollection">Plans whose earliest sighting is later than the database's first collection in the window — arrivals inside the window.</param>
+    /// <param name="PlansSeenOnce">Plans whose rows appear under exactly ONE collection_time.</param>
+    /// <param name="PlansFirstSeenAfterFirstCollection">Plans first sighted after the database's first collection in the window.</param>
     public sealed record PlanChurnRow(
         int ServerId, string DatabaseName, DateTime FirstCollection, DateTime LastCollection, int CollectionsObserved,
         int DistinctQueries, int DistinctPlans, int PlansPerQueryP95, int PlansPerQueryMax,
@@ -127,11 +73,9 @@ public static class DarlingQueryStoreClutterReader
     /// </summary>
     public sealed record PlanChurnP95Row(int ServerId, string DatabaseName, int PlansPerQueryP95);
 
-    /// <summary>The newest <c>query_store_health</c> capture per database inside the window, with the
-    /// capture's own stamp so the tool can say how old "latest" is.</summary>
-    /// <param name="QueryCaptureMode">The <c>query_capture_mode_desc</c> spelling verbatim (<c>ALL</c> /
-    /// <c>AUTO</c> / <c>CUSTOM</c> / <c>NONE</c>), or null on a row captured before the V137 rung (#3796)
-    /// created the column — null means NEVER ASKED, never <c>NONE</c>.</param>
+    /// <summary>The newest <c>query_store_health</c> capture per database inside the window.</summary>
+    /// <param name="QueryCaptureMode">The <c>query_capture_mode_desc</c> spelling verbatim, or null on a row captured
+    /// before V137 (#3796): null means never asked, never <c>NONE</c>.</param>
     public sealed record ConfigRow(
         int ServerId, string DatabaseName, string ActualState, string DesiredState, int ReadonlyReason,
         long CurrentStorageMb, long MaxStorageMb, string SizeBasedCleanupMode,
@@ -143,21 +87,20 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>One <c>QDS_*</c> wait type's stored deltas summed over the window on one server.</summary>
-    /// <param name="WaitMsTotal">Every row's <c>delta_wait_time_ms</c> summed — the window's total.</param>
-    /// <param name="RatedWaitMs">The same sum over rows whose <c>sample_interval_seconds &gt; 0</c> — the rows a rate can be formed from.</param>
-    /// <param name="MeasuredSeconds">Sum of <c>sample_interval_seconds</c> over those rated rows — the measured span the rate divides by.</param>
-    /// <param name="RowsWithoutInterval">Pre-V127 rows (<c>sample_interval_seconds IS NULL</c>): their delta is in the total, not in the rate.</param>
-    /// <param name="RowsUnknowable">Rows stored (0, 0) — a restart, a counter reset, a gap past the policy; counted, never rated.</param>
+    /// <param name="WaitMsTotal">Every row's <c>delta_wait_time_ms</c> summed.</param>
+    /// <param name="RatedWaitMs">The same sum over rows whose <c>sample_interval_seconds &gt; 0</c>, the rows a rate can be formed from.</param>
+    /// <param name="MeasuredSeconds">Sum of <c>sample_interval_seconds</c> over those rated rows.</param>
+    /// <param name="RowsWithoutInterval">Pre-V127 rows (<c>sample_interval_seconds IS NULL</c>): in the total, not in the rate.</param>
+    /// <param name="RowsUnknowable">Rows stored (0, 0) after a restart, counter reset or gap: counted, never rated.</param>
     public sealed record QdsWaitRow(
         int ServerId, string WaitType, long WaitMsTotal, long WaitingTasksTotal, long RatedWaitMs, long MeasuredSeconds,
         int RowsObserved, int RowsWithoutInterval, int RowsUnknowable, DateTime FirstObserved, DateTime LastObserved);
 
-    /// <summary>The Query Store memory clerk over the window on one server, beside the fact that decides
-    /// whether its absence means anything.</summary>
-    /// <param name="LatestCapture">The newest <c>memory_clerks</c> capture of ANY clerk in the window — null when the collector wrote nothing.</param>
+    /// <summary>The Query Store memory clerk over the window on one server.</summary>
+    /// <param name="LatestCapture">The newest <c>memory_clerks</c> capture of ANY clerk, null when the collector wrote nothing.</param>
     /// <param name="Captures">Distinct captures in the window.</param>
-    /// <param name="LatestMemoryMb">The clerk's <c>memory_mb</c> on its newest capture in the window, null when it never appeared.</param>
-    /// <param name="LatestClerkCapture">When that newest appearance was; compare to <see cref="LatestCapture"/> — an older stamp means the clerk has since dropped out of the collector's top 25.</param>
+    /// <param name="LatestMemoryMb">The clerk's <c>memory_mb</c> on its newest appearance, null when it never appeared.</param>
+    /// <param name="LatestClerkCapture">Older than <see cref="LatestCapture"/> means it dropped out of the top 25.</param>
     /// <param name="MaxMemoryMb">The clerk's largest value in the window.</param>
     /// <param name="ClerkSamples">Captures on which the clerk appeared.</param>
     public sealed record ClerkRow(
@@ -166,16 +109,9 @@ public static class DarlingQueryStoreClutterReader
     /* ─────────────────────────── (a) read cost ─────────────────────────── */
 
     /// <summary>
-    /// Per (server, database): how often and by how much the database was the slowest item of a
-    /// <c>query_store</c> fan-out run in the window. Runs with no fan-out (<c>fanout_item_count IS NULL</c> —
-    /// a plain run, or an enumeration that yielded no items, which is every run on a replica) are not runs
-    /// this arm can say anything about and are excluded from the denominator on purpose; a zero-duration
-    /// run is excluded so the share has a denominator. The <c>others</c> CTE pools the OTHER databases'
-    /// slowest costs on the same server so the tool can publish this database's median against theirs.
-    /// $1 server_id array, $2/$3 window (naive UTC), $4 collector name, $5 the chosen databases (#5244: one text[], NULL
-    /// for every database). The databases narrow the FINAL per-database rows only: <c>per_server</c> (the run denominator)
-    /// and <c>others</c> (the pool the median is compared against) read every run, so a database's numbers do not move
-    /// with the selection.
+    /// Per (server, database): how often and by how much it was the slowest item of a <c>query_store</c> fan-out run.
+    /// Non-fan-out and zero-duration runs are excluded. $1 server_id[], $2/$3 window (naive UTC), $4 collector, $5 databases.
+    /// The databases narrow only the final rows, so a database's numbers do not move with the selection (#5244).
     /// </summary>
     public const string ReadCostSql = """
         WITH runs AS
@@ -285,24 +221,10 @@ public static class DarlingQueryStoreClutterReader
     /* ─────────────────────────── (b) plan churn ─────────────────────────── */
 
     /// <summary>
-    /// Per (server, database): plan cardinality and churn over the window's raw <c>query_store_stats</c> rows.
-    /// Reads the base table, not <c>v_query_store_stats</c>, for the reason <c>get_query_store_top</c> does —
-    /// the raw tier is the only tier that carries <c>plan_id</c>. The statement reads only the columns of
-    /// <c>idx_query_store_stats_server_db_query_plan_time</c>, so the walk can be index-only. It aggregates straight from the
-    /// table (#6808): <c>MIN</c>/<c>MAX</c> per plan and a <c>DISTINCT</c> over (server, database, collection_time), so no
-    /// <c>COUNT(DISTINCT)</c> sorts a materialised copy of every raw row in the window.
-    ///
-    /// <para>The cumulative-interval mechanics make "seen once" mean what the tool says it means: the
-    /// collector re-fetches an OPEN interval every cycle while its <c>last_execution_time</c> advances
-    /// (#1841), so a plan that keeps running is seen under many <c>collection_time</c> values, and a plan
-    /// seen under exactly one is one that ran inside a single collection cycle's span and never again in
-    /// the window — the one-shot population an ad-hoc workload manufactures. "First seen after the first
-    /// collection" is the arrivals: plans whose earliest sighting is later than the database's first
-    /// collection in the window. The store keeps no first-seen stamp (<c>query_store_plan_map</c> holds
-    /// <c>last_seen</c> only), so a plan idle before the window and executed again inside it counts as an
-    /// arrival here; the tool says so.</para>
-    /// $1 server_id array, $2/$3 window (naive UTC), $4 the chosen databases (#5244: one text[], NULL for every database;
-    /// every figure here is per database, so the predicate narrows the source rows).
+    /// Per (server, database): plan cardinality and churn over raw <c>query_store_stats</c> (only raw carries <c>plan_id</c>),
+    /// index-only and without a <c>COUNT(DISTINCT)</c> sort (#6808). An open interval is re-fetched every cycle (#1841), and there
+    /// is no first-seen stamp, so a plan idle before the window counts as an arrival.
+    /// $1 server_id[], $2/$3 window (naive UTC), $4 databases.
     /// </summary>
     public const string PlanChurnSql = RawPlanChurnHead + "\n" + PlanChurnTail;
 
@@ -399,12 +321,9 @@ public static class DarlingQueryStoreClutterReader
         """;
 
     /// <summary>
-    /// #8570: the number of distinct <c>collection_time</c> values that carried rows, per (server, database), over the same window
-    /// and database choice as <see cref="PlanChurnSql"/> ($1 to $4 mean the same). It was the second pass of one statement that read
-    /// the window's index entries twice, one pass after the other. It is its own statement now so
-    /// <see cref="GetPlanChurnAsync"/> can run it beside <see cref="PlanChurnSql"/> on a second connection: on a cold cache the two
-    /// passes' page reads overlap and the call waits for the slower one, not for the sum. The values are the ones the single
-    /// statement produced: <c>COUNT(*)</c> over <c>SELECT DISTINCT server_id, database_name, collection_time</c>.
+    /// #8570: the distinct <c>collection_time</c> values that carried rows, per (server, database), over the window and database
+    /// choice of <see cref="PlanChurnSql"/>. A separate statement so <see cref="GetPlanChurnAsync"/> can run it beside
+    /// <see cref="PlanChurnSql"/> on a second connection: on a cold cache the page reads overlap.
     /// </summary>
     public const string PlanChurnCollectionsSql = """
         SELECT
@@ -447,8 +366,7 @@ public static class DarlingQueryStoreClutterReader
 
     /// <summary>
     /// #9148: <see cref="PlanChurnSql"/> with the whole UTC days <c>[$5, $6)</c> taken from <c>collect.query_store_clutter_plan_daily</c>
-    /// and the rest of the window from raw. A plan's first sighting is the minimum of its daily first sightings and its raw rows, and its
-    /// last sighting the maximum, so every figure from <c>per_plan</c> on is the raw statement's. $1 to $4 mean what they mean there.
+    /// and the rest of the window from raw. First sighting is the minimum and last the maximum over both sources.
     /// </summary>
     public static readonly string PlanChurnClosedDaysSql = $"""
         WITH sightings AS NOT MATERIALIZED
@@ -478,8 +396,8 @@ public static class DarlingQueryStoreClutterReader
 
     /// <summary>
     /// #9148: <see cref="PlanChurnCollectionsSql"/> with the whole UTC days <c>[$5, $6)</c> taken from
-    /// <c>collect.query_store_clutter_collections_daily</c>. A collection belongs to one day and the raw ranges hold no served day, so the
-    /// daily counts and the raw distinct count add up to the raw statement's count.
+    /// <c>collect.query_store_clutter_collections_daily</c>. A collection belongs to one day and the raw ranges hold no served day,
+    /// so the counts add up.
     /// </summary>
     public static readonly string PlanChurnCollectionsClosedDaysSql = $"""
         SELECT
@@ -510,11 +428,9 @@ public static class DarlingQueryStoreClutterReader
         """;
 
     /// <summary>
-    /// #9173: <see cref="PlanChurnClosedDaysSql"/> with whole hours as well. $5 to $8 are the served range: the hours <c>[$5, $6)</c> from
-    /// <c>collect.query_store_clutter_plan_hourly</c>, the whole UTC days <c>[$6, $7)</c> from the daily table, and the hours <c>[$7, $8)</c>
-    /// from the hourly table; raw is read below $5 and from $8 on. With no served day $6 = $7, and the hours are one range. Every figure
-    /// from <c>per_plan</c> on is the raw statement's, because the first sighting is a minimum and the last a maximum over parts that do not
-    /// overlap.
+    /// #9173: <see cref="PlanChurnClosedDaysSql"/> with whole hours as well. $5 to $8 are the served range: hours <c>[$5, $6)</c> from
+    /// <c>collect.query_store_clutter_plan_hourly</c>, whole UTC days <c>[$6, $7)</c> from the daily table, hours <c>[$7, $8)</c>
+    /// from the hourly table. Raw is read below $5 and from $8 on. With no served day $6 = $7.
     /// </summary>
     public static readonly string PlanChurnClosedHoursSql = $"""
         WITH sightings AS NOT MATERIALIZED
@@ -557,9 +473,8 @@ public static class DarlingQueryStoreClutterReader
         """ + "\n" + PlanChurnTail;
 
     /// <summary>
-    /// #9173: <see cref="PlanChurnCollectionsClosedDaysSql"/> with whole hours as well ($5 to $8 as in <see cref="PlanChurnClosedHoursSql"/>). A
-    /// collection belongs to one hour and one day and the raw ranges hold no served hour or day, so the hourly counts, the daily counts and the
-    /// raw distinct count add up to the raw statement's count.
+    /// #9173: <see cref="PlanChurnCollectionsClosedDaysSql"/> with whole hours as well ($5 to $8 as in <see cref="PlanChurnClosedHoursSql"/>).
+    /// A collection belongs to one hour and one day and the raw ranges hold no served hour or day, so the counts add up.
     /// </summary>
     public static readonly string PlanChurnCollectionsClosedHoursSql = $"""
         SELECT
@@ -605,19 +520,15 @@ public static class DarlingQueryStoreClutterReader
 
     /// <summary>
     /// #9173: what a read takes from the clutter rollups. <c>[Start, DayStart)</c> and <c>[DayEnd, End)</c> are whole hours from the hourly
-    /// rollup and <c>[DayStart, DayEnd)</c> whole UTC days from the daily one; raw is read outside <c>[Start, End)</c>. <see cref="Hours"/> is false
+    /// rollup and <c>[DayStart, DayEnd)</c> whole UTC days from the daily one. <see cref="Hours"/> is false
     /// when the hourly rollup serves nothing, and <c>Start = DayStart</c> and <c>DayEnd = End</c> then.
     /// </summary>
     internal readonly record struct ClutterRoute(DateTime Start, DateTime DayStart, DateTime DayEnd, DateTime End, bool Hours);
 
     /// <summary>
-    /// #9148: the whole UTC days every server of the read can take from the clutter rollups, or null to read raw alone: a store below
-    /// <see cref="QueryStoreClosedDayRollup.ClutterVersion"/>, a server with no served run in the window, or no run common to all of them.
-    /// Each server's run is its served clutter days (built, not marked, heartbeat fresh), clipped to the days wholly inside retention
-    /// on the store's clock (#9287, <see cref="QueryStoreClosedDayRollup.ServedClutterDaysSql"/>). It is not cut to the days raw still
-    /// holds whole: a built day answers as collected, so a day whose raw rows the purge already dropped still comes from its rollup,
-    /// until the day itself is past the retention edge. The same day read from raw alone (a missing rollup, or the fault fallback) can
-    /// lack those rows. The window is <c>(start, end]</c>, so a start at midnight leaves its own day out.
+    /// The whole UTC days every server can take from the clutter rollups, or null to read raw (#9148). Days are clipped to
+    /// retention on the store's clock (#9287) but not to what raw holds: a built day answers after its raw rows are purged.
+    /// The window is <c>(start, end]</c>, so a midnight start leaves its own day out.
     /// </summary>
     internal static async Task<QueryStoreClosedDayRollup.ServedDays?> ResolveClosedDaysAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -663,12 +574,9 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>
-    /// #9173: what every server of the read can take from the clutter rollups, or null to read raw alone. The whole days come from
-    /// <see cref="ResolveClosedDaysAsync"/>'s rule (a run of built, unmarked days common to every server). Around them, each server's whole hours
-    /// that are built and unmarked, in an unbroken run that joins the days at both ends, extend the served range, and the range is the one every
-    /// server holds. With no common run of days the longest run of hours every server holds is the whole range. A server whose hour heartbeat is not
-    /// fresh serves no hour. Days are clipped to retention and not cut to raw (#9287, see <see cref="ResolveClosedDaysAsync"/>). Hours are cut to
-    /// what raw still holds whole: the hourly rollup has no edge-day exception.
+    /// What every server can take from the clutter rollups, or null to read raw (#9173). Whole days as in
+    /// <see cref="ResolveClosedDaysAsync"/>, extended by joined whole hours. A server with a stale hour heartbeat serves no hour.
+    /// Days are not cut to raw (#9287), hours are, because the hourly rollup has no edge-day exception.
     /// </summary>
     internal static async Task<ClutterRoute?> ResolveClutterRouteAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -771,13 +679,9 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>
-    /// #9478: the narrow plan-churn statements, for the fleet median alone. The median reads <c>plans_per_query_p95</c> per (server, database)
-    /// and nothing else of the churn arm, so these carry the four key columns of each source and no first or last sighting, no per-database
-    /// detail and no collections statement. With only the key columns every arm can be an index-only scan: the two rollups on their unique
-    /// indexes, and raw query_store_stats on the non-unique tuning index idx_query_store_stats_server_db_query_plan_time.
-    /// $1 to $4 and the served range in $5 to $8 mean what they mean in <see cref="PlanChurnSql"/>, <see cref="PlanChurnClosedDaysSql"/>
-    /// and <see cref="PlanChurnClosedHoursSql"/>, and the count of distinct plans per (server, database, query) is the same, because a plan
-    /// is one (server, database, query, plan) whichever source and however many sightings it has.
+    /// The narrow plan-churn statements for the fleet median (#9478), which reads only <c>plans_per_query_p95</c>, so every arm
+    /// is index-only. Parameters as in <see cref="PlanChurnSql"/>, <see cref="PlanChurnClosedDaysSql"/> and
+    /// <see cref="PlanChurnClosedHoursSql"/>.
     /// </summary>
     private const string PlanChurnP95Tail = """
         per_query AS
@@ -913,15 +817,8 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>
-    /// #9478: <see cref="GetPlanChurnAsync"/>'s <c>plans_per_query_p95</c> per (server, database) over every database, from the narrow
-    /// statements above, for the fleet median. It drops the same dropped databases, but reads only the key columns of each source and runs no
-    /// collections statement, so on a large store it reads less and stays inside the caller's token. Each server's statement resolves its own
-    /// route (<see cref="ResolveClutterRouteAsync"/> over that server alone) and reads only that server's rows. The rows are those of one shared
-    /// route wherever raw still holds the window. A covered server also keeps the rollup days whose raw rows retention already dropped (#9287),
-    /// as its own per-server read does. A shared route is the range every server holds, so one server the rollups do not cover (added
-    /// mid-window, or with no Query Store rows) sent the whole fleet to raw reads, and past raw retention every server lost those days (#10419).
-    /// The narrow rows carry no last sighting, so a database created after the newest
-    /// <c>database_states</c> snapshot is not kept by it here and joins the median at the next snapshot. The per-server read keeps that rule.
+    /// <c>plans_per_query_p95</c> per (server, database) for the fleet median (#9478). Each server resolves its own route:
+    /// one shared route sent the whole fleet to raw for one uncovered server (#9287, #10419).
     /// </summary>
     public static async Task<List<PlanChurnP95Row>> GetPlanChurnP95Async(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, DateTime? asOfUtc = null,
@@ -986,13 +883,9 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>
-    /// #9382: where the plan-churn arm's coverage of a window starts, from what <see cref="GetPlanChurnAsync"/> reads for it: the clutter
-    /// rollups from the start of the route (<see cref="ResolveClutterRouteAsync"/>) and raw <c>query_store_stats</c> outside it. So it is the
-    /// earlier of the route's start and the oldest raw row (<see cref="RawWindowFloor.GetAsync"/>), and the oldest raw row alone when no
-    /// rollup is served. A start before the window's own means the arm covers the whole window. Null when neither source holds the window.
-    /// Several servers answer the latest of their starts: the least any one of them covers. <paramref name="rawFloorSeconds"/> is the deadline of
-    /// the raw floor probe: the MCP read's by default, the Viewer's interactive one from the Viewer. The route read keeps the deadline
-    /// <see cref="ResolveClutterRouteAsync"/> sets for every clutter read.
+    /// Where plan-churn coverage of a window starts: the earlier of the clutter route's start and the oldest raw row (#9382).
+    /// Null when neither holds the window. Several servers answer the latest start.
+    /// <paramref name="rawFloorSeconds"/> is the raw floor probe's deadline.
     /// </summary>
     public static async Task<DateTime?> GetPlanChurnCoverageStartAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc,
@@ -1045,20 +938,10 @@ public static class DarlingQueryStoreClutterReader
     /* ─────────────────────────── (c) configuration ─────────────────────────── */
 
     /// <summary>
-    /// The newest <c>query_store_health</c> capture per (server, database) INSIDE the window — the
-    /// configuration the churn arm is judged against, stamped with its own <c>capture_time</c>. Bounded by the
-    /// window at both ends on purpose: an anchored read about a past incident must not be told today's
-    /// configuration, and a database that left the server weeks ago must not keep appearing with a stale
-    /// row. The collector is hourly, so the default 24-hour window always holds one; a one-hour window may
-    /// not, and the tool says so rather than reaching outside it. <c>DISTINCT ON</c> rather than a
-    /// <c>MAX(capture_time)</c> anchor because the newest capture is per DATABASE, not per server — a
-    /// database the collector could not enter on the newest cycle still has its previous row.
-    ///
-    /// <para><c>query_capture_mode</c> is the last projected column, and its position is load-bearing: the
-    /// reader maps it at ordinal 12, so anything inserted before it shifts every ordinal above. A NULL there
-    /// is a row the collector wrote before the column existed — never asked, and never the engine's
-    /// <c>NONE</c>.</para>
-    /// $1 server_id array, $2/$3 window (naive UTC), $4 the chosen databases (#5244: one text[], NULL for every database).
+    /// The newest <c>query_store_health</c> capture per (server, database) inside the window, bounded at both ends so a past
+    /// read is not told today's configuration. <c>query_capture_mode</c> is last and read at ordinal 12, so a column inserted
+    /// before it shifts the ordinals. NULL there predates the column, not <c>NONE</c>.
+    /// $1 server_id[], $2/$3 window (naive UTC), $4 databases.
     /// </summary>
     public const string ConfigSql = """
         SELECT DISTINCT ON (server_id, database_name)
@@ -1126,20 +1009,9 @@ public static class DarlingQueryStoreClutterReader
     /* ─────────────────────────── (d) QDS waits + the clerk ─────────────────────────── */
 
     /// <summary>
-    /// Every <c>QDS_*</c> wait type's stored deltas summed over the window, per server. The deltas are the
-    /// COLLECTOR's (<c>WaitStatsCollector</c>: <c>delta_wait_time_ms</c> / <c>delta_waiting_tasks</c>, with
-    /// the epoch and counter-reset handling already applied — an unknowable delta is stored as (0, 0)), so
-    /// no differencing happens here and a restart cannot manufacture a negative. The rate arm is formed only
-    /// from rows whose <c>sample_interval_seconds &gt; 0</c> (#3540, the interval-honest rule every rated read
-    /// follows): <c>rated_wait_ms</c> over <c>measured_seconds</c>, both sums over the same rows, so the
-    /// tool's per-hour figure divides a measured quantity by the measured span it accrued over and never by
-    /// a cadence. The three row counts say what was left out of the rate and why.
-    ///
-    /// <para><c>LIKE 'QDS\_%'</c> with the underscore escaped: the wait-type prefix is literal, and the four
-    /// sleep waits <c>IgnoredWaitDefaults</c> drops at collection are filtered again by the tool (by name,
-    /// against that list) so a store that predates the list, or a row that slipped past it, still lands in
-    /// <c>excluded_wait_types</c> rather than in the proxy.</para>
-    /// $1 server_id array, $2/$3 window (naive UTC).
+    /// Every <c>QDS_*</c> wait type's stored deltas summed over the window, per server. The collector already handles resets.
+    /// The rate uses only rows with <c>sample_interval_seconds &gt; 0</c> (#3540). <c>\_</c> in the LIKE escapes the underscore.
+    /// $1 server_id[], $2/$3 window (naive UTC).
     /// </summary>
     public const string QdsWaitsSql = """
         SELECT
@@ -1194,12 +1066,9 @@ public static class DarlingQueryStoreClutterReader
 
     /// <summary>
     /// The Query Store memory clerk over the window on ONE server, beside the newest capture of any clerk.
-    /// The collector stores the top 25 clerks over 1 MB per cycle (<c>MemoryClerksCollector</c>), so the
-    /// clerk's absence from a capture is a fact about its RANK, not a zero — which is why the read returns
-    /// the newest capture of anything alongside the clerk's newest appearance: equal stamps mean the clerk is
-    /// in the current top 25, an older clerk stamp means it has since fallen out, and a null with captures
-    /// present means it never made the cut in the window. Never a fleet read: the clerk is a per-server
-    /// figure with no fleet reference in this payload. $1 server_id, $2/$3 window (naive UTC), $4 clerk type.
+    /// The collector stores only the top 25 clerks over 1 MB per cycle (<c>MemoryClerksCollector</c>), so absence from a capture is a
+    /// fact about RANK, not a zero. Equal stamps mean the clerk is in the current top 25, an older clerk stamp means it fell out, and
+    /// a null with captures present means it never made the cut. $1 server_id, $2/$3 window (naive UTC), $4 clerk type.
     /// </summary>
     public const string QueryStoreClerkSql = """
         WITH captures AS
@@ -1271,10 +1140,8 @@ public static class DarlingQueryStoreClutterReader
     /* ─────────────────────────── the fleet's SQL Server targets ─────────────────────────── */
 
     /// <summary>
-    /// The enabled SQL Server targets the opt-in fleet reference is computed over. A registry row whose
-    /// <c>engine_kind</c> is NULL (no connect has stamped it since V82) is admitted: it is a SQL Server row
-    /// by every other column, and a PostgreSQL target has no <c>query_store</c> rows to contribute anyway.
-    /// $1 the SQL Server engine-kind token.
+    /// The enabled SQL Server targets the opt-in fleet reference is computed over. A NULL <c>engine_kind</c> (not stamped since V82)
+    /// is admitted: a PostgreSQL target has no <c>query_store</c> rows to contribute anyway. $1 the SQL Server engine-kind token.
     /// </summary>
     public const string EnabledSqlServerTargetsSql = """
         SELECT server_id
@@ -1327,12 +1194,9 @@ public static class DarlingQueryStoreClutterReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
 
     /// <summary>
-    /// Binds a window edge as <c>Kind=Unspecified</c> — the naive-UTC discipline the whole
-    /// <c>DarlingPg*Reader</c> family in this project binds by, and the one this file has to keep. A
-    /// <c>Kind=Utc</c> value makes Npgsql infer <c>timestamptz</c>, and PostgreSQL then resolves the
-    /// comparison against these naive <c>timestamp</c> columns by converting the COLUMNS at the store
-    /// session's TimeZone: east of UTC every fresh row falls out of the window and the read returns
-    /// nothing, silently, on a store whose host is not UTC.
+    /// Binds a window edge as <c>Kind=Unspecified</c>. A <c>Kind=Utc</c> value makes Npgsql infer <c>timestamptz</c>, and PostgreSQL
+    /// then converts the naive <c>timestamp</c> COLUMNS at the session's TimeZone: east of UTC every fresh row falls out of the window
+    /// and the read returns nothing.
     /// </summary>
     private static void AddTimestamp(NpgsqlCommand command, DateTime value) =>
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) });

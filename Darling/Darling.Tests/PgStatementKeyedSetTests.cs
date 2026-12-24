@@ -419,8 +419,7 @@ clean AS (
         }
     }
 
-    /// <summary>Equal, or equal to float8 summation order: a relative 1e-12 (DARLING01's real rows differed by at most
-    /// 4.5e-14). NULL only where the other is NULL (a one-sample tier's STDDEV_SAMP).</summary>
+    /// <summary>Equal, or equal to float8 summation order: a relative 1e-12 (real rows differ by far less than that). NULL only where the other is NULL (a one-sample tier's STDDEV_SAMP).</summary>
     private static void AssertSameReal(double? expected, double? actual, string what)
     {
         Assert.True(expected.HasValue == actual.HasValue, $"{what}: {expected} vs {actual}");

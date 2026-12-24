@@ -40,10 +40,9 @@ public enum PersonalTokenCreateOutcome { Created, NameTaken, AtCap, TooManyRecen
 public sealed record PersonalTokenPage(IReadOnlyList<PersonalTokenRow> Rows, bool Truncated);
 
 /// <summary>
-/// The one reader and writer of <c>config.mcp_personal_token</c> (#8737). Every call takes the store OWNER's data source: the table grants nothing
-/// to the admin, viewer, web and mcp roles, and owner-only triggers refuse every other login's write. Each change journals its event
-/// (<see cref="PersonalTokenEvents"/>) in the transaction of the change. A token is live while it is not revoked and has not expired. The callers
-/// check the token's name and role; the store trusts them.
+/// The one reader and writer of <c>config.mcp_personal_token</c> (#8737). Every call takes the store owner's data source: the table grants
+/// nothing to the admin, viewer, web and mcp roles. Each change journals its event (<see cref="PersonalTokenEvents"/>) in the transaction of
+/// the change. A token is live while not revoked and not expired. The callers check the token's name and role.
 /// </summary>
 public static class PersonalTokenStore
 {
@@ -144,14 +143,13 @@ WHERE t.token_id = v.token_id";
     public const string OperatorsDisabledReason = "operator_tokens_disabled";
 
     /// <summary>
-    /// Makes a token, unless the owner key already holds <paramref name="maxPerPerson"/> live ones (<see cref="PersonalTokenCreateOutcome.AtCap"/>)
-    /// or a live one with the same name (<see cref="PersonalTokenCreateOutcome.NameTaken"/>), or has created <see cref="RecentCreatesPerSlot"/> times
-    /// <paramref name="maxPerPerson"/> tokens in the last <see cref="RecentWindow"/>, revoked ones included
-    /// (<see cref="PersonalTokenCreateOutcome.TooManyRecent"/>): a revoke frees a live slot at once, and the dead row stays for the retention, so
-    /// without that ceiling a create-and-revoke loop grows the table without bound. A subject that another owner key's token already carries, compared
-    /// without case and against every such row, is <see cref="PersonalTokenCreateOutcome.SubjectTaken"/>, checked behind a second advisory lock on the subject. The counts and the insert sit in one transaction behind a
-    /// transaction-scoped advisory lock on the owner key, so two creates for the same owner at the last slot cannot both pass the count. The name of a
-    /// revoked or expired token is free.
+    /// Makes a token unless the owner key already holds <paramref name="maxPerPerson"/> live ones (AtCap) or a live
+    /// one with the same name (NameTaken), or created <see cref="RecentCreatesPerSlot"/> times
+    /// <paramref name="maxPerPerson"/> in the last <see cref="RecentWindow"/>, revoked included (TooManyRecent), so
+    /// create-and-revoke cannot grow the table without bound. A subject on another owner key's token, compared
+    /// without case, is SubjectTaken, checked behind a second advisory lock on the subject. Counts and insert share
+    /// a transaction behind an advisory lock on the owner key, so two creates cannot both take the last slot. A
+    /// revoked or expired token's name is free.
     /// </summary>
     public static async Task<PersonalTokenCreateOutcome> InsertAsync(NpgsqlDataSource owner, string tokenId, byte[] secretSha256,
         string ownerKey, string subject, string tokenName, string role, DateTimeOffset now, int lifetimeDays,
@@ -218,9 +216,9 @@ WHERE t.token_id = v.token_id";
     }
 
     /// <summary>
-    /// The tokens of one owner key, or of everyone when <paramref name="ownerKey"/> is null: <see cref="ListLimit"/> rows, live ones first and then
-    /// the newest, handed back oldest first, and whether rows were left out (dead rows first, then the oldest live ones) (read with one more row than it answers, #3699). A live token at
-    /// <paramref name="now"/> is never the one left out while a dead one is kept. Never selects the hash.
+    /// The tokens of one owner key, or of everyone when <paramref name="ownerKey"/> is null: <see cref="ListLimit"/> rows, live ones first and
+    /// then the newest, handed back oldest first, with whether rows were left out (read with one more row than it answers, #3699). A live token
+    /// at <paramref name="now"/> is never left out while a dead one is kept. Never selects the hash.
     /// </summary>
     public static async Task<PersonalTokenPage> ListAsync(NpgsqlDataSource owner, string? ownerKey, DateTimeOffset now, CancellationToken ct)
     {
@@ -265,10 +263,10 @@ WHERE t.token_id = v.token_id";
     }
 
     /// <summary>
-    /// Revokes one live token. <paramref name="requiredOwnerKey"/> limits it to that owner's token (null lets an administrator revoke anyone's).
-    /// Whose row it is decides what is stored: the row of <paramref name="callerOwnerKey"/> is revoked by its owner
-    /// (<see cref="RevokedByOwnerReason"/>, <paramref name="ownerRevokedBy"/>), any other row by an administrator (<see cref="RevokedByAdminReason"/>,
-    /// <paramref name="adminRevokedBy"/>). False when no live row matched: the token is absent, already dead, or not this owner's.
+    /// Revokes one live token. <paramref name="requiredOwnerKey"/> limits it to that owner's token (null lets an administrator revoke
+    /// anyone's). The row of <paramref name="callerOwnerKey"/> is revoked by its owner (<see cref="RevokedByOwnerReason"/>,
+    /// <paramref name="ownerRevokedBy"/>), any other row by an administrator (<see cref="RevokedByAdminReason"/>,
+    /// <paramref name="adminRevokedBy"/>). False when no live row matched.
     /// </summary>
     public static async Task<bool> RevokeAsync(NpgsqlDataSource owner, string tokenId, string? requiredOwnerKey, string? callerOwnerKey,
         string ownerRevokedBy, string adminRevokedBy, string actor, DateTimeOffset now, CancellationToken ct)
@@ -329,10 +327,10 @@ WHERE t.token_id = v.token_id";
     }
 
     /// <summary>
-    /// Applies the settings to the live tokens, journaled under the actor <c>config</c>: with operator tokens off, revokes every live operator token
-    /// (<see cref="OperatorsDisabledReason"/>); then cuts every live token that outlives <paramref name="maxLifetimeDays"/> from its creation back to it.
-    /// Returns how many tokens it revoked and how many it cut. On a store below the rung it throws <see cref="PersonalTokenTableMissingException"/>
-    /// without sending a statement that names the table.
+    /// Applies the settings to the live tokens, journaled under the actor <c>config</c>: with operator tokens off, revokes every live operator
+    /// token (<see cref="OperatorsDisabledReason"/>), then cuts every live token that outlives <paramref name="maxLifetimeDays"/> back to it.
+    /// Returns how many it revoked and cut. On a store below the rung it throws <see cref="PersonalTokenTableMissingException"/> without
+    /// sending a statement that names the table.
     /// </summary>
     public static async Task<(int Revoked, int Cut)> ApplySettingsAsync(NpgsqlDataSource owner, int maxLifetimeDays,
         bool operatorAllowed, DateTimeOffset now, CancellationToken ct)

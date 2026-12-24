@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -32,9 +33,8 @@ public partial class DuckDbFactCollector : IFactCollector
     private readonly IQueryStorePlanSource? _queryStorePlanSource;
 
     /// <summary>
-    /// What the inputs check decided about plan pairs it already compared (#9195), so a later pass does not fetch
-    /// them again. <see cref="AnalysisService"/> passes the store's own cache; a collector built without one keeps a private
-    /// cache of its own, which only lives as long as it does.
+    /// What the inputs check decided about plan pairs it already compared (#9195). <see cref="AnalysisService"/> passes the
+    /// store's cache. A collector built without one keeps a private cache.
     /// </summary>
     private readonly PlanInputOutcomeCache _planInputCache;
 
@@ -51,52 +51,15 @@ public partial class DuckDbFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Reports a fact-collection failure that is being swallowed, so a collector that CANNOT run is
-    /// distinguishable from one that ran and found nothing (#2826). Darling's
-    /// <c>PgFactCollector.ReportCollectionFailure</c> counterpart, and the reason this file's catches
-    /// are no longer empty either — the two collectors are a method-for-method port and a blind spot
-    /// fixed on one side only would silently re-open on the other.
+    /// Reports a swallowed fact-collection failure, so a collector that cannot run differs from one that found nothing (#2826). Twin:
+    /// Darling's <c>PgFactCollector.ReportCollectionFailure</c>.
     ///
-    /// <para><b>One arm here where Darling has three, and the asymmetry is the interesting part.</b>
-    /// Darling separates a command timeout (WARNING) from an undefined table (DEBUG) from everything
-    /// else (ERROR). Neither of the first two has a reachable counterpart in Lite:</para>
-    /// <list type="bullet">
-    /// <item><description><b>No timeout arm, because Lite has no timeout that can arrive here.</b>
-    /// Darling's is a real 30 s Npgsql command deadline that fires INDEPENDENTLY of the pass token,
-    /// which is what lets it survive the <c>when</c> filter. Lite's only deadline is the pass budget
-    /// itself: all thirty-one reads take <c>AcquireReadLock(context.CancellationToken)</c>, which
-    /// throws <see cref="OperationCanceledException"/> from
-    /// <c>ThrowIfCancellationRequested()</c> — never a <see cref="TimeoutException"/>, which exists
-    /// only on <c>AcquireWriteLock</c> and is never called from analysis. And that exception on that
-    /// token is precisely <c>AnalysisAbandon.IsExpected</c>, so the filter excludes it and it unwinds
-    /// to <c>AnalysisService</c>'s own abandon handling rather than reaching this method. An arm for
-    /// it would be dead code carrying a false explanation, which is the defect this issue is about
-    /// pointing the other way.</description></item>
-    /// <item><description><b>No 42P01/42703 counterpart.</b> DuckDB surfaces a missing relation or
-    /// column distinguishably only by MESSAGE TEXT, and this project detects exception meaning
-    /// structurally, never by message (the <c>PgBaselineProvider.IsCommandTimeout</c> discipline).
-    /// The condition Darling keeps quiet for also does not arise here: Darling's is a ROLLING-DEPLOY
-    /// skew, an analysis service running against a store some other process migrates, so the two can
-    /// legitimately disagree for a window. Lite's store is an embedded file migrated in-process by
-    /// <c>DuckDbInitializer</c> before any analysis runs, so there is no window in which a column can
-    /// be missing — every one of these tables comes from <c>Schema.GetAllTableStatements()</c> at
-    /// startup. A missing table or column here is a defect, not the expected condition the old
-    /// comments claimed, and that assumption is exactly what let a real fault read as "no data" for
-    /// as long as it did.</description></item>
-    /// </list>
+    /// <para>No timeout arm (the pass token surfaces as <see cref="OperationCanceledException"/>, excluded by
+    /// <c>AnalysisAbandon.IsExpected</c>) and no 42P01/42703 arm: DuckDB names a missing relation only in message text, which is never
+    /// matched on. Everything here is a fault, so ERROR (<see cref="AppLogger.Debug"/> is compiled out of Release).</para>
     ///
-    /// <para>So everything that actually reaches here is a fault, and ERROR is the honest level.
-    /// <see cref="AppLogger.Debug"/> would have been the wrong home for a quieter arm regardless: it
-    /// is compiled out of Release builds, and a level nobody can turn on is indistinguishable from
-    /// the empty catch this replaces.</para>
-    ///
-    /// <para>#3691: the failure is also RECORDED on the context, beside the log line, so the pass and the
-    /// tool payloads learn what the log knew — a pass whose families failed used to score an empty fact
-    /// list and render as the <c>empty</c> all-clear. The outcome is <c>cancelled</c> for an
-    /// <see cref="OperationCanceledException"/> that was not the pass's own abandonment (the only kind the
-    /// <c>when</c> filter lets through), <c>error</c> for everything else — the two outcomes Lite can
-    /// actually see, per the two bullets above; a timeout arm here would record a shape that cannot
-    /// arrive. The log level is unchanged.</para>
+    /// <para>#3691: the failure is also recorded on the context so payloads do not show an <c>empty</c> all-clear: <c>cancelled</c> for a
+    /// cancellation that is not the pass's own, else <c>error</c>.</para>
     /// </summary>
     private static void ReportCollectionFailure(
         Exception ex,
@@ -129,6 +92,14 @@ public partial class DuckDbFactCollector : IFactCollector
     /// </summary>
     private static readonly int s_familyCount = CollectionCaveats.CountFamilies(typeof(DuckDbFactCollector));
 
+    /// <summary>The slow-pass threshold a host that sets none keeps: the collector pass timer's own, so a test that changes
+    /// <see cref="FactPassSlowThreshold"/> restores this and writes no second copy of the figure.</summary>
+    internal static readonly TimeSpan DefaultFactPassSlowThreshold = CollectorPassTimer.SlowPassThreshold;
+
+    /// <summary>A fact pass that takes longer than this logs its slow-pass line (#9195, #11657). The setter is a test seam, so a test
+    /// can make a pass slow without depending on the clock. It does not reach the anomaly detector's timer.</summary>
+    internal static TimeSpan FactPassSlowThreshold { get; set; } = DefaultFactPassSlowThreshold;
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
         /* #9994: set when this pass is one window of a compare whose steps overlap (CollectFactsForBothAsync). */
@@ -146,6 +117,31 @@ public partial class DuckDbFactCollector : IFactCollector
 
     private async Task<List<Fact>> RunFactPassAsync(AnalysisContext context, CompareOverlap? overlap)
     {
+        if (overlap is not null || context.FamilyParallelism <= 1) return await RunFactPassCoreAsync(context, overlap);
+
+        /* #11246: the plan regression read plans its archive read from the span of the query store archive's last_execution_time, which one read of every
+           archive file's footers gives and the store keeps for the archive's generation (GetArchiveSpanAsync). The span does not depend on the server, the
+           window or anything a family learns, so an on-demand pass asks for it here, beside the families that run first, and the plan regression read finds
+           it kept (or joins the read in flight). The read ends with the pass: this cancels it and waits for it on every exit. A pass that is not on-demand
+           and a compare's windows read it when they plan, as they did. */
+        using var warmCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var warmToken = warmCancel.Token;
+        var warm = Task.Run(() => _duckDb.GetArchiveSpanAsync(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, warmToken));
+        try
+        {
+            return await RunFactPassCoreAsync(context, overlap);
+        }
+        finally
+        {
+            warmCancel.Cancel();
+            /* Waits for the read to end and looks at its fault, so it is never an unobserved task exception. It throws nothing over the pass's own
+               outcome: the plan regression read reads the span itself when none is kept, and reports a fault of that read. */
+            await warm.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+        }
+    }
+
+    private async Task<List<Fact>> RunFactPassCoreAsync(AnalysisContext context, CompareOverlap? overlap)
+    {
         var facts = new List<Fact>();
 
         /* #3691: the denominator for the collection caveat, stamped before any family runs so a pass that
@@ -161,7 +157,7 @@ public partial class DuckDbFactCollector : IFactCollector
            than reading the store, so they stay inline where their ordering matters. */
         /* #9195: each collector's own elapsed time is logged (Debug), and a slow pass names its three slowest (Info), so a field log says
            which collectors a long get_analysis_facts went to. The name is the method group the caller wrote. */
-        var timer = new CollectorPassTimer(context.ServerName, context.ServerId);
+        var timer = new CollectorPassTimer(context.ServerName, context.ServerId, FactPassSlowThreshold);
         async Task RunCollectorAsync(Func<AnalysisContext, List<Fact>, Task> collect, [CallerArgumentExpression(nameof(collect))] string collectorName = "")
         {
             context.CancellationToken.ThrowIfCancellationRequested();
@@ -203,56 +199,204 @@ public partial class DuckDbFactCollector : IFactCollector
         await RunCollectorAsync(CollectWaitStatsFactsAsync);
         FactCollectorHelpers.GroupGeneralLockWaits(facts, context);
         FactCollectorHelpers.GroupParallelismWaits(facts, context);
-        await RunCollectorAsync(CollectBlockingFactsAsync);
-        await RunCollectorAsync(CollectBlockingChainFactsAsync);
-        await RunCollectorAsync(CollectDeadlockFactsAsync);
-        await RunCollectorAsync(CollectServerConfigFactsAsync);
-        await RunCollectorAsync(CollectMemoryFactsAsync);
-        await RunCollectorAsync(CollectDatabaseSizeFactAsync);
-        await RunCollectorAsync(CollectServerMetadataFactsAsync);
-        await RunCollectorAsync(CollectCpuUtilizationFactsAsync);
-        await RunCollectorAsync(CollectRunnableTaskFactsAsync);
-        await RunCollectorAsync(CollectIoLatencyFactsAsync);
-        await RunCollectorAsync(CollectTempDbFactsAsync);
-        await RunCollectorAsync(CollectMemoryGrantFactsAsync);
-        await RunCollectorAsync(CollectQueryStatsFactsAsync);
-        await RunCollectorAsync(CollectParameterSensitivityFactsAsync);
-        if (overlap is null)
+        if (overlap is null && context.FamilyParallelism > 1)
         {
-            await RunCollectorAsync(CollectPlanRegressionFactsAsync);
-            await RunCollectorsAfterPlanRegressionAsync();
+            /* #11246: an on-demand read runs the collectors after the waits beside each other, as the PostgreSQL collector runs its families
+               (#9149). The scheduled pass and a compare keep the serial order below. */
+            await RunCollectorsBesideEachOtherAsync(context, facts, timer,
+            [
+            (nameof(CollectBlockingFactsAsync), CollectBlockingFactsAsync),
+            (nameof(CollectBlockingChainFactsAsync), CollectBlockingChainFactsAsync),
+            (nameof(CollectDeadlockFactsAsync), CollectDeadlockFactsAsync),
+            (nameof(CollectServerConfigFactsAsync), CollectServerConfigFactsAsync),
+            (nameof(CollectMemoryFactsAsync), CollectMemoryFactsAsync),
+            (nameof(CollectDatabaseSizeFactAsync), CollectDatabaseSizeFactAsync),
+            (nameof(CollectServerMetadataFactsAsync), CollectServerMetadataFactsAsync),
+            (nameof(CollectCpuUtilizationFactsAsync), CollectCpuUtilizationFactsAsync),
+            (nameof(CollectRunnableTaskFactsAsync), CollectRunnableTaskFactsAsync),
+            (nameof(CollectIoLatencyFactsAsync), CollectIoLatencyFactsAsync),
+            (nameof(CollectTempDbFactsAsync), CollectTempDbFactsAsync),
+            (nameof(CollectMemoryGrantFactsAsync), CollectMemoryGrantFactsAsync),
+            (nameof(CollectQueryStatsFactsAsync), CollectQueryStatsFactsAsync),
+            (nameof(CollectParameterSensitivityFactsAsync), CollectParameterSensitivityFactsAsync),
+            (nameof(CollectPlanRegressionFactsAsync), CollectPlanRegressionFactsAsync),
+            (nameof(CollectBadActorFactsAsync), CollectBadActorFactsAsync),
+            (nameof(CollectPerfmonFactsAsync), CollectPerfmonFactsAsync),
+            (nameof(CollectMemoryClerkFactsAsync), CollectMemoryClerkFactsAsync),
+            (nameof(CollectPlanCacheFactsAsync), CollectPlanCacheFactsAsync),
+            (nameof(CollectMemoryPressureEventFactsAsync), CollectMemoryPressureEventFactsAsync),
+            (nameof(CollectDatabaseConfigFactsAsync), CollectDatabaseConfigFactsAsync),
+            (nameof(CollectFileAutogrowthFactsAsync), CollectFileAutogrowthFactsAsync),
+            (nameof(CollectTempDbFileSetupFactsAsync), CollectTempDbFileSetupFactsAsync),
+            (nameof(CollectProcedureStatsFactsAsync), CollectProcedureStatsFactsAsync),
+            (nameof(CollectActiveQueryFactsAsync), CollectActiveQueryFactsAsync),
+            (nameof(CollectRunningJobFactsAsync), CollectRunningJobFactsAsync),
+            (nameof(CollectSessionFactsAsync), CollectSessionFactsAsync),
+            (nameof(CollectTraceFlagFactsAsync), CollectTraceFlagFactsAsync),
+            (nameof(CollectServerPropertiesFactsAsync), CollectServerPropertiesFactsAsync),
+            (nameof(CollectDiskSpaceFactsAsync), CollectDiskSpaceFactsAsync),
+            (nameof(CollectPlanAdvisoryFactsAsync), CollectPlanAdvisoryFactsAsync)
+            ]);
         }
         else
         {
-            /* #9994: the plan regression collector waits for the compare's two-window cost read, so it runs beside the collectors
-               that follow it, on a thread of its own, and they do not wait with it. It writes its own fact list and its own
-               failure list, and both go in where the serial pass puts them: after the collectors that ran before it. No other
-               collector reads what it stamps on the context. */
-            context.CancellationToken.ThrowIfCancellationRequested();
-            var planRegressionAt = facts.Count;
-            var planRegressionFailuresAt = context.CollectionFailures.Count;
-            var planRegression = Task.Run(() => RunPlanRegressionBesideAsync(context, timer));
-            var rest = RunCollectorsAfterPlanRegressionAsync();
-            await SettleAsync(planRegression, rest);
-            /* Awaited in the pass's order, so a pass that ends in an exception ends in the one the serial pass threw. */
-            var beside = await planRegression;
-            await rest;
-            facts.InsertRange(planRegressionAt, beside.Facts);
-            context.CollectionFailures.InsertRange(planRegressionFailuresAt, beside.Failures);
+            await RunCollectorAsync(CollectBlockingFactsAsync);
+            await RunCollectorAsync(CollectBlockingChainFactsAsync);
+            await RunCollectorAsync(CollectDeadlockFactsAsync);
+            await RunCollectorAsync(CollectServerConfigFactsAsync);
+            await RunCollectorAsync(CollectMemoryFactsAsync);
+            await RunCollectorAsync(CollectDatabaseSizeFactAsync);
+            await RunCollectorAsync(CollectServerMetadataFactsAsync);
+            await RunCollectorAsync(CollectCpuUtilizationFactsAsync);
+            await RunCollectorAsync(CollectRunnableTaskFactsAsync);
+            await RunCollectorAsync(CollectIoLatencyFactsAsync);
+            await RunCollectorAsync(CollectTempDbFactsAsync);
+            await RunCollectorAsync(CollectMemoryGrantFactsAsync);
+            await RunCollectorAsync(CollectQueryStatsFactsAsync);
+            await RunCollectorAsync(CollectParameterSensitivityFactsAsync);
+            if (overlap is null)
+            {
+                await RunCollectorAsync(CollectPlanRegressionFactsAsync);
+                await RunCollectorsAfterPlanRegressionAsync();
+            }
+            else
+            {
+                /* #9994: the plan regression collector waits for the compare's two-window cost read, so it runs beside the collectors
+                   that follow it, on a thread of its own, and they do not wait with it. It writes its own fact list and its own
+                   failure list, and both go in where the serial pass puts them: after the collectors that ran before it. No other
+                   collector reads what it stamps on the context. */
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var planRegressionAt = facts.Count;
+                var planRegressionFailuresAt = context.CollectionFailures.Count;
+                var planRegression = Task.Run(() => RunPlanRegressionBesideAsync(context, timer));
+                var rest = RunCollectorsAfterPlanRegressionAsync();
+                await SettleAsync(planRegression, rest);
+                /* Awaited in the pass's order, so a pass that ends in an exception ends in the one the serial pass threw. */
+                var beside = await planRegression;
+                await rest;
+                facts.InsertRange(planRegressionAt, beside.Facts);
+                context.CollectionFailures.InsertRange(planRegressionFailuresAt, beside.Failures);
+            }
         }
 
-        timer.Finish();
+        timer.Finish(ArchiveFileReadNotes.Describe(context)); /* #11657 */
         return facts;
     }
 
+    /// <summary>The most collectors an on-demand pass runs at once (#11246). The store's own readers share DuckDB's thread pool, so a higher
+    /// figure would queue behind it rather than finish sooner.</summary>
+    internal const int MaxFamilyParallelism = 4;
+
+    /// <summary>A test seam: runs as each collector of a pass starts, with the pass's context and the collector's name. Null in production.</summary>
+    internal Action<AnalysisContext, string>? CollectorStartedForTests { get; set; }
+
     /// <summary>
-    /// audit_config's own collection (#4192, Darling parity): exactly the config, hardware, memory and
-    /// database-size families — CONFIG_CTFP/MAXDOP/MAX_MEMORY_MB/MAX_WORKER_THREADS, SERVER_EDITION,
-    /// SERVER_HARDWARE, MEMORY_TOTAL_PHYSICAL_MB, DATABASE_TOTAL_SIZE_MB — none of the other families
-    /// <see cref="CollectFactsAsync"/> runs, and no anomaly detector or scorer after it. No coverage witness
-    /// runs here either: every fact below is a latest-snapshot read, which is why audit_config already
-    /// discards WindowCoverage. <see cref="LatestValueBounds.EnsureAsync"/> still runs, so the two
-    /// latest-value reads bind the same per-collector cadence bound the full pass gives them.
+    /// #11246: runs the collectors after the wait statistics up to <see cref="MaxFamilyParallelism"/> at a time (#9149, #9879). Each writes
+    /// its own lists, merged in collector order, so the result matches a serial pass, and a collector reads only state stamped beforehand.
+    /// On an exception the earlier collectors keep their results and the first in collector order is thrown. The
+    /// <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> read, when the window was observed, holds a slot of the same gate and is
+    /// awaited here.
+    /// </summary>
+    private async Task RunCollectorsBesideEachOtherAsync(
+        AnalysisContext context, List<Fact> facts, CollectorPassTimer timer,
+        (string Name, Func<AnalysisContext, List<Fact>, Task> Collect)[] collectors)
+    {
+        var lists = new List<Fact>?[collectors.Length];
+        var failures = new List<CollectionFailure>?[collectors.Length];
+        var tasks = new Task[collectors.Length];
+        var stopStarting = 0;
+        using var gate = new SemaphoreSlim(Math.Min(context.FamilyParallelism, MaxFamilyParallelism));
+
+        var anomalyRead = StartAnomalyReadBeside(context, gate);
+
+        for (var i = 0; i < collectors.Length; i++)
+        {
+            var index = i;
+            tasks[i] = Task.Run(() => RunOne(index));
+        }
+
+        /* The WhenAll task's own exception is looked at here: left alone it reaches the unobserved task handler at the next collection
+           and logs the fault a second time, after the pass has already thrown it. */
+        await Task.WhenAll(tasks).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
+        /* The read settles before this stage ends, so no detector is still reading when the pass ends on a collector's failure. Its own
+           failure stays in its task for the pass to rethrow, and is looked at here for the case the pass never awaits it. */
+        if (anomalyRead is not null)
+            await anomalyRead.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
+        var merged = firstFailed < 0 ? collectors.Length : firstFailed;
+        for (var i = 0; i < merged; i++)
+        {
+            if (lists[i] is not { } own) continue; /* a collector that never started once a collector failed (SemaphoreSlim gives no start order) */
+            facts.AddRange(own);
+            context.CollectionFailures.AddRange(failures[i]!);
+        }
+
+        if (firstFailed >= 0)
+            await tasks[firstFailed];
+
+        async Task RunOne(int index)
+        {
+            await gate.WaitAsync(CancellationToken.None);
+            var finished = false;
+            try
+            {
+                if (Volatile.Read(ref stopStarting) != 0)
+                {
+                    finished = true;
+                    return;
+                }
+
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var (name, collect) = collectors[index];
+                lists[index] = [];
+                failures[index] = context.BufferCollectionFailuresForThisFlow();
+                CollectorStartedForTests?.Invoke(context, name);
+                await timer.RunAsync(name, () => collect(context, lists[index]!));
+                CollectorFinishedForTests?.Invoke(context, name);
+                finished = true;
+            }
+            finally
+            {
+                if (!finished)
+                    Volatile.Write(ref stopStarting, 1);
+                gate.Release();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts the anomaly read of an on-demand pass beside the collectors (#11246), or returns null when the pass carries none
+    /// or its window was not observed. The caller takes one slot of <paramref name="gate"/> first and the read gives it back.
+    /// The read runs on its own pool thread because DuckDB's async reads complete on the calling thread and the store's
+    /// read lock belongs to the thread that took it.
+    /// </summary>
+    private static Task<List<Fact>>? StartAnomalyReadBeside(AnalysisContext context, SemaphoreSlim gate)
+    {
+        if (context.ObservedDurationMs <= 0 || context.AnomalyReadBesideFamilies is not { } beside)
+            return null;
+
+        gate.Wait();
+        return beside.Run = Task.Run(async () =>
+        {
+            try
+            {
+                beside.FamilyGate = gate;
+                return await beside.Read(context);
+            }
+            finally
+            {
+                beside.FamilyGate = null;
+                gate.Release();
+            }
+        });
+    }
+
+    /// <summary>
+    /// audit_config's own collection (#4192, Darling parity): only the config, hardware, memory and database-size families.
+    /// No coverage witness runs, since every fact is a latest-snapshot read. <see cref="LatestValueBounds.EnsureAsync"/> still
+    /// runs so the latest-value reads bind the same per-collector cadence bound as the full pass.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(AnalysisContext context)
     {

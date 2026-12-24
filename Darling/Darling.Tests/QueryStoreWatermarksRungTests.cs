@@ -32,8 +32,6 @@ public sealed class QueryStoreWatermarksRungTests
 {
     public const string RungName = "query-store-watermarks";
 
-    private const int ProbeOrdinal = 153;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
@@ -50,9 +48,10 @@ public sealed class QueryStoreWatermarksRungTests
         Assert.Equal(QueryStoreWatermarks.RungVersion, Rung.Version);
         Assert.Single(PgMigrations.Scripts, m => m.Name == RungName);
         Assert.Equal(StorageVersion.SchemaVersion, versions[^1]);
+        /* #12180: dense through V375, unique ascending ids above it. */
         Assert.Equal(
-            Enumerable.Range(QueryStoreWatermarks.RungVersion, StorageVersion.SchemaVersion - QueryStoreWatermarks.RungVersion + 1).ToArray(),
-            versions.Where(v => v >= QueryStoreWatermarks.RungVersion).ToArray());
+            Enumerable.Range(QueryStoreWatermarks.RungVersion, PgMigrations.DenseLadderTop - QueryStoreWatermarks.RungVersion + 1).ToArray(),
+            versions.Where(v => v >= QueryStoreWatermarks.RungVersion && v <= PgMigrations.DenseLadderTop).ToArray());
         Assert.Equal(QueryStoreWatermarks.CreateSql, Rung.Sql);
     }
 
@@ -100,7 +99,7 @@ public sealed class QueryStoreWatermarksRungTests
         try
         {
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct)));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* Every sentinel above this rung's is removed; this rung's table is the newest sentinel left. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreWatermarks.RungVersion, ct);

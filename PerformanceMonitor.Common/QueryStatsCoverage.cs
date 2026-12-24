@@ -9,10 +9,10 @@
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// What a read of the stored query_stats rows (or a rollup built from them) can and cannot add up (#7419). A collection run stores a statement
-    /// only when it is in the top 200 of that run by interval CPU, elapsed time, executions or logical reads, so a sum over the table is a sum over
-    /// the stored rows, not over every statement the plan cache held. The reads that present a total of the server, a share of it or a count of
-    /// statements say so with these words, on both products.
+    /// What a read of the stored query_stats rows (or a rollup built from them) can and cannot add up (#7419). A collection run
+    /// stores a statement only when it is in that run's top by interval CPU, elapsed time, executions or logical reads, so a sum
+    /// is over the stored rows, not every statement the plan cache held. Reads that present a total, a share or a statement
+    /// count carry these words on both products.
     /// </summary>
     public static class QueryStatsCoverage
     {

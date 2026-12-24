@@ -33,12 +33,10 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// Collects memory stats: total physical RAM, buffer pool size, target memory — the newest sample
-    /// within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
-    /// These facts enable RESOURCE-based memory recommendations in the config audit: max server memory is
-    /// sized against the server's physical RAM (on an Azure SQL Database the collector stores the database's own memory limit in
-    /// that column, not the host's RAM), and no check in that audit branches on the edition (which the payload reports for
-    /// context only).
+    /// Collects memory stats: total physical RAM, buffer pool size, target memory, from the newest sample within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
+    /// The config audit sizes max server memory against the server's physical RAM (on an Azure SQL Database the collector stores the
+    /// database's own memory limit in that column), and no check in that audit branches on the edition.
     /// </summary>
     private async Task CollectMemoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -75,11 +73,9 @@ LIMIT 1";
     }
 
     /// <summary>#5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="PerformanceMonitor.Common.CpuSchedulerCollectionSql"/>): a collection written before the collector
-    /// fix can be split across several rows that each cover some of the schedulers, so the runnable tasks are their SUM
-    /// and the warning flag is recomputed from that sum. This replaces the #3936 <c>collection_id DESC</c> tiebreak, which
-    /// kept the RUNNABLE_TASKS fact (and the THREADPOOL amplifier reading its warning flag) from flipping between two
-    /// answers across analysis passes: with every same-instant row folded into one, no physical row order can change it.</summary>
+    /// (<see cref="PerformanceMonitor.Common.CpuSchedulerCollectionSql"/>): a collection can be split across several rows that each cover some
+    /// of the schedulers, so the runnable tasks are their SUM and the warning flag is recomputed from that sum. With every same-instant row
+    /// folded into one, no physical row order can flip the RUNNABLE_TASKS fact or the THREADPOOL amplifier between passes (#3936).</summary>
     public static readonly string RunnableTaskStatsSql = $@"
 WITH newest AS
 (
@@ -89,18 +85,9 @@ SELECT total_runnable_tasks_count, runnable_tasks_warning
 FROM newest";
 
     /// <summary>
-    /// Collects the runnable-task-queue pressure signal from the EXISTING cpu_scheduler_stats snapshot
-    /// (its total_runnable_tasks_count = SUM(runnable_tasks_count) and its runnable_tasks_warning =
-    /// SUM(runnable_tasks_count) >= cpu_count heuristic) as one RUNNABLE_TASKS context fact (Source
-    /// "cpu" — carried into the FactScorer amplifier lookup but never scored/rooted, like every
-    /// Source="cpu" key besides CPU_SQL_PERCENT/CPU_SPIKE). The THREADPOOL runnable-queue amplifier
-    /// reads the warning flag to confirm real scheduler CPU pressure behind a thread exhaustion. No new
-    /// collector — reuses the data cpu_scheduler_stats already stores (not collected on Azure SQL DB,
-    /// where the fact is simply absent and the amplifier no-ops). The read is window-bounded to
-    /// [TimeRangeStart, TimeRangeEnd] (a lower bound, not just <= end, matching CpuUtilizationSql) so a
-    /// lapsed collection surfaces no stale snapshot from outside the window — the fact is then absent
-    /// and the amplifier no-ops. Ported byte-identically from Lite's
-    /// DuckDbFactCollector.CollectRunnableTaskFactsAsync.
+    /// The RUNNABLE_TASKS context fact from cpu_scheduler_stats (Source "cpu": never scored or rooted). The THREADPOOL amplifier
+    /// reads its warning flag to confirm CPU pressure behind thread exhaustion. Not collected on Azure SQL DB. Bounded to the
+    /// window so a lapsed collection gives no stale snapshot. Same as Lite's DuckDbFactCollector.CollectRunnableTaskFactsAsync.
     /// </summary>
     private async Task CollectRunnableTaskFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -224,8 +211,7 @@ LIMIT 10";
 
     /// <summary>
     /// Collects top memory clerks by size, each clerk's newest sample within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). Context for
-    /// understanding where memory is allocated.
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
     /// </summary>
     private async Task CollectMemoryClerkFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -356,27 +342,20 @@ AND   collection_time <= $3";
         }
     }
 
-    /* #3527: delta_cntr_value spans one COLLECTION INTERVAL, not one second — at a 60s cadence the raw
-       delta is 60x the true rate. The honest rate divides by the row's MEASURED sample_interval_seconds
-       (#2234); interval <= 0 marks an unknowable delta (first sighting, counter reset, gap past the
-       policy), so those rows are filtered rather than emitted as 0 — the newest row per counter (LIMIT 1) lands on
-       the newest row a rate can honestly be derived from. */
-    /* #5516: the newest usable row per counter, read per counter instead of numbering every row in the window.
-       The old shape (ROW_NUMBER over the whole window, rn = 1) read each snapshot in the window to keep the last
-       one - 1,547 blocks a call, and the older chunks decompressed only to be thrown away. Each counter now takes
-       ORDER BY collection_time DESC LIMIT 1, which the (server_id, collection_time) index serves backward, so the
-       read stops inside the newest snapshot.
+    /* #3527: delta_cntr_value spans one COLLECTION INTERVAL, not one second, so at a 60s cadence the raw delta is 60x the true rate. The rate
+       divides by the row's MEASURED sample_interval_seconds (#2234). interval <= 0 marks an unknowable delta (first sighting, counter reset,
+       gap past the policy), so those rows are filtered rather than emitted as 0. */
+    /* #5516: the newest usable row per counter, read per counter instead of numbering every row in the window. ROW_NUMBER over the window
+       read 1,547 blocks a call and decompressed older chunks only to discard them. Each counter takes ORDER BY collection_time DESC LIMIT 1,
+       which the (server_id, collection_time) index serves backward, so the read stops inside the newest snapshot.
 
-       Not "the newest snapshot, then equality": the usable-row filter (sample_interval_seconds > 0) can drop a
-       counter from the newest snapshot, and the old read then returned that counter's OLDER usable row. A
-       per-counter LIMIT 1 returns the same rows in that case too; a read of the newest snapshot alone would
-       silently lose the fact. The counter list is closed, so one LIMIT 1 branch per counter is exact.
+       Not "the newest snapshot, then equality": the usable-row filter (sample_interval_seconds > 0) can drop a counter from the newest
+       snapshot, and a per-counter LIMIT 1 then returns that counter's older usable row, as ROW_NUMBER did. The counter list is closed, so
+       one LIMIT 1 branch per counter is exact.
 
-       Worst case: a counter with no usable row in the window (every row at interval 0 after a restart or reset,
-       or a target that does not expose it) makes its branch walk the whole window backward and return nothing, so
-       with all three counters absent this costs up to three window walks where the old read made one. That is rare
-       on a healthy server and the answers are unchanged; a cheap bound cannot keep them, because the older usable
-       row a counter falls back to can sit anywhere in the window. */
+       Worst case: a counter with no usable row in the window (every row at interval 0 after a restart, or a target that does not expose it)
+       walks the whole window backward and returns nothing, so up to three window walks where the old read made one. That is rare, and a cheap
+       bound cannot keep the answers because the older usable row can sit anywhere in the window. */
     public const string PerfmonSql = @"
 (
     SELECT counter_name, cntr_value, delta_cntr_value, sample_interval_seconds
@@ -415,10 +394,9 @@ UNION ALL
 )";
 
     /// <summary>
-    /// Collects key perfmon throughput counters: Batch Requests/sec, compilations, recompilations.
-    /// Unscored context that distinguishes a busy server from a sick one (used by the AI surfaces).
-    /// Fact values are per-second rates: the per-interval delta divided by the row's measured
-    /// sample_interval_seconds (#3527); the raw delta and the divisor ride the metadata.
+    /// Collects key perfmon throughput counters: Batch Requests/sec, compilations, recompilations. Unscored context that distinguishes a
+    /// busy server from a sick one (used by the AI surfaces). Fact values are per-second rates, the per-interval delta divided by the row's
+    /// measured sample_interval_seconds (#3527), and the raw delta and the divisor ride the metadata.
     /// </summary>
     private async Task CollectPerfmonFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -497,16 +475,10 @@ FROM ranked
 WHERE rnk = 1";
 
     /// <summary>
-    /// Collects the plan-cache single-use bloat signal from the LATEST plan_cache_stats snapshot. Mirrors
-    /// the Dashboard's report.plan_cache_bloat (install/47_create_reporting_views.sql:1456-1496): SUM the
-    /// plan/size counts over the newest collection_time, derive single_use_percent. Point-in-time read
-    /// like CollectMemoryFactsAsync: the newest snapshot within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see>
-    /// of the window's end (#3896 — the lookback start binds as $2; it was <c>&lt;= TimeRangeEnd</c> alone,
-    /// planned over every retained chunk); DENSE_RANK() selects every
-    /// row of the newest collection (QUALIFY is DuckDB-only and banned in the shared PG dialect). The
-    /// FactScorer applies the &gt; 50/30/20% tiers AND the single_use_size_mb &gt;= 100 noise guard.
-    /// Ported byte-identically from Lite's DuckDbFactCollector.CollectPlanCacheFactsAsync. The plan and single-use
-    /// figures are over COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>), as the live badges are.
+    /// Plan-cache single-use bloat, as report.plan_cache_bloat and Lite's DuckDbFactCollector.CollectPlanCacheFactsAsync. Reads
+    /// the newest collection within <see cref="AnalysisContext.LatestValueLookbackFor">the collector's lookback</see> (#3896),
+    /// its start bound as $2 so not every chunk is walked, with DENSE_RANK() (QUALIFY is banned in the shared PG dialect).
+    /// Plan and single-use figures cover COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>), like the live badges.
     /// </summary>
     private async Task CollectPlanCacheFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -572,14 +544,9 @@ AND   collection_time >= $2
 AND   collection_time <= $3";
 
     /// <summary>
-    /// Collects ring-buffer physical-memory-pressure notifications from memory_pressure_events. Mirrors
-    /// the Dashboard's report.memory_pressure_events (install/47_create_reporting_views.sql:220-238),
-    /// whose severity keys off memory_indicators_process / memory_indicators_system (&gt;= 3 HIGH, &gt;= 2
-    /// MEDIUM, else LOW). Window-bounded to [TimeRangeStart, TimeRangeEnd]. NOISE GATE: emit only when a
-    /// genuine MEDIUM+ indicator occurred (max &gt;= 2) — the steady 0-1 samples on every healthy server
-    /// stay silent (install/47:232-233). Value = the max overall indicator; event_count = the MEDIUM+
-    /// sample count. Ported byte-identically from Lite's
-    /// DuckDbFactCollector.CollectMemoryPressureEventFactsAsync.
+    /// Ring-buffer physical memory pressure from memory_pressure_events, as report.memory_pressure_events and Lite's
+    /// DuckDbFactCollector.CollectMemoryPressureEventFactsAsync. Emitted only when an indicator reached MEDIUM (2) in the window,
+    /// so healthy servers' 0-1 samples stay silent. Value is the max indicator, event_count the MEDIUM+ sample count.
     /// </summary>
     private async Task CollectMemoryPressureEventFactsAsync(AnalysisContext context, List<Fact> facts)
     {

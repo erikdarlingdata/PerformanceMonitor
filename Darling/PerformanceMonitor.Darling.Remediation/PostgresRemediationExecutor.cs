@@ -21,21 +21,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Remediation;
 
 /// <summary>
-/// The server write code for ONE monitored PostgreSQL server (#5632): kill one backend with <c>pg_terminate_backend</c>, with a dry run. Like
-/// <see cref="SqlServerRemediationExecutor"/>, it takes a <see cref="ServerActionPermit"/> first and refuses a permit issued for another
-/// action, server or object before it reads the secret or opens a connection, and the secret reaches the connection string and nothing else.
-/// <para><b>The identity of the backend.</b> The agent names a backend by the <c>backend_id</c> the collector stores and
-/// <c>get_pg_blocking</c> and <c>get_pg_session_states</c> return: the backend's start time in whole epoch seconds, then its pid
-/// zero-padded to seven digits. The caller unpacks it into <c>pid</c> and <c>startEpoch</c>, and the agent must also pass the pid on its own,
-/// which has to agree. <see cref="KillSql"/> checks both in the SAME statement that terminates, so a pid given to a backend that started in
-/// another second is never signalled. The start second is not a full guarantee: on Linux a pid comes back only after the system has handed
-/// out much of its pid range, but on Windows a pid can come back within about a second, so two backends can share a pid and a start
-/// second there.</para>
-/// <para><b>What is read first.</b> <see cref="FactsSql"/> reads the target's row and what the remediation login may do to it, for a dry run
-/// and before a write, so a refusal can say which grant is missing. It decides nothing about identity on its own: the kill statement does.
-/// When the kill statement matches nothing, <see cref="AfterSql"/> reads the backend AFTER it and says which refusal it was (gone or reused).
-/// When it signalled, the same read runs once, after a short wait, to say whether the backend is still there.</para>
-/// <para>Azure SQL Database kill is not built. This class is PostgreSQL only.</para>
+/// The server write code for one monitored PostgreSQL server (#5632): kill one backend, with a dry run. It takes a
+/// <see cref="ServerActionPermit"/> and refuses one for another action, server or object before it reads the secret or
+/// opens a connection.
+/// <para><b>Backend identity.</b> <c>backend_id</c> is the start time in epoch seconds then the pid padded to seven
+/// digits, and the agent passes the pid too, which must agree. <see cref="KillSql"/> checks both in the terminating
+/// statement. Not a full guarantee: on Windows a pid can return within a second.</para>
+/// <para><see cref="FactsSql"/> only names a missing grant and decides nothing about identity.
+/// <see cref="AfterSql"/> says whether the backend is gone, reused or still there.</para>
 /// </summary>
 public sealed class PostgresRemediationExecutor
 {
@@ -48,8 +41,8 @@ public sealed class PostgresRemediationExecutor
 
     /// <param name="monitoringUserName">
     /// The server's monitoring role (the <c>username</c> of its entry). A kill counts a backend as Darling's own only when its
-    /// <c>application_name</c> starts with <c>PerformanceMonitorDarling</c> AND its role is this one or the remediation role (any client can
-    /// set its own application name). <b>When this is null the application name alone decides.</b> That fallback is in <see cref="KillSql"/>
+    /// <c>application_name</c> starts with <c>PerformanceMonitorDarling</c> and its role is this one or the remediation role
+    /// (any client can set its own application name). When null the application name alone decides, in <see cref="KillSql"/>
     /// (an unset <c>@monitoring_role</c>), <see cref="KillRefusal"/> and <see cref="AfterAsync"/>.
     /// </param>
     public PostgresRemediationExecutor(int serverId, RemediationServer server, string? remediationUserName, string? remediationSecretSlot, ILogger? logger = null,
@@ -65,13 +58,11 @@ public sealed class PostgresRemediationExecutor
     }
 
     /// <summary>
-    /// What the kill is decided from: the target's row and what the signed-in login may do to it. A login that cannot see a backend's details
-    /// (no <c>pg_read_all_stats</c>, not the backend's own role) gets NULL for everything but a few columns, so <c>start_epoch</c> is NULL there.
-    /// <c>pg_has_role(.., 'USAGE')</c> is the test the server itself uses (the privileges of a role, not only membership in it).
-    /// <para>Every statement here names each relation, function, type and operator with its schema, <c>pg_catalog</c>, as well as signing in
-    /// with search_path set to <c>pg_catalog</c> (<see cref="RemediationConnection.PostgresSearchPathOption"/>): an object of the same name
-    /// in another schema is never used. <c>extract(.. FROM ..)</c>, <c>coalesce</c>, <c>current_user</c> and <c>::bigint</c> are SQL syntax
-    /// that the parser itself resolves to pg_catalog.</para>
+    /// The target's row and what the login may do to it. A login without <c>pg_read_all_stats</c> or the role sees
+    /// NULL for most columns, <c>start_epoch</c> included. <c>pg_has_role(.., 'USAGE')</c> is the server's own test.
+    /// <para>Every relation, function, type and operator is <c>pg_catalog</c>-qualified and search_path is
+    /// <c>pg_catalog</c> (<see cref="RemediationConnection.PostgresSearchPathOption"/>), so a same-named object elsewhere
+    /// is never used.</para>
     /// </summary>
     internal const string FactsSql = @"
 SELECT a.pid,
@@ -79,7 +70,7 @@ SELECT a.pid,
        extract(epoch FROM a.backend_start)::bigint AS start_epoch,
        a.usename::pg_catalog.text,
        a.application_name,
-       a.client_addr::pg_catalog.text,
+       pg_catalog.host(a.client_addr),
        a.state,
        a.backend_type,
        a.datname::pg_catalog.text,
@@ -98,15 +89,13 @@ LEFT JOIN pg_catalog.pg_roles AS r ON r.oid OPERATOR(pg_catalog.=) a.usesysid
 WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
 
     /// <summary>
-    /// The kill: the identity check and the termination are ONE statement, so nothing separates them. The start second is derived exactly the way the
-    /// collector derives the one inside <c>backend_id</c> (<c>extract(epoch FROM backend_start)::bigint</c>, the cast's own rounding), and a backend
-    /// with no visible start time matches nothing. No row means nothing was signalled. A row is <c>pg_terminate_backend</c>'s answer: true when the
-    /// server accepted the signal. The tool's own backend is never matched, nor is a session of Darling (an <c>application_name</c> that starts with
-    /// <c>PerformanceMonitorDarling</c> AND a role that is the monitoring role (<c>@monitoring_role</c>; unset means the application name alone) or the
-    /// remediation role, or the remediation role with any application name), and neither is anything but a client session: the check
-    /// <see cref="KillRefusal"/> makes from the read before is repeated here, in the statement that ends the session. A write that holds a binding
-    /// (<c>@check_activity</c>) also matches nothing unless <c>xact_start</c> and <c>state_change</c> are still the values the dry run read, and a
-    /// NULL equals only a NULL (#7109).
+    /// The kill: identity check and termination in one statement. The start second is derived as in
+    /// <c>backend_id</c>, and
+    /// an invisible start time matches nothing. No row means nothing was signalled. It never matches its own backend, a
+    /// Darling session (<c>PerformanceMonitorDarling</c> application name with the monitoring or remediation role, the
+    /// remediation role with any name, or the name alone when <c>@monitoring_role</c> is unset) or a non-client backend.
+    /// With <c>@check_activity</c>, <c>xact_start</c> and <c>state_change</c> must match the dry run, NULL to NULL
+    /// (#7109).
     /// </summary>
     internal const string KillSql = @"
 SELECT pg_catalog.pg_terminate_backend(a.pid)
@@ -124,9 +113,9 @@ AND   NOT (pg_catalog.lower(pg_catalog.left(coalesce(a.application_name, ''), 25
                 OR coalesce(a.usename::pg_catalog.text OPERATOR(pg_catalog.=) @monitoring_role::pg_catalog.text, false)));";
 
     /// <summary>
-    /// Read AFTER the kill statement: is the pid still there, is it the same start second, is it a client session, and is it a session of Darling
-    /// now (its <c>application_name</c>, whether its role is the remediation role, and whether it is the monitoring role). A backend can set its own
-    /// application name between the read before and the kill statement, which then matches nothing: this read tells that apart from a failure.
+    /// Read after the kill statement: is the pid still there, with the same start second, as a client session, and is it a Darling
+    /// session now (<c>application_name</c>, remediation role, monitoring role). A backend can set its own application name between
+    /// the read before and the kill, which then matches nothing: this tells that apart from a failure.
     /// </summary>
     internal const string AfterSql = @"
 SELECT extract(epoch FROM a.backend_start)::bigint AS start_epoch,
@@ -268,13 +257,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     internal static readonly AsyncLocal<TimeProvider?> OpenClockSeam = new();
 
     /// <summary>
-    /// Opens the remediation connection from its connection string and returns it open, or the refusal that says why it is not (the connection is
-    /// then already disposed). A sign-in the connection's own rules refuse
-    /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is
-    /// verified) and a <c>postgres</c> database the login may not open are refusals that say what to change; nothing was sent but the sign-in.
-    /// An open that fails with a transport error is opened once more (<see cref="PostgresConnectionOpen"/>), so the server's answer is read unless the
-    /// connection is lost twice. The first error is logged when the second open gets past it. The helper makes the connection from the string this
-    /// method passes it and builds the second open's string from that same string, so the password is on the second open.
+    /// Opens the remediation connection, or returns a refusal (connection disposed). The rules allow only SCRAM-SHA-256
+    /// over TLS, with channel binding unless the certificate is verified. A transport error is retried once
+    /// (<see cref="PostgresConnectionOpen"/>) with the same string, password included, and the first error is logged.
     /// </summary>
     private static async Task<(NpgsqlConnection? Connection, RemediationResult? NotOpened)> OpenAsync(
         string connectionString, string name, bool dryRun, RemediationLogin login, ILogger logger, CancellationToken ct)
@@ -328,11 +313,10 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     }
 
     /// <summary>
-    /// True for an error that came after the kill statement was sent and is not the server refusing the statement: a lost or closed connection,
-    /// a timeout, the statement cancelled (57014), its connection ended by the server (57P01 to 57P03, 57P04 database dropped), a serialization
-    /// failure (40001), or any error the server sends at FATAL or PANIC severity, which ends the session whatever its code. Each can end our
-    /// statement after pg_terminate_backend ran, so the server may have run it. Any other server error response at ERROR severity, such as 42501,
-    /// means the statement did not run.
+    /// True for an error after the kill statement was sent that is not the server refusing it: a lost or closed connection, a
+    /// timeout, a cancel (57014), a server-ended connection (57P01 to 57P04), a serialization failure (40001), or any FATAL or PANIC
+    /// error. Each can end our statement after <c>pg_terminate_backend</c> ran. Any other ERROR response, such as 42501, means the
+    /// statement did not run.
     /// </summary>
     internal static bool IsOutcomeUnknown(Exception ex) => ex switch
     {
@@ -344,9 +328,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     };
 
     /// <summary>
-    /// The one read after a kill that signalled: true when the same backend is still there. Null when the read failed or the caller cancelled
-    /// during it; it never turns a kill into an error. A cancel here must not escape: the kill is confirmed, and only a kill the executor returns
-    /// as done is journaled as done (#5632). The caller's cancel still ends the call when the store next uses the token.
+    /// The one read after a kill that signalled: true when the same backend is still there. Null when the read failed or the caller
+    /// cancelled during it. A cancel must not escape: the kill is confirmed, and only a kill the executor returns as done is
+    /// journaled as done (#5632). The caller's cancel still ends the call when the store next uses the token.
     /// </summary>
     private static async Task<bool?> StillThereAsync(NpgsqlConnection connection, int pid, long startEpoch, string? monitoringRole, CancellationToken ct)
     {
@@ -456,10 +440,10 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     }
 
     /// <summary>
-    /// Turns the read after a kill statement that signalled nothing into the answer. Pure, so a test needs no server. Gone: no row. Reused: a row with
-    /// another start second. Not a client session: a row whose backend type is another. Anything else is a failure, never a kill: the statement
-    /// matched and the server did not take the signal. A backend that is Darling's now (it set its own application name after the read before, so
-    /// <see cref="KillSql"/> matched nothing) is refused as <c>tool_login_session</c>, with no facts, as <see cref="KillRefusal"/> refuses it.
+    /// Turns the read after a kill statement that signalled nothing into the answer. Pure. No row is gone, a row with another start
+    /// second is reused, another backend type is not a client session, anything else is a failure (the statement matched and the
+    /// server did not take the signal). A backend that is Darling's now (it set its application name after the read before, so
+    /// <see cref="KillSql"/> matched nothing) is refused as <c>tool_login_session</c> with no facts, as <see cref="KillRefusal"/> does.
     /// </summary>
     internal static RemediationResult AfterAnswer(string name, int pid, long startEpoch, PgKillSessionFacts facts, bool found, long? actualEpoch, bool own, string? backendType = null,
         string? applicationName = null, bool isCallerRole = false, bool isMonitoringRole = false, bool activityChanged = false)
@@ -493,9 +477,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     }
 
     /// <summary>
-    /// The decision before the kill statement, for a dry run and a write alike. Null means every check passed. Pure, so a test needs no server.
-    /// The order: gone, own session, a start time the login cannot see, a backend_id that holds the server's start time, reused, not a client
-    /// backend, then what the login may do to the backend. A reused pid answers nothing about the session that has it now.
+    /// The decision before the kill statement, for a dry run and a write. Null means every check passed. Pure. Order: gone, own
+    /// session, a start time the login cannot see, a backend_id that holds the server's start time, reused, not a client backend,
+    /// then what the login may do to it. A reused pid answers nothing about the session that has it now.
     /// </summary>
     internal static RemediationResult? KillRefusal(string name, bool dryRun, int pid, long startEpoch, PgBackendRow? row, string? monitoringRole = null)
     {
@@ -594,9 +578,9 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
 public sealed record PgKillExpectedActivity(DateTime? XactStartUtc, DateTime? StateChangeUtc);
 
 /// <summary>
-/// What the server's session view held for the backend a PostgreSQL kill named, read in the sign-in that decided (#5632). No statement text is
-/// ever read. <c>BackendStartEpoch</c> is the start time in whole epoch seconds, derived the way the collector derives it; <c>BackendId</c> is the
-/// value <c>get_pg_blocking</c> and <c>get_pg_session_states</c> return for the same backend (epoch seconds, then the pid in seven digits).
+/// What the session view held for the backend a PostgreSQL kill named, read in the deciding sign-in (#5632). No statement text is
+/// read. <c>BackendStartEpoch</c> is the start in whole epoch seconds as the collector derives it, <c>BackendId</c> the value
+/// <c>get_pg_blocking</c> and <c>get_pg_session_states</c> return (epoch seconds, then the pid in seven digits).
 /// </summary>
 public sealed record PgKillSessionFacts(
     int Pid, DateTime? BackendStartUtc, long? BackendStartEpoch, string? UserName, string? ApplicationName, string? ClientAddr, string? State,

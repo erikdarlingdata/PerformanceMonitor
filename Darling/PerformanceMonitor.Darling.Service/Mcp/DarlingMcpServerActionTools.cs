@@ -26,14 +26,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The server action switch tools (#6269): <c>set_server_action</c> turns one server's switch for one agent server action
-/// (<c>force_plan</c>, <c>evict_plan</c>, <c>kill_session</c>, <c>recompile_module</c>, <c>create_plan_guide</c>, <c>drop_plan_guide</c>) on or off, and <c>get_server_actions</c> reads every server's switches.
-///
-/// <para><b>Served only under <c>mcp.allowServerAdmin</c></b> (with <c>mcp.allowWrites</c> and a token), like <c>edit_server</c>, and listed in
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent that investigates an alert can never turn on its own server actions.
-/// The write is <see cref="ServerActionSwitches.SetAsync"/> on the service's own (store owner) data source: the <c>mcp</c> role holds no write on
-/// the table and gets none. The change is journaled <c>server_action_switched</c> by <c>mcp:</c> and the caller
-/// (<see cref="ReadCaller.WriteIdentity"/>), with the state before and after.</para>
+/// The server action switch tools (#6269): <c>set_server_action</c> turns one server's switch for one agent server action on or off, and
+/// <c>get_server_actions</c> reads every server's switches. Served only under <c>mcp.allowServerAdmin</c> (with <c>mcp.allowWrites</c> and a token)
+/// and listed in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent can never turn on its own actions. The write is
+/// <see cref="ServerActionSwitches.SetAsync"/> on the store owner's data source, because the <c>mcp</c> role has no write on the table.
+/// It is journaled <c>server_action_switched</c> with the state before and after.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerActionTools
@@ -45,10 +42,10 @@ public sealed class DarlingMcpServerActionTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "set_server_action"), Description(
-        "Turns ONE server's switch for ONE agent server action on or off: force_plan, evict_plan, recompile_module, create_plan_guide and drop_plan_guide (SQL Server only) and kill_session (SQL Server and PostgreSQL). All switches start off; an agent can act on a server only while its switch for that action is on (and the other conditions hold: Level 3, the service's agent actions on, a remediation login given as an env: or file: reference). Served only with mcp.allowServerAdmin, and never offered to an agent that investigates an alert. The change is journaled with who made it, from MCP, and the state before and after. Reversed by calling it again with the other value. The answer gives the state before and after and the call that puts it back.")]
+        "Turns ONE server's switch for ONE agent server action on or off: force_plan, evict_plan, recompile_module, create_plan_guide and drop_plan_guide (SQL Server only) and kill_session (SQL Server and PostgreSQL). estimated_plans (PostgreSQL only) is not an agent action: it turns on estimated PostgreSQL plans (EXPLAIN GENERIC_PLAN) for the server, which can run functions the database's users wrote as the hypothetical-index login, so turn it on only where you trust the database's users. All switches start off; an agent can act on a server only while its switch for that action is on (and the other conditions hold: Level 3, the service's agent actions on, a remediation login given as an env: or file: reference). Served only with mcp.allowServerAdmin, and never offered to an agent that investigates an alert. The change is journaled with who made it, from MCP, and the state before and after. Reversed by calling it again with the other value. The answer gives the state before and after and the call that puts it back.")]
     public static Task<string> SetServerAction(
         [Description("The server's full name, exactly as list_servers shows it (a disabled server too). A part of a name is refused and the near matches are listed.")] string server_name,
-        [Description("force_plan, evict_plan, kill_session, recompile_module, create_plan_guide or drop_plan_guide.")] string action,
+        [Description("force_plan, evict_plan, kill_session, recompile_module, create_plan_guide, drop_plan_guide or estimated_plans.")] string action,
         [Description("True to turn the switch on, false to turn it off.")] bool enabled,
         NpgsqlDataSource postgres,
         StoreOwnerSource? ownerSource = null,
@@ -146,7 +143,7 @@ public sealed class DarlingMcpServerActionTools
                 ["valid"] = a.Valid,
                 ["enabled"] = a.Enabled,
                 ["set_by"] = a.SetBy,
-                ["updated_at_utc"] = a.UpdatedAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+                ["updated_at_utc"] = McpHelpers.FormatUtcInstant(a.UpdatedAtUtc),
             }).ToArray()),
         }).ToArray()),
     };

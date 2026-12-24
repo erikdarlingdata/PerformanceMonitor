@@ -361,11 +361,47 @@ public sealed class WebRangeKeptHistoryBehaviourTests
     {
         if (!TryRun("customBucketEdge", out var r)) return;
         var found = r.GetProperty("found");
-        foreach (var read in new[] { "get_cpu_utilization", "get_wait_trend", "get_lock_wait_trend", "get_health_parser_system_health", "get_query_heatmap" })
+        foreach (var read in new[] { "get_cpu_utilization", "get_wait_trend", "get_lock_wait_trend", "get_pg_connection_trend", "get_health_parser_system_health", "get_query_heatmap" })
         {
             Assert.True(found.GetProperty(read).GetInt32() == 2, read + " kept " + found.GetProperty(read).GetInt32() + " of 3 buckets; the one that starts at the range's end is outside it");
         }
         Assert.Equal(3, found.GetProperty("get_memory_pressure_events").GetInt32());
+    }
+
+    /// <summary>#13035: a bucket that starts before the picked range (07:15 to 10:30) and reaches into it is kept, whichever way its read states the
+    /// width. One that ends at the range's start or starts at its end is outside it and cut, and so is an event five minutes before it. A half-hour
+    /// bucket stamped off its grid (06:50, 07:05) is a first bucket its window cut short: it ends at the next grid line.</summary>
+    [Fact]
+    public void TheCustomRange_KeepsTheBucketItStartsInside_AndCutsTheOnesThatOnlyTouchIt()
+    {
+        if (!TryRun("customBucketOverlap", out var r)) return;
+        var found = r.GetProperty("found");
+        string Kept(string name) => found.GetProperty(name).GetString()!;
+        Assert.Multiple(
+            () => Assert.Equal("07:00", Kept("startsBefore")),
+            () => Assert.Equal("06:00", Kept("coversAll")),
+            () => Assert.Equal("08:00", Kept("touchesEdges")),
+            () => Assert.Equal("07:00", Kept("rollupHours")),
+            () => Assert.Equal("07:00 10:00", Kept("statedWidth")),
+            () => Assert.Equal("", Kept("shortFirst")),
+            () => Assert.Equal("07:05", Kept("shortFirstInside")),
+            () => Assert.Equal("07:00 10:00", Kept("oneQuery")),
+            () => Assert.Equal("07:15 10:30", Kept("events")));
+    }
+
+    /// <summary>#13035: a panel says that nothing happened only when that is known. A reply with no rows, or whose rows all ended before the range,
+    /// keeps the panel's own sentence. A cut row whose width is not known may reach into the range, so the panel says something else.</summary>
+    [Fact]
+    public void AChartWhoseRowsTheRangeCut_SaysNothingHappened_OnlyWhenNoCutRowCanReachIntoIt()
+    {
+        foreach (var known in new[] { "none", "ended" })
+        {
+            if (!TryRun("customBucketEmpty:" + known, out var r)) return;
+            Assert.Equal("nothing ran", Assert.Single(Strings(r, "empties")));
+        }
+
+        if (!TryRun("customBucketEmpty:unknown", out var unknown)) return;
+        Assert.NotEqual("nothing ran", Assert.Single(Strings(unknown, "empties")));
     }
 
     /// <summary>#8577: a read cell that carries <c>as_of</c> (an alert notebook's read cells name the time of the alert) draws the

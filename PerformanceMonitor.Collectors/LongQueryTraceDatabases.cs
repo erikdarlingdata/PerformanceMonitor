@@ -16,33 +16,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Where the opt-in long-query trace keeps its Extended Events session on Azure SQL Database, where each database
-/// holds its own session. Lite and Darling both plan every create and drop here, so the two apps touch the same
-/// databases.
+/// Where the opt-in long-query trace keeps its session on Azure SQL Database, one per database. Lite and Darling plan
+/// every create and drop here.
 /// <list type="bullet">
-/// <item>Trace ON: create the session in each monitored database, and drop it from each listed database outside
-/// that set. The trace costs overhead, so it must not run in a database the user left out.</item>
-/// <item>Trace OFF: drop it from every listed database. That list is the full one, with no exclusions and no
-/// database scope, so a session created before a database was left out is removed too.</item>
-/// <item>Both: never touch <c>master</c>, which cannot hold a database-scoped session, or a database monitored as
-/// its own server (<c>AzureMasterScope.SeparatelyMonitoredDatabases</c>). That database's own registration creates
-/// and drops its session, so the logical server's registration leaves it alone.</item>
-/// <item>A drop also skips a database while another registration of the same logical server has the trace on and
-/// keeps the session there (<see cref="KeptElsewhere"/>), whatever either registration's read-only intent. The
-/// session is one object per database, so a drop by one registration removes it for every other one.</item>
-/// <item>Where the session is the server's own, a drop skips it while another registration of the same instance has the
-/// trace on (<see cref="KeptOnInstance"/>), for the trace turned off and for a removed server alike.</item>
+/// <item>Trace on: create in monitored databases, drop from other listed ones, since the trace costs overhead.</item>
+/// <item>Trace off: drop from every listed database, with no exclusions or scope.</item>
+/// <item>Never touch <c>master</c> or a database monitored as its own server.</item>
+/// <item>A drop skips a database another registration of the logical server traces (<see cref="KeptElsewhere"/>) or,
+/// for a server session, one on the same instance (<see cref="KeptOnInstance"/>).</item>
 /// </list>
-/// The always-on deadlock and blocked-process sessions do not use this. They follow the inventory: they are
-/// created in every inventoried database whatever the database scope, because they are cheap and the alerts read
-/// them.
+/// The always-on deadlock and blocked-process sessions ignore this and use every inventoried database.
 /// </summary>
 public static class LongQueryTraceDatabases
 {
     /// <summary>
-    /// Failed cleanup passes in a row, for one registration, before it stops retrying every cycle. Without a cap, a
-    /// database that refuses the drop forever would repeat a warning every cycle forever. After the cap, the
-    /// registration tries again once every <see cref="RetryInterval"/>.
+    /// Failed cleanup passes in a row, for one registration, before it stops retrying every cycle. Without a cap, a database
+    /// that refuses the drop forever would repeat a warning every cycle. After the cap it retries every <see cref="RetryInterval"/>.
     /// </summary>
     public const int DropAttemptCap = 5;
 
@@ -60,19 +49,17 @@ public static class LongQueryTraceDatabases
     private const char PartSeparator = '\u001E';
 
     /// <summary>
-    /// Whether a database can hold the trace's database-scoped session at all: every database but <c>master</c>. The
-    /// plan, the check for where another registration keeps the session, and the long-query read of a logical server
-    /// all ask this one rule, so the read never opens a database the trace cannot create its session in (#4961).
-    /// Whether another registration owns the database is a separate question, which the plan answers from the
-    /// separately monitored databases.
+    /// Whether a database can hold the trace's database-scoped session: every database but <c>master</c>. The plan, the
+    /// check for where another registration keeps the session, and the long-query read all use this rule, so the read never
+    /// opens a database the trace cannot create its session in (#4961).
     /// </summary>
     public static bool CanHoldSession(string database) =>
         !string.Equals(database, "master", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The error a database that is read-only answers a <c>CREATE EVENT SESSION</c> with: "Failed to update database
-    /// because the database is read-only". A registration that points straight at one, such as an Azure geo-secondary,
-    /// lands there without read-only intent (#4961).
+    /// The error a read-only database answers <c>CREATE EVENT SESSION</c> with: "Failed to update database because the
+    /// database is read-only". A registration that points straight at one, such as an Azure geo-secondary, lands there
+    /// without read-only intent (#4961).
     /// </summary>
     public const int ReadOnlyDatabaseErrorNumber = 3906;
 
@@ -84,9 +71,9 @@ public static class LongQueryTraceDatabases
         errorNumbers.Any(number => number == ReadOnlyDatabaseErrorNumber);
 
     /// <summary>
-    /// The error a replica answers <c>ALTER EVENT SESSION</c> with for a session whose definition it does not show: "Cannot
+    /// The error a replica answers <c>ALTER EVENT SESSION</c> with for a session whose definition it does not show yet: "Cannot
     /// alter the event session, because it does not exist or you do not have permission". A definition created over the
-    /// primary reaches a read-only replica a moment later, so a start right after the create can get it (#4961).
+    /// primary reaches a read-only replica a moment later (#4961).
     /// </summary>
     public const int EventSessionNotVisibleErrorNumber = 15151;
 
@@ -106,17 +93,13 @@ public static class LongQueryTraceDatabases
         + $"(error {ReadOnlyDatabaseErrorNumber}), as an Azure geo-secondary is, and a read-only database cannot hold a session. "
         + "Register the primary database instead, or turn the long-query trace off for this registration.";
 
-    /// <summary>
-    /// The databases one reconcile creates the session in and drops it from.
-    /// </summary>
+    /// <summary>The databases one reconcile creates the session in and drops it from.</summary>
     /// <param name="enabled">Whether the trace is on for this registration.</param>
-    /// <param name="listedDatabases">Every online database the registration can see, with no exclusions and no
-    /// database scope. For a registration that names a database, that database alone.</param>
-    /// <param name="monitoredDatabases">The databases the registration monitors: the listed ones minus its
-    /// exclusions and, in Darling, narrowed by the trace's database scope. Read only while the trace is on.</param>
-    /// <param name="separatelyMonitoredDatabases">The databases monitored as their own servers.</param>
-    /// <param name="keptElsewhere">The databases where another registration keeps the session
-    /// (<see cref="KeptElsewhere"/>). Applied to the drops only: a create never removes anything.</param>
+    /// <param name="listedDatabases">Every online database it can see, no exclusions or scope (a database registration: that
+    /// one alone).</param>
+    /// <param name="monitoredDatabases">Listed minus exclusions and, in Darling, scope. Read only while on.</param>
+    /// <param name="separatelyMonitoredDatabases">Databases monitored as their own servers.</param>
+    /// <param name="keptElsewhere">Databases another registration keeps (<see cref="KeptElsewhere"/>), drops only.</param>
     public static LongQueryTracePlan Plan(
         bool enabled,
         IEnumerable<string> listedDatabases,
@@ -142,15 +125,10 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// The settings a plan depends on, apart from the database lists. When this changes, the last reconcile no
-    /// longer says where the session belongs, so the reconcile runs again. While the trace is on that is the
-    /// database scope, the exclusions, the separately monitored databases and the co-owners. While it is off the
-    /// plan ignores the scope and the exclusions, so only the separately monitored databases and the co-owners
-    /// count. The co-owners are in the key so that a drop skipped for another registration runs once that one
-    /// turns its trace off.
+    /// The settings a plan depends on apart from the database lists. A change reruns the reconcile. Co-owners are in the key
+    /// so a skipped drop runs once they turn their trace off. While off, scope and exclusions are ignored.
     /// </summary>
-    /// <param name="coOwners">The other registrations that keep the session somewhere on this logical server
-    /// (<see cref="CoOwners"/>).</param>
+    /// <param name="coOwners">Other registrations keeping the session on this logical server (<see cref="CoOwners"/>).</param>
     public static string StateKey(
         bool enabled,
         IEnumerable<string>? databaseScope,
@@ -173,25 +151,16 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// The candidates where another registration of the same logical server keeps the session, so a drop by this
-    /// registration would remove a session that one still uses. Another registration counts when it is enabled,
-    /// has the trace on, and names the same host (trimmed, ignoring case, as <c>AzureMasterScope</c> matches),
-    /// whatever its read-only intent:
-    /// <list type="bullet">
-    /// <item>A registration that names a database keeps the session in that database.</item>
-    /// <item>A logical server's registration keeps it in each database it creates it in: not <c>master</c>, not a
-    /// database monitored as its own server, not one it excludes, and inside its database scope.</item>
-    /// </list>
-    /// The coverage is exact. Two logical server registrations that both exclude a database do not keep the session
-    /// there for each other, so a session left in that database is still dropped.
+    /// Candidates another registration of the logical server still uses, so dropping there would remove its session. It
+    /// counts when enabled, tracing and on the same host (trimmed, ignoring case), whatever its read-only intent. A database
+    /// registration keeps its database, a server registration keeps those it creates in (not master, separately monitored,
+    /// excluded or out of scope).
     /// </summary>
-    /// <param name="selfId">This registration, which never counts as another.</param>
+    /// <param name="selfId">This registration, never counted.</param>
     /// <param name="host">This registration's host.</param>
-    /// <param name="candidates">The databases this registration would drop the session from.</param>
-    /// <param name="registrations">Every registration the app monitors. The others are filtered here.</param>
-    /// <param name="separatelyMonitored">The databases monitored as their own servers on this logical server, as a
-    /// logical server's registration sees them: the databases its creates leave out. The same list for every
-    /// registration of the server, including one that names a database.</param>
+    /// <param name="candidates">Databases this registration would drop the session from.</param>
+    /// <param name="registrations">Every monitored registration.</param>
+    /// <param name="separatelyMonitored">Databases monitored as their own servers on this logical server.</param>
     public static IReadOnlyList<string> KeptElsewhere(
         string selfId,
         string host,
@@ -210,14 +179,12 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// Where the session is the server's own (every engine but Azure SQL Database), whether another registration of
-    /// this install keeps it on the same instance, so a drop by this registration would stop its trace (#4961). That
-    /// is the on-premises counterpart of <see cref="KeptElsewhere"/>. A host name can be written many ways, so the
-    /// instance decides, not the host: two registrations are the same instance when each one's last-known
-    /// <c>@@SERVERNAME</c> is known and the two agree, ignoring case. A name that is not known matches nothing.
+    /// For engines other than Azure SQL Database: whether another registration keeps the session on the same instance
+    /// (#4961). Matched by known <c>@@SERVERNAME</c> ignoring case, not host, which can be written many ways. Unknown
+    /// matches nothing.
     /// </summary>
-    /// <param name="serverName">This registration's last-known <c>@@SERVERNAME</c>, or null when it is not known.</param>
-    /// <param name="others">The other registrations of this install, with each one's last-known name.</param>
+    /// <param name="serverName">This registration's last-known <c>@@SERVERNAME</c>, or null.</param>
+    /// <param name="others">The other registrations with their last-known names.</param>
     public static bool KeptOnInstance(string? serverName, IEnumerable<LongQueryTraceInstance> others)
     {
         if (string.IsNullOrWhiteSpace(serverName))
@@ -234,10 +201,9 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// The co-owner part of <see cref="StateKey"/>: one entry for each other registration that
-    /// <see cref="KeptElsewhere"/> counts, holding what decides where it keeps the session. A registration that names
-    /// a database gives that database. A logical server's registration gives its exclusions, its database scope and
-    /// <paramref name="separatelyMonitored"/>.
+    /// The co-owner part of <see cref="StateKey"/>: one entry for each other registration <see cref="KeptElsewhere"/> counts,
+    /// holding what decides where it keeps the session: its database for one that names a database, otherwise its exclusions,
+    /// database scope and <paramref name="separatelyMonitored"/>.
     /// </summary>
     public static IReadOnlyList<string> CoOwners(
         string selfId,
@@ -256,16 +222,13 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// Drops the session in each database, trying every one before it gives up, so one database that refuses
-    /// cannot keep the session in the others. When any drop failed, throws one
-    /// <see cref="LongQueryTraceDropException"/> that names each database where it failed.
+    /// Drops the session in each database, trying all so one refusal cannot keep it in the others, then throws one
+    /// <see cref="LongQueryTraceDropException"/> naming every failure.
     /// </summary>
-    /// <param name="databases">The databases to drop the session from (a plan's <see cref="LongQueryTracePlan.Drop"/>).</param>
+    /// <param name="databases">A plan's <see cref="LongQueryTracePlan.Drop"/>.</param>
     /// <param name="dropOne">Drops the session in one database.</param>
-    /// <param name="onFailure">Called once for each database whose drop failed, before the next one is tried. The
-    /// apps log a warning that names the database here.</param>
-    /// <param name="createNote">Trace ON only: the create side's note about databases it could not create the
-    /// session in, carried on the exception so a failed drop does not lose it.</param>
+    /// <param name="onFailure">Called per failed database, before the next.</param>
+    /// <param name="createNote">Trace on only: the create side's failure note, carried on the exception.</param>
     /// <param name="cancellationToken">Cancels the remaining drops.</param>
     public static async Task DropEachAsync(
         IReadOnlyList<string> databases,
@@ -300,9 +263,9 @@ public static class LongQueryTraceDatabases
     }
 
     /// <summary>
-    /// The one warning a registration logs when it stops retrying every cycle (<see cref="DropAttemptCap"/>). It names
-    /// each database where the session may remain. When the last pass could not list the databases there are no
-    /// names to give, and the warning says so. <paramref name="retryNote"/> adds what else makes this app try again.
+    /// The one warning a registration logs when it stops retrying every cycle (<see cref="DropAttemptCap"/>). It names each
+    /// database where the session may remain, or says so when the last pass could not list the databases.
+    /// <paramref name="retryNote"/> adds what else makes this app try again.
     /// </summary>
     public static string GiveUpWarning(IReadOnlyList<string> databases, string? retryNote = null) => (databases.Count == 0
         ? $"Stopped retrying the long-query trace cleanup after {DropAttemptCap} failed attempts in a row. The databases could not be listed, so the session may remain in any of them."
@@ -312,8 +275,8 @@ public static class LongQueryTraceDatabases
 
     /// <summary>
     /// <see cref="GiveUpWarning(IReadOnlyList{string}, string?)"/> for the failure the cap gave up on. Where the session is
-    /// the server's (<see cref="LongQueryTraceDropException.OnServer"/>), there are no databases to name or to list, and the
-    /// restart and the change to the trace's settings are the only other things that try again.
+    /// the server's (<see cref="LongQueryTraceDropException.OnServer"/>) there are no databases to name, and only a restart
+    /// or a change to the trace's settings tries again.
     /// </summary>
     public static string GiveUpWarning(LongQueryTraceDropException failure, string? retryNote = null) => failure.OnServer
         ? $"Stopped retrying the long-query trace cleanup after {DropAttemptCap} failed attempts in a row. The session may remain on the server."
@@ -383,8 +346,7 @@ public static class LongQueryTraceDatabases
 public sealed record LongQueryTracePlan(IReadOnlyList<string> Create, IReadOnlyList<string> Drop);
 
 /// <summary>
-/// One registration the app monitors, as <see cref="LongQueryTraceDatabases.KeptElsewhere"/> sees it: enough to say
-/// where it keeps the long-query trace's session on an Azure SQL Database logical server.
+/// A monitored registration as <see cref="LongQueryTraceDatabases.KeptElsewhere"/> sees it.
 /// </summary>
 /// <param name="Id">The registration's id in its app.</param>
 /// <param name="Host">The server name it connects to.</param>
@@ -402,29 +364,20 @@ public sealed record LongQueryTraceRegistration(
     IReadOnlyCollection<string> ExcludedDatabases,
     IReadOnlyCollection<string>? DatabaseScope);
 
-/// <summary>
-/// One other registration of this install, as <see cref="LongQueryTraceDatabases.KeptOnInstance"/> sees it: whether it is
-/// monitored, whether its long-query trace is on, and the <c>@@SERVERNAME</c> its instance last reported.
-/// </summary>
+/// <summary>Another registration as <see cref="LongQueryTraceDatabases.KeptOnInstance"/> sees it.</summary>
 /// <param name="Enabled">Whether it is monitored.</param>
 /// <param name="TraceOn">Whether its long-query trace is on.</param>
-/// <param name="ServerName">The last-known <c>@@SERVERNAME</c>, or null when no collector run has reported it yet.</param>
+/// <param name="ServerName">Last-known <c>@@SERVERNAME</c>, or null when not reported yet.</param>
 public sealed record LongQueryTraceInstance(bool Enabled, bool TraceOn, string? ServerName);
 
 /// <summary>
-/// What an on-premises drop needs to know about the instance (<see cref="LongQueryTraceDatabases.KeptOnInstance"/>): this
-/// registration's own last-known <c>@@SERVERNAME</c>, beside the other registrations of this install that are monitored
-/// with their trace on, each with its own. An app reads the names only when another registration could keep the
-/// session, so a fleet with no trace on reads none.
-///
-/// <para>The two callers treat a name that is not known differently, so the guard answers each question apart. The trace
-/// turned off drops as it always did unless a positive match says another registration keeps the session
-/// (<see cref="Kept"/>). A removed server is checked once and never again, so it leaves its session in place whenever
-/// another registration could keep it and the match cannot be ruled out (<see cref="RemovalSkipReason"/>): a wrong drop
-/// is worse than a stopped session left behind.</para>
+/// What an on-premises drop needs (<see cref="LongQueryTraceDatabases.KeptOnInstance"/>). Unknown names are treated
+/// differently: turning the trace off drops unless a match says it is kept (<see cref="Kept"/>), but a removed server
+/// (checked once) leaves its session when a match cannot be ruled out (<see cref="RemovalSkipReason"/>), since a wrong
+/// drop is worse than a stopped session.
 /// </summary>
-/// <param name="ServerName">This registration's last-known <c>@@SERVERNAME</c>, or null when it is not known.</param>
-/// <param name="Keepers">The other registrations of this install that are monitored with their trace on.</param>
+/// <param name="ServerName">This registration's last-known <c>@@SERVERNAME</c>, or null.</param>
+/// <param name="Keepers">Other monitored registrations with their trace on.</param>
 public sealed record LongQueryTraceInstanceGuard(string? ServerName, IReadOnlyList<LongQueryTraceInstance> Keepers)
 {
     /// <summary>The guard of a registration that no other registration could keep a session for.</summary>
@@ -434,9 +387,9 @@ public sealed record LongQueryTraceInstanceGuard(string? ServerName, IReadOnlyLi
     public bool Kept => LongQueryTraceDatabases.KeptOnInstance(ServerName, Keepers);
 
     /// <summary>
-    /// Why a removed server's session must stay, or null when it may be dropped. No other registration could keep it:
-    /// drop, whatever the names. Otherwise a name that is not known cannot rule the others out, this registration's own or
-    /// that of a registration which keeps the trace on, and a match says one of them keeps it.
+    /// Why a removed server's session must stay, or null when it may be dropped. Null when no other registration could keep
+    /// it. Otherwise an unknown name, this registration's own or a keeper's, cannot rule the others out, and a match says one
+    /// of them keeps it.
     /// </summary>
     public string? RemovalSkipReason()
     {
@@ -481,10 +434,10 @@ public enum LongQueryTraceDropOutcome
 }
 
 /// <summary>
-/// Counts one registration's failed cleanup passes in a row, for <see cref="LongQueryTraceDatabases.DropAttemptCap"/>,
-/// and keeps the clock for the attempts after the cap, one every <see cref="LongQueryTraceDatabases.RetryInterval"/>.
-/// The count belongs to one state key (<see cref="LongQueryTraceDatabases.StateKey"/>): a pass that succeeds starts
-/// it again, and so does any change to the key, such as turning the trace on or off. The caller passes the time.
+/// Counts one registration's failed cleanup passes in a row for <see cref="LongQueryTraceDatabases.DropAttemptCap"/>, and
+/// keeps the clock for the attempts after the cap, one every <see cref="LongQueryTraceDatabases.RetryInterval"/>. The count
+/// belongs to one <see cref="LongQueryTraceDatabases.StateKey"/>: a success or any change to the key restarts it. The
+/// caller passes the time.
 /// </summary>
 public sealed class LongQueryTraceDropRetry
 {
@@ -565,12 +518,9 @@ public sealed class LongQueryTraceDropRetry
 }
 
 /// <summary>
-/// A long-query trace reconcile that could not finish its drops: on Azure SQL Database, the database list could not
-/// be read or the drop failed in some databases (the others were still dropped); on every other engine
-/// (<see cref="ForServer"/>), the drop of the server's session failed. The caller does not mark the
-/// reconcile done, so the next cycle tries again, up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> passes
-/// in a row, and then once an hour (<see cref="LongQueryTraceDropRetry"/>). Every failure of the drop half reaches
-/// the caller as this type, which is what lets the caller's general handler stay for the create side.
+/// A reconcile that could not finish its drops (list unreadable, or some drops failed, or on other engines
+/// <see cref="ForServer"/>). The reconcile is not marked done, so it retries up to
+/// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> passes, then hourly (<see cref="LongQueryTraceDropRetry"/>).
 /// </summary>
 public sealed class LongQueryTraceDropException : Exception
 {

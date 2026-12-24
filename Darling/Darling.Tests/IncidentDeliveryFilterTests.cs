@@ -44,8 +44,6 @@ public sealed class IncidentDeliveryFilterTests
 
     private const string Footer = "1 other incident still open (already reported)";
 
-    private static readonly AlertBranding Branding = new("Test Edition", null);
-
     /* ─────────────── the filter itself ─────────────── */
 
     /// <summary>
@@ -331,7 +329,7 @@ public sealed class IncidentDeliveryFilterTests
             context, null, deliverableDedupKeys: null, aggregateRoster: RosterItem());
 
         Assert.Equal(
-            "13:AG Replica Disconnected:OrdersAG:REPLICA-A",
+            "AG Replica Disconnected:OrdersAG:REPLICA-A",
             WebhookAlertService.DerivePagerDutyDedupKey(
                 "13", "AG Replica Disconnected", render.Context, autoResolve: true));
     }

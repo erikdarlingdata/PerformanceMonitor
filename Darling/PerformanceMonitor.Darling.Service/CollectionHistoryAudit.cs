@@ -21,47 +21,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The daily retained-history audit (#5450, proposal 3): the pure half. For each source the store keeps, the
-/// audited UTC day's per-hour counts are compared with the median of the seven days before it, for the same hour
-/// of day, so the daily load curve is the yardstick. An hour is flagged when a count is under half of usual.
-///
-/// <para><b>Two kinds of source, two tests.</b> The live hourly aggregates
-/// (<see cref="TimescaleSupport.HourlyAggregates"/>, less <see cref="UnauditedHourlyViews"/>) are QUERY-WORKLOAD rollups: a row exists only for a query or
-/// plan that ran, and their <c>sample_count</c> moves with the workload, so a quiet weekend would read as a
-/// failure. They get the SERVER-COUNT half test only: presence, which catches a hole (a stopped collector, a
-/// rollup whose refresh stopped). The perfmon baseline
-/// (<see cref="TimescaleSupport.PerfmonIntervalBaselineView"/>) has one row per server per perfmon collection pass,
-/// whatever the workload, so it also gets the COLLECTION-PASS half test: per hour, <c>COUNT(*)</c> is the
-/// collection passes and <c>COUNT(DISTINCT server_id)</c> the servers. That is the detector for case 2 of the
-/// issue, where rows arrived every hour and only the volume fell (collection passes at 20% of usual).</para>
-///
-/// <para><b>Two read shapes (#5461).</b> Most sources are read by one <c>GROUP BY bucket</c> pass over the window
-/// (<see cref="ReadShape.Scan"/>, 0.02-4.6 s on the largest store). The two big Query Store rollups, which a scan
-/// timed out on, are read by per-server per-hour index probes (<see cref="ReadShape.Probe"/>, see
-/// <see cref="BuildProbeSql"/>). The third Query Store hourly is covered by those two (see
-/// <see cref="UnauditedHourlyViews"/>).</para>
-///
-/// <para><b>Only servers enabled now.</b> Every count, on the audited day and the seven before it, counts only
-/// servers that are enabled now (<c>config.config_monitored_servers.is_enabled</c>). A server removed or disabled
-/// on purpose then leaves "usual" and "actual" alike, instead of flagging for the four days it takes the median
-/// to catch up.</para>
-///
-/// <para><b>Usual.</b> The median over the prior days that have ANY rows in this source. A day with no rows at all
-/// is a store that was not building the source yet (or an earlier outage), not a day of usual, and counting it as
-/// zero would drag the median down and hide the next hole. An hour missing inside a day that has rows counts as
-/// zero, which is the hole the audit exists to find. A source with fewer than <see cref="MinimumPriorDays"/> such
-/// days has no usual yet and is skipped. An hour flags only when its usual is at least 1: with an even number of
-/// prior days a median of 0.5 would otherwise let one quiet hour flag on a small fleet.</para>
-///
-/// <para><b>Ready.</b> The audit runs at 03:00Z or later and always judges hour 23. A source is ready when it has
-/// ANY bucket at or after the audited day's 23:00 bucket (<see cref="IsSettled"/>), read up to the current hour, so
-/// a genuine hole at 23:00, including one that runs past midnight, is told apart from a bucket not materialized yet
-/// as soon as collection resumes. A source that is not ready is retried like a failed read, and keeps what it
-/// flagged: at the give-up those hours reach the alert, marked as not complete.</para>
-///
-/// <para><b>Plain PostgreSQL.</b> A plain-PostgreSQL store builds no continuous aggregates, so every relation is
-/// absent there and the audit quietly does nothing. The three frozen legacy hourlies are not audited: they stopped
-/// advancing at #3653 (LC), so auditing them would flag every day.</para>
+/// The daily retained-history audit (#5450), pure half: each audited UTC hour's counts against the median of the same hour
+/// over the prior days. Under half of usual is flagged.
+/// <para>Hourly aggregates are workload rollups, so they get only the server-count (presence) test. The perfmon baseline
+/// (<see cref="TimescaleSupport.PerfmonIntervalBaselineView"/>) has one row per server per pass, so it also gets the pass
+/// test. The big Query Store rollups are probed per server and hour, not scanned (#5461, <see cref="BuildProbeSql"/>).</para>
+/// <para>Only currently enabled servers count, on every day. "Usual" uses prior days with ANY rows, so an unbuilt day is
+/// not zero, while a missing hour within a day is. Under <see cref="MinimumPriorDays"/> such days a source is skipped, and
+/// an hour flags only when usual is at least 1.</para>
+/// <para>Runs at 03:00Z or later. A source is ready once it has a bucket at or after the day's 23:00
+/// (<see cref="IsSettled"/>), so a hole is told apart from lag. An unready source is retried and at give-up its flagged
+/// hours alert as incomplete.</para>
+/// <para>Plain PostgreSQL has no continuous aggregates, so it does nothing. The frozen legacy hourlies (#3653) are not
+/// audited.</para>
 /// </summary>
 internal static class CollectionHistoryAudit
 {
@@ -109,15 +81,10 @@ internal static class CollectionHistoryAudit
     internal sealed record FlaggedRange(
         int StartHour, int EndHour, int LowestServers, double UsualServers, long LowestPasses, double UsualPasses);
 
-    /// <summary>The hourly aggregate the audit does NOT read directly, and why (#5461): its materialization keeps
-    /// only the bucket index on purpose (#3597 measured per-column indexes as a 4.3x refresh tax), so a probe
-    /// cannot use an index and a scan of its 10-17 GB times out. It is covered by the two sources that are read.
-    /// Its same-width child, <see cref="TimescaleSupport.QueryStoreStatsCorrectedHourlyView"/>, is
-    /// <c>time_bucket('1 hour', bucket)</c> over it with no filter, and
-    /// <see cref="TimescaleSupport.QueryStoreStatsHourlyView"/> reads the same raw table
-    /// (<c>collect.query_store_stats</c>) with no filter, so a server missing from this view in an hour is missing
-    /// from both of those too, and a refresh that stopped here stops the child too. The pins in
-    /// <c>CollectionHistoryAuditTests</c> fail if any of those three shapes changes.</summary>
+    /// <summary>The hourly aggregate not read directly (#5461): it has only the bucket index (#3597), so it cannot be probed
+    /// and scanning it times out. <see cref="TimescaleSupport.QueryStoreStatsCorrectedHourlyView"/> is built over it unfiltered,
+    /// and <see cref="TimescaleSupport.QueryStoreStatsHourlyView"/> reads the same raw table unfiltered.
+    /// <c>CollectionHistoryAuditTests</c> pins these shapes.</summary>
     internal static readonly IReadOnlySet<string> UnauditedHourlyViews = new HashSet<string>(StringComparer.Ordinal)
     {
         TimescaleSupport.QueryStoreStatsIntervalHourlyView,
@@ -143,11 +110,10 @@ internal static class CollectionHistoryAudit
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
-    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly unless the store is
-    /// <see cref="LegacyQueryStoreFreeze.NotReached"/> (<see cref="TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly"/>). A frozen
-    /// rollup takes no bucket after the freeze, so every hour since would read as a server missing from it, and a store that could not
-    /// be measured does not alarm on a rollup that may be frozen. The probed set above lists the legacy hourly for a store that still
-    /// refreshes it.</summary>
+    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly unless the
+    /// store is <see cref="LegacyQueryStoreFreeze.NotReached"/> (<see cref="TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly"/>).
+    /// A frozen rollup takes no bucket after the freeze, so every hour since would read as a server missing from it, and a store
+    /// that could not be measured does not alarm on a rollup that may be frozen.</summary>
     internal static IReadOnlyList<Rollup> RollupsFor(LegacyQueryStoreFreeze freeze)
         => TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly(freeze)
             ? Rollups.Where(r => !TimescaleSupport.IsLegacyQueryStoreHourly(r.Relation)).ToArray()
@@ -172,11 +138,10 @@ internal static class CollectionHistoryAudit
         "^[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The one statement per source, over servers enabled now only. $1 is the first bucket read and $2 the end,
-    /// exclusive; both are bound as <c>timestamp</c> (the views' <c>bucket</c> type, see
-    /// <see cref="ReadAsync"/>). A <see cref="ReadShape.Scan"/> source is one <c>GROUP BY bucket</c> pass with a
-    /// time-range predicate on <c>bucket</c> so chunk exclusion applies. A <see cref="ReadShape.Probe"/> source is
-    /// read by existence probes, see <see cref="BuildProbeSql"/>.
+    /// The one statement per source, over servers enabled now only. $1 is the first bucket read and $2 the end, exclusive, both
+    /// bound as <c>timestamp</c> (see <see cref="ReadAsync"/>). A <see cref="ReadShape.Scan"/> source is one <c>GROUP BY bucket</c>
+    /// pass with a time-range predicate so chunk exclusion applies. A <see cref="ReadShape.Probe"/> source is read by existence
+    /// probes (<see cref="BuildProbeSql"/>).
     /// </summary>
     internal static string BuildSql(Rollup rollup)
     {
@@ -203,24 +168,11 @@ GROUP BY r.bucket";
     }
 
     /// <summary>
-    /// The probe read (#5461): one hour bucket per hour of the window from <c>generate_series</c>, crossed with the
-    /// enabled servers, and for each pair a <c>LEFT JOIN LATERAL</c> that asks whether the view has ANY row for that
-    /// server in that hour. That is one index lookup on the materialization's <c>(server_id, bucket)</c> index per
-    /// pair (about 200 hours times the fleet), where the <c>COUNT(DISTINCT)</c> scan read every row of an 8-day
-    /// window of a 10-17 GB rollup and timed out at the 60 s deadline.
-    ///
-    /// <para><b>The <c>LIMIT 1</c> inside the lateral subquery is load-bearing.</b> Without it the planner is free to
-    /// flatten the lateral into a semi join and read the whole range; with it, each probe stops at its first row.
-    /// Keep it.</para>
-    ///
-    /// <para><b>The series is a <c>timestamp</c> series, as the views' <c>bucket</c> column is.</b> A
-    /// <c>timestamptz</c> series would compare across types and can keep the index from being used, so both
-    /// parameters are cast to <c>timestamp</c> and the caller binds them as such.</para>
-    ///
-    /// <para><b>An hour no enabled server has a row in is absent, as in the scan.</b> The scan returns no row for
-    /// a bucket with no rows; the probe would return it with 0, and <see cref="IsSettled"/> counts any bucket at or
-    /// after the day's 23:00 as settled, so a zero row would mark a hole as materialized. <c>HAVING COUNT(p.one) &gt; 0</c>
-    /// drops those hours, so the two shapes return the same result.</para>
+    /// The probe read (#5461): each hour times each enabled server, one index lookup on <c>(server_id, bucket)</c>.
+    /// <para>The <c>LIMIT 1</c> in the lateral is load-bearing: without it the planner may flatten it and read the whole range.</para>
+    /// <para>Both series parameters are cast to <c>timestamp</c> to match <c>bucket</c>, or the index may not be used.</para>
+    /// <para><c>HAVING COUNT(p.one) &gt; 0</c> drops empty hours, or a zero row would make <see cref="IsSettled"/> call a hole
+    /// materialized.</para>
     /// </summary>
     internal static string BuildProbeSql(Rollup rollup) => $@"
 SELECT h.bucket, COUNT(p.one)::int, 0::bigint
@@ -248,13 +200,10 @@ HAVING COUNT(p.one) > 0";
     internal static DateTime ReadTo(DateTime auditDayUtc) => auditDayUtc.Date.AddDays(1).AddHours(1);
 
     /// <summary>
-    /// The end (exclusive) of what the audit reads: the current hour (<paramref name="nowUtc"/> truncated to the
-    /// hour, so only whole buckets), never earlier than <see cref="ReadTo(DateTime)"/>. Readiness
-    /// (<see cref="IsSettled"/>) looks for ANY bucket at or after the audited day's 23:00 bucket, so a hole that
-    /// runs past 01:00Z (an outage from 22:30Z to 01:30Z) is told apart from a bucket not materialized yet as soon as
-    /// collection resumes, instead of never (H1 of the #5461 round 2 review: with the read fixed at 01:00Z the
-    /// later buckets that prove the hole real were outside it, so the whole day stayed "not ready"). Analyze ignores
-    /// every bucket after the audited day, so reading further changes no count.
+    /// The end (exclusive) of what the audit reads: the current hour (<paramref name="nowUtc"/> truncated to the hour), never
+    /// earlier than <see cref="ReadTo(DateTime)"/>. Readiness (<see cref="IsSettled"/>) looks for ANY bucket at or after the
+    /// audited day's 23:00 bucket, so a hole that runs past 01:00Z is told apart from a bucket not materialized yet as soon as
+    /// collection resumes. Analyze ignores every bucket after the audited day, so reading further changes no count.
     /// </summary>
     internal static DateTime ReadTo(DateTime auditDayUtc, DateTime nowUtc)
     {
@@ -327,10 +276,9 @@ HAVING COUNT(p.one) > 0";
     }
 
     /// <summary>
-    /// The flagged ranges for the audited day, or null when the rollup has fewer than
-    /// <see cref="MinimumPriorDays"/> prior days with rows (no usual yet). Empty means audited and clean.
-    /// All 24 hours are judged, hour 23 included; whether the source had its chance to materialize hour 23 is
-    /// <see cref="IsSettled"/>, which the caller checks.
+    /// The flagged ranges for the audited day, or null when the rollup has fewer than <see cref="MinimumPriorDays"/> prior days
+    /// with rows. Empty means audited and clean. All 24 hours are judged, hour 23 included. <see cref="IsSettled"/>, which the
+    /// caller checks, says whether the source had its chance to materialize hour 23.
     /// </summary>
     internal static IReadOnlyList<FlaggedRange>? Analyze(DateTime auditDayUtc, IReadOnlyList<HourBucket> buckets)
     {
@@ -437,10 +385,10 @@ HAVING COUNT(p.one) > 0";
             .Count();
 
     /// <summary>
-    /// The alert's text: the day, then the flagged ranges with the counts against usual, one line for all the
-    /// sources whose flagged ranges are identical (the two Query Store rollups share one signal), then any
-    /// source that could not be read for this day. A source in <paramref name="incomplete"/> had not caught up to the
-    /// end of the day when the audit gave up: its ranges are judged on what it held, and are marked as not complete.
+    /// The alert's text: the day, then the flagged ranges with the counts against usual (one line for sources with identical
+    /// ranges, such as the two Query Store rollups), then any source that could not be read. A source in
+    /// <paramref name="incomplete"/> had not caught up to the end of the day when the audit gave up, so its ranges are marked as
+    /// not complete.
     /// </summary>
     internal static string Render(
         DateTime auditDayUtc, IReadOnlyList<(Rollup Rollup, IReadOnlyList<FlaggedRange> Ranges)> findings,

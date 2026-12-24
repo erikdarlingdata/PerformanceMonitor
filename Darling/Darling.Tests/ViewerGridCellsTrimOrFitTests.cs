@@ -127,6 +127,9 @@ public sealed class ViewerGridCellsTrimOrFitTests
             var tab = new ViewerServerTab(
                 new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"),
                 new DarlingServer(1, "wait-picker", "wait-picker", true, null));
+            /* Picking the tab below must not start a load: one still running when the window closes sets the process-wide server clock
+               during a later test (ViewerPostgresDisplayZoneTests read this machine's zone in Server Time). */
+            typeof(ViewerServerTab).GetField("_suppressDrillDownAutoRefresh", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(tab, true);
             var window = new Window { Content = ChartLayoutProbe.HostLikeMainWindow(tab), Width = 900, Height = 600, Left = 0, Top = 0 };
             StaTestThread.ShowOffScreen(window);
             try

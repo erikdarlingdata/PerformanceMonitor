@@ -13,16 +13,15 @@ using System.Data.Common;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Memory pressure notifications from RING_BUFFER_RESOURCE_MONITOR (the sp_pressuredetector
-/// source): IndicatorsProcess/IndicatorsSystem (0-1 normal, 2 medium, 3+ severe) plus the
-/// notification type. Does not apply to Azure SQL DB (sys.dm_os_ring_buffers is not exposed).
-/// Client-side dedup — the computed sample_time cannot be filtered server-side, so ReadAsync
-/// skips rows by the watermark and by the raw ring buffer timestamp it remembers per server (#7441).
-/// Extracted verbatim from Lite's RemoteCollectorService.Memory.cs.
+/// Memory pressure notifications from RING_BUFFER_RESOURCE_MONITOR (the sp_pressuredetector source):
+/// IndicatorsProcess/IndicatorsSystem (0-1 normal, 2 medium, 3+ severe) plus the notification type. Not applicable to
+/// Azure SQL DB (sys.dm_os_ring_buffers is not exposed). The computed sample_time cannot be filtered server-side, so
+/// ReadAsync skips rows by the watermark and by the raw ring buffer timestamp it remembers per server (#7441).
 /// </summary>
 public sealed class MemoryPressureEventsCollector : CollectorDefinitionBase<MemoryPressureEventsCollector.Row>
 {
@@ -33,9 +32,9 @@ public sealed class MemoryPressureEventsCollector : CollectorDefinitionBase<Memo
     }
 
     /// <summary>
-    /// <c>NodeId</c> is the memory node the ring buffer record came from (<c>/Record/ResourceMonitor/NodeId</c>, #7691). A server with several
-    /// memory nodes writes one record per node for the same event, so two rows at one <c>sample_time</c> are two nodes, not a double insert.
-    /// NULL when the record carries no node.
+    /// <c>NodeId</c> is the memory node the record came from (<c>/Record/ResourceMonitor/NodeId</c>, #7691). A server with
+    /// several memory nodes writes one record per node for the same event, so two rows at one <c>sample_time</c> are two nodes,
+    /// not a double insert. NULL when the record carries no node.
     /// </summary>
     public readonly record struct Row(DateTime SampleTime, string MemoryNotification, int IndicatorsProcess, int IndicatorsSystem, int? NodeId = null);
 
@@ -99,7 +98,11 @@ FROM
     WHERE dorb.ring_buffer_type = N'RING_BUFFER_RESOURCE_MONITOR'
 ) AS t
 ORDER BY t.timestamp
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+/* The instance start time on its own: the ring buffer can be empty just after a restart (#13026). */
+SELECT /* PerformanceMonitorLite */
+    start_time = @start_time;";
 
     public override string Name => "memory_pressure_events";
 
@@ -128,67 +131,59 @@ OPTION(RECOMPILE);";
     };
 
     /// <summary>
-    /// #7441: how far the record the watermark holds may sit from its stored stamp, as seen in one read, when
-    /// this process has no memory of the server yet (the first read after a service start). The query derives
-    /// <c>sample_time</c> on every poll from <c>SYSUTCDATETIME()</c> minus <c>ms_ticks - timestamp</c>, two clocks
-    /// that run slightly apart, so the newest stored record comes back above its stored stamp (1 to 18 ms per
-    /// 5-minute poll, about 60 ppm) and a strict <c>&lt;= watermark</c> test stored it again on every poll. The
-    /// store keeps no record id and a fixed tolerance only delays the repeat: a skipped row never moves the
-    /// watermark, so its gap to the watermark is the skew since it was first stored, and that grows on every poll.
-    ///
-    /// <para>Memory is the exact answer, and this bound is only the cold-start guess. The query also returns each
-    /// row's raw ring buffer <c>timestamp</c>, which does not move with the clocks, and <see cref="ReadAsync"/>
-    /// remembers the highest raw value it has seen stored per server (<see cref="ReadMemory"/>).</para>
-    ///
-    /// <para>#8981: the memory is persisted through the host's collector state (<see cref="MemoryStateKey"/>), so a
-    /// service restart finds it again and this guess runs only when the state is absent (the first restart after
-    /// an upgrade, a failed state read, a value that does not parse). The guess is weakest on a quiet server: a
-    /// record stored months ago is read back with a stamp about 60 ppm of that time above the one it was stored
-    /// with (8 minutes at 95 days), so every record of an old burst within that drift of the watermark reads above
-    /// it, and the guess spares one row of them.</para>
-    ///
-    /// <para>With no memory the read can only guess, and the guess is the row nearest the watermark by absolute
-    /// gap. That is NOT exact: shared skew moves every row in a read the same way, so it is right about which
-    /// row is nearest only when no older record sits within twice the skew of the held one. An older record
-    /// 1 ms before the held one, with 18 ms of skew, reads 17 ms from the watermark against 18 ms for the held
-    /// record, so the older row is taken for the held one and the held record is stored once more. That
-    /// repeat is the whole remaining cost: the stored record then carries the new stamp, memory is set from this
-    /// read, and the next read skips by raw value, which skew cannot move. The bound also stops the nearest row
-    /// being taken for the held record after the held record has aged out of the ring buffer and only newer rows
-    /// remain; the cost there is one genuinely new record dropped when the oldest remaining row is within this
-    /// bound of the watermark. 10 minutes is what 60 ppm builds up in about 116 days.
-    /// <see cref="CpuUtilizationCollector"/> keeps its own fixed tolerance (#5644) because its records arrive
-    /// every minute, so its watermark moves.</para>
+    /// #7441: how far the record the watermark holds may sit from its stored stamp on a cold start. <c>sample_time</c> is derived
+    /// each poll from two clocks that drift apart, so a strict <c>&lt;= watermark</c> test re-stored the newest record forever, and
+    /// a fixed tolerance only delays that, since a skipped row never moves the watermark.
+    /// <para>Memory of the raw ring buffer <c>timestamp</c>, which does not drift, is the exact answer (<see cref="ReadMemory"/>,
+    /// persisted per #8981 through <see cref="MemoryStateKey"/>). This bound only guesses the held row as the nearest by absolute
+    /// gap, so at worst it is stored once more. It also stops the nearest row standing in for a held record aged out of the buffer.
+    /// <see cref="CpuUtilizationCollector"/> keeps a fixed tolerance (#5644): its records arrive every minute.</para>
     /// </summary>
     internal static readonly TimeSpan HeldRecordMaxSkew = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// What the last read left for a server. <c>StartTime</c> is the instance start time that read saw
-    /// (<c>sys.dm_os_sys_info.sqlserver_start_time</c>): a different value on a later read means the instance
-    /// restarted or the machine rebooted, so the raw ring buffer timestamps are a new series and the remembered
-    /// ones mean nothing. A VM suspend or a clock step moves the computed <c>sample_time</c> but not this value
-    /// or the raw timestamps, so the memory stays valid across them. <c>Confirmed</c> is the
-    /// highest raw ring buffer timestamp known to be stored or dropped for good (every row at or below it is
-    /// skipped). <c>Pending</c> is the highest raw timestamp the last read handed to the host to store: it
-    /// becomes <c>Confirmed</c> only when the next read sees the watermark past <c>PendingBasis</c> (the
-    /// watermark the last read ran under), because the host moves the watermark only after a write succeeds, and
-    /// a read whose write failed must find its rows again.
+    /// What the last read left for a server. A different <c>StartTime</c> (<c>sqlserver_start_time</c>) means a restart, so raw
+    /// timestamps are a new series. A VM suspend or clock step moves <c>sample_time</c> only. Rows at or below <c>Confirmed</c> are
+    /// skipped. <c>Pending</c> becomes <c>Confirmed</c> only when the watermark passes <c>PendingBasis</c>, since the host moves it
+    /// only after a successful write and a failed write must find its rows again.
     /// </summary>
     private sealed record ReadMemory(DateTime StartTime, long? Confirmed, long? Pending, DateTime? PendingBasis);
 
     private readonly ConcurrentDictionary<int, ReadMemory> _memory = new();
 
     /// <summary>
-    /// #8981: the per-server state this collector persists through the host (both hosts load and save a
-    /// definition's <see cref="StateKeys"/> around the cycle). It holds <see cref="ReadMemory"/> so a service restart
-    /// does not start the dedupe cold. The cold-start guess above cannot be exact, and it is not even close for a
-    /// quiet server: every record the earlier process stored comes back with a stamp that has drifted up by about 60 ppm
-    /// of the time since it was stored (minutes for a record months old), so every record of an old burst that sits within
-    /// that drift of the watermark reads ABOVE it, and the guess spares only the one row nearest the watermark.
+    /// #8981: the per-server state this collector persists through the host (both hosts load and save
+    /// <see cref="StateKeys"/> around the cycle). It holds <see cref="ReadMemory"/> so a service restart does not start the
+    /// dedupe cold, where the guess spares only the one row nearest the watermark.
     /// </summary>
     internal const string MemoryStateKey = "memory_pressure_ring_position";
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { MemoryStateKey };
+    /// <summary>The instance start time at the last run whose read and write both succeeded. <see cref="MemoryStateKey"/>
+    /// moves when a write fails.</summary>
+    internal const string StartTimeStateKey = "memory_pressure_instance_start";
+
+    /// <summary>1 when SQL Server restarted since the last successful run, so the ring buffer started empty (#13026).</summary>
+    public const string ServerRestartedMeasurement = "sql_server_restarted";
+
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { MemoryStateKey, StartTimeStateKey };
+
+    /// <summary>Stages the start time, and <see cref="ServerRestartedMeasurement"/> when the stored one is known and differs.</summary>
+    private static void StageInstanceStart(CollectorContext context, DateTime startTime)
+    {
+        var text = startTime.ToString("o", CultureInfo.InvariantCulture);
+        context.State.TryGetValue(StartTimeStateKey, out var saved);
+        if (string.Equals(saved, text, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        context.StagedItemState[StartTimeStateKey] = text;
+        if (DateTime.TryParseExact(saved, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var prior)
+            && (startTime - prior).Duration() > RingBufferLoss.RestartTolerance)
+        {
+            context.StagedItemMeasurements.Measure(ServerRestartedMeasurement, 1);
+        }
+    }
 
     private static string SerializeMemory(ReadMemory memory) => string.Join(
         "|",
@@ -252,6 +247,13 @@ OPTION(RECOMPILE);";
             {
                 readStart = reader.GetDateTime(5);
             }
+        }
+
+        if (await reader.NextResultAsync(cancellationToken)
+            && await reader.ReadAsync(cancellationToken)
+            && !reader.IsDBNull(0))
+        {
+            StageInstanceStart(context, reader.GetDateTime(0));
         }
 
         var watermark = context.Watermark;

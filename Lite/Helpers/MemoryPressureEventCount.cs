@@ -14,9 +14,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// #7691: a server with several memory nodes stores one ring buffer record per node for the same event, so the rows list an event
-/// once per node. A count of events is one per (second, notification): two nodes that report the same notification in the same
-/// second are one event, and different notifications at one time are different events. The grid still lists every row.
+/// #7691: a server with several memory nodes stores one ring buffer record per node for the same event.
+/// A count of events is one per (second, notification), so two nodes reporting the same notification in the same second are one event. The grid still lists every row.
 /// </summary>
 internal static class MemoryPressureEventCount
 {

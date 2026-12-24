@@ -23,24 +23,12 @@ public partial class LocalDataService
     // ============================================
 
     /// <summary>
-    /// Per-table size and growth (indexes rolled up per table) for a server: the latest snapshot's sizes
-    /// beside the same table's reserved size at the snapshot nearest 7 and 30 days ago within a day either side
-    /// (<see cref="GrowthBaselineReach.Tolerance"/>, the storage-growth read's rule) and at the store's earliest
-    /// snapshot, projected RAW (#3541 A12). The growth figures are derived on
-    /// <see cref="ObjectSizeGrowthBaselineRow"/>, where each can refuse when its baseline does not exist.
-    /// <para>The SQL this replaced derived them here through <c>COALESCE(p30, p7, oldest, current)</c>, which
-    /// is three lies in one expression: with ten days of history "30-day growth" was growth since the
-    /// SEVEN-day snapshot; with two days it was growth since the oldest snapshot, still labelled 30d; and a
-    /// table absent from every baseline (created this week) fell through to <c>current - current = 0</c>,
-    /// "not growing", for the one table that is nothing BUT growth. The two cutoff snapshots are resolved
-    /// once, in <c>span</c> (the newest within the tolerance at or before each cutoff and the oldest within it after, by
-    /// <c>FILTER</c>) and <c>boundaries</c> (the nearer of the two), so the baseline CTEs and the projected snapshot
-    /// times cannot disagree about which capture was used. Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>
-    /// is the twin.</para>
-    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = every database, the statement as it always read) limits the four
-    /// snapshot CTEs, and NOT <c>boundaries</c>, so the snapshot anchors and the store's span stay the server's and a filtered and an
-    /// unfiltered call describe the same snapshots. The cap follows the filter: the page is the largest <paramref name="topN"/> tables
-    /// of the chosen databases. Darling's twin binds the same names as one <c>text[]</c> on the same four CTEs.</para>
+    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days ago
+    /// (<see cref="GrowthBaselineReach.Tolerance"/>) and the earliest, projected RAW (#3541). Growth is derived on
+    /// <see cref="ObjectSizeGrowthBaselineRow"/>, which can refuse: a <c>COALESCE</c> fallback would label nearer growth as
+    /// 30-day growth and report 0 for a new table. Twin: Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>.
+    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = all) filters the snapshot CTEs, NOT <c>boundaries</c>,
+    /// so filtered and unfiltered calls use the same snapshots. <paramref name="topN"/> applies after the filter.</para>
     /// </summary>
     public async Task<List<ObjectSizeGrowthBaselineRow>> GetObjectSizeGrowthAsync(
         int serverId, int topN = 100, IReadOnlyList<string>? databaseNames = null)
@@ -170,14 +158,9 @@ LIMIT {topN}";
         return items;
     }
 
-    /// <summary>
-    /// Per-index usage from the latest snapshot for a server, surfacing unused/write-only indexes.
-    /// <paramref name="databaseName"/> null means every database (the shape this had before #2636), so every
-    /// existing caller that does not pass it keeps its old server-wide answer. Mirrors Darling's
-    /// <c>DarlingObjectStatsReader.GetIndexUsageAsync</c> — the optional filter and the database-scoped cap it
-    /// exists to make answerable, ported from Postgres's NULL-tolerant parameter to the literal-SQL-filter
-    /// pattern <see cref="GetIndexLockingAsync"/> already uses for DuckDB's parameter typing.
-    /// </summary>
+    /// <summary>Per-index usage from the latest snapshot for a server, surfacing unused and write-only indexes. <paramref name="databaseName"/>
+    /// null means every database. Mirrors Darling's <c>DarlingObjectStatsReader.GetIndexUsageAsync</c> (#2636), with the optional filter as
+    /// literal SQL like <see cref="GetIndexLockingAsync"/> for DuckDB's parameter typing.</summary>
     public async Task<List<IndexUsageRow>> GetIndexUsageAsync(int serverId, int topN = 200, string? databaseName = null)
     {
         using var connection = await OpenConnectionAsync();
@@ -259,13 +242,9 @@ LIMIT {topN}";
         return items;
     }
 
-    /// <summary>
-    /// How many index rows the same server and database filter match at the latest snapshot, ignoring the cap
-    /// (#2636) — read alongside <see cref="GetIndexUsageAsync"/> so <c>get_index_usage</c> can report
-    /// <c>matching_index_count</c> and <c>truncated</c> instead of a silent 200-row cap. A separate query
-    /// rather than a window function over the capped read: the count has to be of the whole match, and a
-    /// count taken over the LIMITed rows is a count of the page, which is the exact mistake #2636 reports.
-    /// </summary>
+    /// <summary>How many index rows the same server and database filter match at the latest snapshot, ignoring the cap (#2636), so
+    /// <c>get_index_usage</c> can report <c>matching_index_count</c> and <c>truncated</c>. A separate query because a count over the LIMITed
+    /// rows counts the page.</summary>
     public async Task<long> GetIndexUsageMatchCountAsync(int serverId, string? databaseName = null)
     {
         using var connection = await OpenConnectionAsync();
@@ -291,35 +270,12 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
     }
 
     /// <summary>
-    /// Per-index locking/latch contention at the server's latest snapshot, top objects by total lock+latch
-    /// wait. Cumulative totals, no delta (#1138 §3B). Optionally scoped to one database (the Locking grid's
-    /// DB selector).
-    /// <para>#3876: this read used to resolve "latest" PER <c>database_name</c> — <c>MAX(collection_time)</c>
-    /// GROUPed BY the name string — which made every name the store has ever seen its own immortal group.
-    /// Rename a database and its old name keeps a group whose newest row is the last capture before the
-    /// rename; that group is still "the latest for that name" forever, so the grid and its DB selector showed
-    /// databases that had not existed for a month (the reporter's four-tab split: Database sizes, Database
-    /// Resources and Storage growth all anchor on the server's latest capture and had already dropped the old
-    /// names). The per-name grouping was meant to keep a database visible when it missed the newest pass, but
-    /// it cannot buy that: one collector run stamps every database it collects with a single
-    /// <c>collection_time</c> (<c>RemoteCollectorService.DefinitionRunner.cs</c> takes one
-    /// <c>DateTime.UtcNow</c> per run and hands it to every batch), so for a database present in the newest
-    /// pass the per-name MAX IS the server-wide MAX — identical rows — and for a database absent from it the
-    /// only thing the grouping adds is a row for a name that is gone. So the anchor is now the server's
-    /// latest capture, which is how <see cref="GetIndexUsageAsync"/> one screen up, Database sizes
-    /// (<c>LocalDataService.FinOps.Inventory.cs</c>) and Storage growth
-    /// (<c>LocalDataService.FinOps.StorageGrowth.cs</c>) have always resolved it: ONE resolution path for the
-    /// current set of databases, not two truths about which databases exist. Capture-time names stay in the
-    /// store untouched — history is not rewritten, it is simply no longer read as the present.</para>
-    /// <para>#3880: <c>ios.collection_time</c> is projected on the ROW statement so <c>get_object_locking</c>
-    /// can publish the snapshot's <c>captured_at</c> — Erik's ruling on the judgment call Darling's twin
-    /// recorded in #3878/#3879, taken identically on both SKUs because Lite carries the same latest-read
-    /// stamp convention (its own <c>McpLatestSnapshotStampTests</c> roster). Never a second
-    /// <c>MAX(collection_time)</c> read for the stamp: that one can resolve to the NEXT capture. The grid
-    /// ignores the column; it costs the snapshot's own anchor value per row and buys the MCP surface a
-    /// truthful age on a DAILY-collected read.</para>
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter, and it ANDs with the one-database
-    /// box (<paramref name="databaseName"/>): both apply. Null or empty = no filter, the statement as it always read.</para>
+    /// Per-index lock and latch contention at the server's latest snapshot, top objects by wait. Cumulative, no delta (#1138).
+    /// <para>#3876: "latest" is the server's, never per <c>database_name</c>, or a renamed database's old name lives on.
+    /// One run stamps every database with one <c>collection_time</c>, so the anchor matches <see cref="GetIndexUsageAsync"/>.</para>
+    /// <para>#3880: <c>collection_time</c> is projected on the row statement for <c>captured_at</c>. Never read a second
+    /// <c>MAX(collection_time)</c> for it: that can resolve to the next capture.</para>
+    /// <para>#5312: <paramref name="databaseNames"/> ANDs with <paramref name="databaseName"/>. Null or empty = no filter.</para>
     /// </summary>
     public async Task<List<IndexLockingRow>> GetIndexLockingAsync(int serverId, int topN = 200, string? databaseName = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -444,13 +400,9 @@ AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE serv
         return OptimizedLockingNote.For(flags);
     }
 
-    /// <summary>
-    /// Distinct databases that have any lock/latch contention at the server's latest snapshot — the source
-    /// for the Locking grid's database selector (#1138 §3B). Anchored on the same server-latest capture as
-    /// <see cref="GetIndexLockingAsync"/>: the selector and the grid must agree on which databases exist, and
-    /// under #3876's per-name grouping both offered month-dead names (the selector is how the reporter's old
-    /// names could still be PICKED, not merely displayed).
-    /// </summary>
+    /// <summary>Distinct databases with any lock/latch contention at the server's latest snapshot, the source for the Locking grid's database
+    /// selector (#1138 §3B). Anchored on the same server-latest capture as <see cref="GetIndexLockingAsync"/> (#3876), so the selector and the
+    /// grid agree on which databases exist.</summary>
     public async Task<List<string>> GetIndexLockingDatabasesAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
         using var connection = await OpenConnectionAsync();
@@ -492,12 +444,9 @@ ORDER BY lower(database_name), database_name";
     // ============================================
 
     /// <summary>
-    /// Data for the per-database object-growth heatmap drill (#1138 §3A): the top-N objects in a single
-    /// database ranked by reserved-MB growth over the window, plus their daily reserved-MB series for the
-    /// heatmap. Two-step + DB-scoped for perf — the series only touches the ranked top-N. Returns the ranked
-    /// summary rows (companion grid) and the long-form samples (pivoted to a matrix by FinOpsHeatmapBuilder). Each sample's Day
-    /// is one day as <paramref name="dayZone"/> counts days (see <see cref="DisplayDays"/>): the selected time display's zone from
-    /// the tab, UTC when null, so the heatmap's columns read in the same clock as every other time on the page.
+    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then their daily series
+    /// for those only. Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
+    /// columns match the page's clock.
     /// </summary>
     public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
         int serverId, string databaseName, int daysBack = 30, int topN = 20, TimeZoneInfo? dayZone = null)
@@ -664,11 +613,8 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
         return (objects, samples);
     }
 
-    /// <summary>
-    /// Per-index detail for a single object at its database's latest snapshot (#1138 §3C): the leaf of the
-    /// Storage Growth → object → index drill, folding the old Index Usage tab's per-index usage alongside
-    /// size. Reuses <see cref="IndexUsageRow"/>.
-    /// </summary>
+    /// <summary>Per-index detail for a single object at its database's latest snapshot (#1138 §3C): the leaf of the Storage Growth,
+    /// object, index drill. Reuses <see cref="IndexUsageRow"/>.</summary>
     public async Task<List<IndexUsageRow>> GetObjectIndexDetailAsync(int serverId, string databaseName, string schemaName, string tableName)
     {
         using var connection = await OpenConnectionAsync();
@@ -761,12 +707,10 @@ public class ObjectSizeGrowthRow
 }
 
 /// <summary>
-/// One per-table size + growth row for the MCP read, carrying the raw baselines the growth figures derive
-/// from (#3541 A12, contract rule 5): a nominal window the store cannot reach is not a smaller window, it is
-/// no measurement, and each derived property below refuses (null) rather than substituting a nearer baseline
-/// or a 0. A separate class from <see cref="ObjectSizeGrowthRow"/> because that one is the FinOps heatmap
-/// drill's grid row (#1138), whose growth is a single window it sets directly. Darling's
-/// <c>DarlingObjectStatsReader.ObjectSizeGrowthRow</c> derives the same figures by the same rules.
+/// One per-table size and growth row for the MCP read, carrying the raw baselines the growth figures derive from (#3541 A12). A nominal
+/// window the store cannot reach is no measurement, so each derived property refuses (null) rather than substituting a nearer baseline or a 0.
+/// Separate from <see cref="ObjectSizeGrowthRow"/>, the FinOps heatmap drill's grid row (#1138), whose growth is a single window it sets
+/// directly. Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthRow</c> derives the same figures by the same rules.
 /// </summary>
 public class ObjectSizeGrowthBaselineRow
 {
@@ -870,14 +814,9 @@ public class IndexLockingRow
     public string IndexName { get; set; } = "";
     public string IndexTypeDesc { get; set; } = "";
 
-    /// <summary>
-    /// <c>schema.table</c> for the Locking &amp; Contention grid's Table column (#3576). The grid used to bind
-    /// the bare <see cref="TableName"/>, which is ambiguous the moment two schemas hold a table of the same
-    /// name — routine on Azure SQL DB, where per-tenant or per-environment schemas are the usual pattern — so
-    /// two different <c>Orders</c> tables read as one. One computed string (rather than a converter or a second
-    /// column) so the column sorts, filters, and CSV-exports on the qualified name as a unit. Falls back to the
-    /// bare name when the schema is empty, the same shape as <c>ProcedureStatsRow.FullName</c>.
-    /// </summary>
+    /// <summary><c>schema.table</c> for the Locking &amp; Contention grid's Table column (#3576): two schemas can hold a table of the same
+    /// name (routine on Azure SQL DB). One computed string so the column sorts, filters and CSV-exports on the qualified name as a unit.
+    /// Falls back to the bare name when the schema is empty, like <c>ProcedureStatsRow.FullName</c>.</summary>
     public string FullName => string.IsNullOrEmpty(SchemaName) ? TableName : $"{SchemaName}.{TableName}";
 
     public decimal ReservedMb { get; set; }
@@ -894,12 +833,9 @@ public class IndexLockingRow
     public long PageLatchWaitCount { get; set; }
     public long PageIoLatchWaitCount { get; set; }
 
-    /// <summary>
-    /// Per-column 0..1 log color-scale intensities for the four *_wait_in_ms cells (#1138 §3B). Set by the
-    /// loader after fetch (each column normalized over the visible rows via
-    /// <see cref="PerformanceMonitor.Common.FinOpsHeatmapBuilder.ColumnLogIntensities"/>); bound to the cell
-    /// background through HeatIntensityToBrushConverter. Not from the database.
-    /// </summary>
+    /// <summary>Per-column 0..1 log color-scale intensities for the four *_wait_in_ms cells (#1138 §3B), set by the loader (see
+    /// <see cref="PerformanceMonitor.Common.FinOpsHeatmapBuilder.ColumnLogIntensities"/>) and bound through HeatIntensityToBrushConverter.
+    /// Not from the database.</summary>
     public double RowLockHeat { get; set; }
     public double PageLockHeat { get; set; }
     public double PageLatchHeat { get; set; }

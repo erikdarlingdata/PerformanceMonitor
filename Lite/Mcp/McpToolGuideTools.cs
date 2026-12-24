@@ -13,12 +13,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// <c>get_tool_guide</c> (#3898 D1): the long-form reading guides that <c>tools/list</c> leaves out. A converted
-/// tool's description is split at <see cref="McpToolGuide.Marker"/> where every tool is registered
-/// (<c>McpSchemaCompat.WithGeminiCompatibleTools</c>); this serves the tails and the named cross-tool topics.
-/// Darling's <c>DarlingMcpToolGuideTools</c> is the twin, same name, same description, same topics (D6
-/// lockstep). It reads no collected data and no monitored server: the catalog is built at registration from the
-/// tools this host serves.
+/// <c>get_tool_guide</c> (#3898 D1): the long-form reading guides that <c>tools/list</c> leaves out. A converted tool's description is
+/// split at <see cref="McpToolGuide.Marker"/> where every tool is registered (<c>McpSchemaCompat.WithGeminiCompatibleTools</c>), and this
+/// serves the tails and the cross-tool topics. Darling's <c>DarlingMcpToolGuideTools</c> is the twin (D6). It reads no collected data
+/// and no monitored server.
 /// </summary>
 [McpServerToolType]
 public sealed class McpToolGuideTools

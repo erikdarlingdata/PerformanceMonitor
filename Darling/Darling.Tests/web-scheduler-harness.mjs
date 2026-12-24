@@ -89,6 +89,8 @@ const sandbox = {
   holdsRenamedServerRoute: () => false,
   readErrorCount: () => errors,
   isSessionExpired: () => false,
+  holdForUnsavedEdits: () => false,
+  keepEditsAfterSessionExpiry: () => false,
   onSessionExpired() {},
   navigateServer() {},
   renderFleet: renderPage,
@@ -100,6 +102,9 @@ const sandbox = {
   renderViewList: renderPage,
   renderView: renderPage,
   renderTriage: renderPage,
+  /* #12273: the per-query page, and the route parser app.js asks first. */
+  renderPgQuery: renderPage,
+  pgQueryRoute: () => null,
   renderEditor: renderPage,
   renderNotebookEditor: renderPage,
   renderAlertEditor: renderPage,

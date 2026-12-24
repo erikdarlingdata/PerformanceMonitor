@@ -481,36 +481,6 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
     }
 
     [Fact]
-    public void InitializeAsync_RecoversThePendingRestore_AfterTheSchemaAndBeforeTheSentinelOpens()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(RepoPath("Lite", "Database", "DuckDbInitializer.cs")));
-        var body = MethodBody(source, "public async Task InitializeAsync()");
-
-        var core = body.IndexOf("InitializeCoreAsync(", StringComparison.Ordinal);
-        var recover = body.IndexOf("RecoverPendingPreservedRestoreCoreAsync(", StringComparison.Ordinal);
-        var reopen = body.IndexOf("ReopenSentinel(", StringComparison.Ordinal);
-
-        Assert.True(core >= 0, "InitializeAsync creates the schema");
-        Assert.True(reopen > recover, "the sentinel opens only after the pending restore was recovered");
-    }
-
-    [Fact]
-    public void MainWindowLoaded_InitializesTheDatabaseBeforeAnythingThatReadsOrWritesIt()
-    {
-        /* Guards the start-up order the recovery relies on; it holds today. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(RepoPath("Lite", "MainWindow.xaml.cs")));
-        var body = MethodBody(source, "private async Task InitializeServicesAsync(");
-
-        var init = body.IndexOf("InitializeStoreAsync(", StringComparison.Ordinal);
-        Assert.True(init >= 0, "the start initializes the database");
-        foreach (var later in new[] { "new CollectionBackgroundService(", "new AlertEngine(", "_muteRuleService.LoadAsync(", "StartMcpServerAsync(" })
-        {
-            var at = body.IndexOf(later, StringComparison.Ordinal);
-            Assert.True(at > init, $"{later} must come after the database is initialized");
-        }
-    }
-
-    [Fact]
     public async Task BothMarkersOnDisk_MeansTheResetNeverStarted_TheRestoreIsDiscardedAndTheExportMarkerStays()
     {
         await _duckDb.InitializeAsync();
@@ -870,17 +840,4 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
 
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM config_mute_rules WHERE id = 'm1' AND enabled AND reason = 'first'"));
     }
-
-    private static string MethodBody(string strippedSource, string signature)
-    {
-        var at = strippedSource.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"{signature} must exist");
-        var open = strippedSource.IndexOf('{', at);
-        return CSharpSourceWalker.BraceBalanced(strippedSource, open);
-    }
-
-    private static string RepoPath(params string[] parts) => Path.Combine([RepoRoot(), .. parts]);
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

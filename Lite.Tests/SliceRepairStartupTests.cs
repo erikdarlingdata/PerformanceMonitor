@@ -31,13 +31,11 @@ public sealed class SliceRepairStartupTests : IClassFixture<SharedDuckDbFixture>
 
     private readonly DuckDbInitializer _duckDb;
     private readonly string _archivePath;
-    private readonly Func<string, long?> _originalFreeBytesProvider;
 
     public SliceRepairStartupTests(SharedDuckDbFixture fixture)
     {
         fixture.ResetData();
         _duckDb = fixture.DuckDb;
-        _originalFreeBytesProvider = _duckDb.AvailableFreeBytesProvider;
         _archivePath = Path.Combine(Path.GetTempPath(), $"pm-5653-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_archivePath);
 

@@ -11,11 +11,8 @@ using System;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// Student's t quantiles for PerfCast's prediction bands (#10525). A line fitted to n points leaves n - 2 degrees of
-/// freedom in its residuals, and with a handful of points the t quantile is far wider than the normal one (4.303
-/// against 1.96 for a two-sided 95% band at 2 degrees of freedom). The quantile is found by bisection on the t
-/// distribution's CDF, which is the regularized incomplete beta function, so every degree of freedom is exact rather
-/// than read from a table.
+/// Student's t quantiles for PerfCast's prediction bands (#10525). A line fitted to n points leaves n - 2 degrees of freedom, and with a handful of points the t quantile is far wider
+/// than the normal one. Found by bisection on the t CDF (the regularized incomplete beta function), so every degree of freedom is exact rather than read from a table.
 /// </summary>
 public static class StudentT
 {

@@ -478,6 +478,22 @@ public class FactCollectorTests : IClassFixture<SharedDuckDbFixture>
         Assert.True(procs.Metadata["total_executions"] > 0);
     }
 
+    /// <summary>#11356: a procedure row with CPU and no completed execution is in the totals, as BAD_ACTOR counts it.</summary>
+    [Fact]
+    public async Task CollectFacts_ProcedureStats_CountsARowWithCpuAndNoCompletedExecution()
+    {
+        var facts = await SeedAndCollectAsync(async s =>
+        {
+            await s.SeedProcedureStatsAsync(distinctProcs: 1, totalExecs: 10, totalCpuUs: 1_000);
+            await s.SeedProcedureStatsAsync(distinctProcs: 1, totalExecs: 0, totalCpuUs: 700);
+        });
+
+        var procs = facts["PROCEDURE_STATS"];
+        Assert.Equal(10, procs.Metadata["total_executions"]);
+        Assert.Equal(1_700, procs.Metadata["total_cpu_time_us"]);
+        Assert.Equal(3_400, procs.Metadata["total_elapsed_time_us"]);
+    }
+
     [Fact]
     public async Task CollectFacts_ActiveQueries_ReturnsLongRunningCount()
     {

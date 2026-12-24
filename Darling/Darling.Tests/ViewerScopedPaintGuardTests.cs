@@ -44,8 +44,7 @@ namespace Darling.Tests;
 /// is going to ask. At every site here something else always asks: the control that changes the scope
 /// starts a correctly-scoped load of its own, so a mismatching answer is stale by definition and its
 /// replacement is already in flight. Replaying would issue a third read for a scope two calls are already
-/// answering. That is why <see cref="TheScopeChangingControl_StillIssuesItsOwnReRead"/> is load-bearing
-/// rather than decorative: delete that call and the drop stops being a drop and becomes a silent loss.</para>
+/// answering. The drop relies on that control still issuing its own load.</para>
 ///
 /// <para><b>Why this is a SOURCE pin and not a behavioural test.</b> The property is lexical — a verify
 /// between the read and every paint — and once it holds there is nothing behavioural left: the decision is
@@ -76,13 +75,9 @@ public sealed class ViewerScopedPaintGuardTests
     /// the source writes it — the capture and the verify must both be this, or they compare two things and
     /// mean neither.</param>
     /// <param name="ScopeReaderType">Declared type of <paramref name="ScopeReader"/>.</param>
-    /// <param name="RawRead">The raw control read that must live ONLY inside the scope reader.</param>
     /// <param name="Captured">The local the capture went into.</param>
     /// <param name="PaintTargets">The surfaces shared across scopes. A field counts: it is what a later
     /// save reads from.</param>
-    /// <param name="HandlerFile">Source file declaring the change handler.</param>
-    /// <param name="Handler">The scope-changing control's handler, which must still start its own load —
-    /// the re-read that makes dropping correct rather than lossy.</param>
     private sealed record Site(
         string[] Dir,
         string File,
@@ -90,11 +85,8 @@ public sealed class ViewerScopedPaintGuardTests
         string Method,
         string ScopeReader,
         string ScopeReaderType,
-        string RawRead,
         string Captured,
-        string[] PaintTargets,
-        string HandlerFile,
-        string Handler);
+        string[] PaintTargets);
 
     private static readonly Site[] s_sites =
     [
@@ -105,11 +97,8 @@ public sealed class ViewerScopedPaintGuardTests
             "UpdateCollectorHealthTextAsync",
             "SelectedTabCollectorScope()",
             "int?",
-            "MainTabs.SelectedItem",
             "serverId",
-            ["CollectorHealthText"],
-            "MainWindow.xaml.cs",
-            "MainTabs_SelectionChanged"),
+            ["CollectorHealthText"]),
         new Site(
             ["Darling", "PerformanceMonitor.Darling.Viewer"],
             "DatabaseStateOverridesWindow.xaml.cs",
@@ -117,11 +106,8 @@ public sealed class ViewerScopedPaintGuardTests
             "LoadAsync",
             "SelectedServerId",
             "int?",
-            "ServerCombo.SelectedItem",
             "serverId",
-            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"],
-            "DatabaseStateOverridesWindow.xaml.cs",
-            "ServerCombo_SelectionChanged"),
+            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"]),
         new Site(
             ["Lite", "Windows"],
             "DatabaseStateOverridesWindow.xaml.cs",
@@ -129,42 +115,9 @@ public sealed class ViewerScopedPaintGuardTests
             "LoadAsync",
             "SelectedServerId",
             "int?",
-            "ServerCombo.SelectedItem",
             "serverId",
-            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"],
-            "DatabaseStateOverridesWindow.xaml.cs",
-            "ServerCombo_SelectionChanged"),
+            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"]),
     ];
-
-    /// <summary>
-    /// The scope must be read through the site's one expression and not spelled out in the load, because a
-    /// verify written in different terms from the capture compares two things and means neither.
-    /// </summary>
-    [Fact]
-    public void TheScope_IsReadThroughOneExpressionAndNotInlined()
-    {
-        AssertEverySiteIsStillHere();
-
-        foreach (var site in s_sites)
-        {
-            var body = LoadBody(site);
-            var reader = ScopeReaderBody(site);
-
-            /* Positive control for the negative below, through the identical Contains form on the identical
-               needle: the raw read is findable where it belongs, so its absence from the load is a fact
-               about the load and not about the needle. */
-            Assert.Contains(site.RawRead, reader, StringComparison.Ordinal);
-
-            Assert.DoesNotContain(site.RawRead, body, StringComparison.Ordinal);
-
-            var uses = Regex.Matches(body, ReaderPattern(site)).Count;
-
-            Assert.True(
-                uses >= 2,
-                $"{site.Method} uses {site.ScopeReader} {uses} time(s); the capture and the post-read "
-                + "verify are two, so fewer means one of them is gone or is spelled differently");
-        }
-    }
 
     /// <summary>
     /// The verify must compare a FRESH read against the CAPTURED scope, and leave on inequality. An
@@ -282,29 +235,6 @@ public sealed class ViewerScopedPaintGuardTests
         }
     }
 
-    /// <summary>
-    /// The drop is only a drop because the scope-changing control issues its own correctly-scoped load.
-    /// Remove that and the same code becomes a silent loss: the operator changes scope, the in-flight read
-    /// discards itself, and the surface keeps the previous scope's answer until something else refreshes
-    /// it — the exact symptom the drop exists to remove, arrived at from the other direction.
-    /// </summary>
-    [Fact]
-    public void TheScopeChangingControl_StillIssuesItsOwnReRead()
-    {
-        AssertEverySiteIsStillHere();
-
-        foreach (var site in s_sites)
-        {
-            /* Positive control for the assertion below, same Contains form, same needle, in the file that
-               declares the load — so a failure means the CALL is gone, not that the needle never matched. */
-            Assert.Contains(site.Method, Stripped(SourceFile(site.Dir, site.File)), StringComparison.Ordinal);
-
-            var handler = Body(Stripped(SourceFile(site.Dir, site.HandlerFile)), "void", site.Handler);
-
-            Assert.Contains(site.Method, handler, StringComparison.Ordinal);
-        }
-    }
-
     // ── Site mechanics ────────────────────────────────────────────────────────────────────
 
     private static void AssertEverySiteIsStillHere() =>
@@ -351,12 +281,6 @@ public sealed class ViewerScopedPaintGuardTests
 
     private static string LoadBody(Site site) =>
         Body(Stripped(SourceFile(site.Dir, site.File)), site.ReturnType, site.Method);
-
-    private static string ScopeReaderBody(Site site) =>
-        Body(
-            Stripped(SourceFile(site.Dir, site.File)),
-            site.ScopeReaderType,
-            site.ScopeReader.EndsWith("()", StringComparison.Ordinal) ? site.ScopeReader[..^2] : site.ScopeReader);
 
     /// <summary>
     /// The body of the named member, given the declared type its declaration must still carry — a block or

@@ -74,12 +74,11 @@ public sealed class ViewerPlanHostSqlTests
         var sql = ViewerDataService.ProcedureStatsPlanXmlSql;
 
         /* There is no v_procedure_stats to resolve the #1767 plan dimension (that view has never existed),
-           so this read joins query_plan_dim itself and coalesces. */
-        Assert.Contains("SELECT COALESCE(ps.query_plan_xml, qpd.query_plan_xml), qpd.query_plan_gz", sql, StringComparison.Ordinal);
+           so this read joins the plan's routed content itself (#11516) and coalesces. */
+        Assert.Contains("SELECT COALESCE(ps.query_plan_xml, c.query_plan_xml), c.query_plan_gz", sql, StringComparison.Ordinal);
         Assert.Contains("FROM procedure_stats AS ps", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("v_procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN query_plan_dim AS qpd", sql, StringComparison.Ordinal);
-        Assert.Contains("ON qpd.digest = ps.query_plan_digest", sql, StringComparison.Ordinal);
+        Assert.Contains("LEFT JOIN collect.query_plan_dim_seen AS s ON s.digest = ps.query_plan_digest", sql, StringComparison.Ordinal);
 
         Assert.Contains("WHERE ps.server_id = $1", sql, StringComparison.Ordinal);
         Assert.Contains("ps.database_name = $2", sql, StringComparison.Ordinal);
@@ -92,7 +91,7 @@ public sealed class ViewerPlanHostSqlTests
            could resolve it — zero rows back, no error, indistinguishable from "no plan captured". Putting
            the guard back on the bare column is the single most likely way to break this read, and it fails
            completely silently, so assert the coalesced form explicitly rather than by substring luck. */
-        Assert.Contains("AND   (COALESCE(ps.query_plan_xml, qpd.query_plan_xml) IS NOT NULL OR qpd.query_plan_gz IS NOT NULL)", sql, StringComparison.Ordinal);
+        Assert.Contains("AND   (COALESCE(ps.query_plan_xml, c.query_plan_xml) IS NOT NULL OR c.query_plan_gz IS NOT NULL)", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("AND   ps.query_plan_xml IS NOT NULL", sql, StringComparison.Ordinal);
 
         Assert.Contains("ps.collection_time DESC", sql, StringComparison.Ordinal); /* most-recent plan for the key */

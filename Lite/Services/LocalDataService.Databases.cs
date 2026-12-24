@@ -14,12 +14,9 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
-    /// <summary>
-    /// DISTINCT user-database names the store has collected for one server, from either the database
-    /// config snapshot or the per-file size stats (UNION dedupes across both), system databases removed,
-    /// ordered by name. Ported verbatim from the Darling viewer's collected-database query (issue #1319)
-    /// so the global database filter's picker offers the same list on both apps. $1 = server_id.
-    /// </summary>
+    /// <summary>DISTINCT user-database names the store has collected for one server, from the database config snapshot or the per-file size
+    /// stats, system databases removed, ordered by name. Same as the Darling viewer's collected-database query (#1319), so the global database
+    /// filter's picker offers one list on both apps. $1 = server_id.</summary>
     public const string CollectedDatabaseNamesSql = @"
 SELECT database_name
 FROM (

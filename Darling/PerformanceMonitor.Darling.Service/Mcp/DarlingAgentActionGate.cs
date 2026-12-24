@@ -20,13 +20,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one entry point every Level 2 action tool calls (#5632 Phase B, #5912), so no tool can skip a check. It reads the
-/// <see cref="DarlingMcpWritePolicy.Effective"/> policy the service started with. Under the writes arm the gate is not
-/// asked: the tool is an ordinary write tool and <c>agent_action</c> is ignored (<see cref="AgentActionGateOutcome.Ungated"/>).
-/// Under the investigations arm it validates <c>agent_action</c> (check 1) and hands the change to
-/// <see cref="InvestigationRequestStore.RunAgentActionAsync"/> (checks 2 to 8, the journal, the change and its re-check),
-/// re-resolving the request's metrics over the routes as the store holds them now. The tool supplies only its kind rule
-/// (check 7), its before image and its write.
+/// The one entry point every Level 2 action tool calls (#5632, #5912), so no tool can skip a check. Under the writes arm
+/// the gate is not asked and <c>agent_action</c> is ignored (<see cref="AgentActionGateOutcome.Ungated"/>). Under the
+/// investigations arm it validates <c>agent_action</c> (check 1) and hands the change to
+/// <see cref="InvestigationRequestStore.RunAgentActionAsync"/> (checks 2 to 8, journal, change, re-check), re-resolving the
+/// request's metrics over the routes as stored now. The tool supplies its kind rule (check 7), before image and write.
 /// </summary>
 internal static class DarlingAgentActionGate
 {
@@ -34,9 +32,8 @@ internal static class DarlingAgentActionGate
     internal const string NotServed = "not_served";
 
     /// <summary>
-    /// Runs one Level 2 change under <paramref name="policy"/>. <paramref name="kindRule"/> is check 7 (null when the kind
-    /// has none); <paramref name="readBefore"/> and <paramref name="write"/> are the tool's own, run in the gate's and the
-    /// write's transactions.
+    /// Runs one Level 2 change under <paramref name="policy"/>. <paramref name="kindRule"/> is check 7 (null when the kind has
+    /// none). <paramref name="readBefore"/> and <paramref name="write"/> are the tool's own.
     /// </summary>
     internal static async Task<AgentActionGateOutcome> RunAsync(
         DarlingMcpWritePolicy.Effective policy,
@@ -111,11 +108,10 @@ internal static class DarlingAgentActionGate
         JsonSerializer.Serialize(new { status = "refused", reason = refusal.Reason, message = refusal.Message }, McpHelpers.JsonOptions);
 
     /// <summary>
-    /// Reads the routes as stored now, once, on the gate's own connection (inside its transaction), and answers the resolver
-    /// of the route that sends a metric on a server to an agent (#5912, check 5): <see cref="NotificationRouter.ResolveAgent"/> over
-    /// that one list, so a route an operator lowered refuses the next change, not the next reload. The route, not only its level, so the
-    /// gate and the write read its <c>action_approval</c> too (#7109). A failed tag read logs
-    /// through <paramref name="logger"/> and leaves a tag-scoped route unexpanded, so it matches nothing: fail closed.
+    /// Reads the routes as stored now, once, on the gate's connection, and answers the resolver of the route that sends a
+    /// metric on a server to an agent (#5912, check 5), so a route an operator lowered refuses the next change, not the next
+    /// reload. It keeps the route, not only its level, so the gate and write read <c>action_approval</c> (#7109). A failed tag
+    /// read logs through <paramref name="logger"/> and leaves a tag-scoped route unexpanded, so it matches nothing: fail closed.
     /// </summary>
     internal static async Task<Func<string, int, AlertSeverityLevel?, NotificationRoute?>> LoadRoutesAsync(NpgsqlConnection connection, ILogger logger,
         CancellationToken cancellationToken)
@@ -132,18 +128,18 @@ internal static class DarlingAgentActionGate
     internal static string? LooseAgentId(string? agentAction) => LooseText(agentAction, "agent_id");
 
     /// <summary>
-    /// True when the legacy token passed an agent_id the gates and the claim tool refuse: the name of a served named agent token (its rows
-    /// would land in that agent's journal) or a reserved placeholder, <c>invalid</c> or <c>unclaimed</c>, compared case-insensitively (its rows
-    /// would read as a refusal's). The placeholder check holds whether or not named tokens are served; the name check needs at least one.
+    /// True when the legacy token passed an agent_id the gates and claim tool refuse: the name of a served named agent token
+    /// (its rows would land in that agent's journal) or a reserved placeholder, <c>invalid</c> or <c>unclaimed</c>, compared
+    /// case-insensitively. The placeholder check holds whether or not named tokens are served. The name check needs at least one.
     /// </summary>
     internal static bool IsRefusedLegacyAgentId(IReadOnlySet<string>? namedAgentNames, string? agentId) =>
         agentId is not null
         && (DarlingMcpTokenSet.IsReservedName(agentId) || (namedAgentNames is { Count: > 0 } && namedAgentNames.Contains(agentId)));
 
     /// <summary>
-    /// The agent id a refusal made before the gate (or on a bad argument) is journaled under: the named token's own name when there is one;
-    /// <see cref="InvestigationRules.InvalidAgentId"/> when the caller is the legacy token and the id it passed is one the gates refuse
-    /// (<see cref="IsRefusedLegacyAgentId"/>), so a refusal row never lands in a named agent's journal; otherwise the id it passed.
+    /// The agent id a pre-gate or bad-argument refusal is journaled under: the named token's own name when there is one,
+    /// <see cref="InvestigationRules.InvalidAgentId"/> when the legacy token passed an id <see cref="IsRefusedLegacyAgentId"/>
+    /// refuses (so no refusal row lands in a named agent's journal), otherwise the id passed.
     /// </summary>
     internal static string? JournalActor(string? agentTokenName, IReadOnlySet<string>? namedAgentNames, string? passedAgentId) =>
         agentTokenName

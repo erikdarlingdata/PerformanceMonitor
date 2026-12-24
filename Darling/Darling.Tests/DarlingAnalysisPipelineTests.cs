@@ -84,8 +84,8 @@ public sealed class DarlingAnalysisPipelineTests
         /* Both AnalyzeAsync shapes: the (serverId, serverName, hoursBack) window builder and
            the explicit-context pipeline entry. */
         Assert.Equal(2, type.GetMethods().Count(m => m.Name == "AnalyzeAsync"));
-        /* #5633 item 13: the Darling pass also takes persistCollectionCaveats (scheduled passes only), optional and defaulted off. */
-        Assert.NotNull(type.GetMethod("AnalyzeAsync", new[] { typeof(AnalysisContext), typeof(bool) }));
+        /* #5633 item 13: the Darling pass also takes persistCollectionCaveats (scheduled passes only), optional and defaulted off, and the caller's own phase split (#11246), optional too. */
+        Assert.NotNull(type.GetMethod("AnalyzeAsync", new[] { typeof(AnalysisContext), typeof(bool), typeof(AnalysisPhaseSplit) }));
 
         /* The twins' run-state surface + completion event. */
         Assert.NotNull(type.GetProperty("IsAnalyzing"));
@@ -263,7 +263,7 @@ public sealed class DarlingAnalysisPipelineTests
            plan into the rank's sort. query_store_plan_map is a side table too (#10260): the regressed-queries plan pick reads each plan_id's stored hash from it.
            plan_regression_daily_built is one as well (#10262): the daily regressed-queries read checks its built days' rehash_due marks, so it keys by
            statement exactly when the fact's daily read does. */
-        var sideTables = new[] { QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, PlanRegressionDaily.BuiltTableName, QueryStorePlanMap.TableName }
+        var sideTables = new[] { QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable), PlanContentPartitions.ParentTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, PlanRegressionDaily.BuiltTableName, QueryStorePlanMap.TableName }
             .Select(t => t.Contains('.', StringComparison.Ordinal) ? t.Split('.')[^1] : t)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -289,6 +289,8 @@ public sealed class DarlingAnalysisPipelineTests
             /* #5794: JOIN LATERAL (subquery) names no relation, and unnest() is a set-returning function, not a table. */
             scanSql = Regex.Replace(scanSql, @"\bLATERAL\b", " ", RegexOptions.IgnoreCase);
             scanSql = Regex.Replace(scanSql, @"\bFROM\s+unnest\s*\(", "FROM (", RegexOptions.IgnoreCase);
+            /* #11516: the routed plan content read names its relations with the schema (collect.plan_content, collect.query_plan_dim_seen). */
+            scanSql = Regex.Replace(scanSql, @"\bcollect\.", "", RegexOptions.IgnoreCase);
             /* #9492: EXTRACT(epoch FROM col) is a function's argument syntax, so its FROM names a column, not a relation. */
             scanSql = Regex.Replace(scanSql, @"\bEXTRACT\s*\(\s*\w+\s+FROM\b", "EXTRACT(", RegexOptions.IgnoreCase);
 

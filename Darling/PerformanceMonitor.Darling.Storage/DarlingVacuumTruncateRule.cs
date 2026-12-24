@@ -12,11 +12,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The one rule for "can plain VACUUM give the space back" (#8787), shared by the table health read and the table measure.
-/// VACUUM returns space to the operating system only by truncating the run of empty pages at the END of the file, and only when
-/// that run is long enough: PostgreSQL's <c>should_attempt_truncation</c> (vacuumlazy.c) needs at least 1000 pages
-/// (<c>REL_TRUNCATE_MINIMUM</c>) or at least 1/16 of the file (<c>REL_TRUNCATE_FRACTION</c>). Free space spread through the middle
-/// of the file is reused by new rows but never returned. So VACUUM can return the space when the trailing empty run reaches that
-/// minimum, holds at least half of the empty bytes, and the table's <c>vacuum_truncate</c> option is not off.
+/// VACUUM truncates only the empty run at the END of the file, and only when it reaches 1000 pages (<c>REL_TRUNCATE_MINIMUM</c>)
+/// or 1/16 of the file (<c>REL_TRUNCATE_FRACTION</c>), per <c>should_attempt_truncation</c> in vacuumlazy.c. So it can return
+/// the space when that run reaches the minimum, holds at least half of the empty bytes, and <c>vacuum_truncate</c> is not off.
 /// </summary>
 public static class DarlingVacuumTruncateRule
 {
@@ -32,9 +30,8 @@ public static class DarlingVacuumTruncateRule
         Math.Max(1, Math.Min(TruncateMinimumPages, Math.Max(0, relPages) / TruncateFraction));
 
     /// <summary>
-    /// True when VACUUM can return the space: the trailing empty run of <paramref name="trailingEmptyPages"/> pages reaches
-    /// <see cref="MinimumTrailingPages"/>, it holds at least half of <paramref name="emptyBytes"/> (<paramref name="trailingEmptyBytes"/>),
-    /// and <paramref name="truncateOff"/> is false.
+    /// True when VACUUM can return the space: the trailing run reaches <see cref="MinimumTrailingPages"/>, holds at least half of
+    /// <paramref name="emptyBytes"/> (<paramref name="trailingEmptyBytes"/>), and <paramref name="truncateOff"/> is false.
     /// </summary>
     public static bool CanReturnSpace(long relPages, long trailingEmptyPages, double trailingEmptyBytes, double emptyBytes, bool truncateOff) =>
         !truncateOff
@@ -42,10 +39,9 @@ public static class DarlingVacuumTruncateRule
         && trailingEmptyBytes * 2 >= emptyBytes;
 
     /// <summary>
-    /// The size of the window at the end of a file, in pages, whose emptiness answers the question when the empty bytes are only
-    /// ESTIMATED: the larger of the truncate minimum and the pages that half the estimated empty bytes fill. A file with no live row
-    /// in that window has a trailing empty run that meets both conditions of <see cref="CanReturnSpace"/>. A live row in it means
-    /// VACUUM cannot return the space.
+    /// The window at the end of a file, in pages, to check when the empty bytes are only estimated: the larger of the truncate
+    /// minimum and the pages half the estimated empty bytes fill. No live row in it meets both conditions of
+    /// <see cref="CanReturnSpace"/>. A live row in it means VACUUM cannot return the space.
     /// </summary>
     public static long TailWindowPages(long relPages, long estimatedEmptyBytes, long blockSize)
     {
@@ -55,9 +51,8 @@ public static class DarlingVacuumTruncateRule
     }
 
     /// <summary>
-    /// A SQL predicate, over a <c>pg_class</c> row aliased <c>c</c>, that is true when the relation sets <c>vacuum_truncate</c>
-    /// off. PostgreSQL keeps a boolean option as it was written, so this accepts every spelling it does: false, off, no, 0 and
-    /// their unique prefixes.
+    /// A SQL predicate over a <c>pg_class</c> row aliased <c>c</c>, true when <c>vacuum_truncate</c> is off. PostgreSQL keeps a
+    /// boolean option as written, so this accepts false, off, no, 0 and their unique prefixes.
     /// </summary>
     public const string TruncateOffSql =
         "EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS vt(opt) WHERE vt.opt ~* '^vacuum_truncate=(f|fa|fal|fals|false|of|off|n|no|0)$')";

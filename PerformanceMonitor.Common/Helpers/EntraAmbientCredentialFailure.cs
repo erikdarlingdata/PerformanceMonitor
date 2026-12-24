@@ -23,54 +23,27 @@ public enum EntraAmbientCredentialFailureKind
     None,
 
     /// <summary>
-    /// Every credential source was asked and every one declined: there is no Azure sign-in on this
-    /// machine for this mode to use. This is the first-run failure, and it is the one with something
-    /// the user can actually do about it.
+    /// Every credential source was asked and every one declined: there is no Azure sign-in on this machine for this mode to use.
+    /// The first-run failure, and the one the user can act on.
     /// </summary>
     NoCredentialFound,
 
     /// <summary>
-    /// A credential source was available and threw while using it — a broken token cache, a helper
-    /// process that failed, a network refusal reaching the identity endpoint. Distinct from
-    /// <see cref="NoCredentialFound"/> because nothing is missing: something is wrong.
+    /// A credential source was available and threw while using it (a broken token cache, a failed helper process, a network
+    /// refusal reaching the identity endpoint). Nothing is missing, something is wrong.
     /// </summary>
     CredentialSourceFaulted,
 }
 
 /// <summary>
-/// Classifies a failed <see cref="AuthenticationTypes.EntraDefaultCredential"/> connection into
-/// "there is no Azure sign-in here" versus "one broke", and says in plain language what to do.
-///
-/// <para><b>Why this is not optional.</b> The mode's whole value is that it avoids the Windows
-/// account broker, and its whole risk is that it fails the same way the broker does: opaquely.
-/// <c>DefaultAzureCredential</c> reports a chain of nine sources each saying it was unavailable, and
-/// "none of several credential providers were available" is precisely the unactionable text #3201
-/// existed to stop showing people. A mode that replaces one incomprehensible failure with another
-/// is not a fix, so the failure gets named here and the dialog says which of the two it was.</para>
-///
-/// <para><b>Matched on message text, for the same reason <see cref="EntraBrokerFailure"/> is.</b>
-/// The exception arrives wrapped: <c>Microsoft.Data.SqlClient</c> wraps the
-/// <c>AuthenticationFailedException</c>, which for the chain case is a
-/// <c>CredentialUnavailableException</c> carrying an inner <c>AggregateException</c>. Reading a type
-/// off the middle layer would mean referencing <c>Azure.Identity</c> from here and pinning the app
-/// to whichever version the driver happens to carry; the text travels, and each source's own reason
-/// (including "run <c>az login</c>") is appended to it by
-/// <c>CredentialUnavailableException.CreateAggregateException</c>, which is why logging the chain is
-/// worth as much as classifying it.</para>
-///
-/// <para><b>A known blind spot, stated rather than papered over.</b>
-/// <c>CreateAggregateException</c> returns the single exception unchanged when the chain produced
-/// exactly one, so the marker below is absent in that case and this classifies as
-/// <see cref="EntraAmbientCredentialFailureKind.None"/>. With the options the driver hard-codes the
-/// chain always holds nine sources, so the collapse is only reachable when the user has narrowed it
-/// with the <c>AZURE_TOKEN_CREDENTIALS</c> environment variable. The consequence of being wrong
-/// there is that the dialog falls back to the driver's error plus the log pointer — #3201's
-/// behaviour — rather than asserting a cause it cannot support.</para>
-///
-/// <para><b>Unverified against a live Entra tenant</b>, like everything else on this path. The
-/// markers are the literal message constants in <c>Azure.Identity</c> 1.18.0's
-/// <c>DefaultAzureCredential</c> (:63 and :64); that a real failing tenant renders them is read off
-/// that source, not off a run.</para>
+/// Classifies a failed <see cref="AuthenticationTypes.EntraDefaultCredential"/> connection into "no Azure sign-in here"
+/// versus "one broke", and says what to do, instead of the nine-source chain text (#3201).
+/// <para>Matched on message text, like <see cref="EntraBrokerFailure"/>: reading the exception type would mean referencing
+/// <c>Azure.Identity</c> and pinning to the driver's version.</para>
+/// <para>Blind spot: <c>CreateAggregateException</c> returns a single exception unchanged when the chain produced exactly
+/// one (possible if <c>AZURE_TOKEN_CREDENTIALS</c> narrows it), so this returns
+/// <see cref="EntraAmbientCredentialFailureKind.None"/> and the dialog falls back to the driver's error and log pointer.</para>
+/// <para>Unverified against a live Entra tenant. Markers are <c>Azure.Identity</c> 1.18.0 message constants.</para>
 /// </summary>
 public static class EntraAmbientCredentialFailure
 {
@@ -84,13 +57,10 @@ public static class EntraAmbientCredentialFailure
        on formatting rather than on the message. */
     private const string FaultedMarker = "DefaultAzureCredential authentication failed due to an unhandled exception";
 
-    /// <summary>
-    /// Classifies <paramref name="ex"/> and every exception nested inside it.
-    /// </summary>
+    /// <summary>Classifies <paramref name="ex"/> and every exception nested inside it.</summary>
     /// <param name="ex">The failure from the connection attempt. Null classifies as
     /// <see cref="EntraAmbientCredentialFailureKind.None"/>.</param>
-    /// <returns>Why the credential chain failed, or
-    /// <see cref="EntraAmbientCredentialFailureKind.None"/> when it was not the chain that failed.</returns>
+    /// <returns>Why the credential chain failed, or <see cref="EntraAmbientCredentialFailureKind.None"/> when it was not the chain.</returns>
     public static EntraAmbientCredentialFailureKind Classify(Exception? ex)
     {
         /* Walked to the bottom, because the driver's own message is the outermost layer and the
@@ -121,8 +91,7 @@ public static class EntraAmbientCredentialFailure
     }
 
     /// <summary>
-    /// The user-facing explanation for an ambient-credential failure, or null for
-    /// <see cref="EntraAmbientCredentialFailureKind.None"/>.
+    /// The user-facing explanation for an ambient-credential failure, or null for <see cref="EntraAmbientCredentialFailureKind.None"/>.
     /// </summary>
     /// <param name="kind">The classification from <see cref="Classify"/>.</param>
     /// <returns>Text to show beneath the driver's own error, or null when there is nothing to add.</returns>

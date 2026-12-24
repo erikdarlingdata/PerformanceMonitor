@@ -16,12 +16,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// File I/O statistics from sys.dm_io_virtual_file_stats. Extracted verbatim from Lite's
-/// RemoteCollectorService.FileIo.cs. On-prem/MI reads server-wide (joined to sys.master_files,
-/// with the per-server database-exclusion filter spliced at /*EXCLUSION_FILTER*/); Azure SQL DB
-/// (edition 5) has no sys.master_files and scopes the DMV to the connected database, so the
-/// definition runs per database there (RunsPerDatabase) with database-level filtering handled by
-/// the host's database enumeration. Eight delta groups keyed "{database}|{file}".
+/// File I/O statistics from sys.dm_io_virtual_file_stats. Azure SQL DB (edition 5) has no sys.master_files and
+/// scopes the DMV to the connected database, so the definition runs per database there (RunsPerDatabase).
+/// Delta groups are keyed "{database}|{file}".
 /// </summary>
 public sealed class FileIoStatsCollector : CollectorDefinitionBase<FileIoStatsCollector.Row>
 {
@@ -49,11 +46,8 @@ public sealed class FileIoStatsCollector : CollectorDefinitionBase<FileIoStatsCo
         int FileId);
 
     /// <summary>
-    /// What every surface that shows a File I/O size says in place of a number when the row has none: the log
-    /// file of an Azure SQL Database Hyperscale database (the log lives in the log service, so the file carries
-    /// no size the database holds). Both apps' <c>get_file_io_stats</c> payloads and the web table use this text.
-    /// The words belong to <see cref="PerformanceMonitor.Common.HyperscaleLogSize.Display"/>, which Database Sizes
-    /// shows for the same file, so the two surfaces cannot drift apart.
+    /// What every surface that shows a File I/O size says when the row has none (the log file of an Azure SQL
+    /// Database Hyperscale database). Shares its words with <see cref="PerformanceMonitor.Common.HyperscaleLogSize.Display"/>.
     /// </summary>
     public const string NoSizeLabel = PerformanceMonitor.Common.HyperscaleLogSize.Display;
 
@@ -243,13 +237,9 @@ AND   vfs.database_id <> ISNULL(DB_ID(N'PerformanceMonitor'), 0)
     private static readonly string[] BaselineGroups = { "file_io_reads", "file_io_writes", "file_io_read_bytes", "file_io_write_bytes", "file_io_stall_read", "file_io_stall_write", "file_io_stall_queued_read", "file_io_stall_queued_write" };
 
     /// <summary>
-    /// #6438: the delta key is "{database}|{file}", so two rows of one pass that share it difference against
-    /// each other and store I/O that never happened. The Azure query already asks only for the connected
-    /// database's own files; this is the guard behind it. On Azure SQL Database a row whose database_id is 0 is
-    /// never one of the database's files (DB_ID() is never 0), so it is dropped, and of any rows that still
-    /// share a key the one with the highest database_id (then the lowest file_id) is kept, so the choice does
-    /// not change from one cycle to the next. A normal SQL Server never has two rows with one key (names are
-    /// unique within a database), so this changes nothing there.
+    /// #6438: rows of one pass that share the delta key "{database}|{file}" would difference against each other.
+    /// On Azure SQL Database a row with database_id 0 is dropped (DB_ID() is never 0), and of rows still sharing a key
+    /// the highest database_id (then the lowest file_id) is kept. A normal SQL Server never has two rows with one key.
     /// </summary>
     internal static List<Row> KeepOneRowPerDeltaKey(List<Row> rows, bool isAzureSqlDb)
     {

@@ -18,9 +18,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// #8169: keeps a <see cref="TabControl"/>'s tab strip on one row. The theme's template puts the tabs in a horizontal
-/// ScrollViewer (<see cref="ScrollPartName"/>) beside a "»" button (<see cref="OverflowButtonPartName"/>). This behavior shows
-/// the button only while some tab does not fit, lists exactly those tabs in the button's menu, selects the one clicked and
-/// scrolls it into view, and lets the mouse wheel scroll the strip.
+/// ScrollViewer (<see cref="ScrollPartName"/>) beside a "»" button (<see cref="OverflowButtonPartName"/>). The button shows
+/// only while a tab does not fit and lists those tabs.
 /// </summary>
 public static class TabStripOverflow
 {
@@ -156,9 +155,9 @@ public static class TabStripOverflow
     }
 
     /// <summary>
-    /// Lays the row out in whole tabs. A row that holds every tab shows no button. A row that does not shows the button, starts at a
-    /// tab's left edge (the nearest to where it was, moved <paramref name="step"/> tabs, and far enough to bring the selected tab
-    /// in when <paramref name="ensureSelected"/>), and is exactly as wide as the whole tabs that fit, so no name is cut at either edge.
+    /// Lays the row out in whole tabs. A row that holds every tab shows no button. Otherwise the button shows and the row
+    /// starts at a tab's left edge (moved <paramref name="step"/> tabs, and far enough to bring the selected tab in when
+    /// <paramref name="ensureSelected"/>) and is as wide as the whole tabs that fit, so no name is cut.
     /// </summary>
     private static void Apply(TabControl tabs, bool ensureSelected, int step)
     {

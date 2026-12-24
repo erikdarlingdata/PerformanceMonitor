@@ -15,11 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10177: whether the store has <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, the per-server partial index over
-/// the zero-interval rows of <c>collect.procedure_stats</c>. The Top Procedures grid ranks from the hourly rollup only where this index
-/// and <see cref="ProcedureStatsNameIndex"/> both exist: its ranking pass reads the whole hours' zero-interval rows of one server, which
-/// an index on the time alone answers by walking every server's.
-/// Presence is asked and remembered the way <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> does.
+/// #10177: whether the store has <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, the per-server partial
+/// index over the zero-interval rows of <c>collect.procedure_stats</c>. The Top Procedures grid ranks from the hourly rollup only
+/// where this index and <see cref="ProcedureStatsNameIndex"/> both exist: its ranking pass reads one server's whole hours of
+/// zero-interval rows, which an index on the time alone answers by walking every server's. Presence is asked and remembered
+/// as <see cref="ProcedureStatsNameIndex.IsPresentAsync"/> does.
 /// </summary>
 public static class ProcedureStatsServerRestartRowIndex
 {
@@ -34,9 +34,8 @@ public static class ProcedureStatsServerRestartRowIndex
     private static readonly ConditionalWeakTable<NpgsqlDataSource, object> s_present = new();
 
     /// <summary>
-    /// Whether the store behind <paramref name="postgres"/> has the index. A store that has it is remembered for the life of the data
-    /// source. A store that lacks it is asked again on the next call, so an index built by a later start is picked up without a
-    /// restart. A probe that fails answers false, which is the read that needs no index.
+    /// Whether the store behind <paramref name="postgres"/> has the index. Remembered once true, asked again while false, and a
+    /// failed probe answers false, as in <see cref="ProcedureStatsNameIndex.IsPresentAsync"/>.
     /// </summary>
     public static async ValueTask<bool> IsPresentAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {

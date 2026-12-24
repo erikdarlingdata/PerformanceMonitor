@@ -128,16 +128,20 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// <param name="cCollation">Create the database with <c>LC_COLLATE</c> and <c>LC_CTYPE</c> <c>C</c>, the collation a managed store is
     /// initialised with (<c>--locale=C</c>), so a test of text order sees byte order wherever the cluster's own default is a
     /// locale (#7550). The database is unmigrated, as with <paramref name="emptyStore"/>.</param>
+    /// <param name="localeClause">The locale part of <c>CREATE DATABASE ... TEMPLATE template0 ENCODING 'UTF8'</c> (for example
+    /// <c>LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE 'C'</c>), for a test that needs a database whose default text
+    /// order is linguistic, not byte order (#11735). The caller builds it from names it read out of <c>pg_collation</c>. The database
+    /// is unmigrated, as with <paramref name="emptyStore"/>.</param>
     public static async Task<ScratchPostgres> CreateAsync(
         string baseConnectionString, CancellationToken cancellationToken, bool plainPostgres = false, bool emptyStore = false,
-        bool cCollation = false, bool scheduler = false)
+        bool cCollation = false, bool scheduler = false, string? localeClause = null)
     {
         HookExitDrain();
         await SweepOncePerClusterAsync(baseConnectionString, cancellationToken);
 
-        if (plainPostgres || emptyStore || cCollation)
+        if (plainPostgres || emptyStore || cCollation || localeClause is not null)
         {
-            return await CreateEmptyAsync(baseConnectionString, plainPostgres, CurrentTestName(), cancellationToken, cCollation);
+            return await CreateEmptyAsync(baseConnectionString, plainPostgres, CurrentTestName(), cancellationToken, cCollation, localeClause);
         }
 
         var template = await GetTemplateAsync(baseConnectionString, cancellationToken);
@@ -184,9 +188,10 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>An empty database: <c>CREATE DATABASE</c>, then the extension unless <paramref name="plainPostgres"/>.</summary>
     private static async Task<ScratchPostgres> CreateEmptyAsync(
-        string baseConnectionString, bool plainPostgres, string creator, CancellationToken cancellationToken, bool cCollation = false)
+        string baseConnectionString, bool plainPostgres, string creator, CancellationToken cancellationToken, bool cCollation = false,
+        string? localeClause = null)
     {
-        var scratch = await MintAsync(baseConnectionString, template: null, creator, cancellationToken, cCollation, plainPostgres);
+        var scratch = await MintAsync(baseConnectionString, template: null, creator, cancellationToken, cCollation, plainPostgres, localeClause: localeClause);
         var clusterKey = ClusterKey(baseConnectionString);
         if (!plainPostgres && !ClustersWithoutTimescale.ContainsKey(clusterKey))
         {
@@ -213,7 +218,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
     internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
-        bool plainPostgres = false, Action<string>? holderReport = null)
+        bool plainPostgres = false, Action<string>? holderReport = null, string? localeClause = null)
     {
         /* The factory's pattern (prefix, creation stamp, 12 hex): safe to interpolate as a quoted identifier. */
         var databaseName = ScratchDatabaseSweep.NewName(DateTime.UtcNow);
@@ -230,6 +235,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                    to WAL. On the CI configuration (fsync off) a file copy plus its two checkpoints measured 25 to 30% faster per
                    clone, and the drop that follows is cheaper too, because the checkpoint already flushed the clone's pages. */
                 template is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" STRATEGY = FILE_COPY"
+                : localeClause is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0 ENCODING 'UTF8' {localeClause}"
                 : cCollation ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
                 : plainPostgres ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0"
                 : $"CREATE DATABASE \"{databaseName}\"",
@@ -620,8 +626,9 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 await RevokeRoleGrantsAsync(connection);
                 if (template.TimescaleEnabled)
                 {
-                    await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-                    await stop.ExecuteNonQueryAsync();
+                    /* The answer is not checked: a cluster whose launcher is off answers false and has no scheduler. One left behind
+                       after a false answer (the launcher's queue was full) is named by the refused clone (55006). */
+                    await StopSchedulerAsync(connection, CancellationToken.None);
                 }
             }
 
@@ -725,14 +732,8 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>
     /// <c>CREATE EXTENSION IF NOT EXISTS pg_stat_statements</c> in a TimescaleDB scratch database, then
-    /// <c>_timescaledb_functions.stop_background_workers()</c>, in the one order that cannot hang the stop.
-    /// Creating the extension makes TimescaleDB's launcher start a scheduler for the database a moment later, even in a
-    /// clone made without one. A stop sent in the milliseconds before the launcher has started it is never read: the test
-    /// backend waits in <c>IPC/MessageQueueInternal</c>, the launcher sits idle, and the call ends only at the command timeout
-    /// (30 s), or when some other session's message wakes the launcher. A suite running other TimescaleDB tests at the same
-    /// time wakes it within milliseconds, so the hang showed only when the test ran last in its batch or alone. This waits for
-    /// the scheduler to show in <c>pg_stat_activity</c>, which is after the launcher has finished starting it, and then stops it.
-    /// The wait allows 120 seconds because the launcher starts schedulers one at a time (#7430).
+    /// <see cref="StopSchedulerAsync"/>. The stop needs no wait for a scheduler that is still to come: the launcher keeps a
+    /// stopped database stopped, also one it has started no scheduler for yet.
     /// </summary>
     internal static async Task CreatePgStatStatementsAndStopSchedulerAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -741,16 +742,107 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             await create.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await TestWait.UntilAsync(async () =>
-        {
-            await using var probe = new NpgsqlCommand(
-                "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
-                "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", connection);
-            return Convert.ToInt64(await probe.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture) > 0;
-        }, "the TimescaleDB scheduler that CREATE EXTENSION pg_stat_statements makes the launcher start", TimeSpan.FromSeconds(120), cancellationToken);
+        await StopSchedulerAsync(connection, cancellationToken);
+    }
 
-        await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-        await stop.ExecuteNonQueryAsync(cancellationToken);
+    /// <summary>How long one stop may wait for its answer before <see cref="StopSchedulerAsync"/> sends the next.</summary>
+    private static readonly TimeSpan SchedulerStopSendTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Stops the TimescaleDB scheduler of <paramref name="connection"/>'s database and returns true once none is left, or false when no
+    /// launcher took the stop (#12984). The launcher can miss the wake-up of a stop that arrives while it starts a scheduler, so a stop
+    /// with no answer is sent again on a new connection until <paramref name="limit"/>. <paramref name="send"/> is a test seam.
+    /// </summary>
+    internal static async Task<bool> StopSchedulerAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken, TimeSpan? limit = null,
+        Func<NpgsqlConnection, CancellationToken, Task<bool>>? send = null)
+    {
+        send ??= SendSchedulerStopAsync;
+        var total = limit ?? TimeSpan.FromSeconds(120);
+        var started = TimeProvider.System.GetTimestamp();
+        for (var sends = 1; ; sends++)
+        {
+            Exception? noAnswer = null;
+            try
+            {
+                /* CloneWith keeps the password and the TLS callback, which the connection string alone does not carry. */
+                await using var fresh = connection.CloneWith(Unpooled(connection.ConnectionString));
+                await fresh.OpenAsync(cancellationToken);
+                if (!await send(fresh, cancellationToken))
+                {
+                    return false;
+                }
+            }
+            catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)
+            {
+                noAnswer = ex;
+            }
+
+            if (noAnswer is null && await SchedulerCountAsync(connection, cancellationToken) == 0)
+            {
+                return true;
+            }
+
+            if (TimeProvider.System.GetElapsedTime(started) >= total)
+            {
+                throw new TimeoutException(
+                    $"The TimescaleDB scheduler of database {connection.Database} was not stopped after {sends} stop(s) in {total.TotalSeconds:F0} s (#12984); "
+                    + (noAnswer is null ? "the last stop was answered but a scheduler is still there. " : "the last stop got no answer. ")
+                    + $"pg_stat_activity: {await DescribeSchedulerSessionsAsync(connection)}",
+                    noAnswer);
+            }
+
+            if (noAnswer is null)
+            {
+                await Task.Delay(100, cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>Sends one stop on <paramref name="connection"/> and returns the launcher's answer.</summary>
+    internal static async Task<bool> SendSchedulerStopAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection)
+        {
+            CommandTimeout = (int)SchedulerStopSendTimeout.TotalSeconds,
+        };
+        return (bool)(await stop.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>How many TimescaleDB schedulers run in <paramref name="connection"/>'s database.</summary>
+    private static async Task<long> SchedulerCountAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var count = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
+            "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", connection);
+        return (long)(await count.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>The sessions of <paramref name="connection"/>'s database and every TimescaleDB launcher and scheduler, one entry
+    /// each. Never throws: the diagnostic must not hide the failure it describes.</summary>
+    private static async Task<string> DescribeSchedulerSessionsAsync(NpgsqlConnection connection)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT pg_catalog.concat_ws(' | ', pid, datname, backend_type, state, wait_event_type, wait_event, pg_catalog.left(query, 120))
+                FROM pg_catalog.pg_stat_activity
+                WHERE datname = pg_catalog.current_database() OR backend_type LIKE 'TimescaleDB%'
+                """, connection);
+            await using var reader = await command.ExecuteReaderAsync();
+            var rows = new List<string>();
+            while (await reader.ReadAsync())
+            {
+                rows.Add($"[{reader.GetString(0)}]");
+            }
+
+            return string.Join("; ", rows);
+        }
+        catch (Exception ex)
+        {
+            return $"could not be read ({ex.GetType().Name}: {ex.Message}).";
+        }
     }
 
     /// <summary>Total time <see cref="QuiesceTimescaleJobsAsync"/> may spend before it lets the drop go ahead.</summary>

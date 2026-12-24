@@ -9,22 +9,12 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Base for collector definitions whose query text is PostgreSQL — including Amazon Aurora
-/// PostgreSQL. Exists for exactly one reason: <see cref="TargetEngine"/> is sealed to
-/// <see cref="CollectorTargetEngine.PostgreSql"/> here, so a Postgres definition cannot forget to
-/// declare its dialect.
-/// <para>That footgun is otherwise real and silent. <see cref="ICollectorSchemaInfo.TargetEngine"/>
-/// defaults to <see cref="CollectorTargetEngine.SqlServer"/> — deliberately, so the 41 existing
-/// definitions needed no edit — which means a new Postgres definition that derived from
-/// <see cref="CollectorDefinitionBase{TRow}"/> and omitted the override would be advertised as T-SQL
-/// and dispatched at SQL Server targets, where its query would fail every cycle. Deriving from this
-/// class instead makes the dialect structural rather than a line someone has to remember.</para>
-/// <para>Everything else is inherited unchanged: <see cref="CollectorDefinitionBase{TRow}.AppliesTo"/>
-/// stays available for gating WITHIN Postgres (server version floors, Aurora-only surfaces, whether
-/// an extension is installed), because the engine check is composed on top by
-/// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>.</para>
+/// Base for collector definitions with PostgreSQL query text (Aurora included). <see cref="TargetEngine"/> is
+/// sealed because <see cref="ICollectorSchemaInfo.TargetEngine"/> defaults to SQL Server, and a definition that
+/// omitted the override would be dispatched at SQL Server targets and fail every cycle.
+/// <para><see cref="CollectorDefinitionBase{TRow}.AppliesTo"/> still gates within Postgres, and
+/// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/> adds the engine check.</para>
 /// </summary>
-/// <typeparam name="TRow">The definition's row type.</typeparam>
 public abstract class PostgresCollectorDefinitionBase<TRow> : CollectorDefinitionBase<TRow>
 {
     /// <summary>

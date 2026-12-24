@@ -21,9 +21,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Synchronizes vertical crosshair lines across multiple ScottPlot charts.
-/// When the user hovers over any lane, all lanes show a VLine at the same X (time)
-/// coordinate and value labels update to show each lane's value at that time.
+/// Synchronizes vertical crosshair lines across several ScottPlot charts: hovering any lane shows a VLine at the same X
+/// (time) in all lanes and updates each lane's value label.
 /// </summary>
 internal sealed class CorrelatedCrosshairManager : IDisposable
 {
@@ -42,11 +41,10 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     private bool _listensToTheme;
 
     /// <summary>
-    /// The display zone when the lanes' X is the UTC instant (#4766), else <c>null</c>: X is then the server-time
-    /// value the app plotted and the tooltip goes through <see cref="UiTimeContext.ConvertForDisplay"/> as before.
-    /// With a zone, the tooltip time is the instant in that zone with the UTC offset added when the wall time
-    /// happens twice (<see cref="DisplayZone.Format"/>). Read on every mouse move, so a display-mode switch shows
-    /// on the next move. Set it before the lanes are wired.
+    /// The display zone when the lanes' X is the UTC instant (#4766), else <c>null</c>: X is then the app's server-time value and
+    /// the tooltip goes through <see cref="UiTimeContext.ConvertForDisplay"/>. With a zone the tooltip time is the instant in
+    /// that zone, with the UTC offset when the wall time happens twice (<see cref="DisplayZone.Format"/>). Read on every mouse
+    /// move. Set it before the lanes are wired.
     /// </summary>
     public Func<TimeZoneInfo>? DisplayZoneProvider { get; set; }
 
@@ -90,10 +88,9 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     private void OnThemeChanged(string theme) => PaintTooltip();
 
     /// <summary>
-    /// Keeps the tooltip in the theme's colours while <paramref name="host"/>, the control that owns the lanes, is loaded: the tooltip is
-    /// painted when the host loads, and again on every theme switch until it unloads. The <see cref="ThemeManager.ThemeChanged"/>
-    /// subscription is taken on Loaded and dropped on Unloaded, so the static event never holds a closed tab through its manager, its plots
-    /// and their data, and a theme switched while the host is unloaded reaches the tooltip when the host loads again.
+    /// Keeps the tooltip in the theme's colours while <paramref name="host"/>, the control that owns the lanes, is loaded. The
+    /// <see cref="ThemeManager.ThemeChanged"/> subscription is taken on Loaded and dropped on Unloaded, so the static event never
+    /// holds a closed tab through its manager, plots and data, and a theme switched while unloaded reaches the tooltip on reload.
     /// </summary>
     public void FollowThemeWhileLoaded(FrameworkElement host)
     {
@@ -289,9 +286,8 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     private string? _comparisonLabel;
 
     /// <summary>
-    /// Clears data and VLines. Call before re-populating charts.
-    /// The OnMouseMove guard relies on lane.VLine == null to detect "not ready",
-    /// so this is self-healing: once ReattachVLines runs, crosshairs resume.
+    /// Clears data and VLines. Call before re-populating charts. The OnMouseMove guard treats lane.VLine == null as "not ready",
+    /// so crosshairs resume once ReattachVLines runs.
     /// </summary>
     public void PrepareForRefresh()
     {
@@ -325,10 +321,8 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     }
 
     /// <summary>
-    /// Creates fresh VLine plottables on each lane's chart.
-    /// Must be called AFTER chart data is populated. Safe to call in a finally
-    /// block — if chart state is invalid, a failure on one lane won't prevent
-    /// the others from recovering.
+    /// Creates fresh VLine plottables on each lane's chart. Call AFTER chart data is populated. Safe in a finally block: a
+    /// failure on one lane does not stop the others recovering.
     /// </summary>
     public void ReattachVLines()
     {
@@ -339,9 +333,7 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     }
 
     /// <summary>
-    /// Creates VLines only for lanes that don't already have one. Idempotent —
-    /// safe to call from a finally block as a recovery path after an exception
-    /// in the main refresh flow.
+    /// Creates VLines only for lanes that lack one. Idempotent, so a finally block can call it to recover from an exception.
     /// </summary>
     public void EnsureVLinesAttached()
     {
@@ -486,9 +478,9 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
         => value.HasValue ? $"{name}: {FormatLaneValue(value.Value)} {unit}" : $"{name}: —";
 
     /// <summary>
-    /// #8187: a lane's value at the precision its magnitude needs, the same for every series count: a whole number plain, ten and over
-    /// to one decimal, one and over to two, and under one to its two leading significant digits. (The chart hover prints by the same
-    /// rule in its own helper; each surface keeps its own so neither changes with the other.)
+    /// #8187: a lane's value at the precision its magnitude needs, the same for every series count: a whole number plain, ten and
+    /// over to one decimal, one and over to two, under one to its two leading significant digits. The chart hover keeps its own
+    /// copy of the rule so neither surface changes with the other.
     /// </summary>
     internal static string FormatLaneValue(double value)
     {
@@ -573,10 +565,9 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     }
 
     /// <summary>
-    /// The tooltip arrow for one series' value: "▲" above the lane's baseline, "▼" below it, or null. A lane has one
-    /// baseline and it belongs to the first series (the one registered by SetLaneData; the band, the dashed mean line
-    /// and the red dots all follow it), so a series added later (Total CPU next to SQL CPU, Deadlocks next to
-    /// blocking) never gets an arrow: judging it against another series' band showed a red ▲ with no red dot (#6787).
+    /// The tooltip arrow for one series' value: "▲" above the lane's baseline, "▼" below it, or null. A lane has one baseline,
+    /// which belongs to the first series (the band, dashed mean line and red dots follow it), so a later series (Total CPU next
+    /// to SQL CPU) never gets an arrow: judging it against another series' band showed a red ▲ with no red dot (#6787).
     /// </summary>
     internal static string? BaselineArrowSymbol(double? baselineUpper, double? baselineLower, double minAnomalyValue,
         bool isEventBased, int seriesIndex, double value)
@@ -615,9 +606,8 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     }
 
     /// <summary>
-    /// The time line of the crosshair tooltip for the plotted X <paramref name="plottedX"/>. With no zone, X is the
-    /// app's server-time value and the line is the display-mode conversion of it, as it has always been. With a
-    /// zone, X is the UTC instant: the line is that instant in the zone, and the zone's offset follows it when the
+    /// The time line of the crosshair tooltip for the plotted X <paramref name="plottedX"/>. With no zone, X is the app's
+    /// server-time value shown in the display mode. With a zone, X is the UTC instant in that zone, with its offset when the
     /// wall time happens twice.
     /// </summary>
     internal static string FormatCrosshairTime(DateTime plottedX, Func<TimeZoneInfo>? displayZone)

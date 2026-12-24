@@ -15,23 +15,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collector-cost reads for the MCP/web surface (#2674) — over the hourly aggregate the worker's
-/// <see cref="CollectorCostAccumulator"/> persists into <c>collect.collector_cost</c>. Answers the one
-/// question the series exists for: which of OUR collectors is the most expensive on the monitored servers,
-/// so a hog shows on a dashboard the day it regresses rather than in a log scrape.
-///
-/// <para>Two reads: the ranked fleet summary over a window (total and per-run cost, and the TAIL — the
-/// worst single execution, which is how a collector "sticks out" on a target), and a per-collector daily
-/// trend that both the panel charts and the self-alert's baseline consume. sql_ms is a DURATION, not pure
-/// CPU.</para>
-///
-/// <para><b>And not reliably a TARGET-side duration either (#3192)</b>, which is why the word is absent
-/// above and from the members below. It rolls up <c>CollectorRunResult.SqlMs</c>, and on the enumerated path
-/// that is the driver's per-item stopwatch around the watermark refresh and the whole <c>readItem</c> closure
-/// — so for <c>query_store</c> the store's plan/text probe and write-back are inside it, measured at 107,334
-/// of 124,972 ms on one production run. This series carries no phase split and is flushed hourly from an
-/// in-memory accumulator, so nothing here can subtract it;
-/// <c>get_collection_log</c>'s <c>sql_store_ms</c> is where the attribution lives.</para>
+/// Collector-cost reads for MCP and web (#2674) over the hourly <c>collect.collector_cost</c> aggregate. sql_ms is a duration,
+/// not CPU, and on the enumerated path includes the store's plan/text probe and write-back (#3192).
+/// <c>get_collection_log</c>'s <c>sql_store_ms</c> holds attribution.
 /// </summary>
 internal static class DarlingCollectorCostReader
 {
@@ -129,91 +115,18 @@ ORDER BY day";
 
         return rows;
     }
-    /// <summary>A collector whose most-recent day's cost regressed against its own baseline
-    /// (#2674) — the self-alert's detection query. Per (server, collector): latest day's cost PER RUN vs the
-    /// run-weighted cost per run of the prior days in the window, returned only when the baseline is
-    /// meaningful (total >= floor, and at least 3 prior days so a new collector cannot trip it) and the
-    /// latest exceeds the factor on BOTH that mean and the prior days' own per-run p95.
-    /// $1 = baseline window start (naive UTC), $2 = baseline floor ms, $3 = factor (applied to the mean AND
-    /// to the p95 per-run baseline), $4 = minimum added ms per day.
+    /// <summary>The self-alert's query: a collector whose latest day's cost per run regressed against its baseline (#2674).
+    /// $1 = baseline start (naive UTC), $2 = baseline floor ms, $3 = factor (mean AND p95), $4 = minimum added ms per day.
     ///
-    /// <para><b>Why PER RUN and not the day's total (#2846).</b> Total daily cost is
-    /// <c>runs x cost-per-run</c>, so comparing totals cannot tell "each run got more expensive" from "the
-    /// same work ran more often". When use1's collection cadence recovered — it had been starved by
-    /// query_store occupying the shared collection body — run counts rose sharply and daily totals rose with
-    /// them while cost per run FELL. That fired 3,259 times across 612 (server, collector) pairs in one day,
-    /// and 53% of those pairs had per-run cost going DOWN: the alert reported an improvement as a
-    /// regression. Normalising by run_count also removes a second defect for free — <c>latest_day</c> is a
-    /// PARTIAL day compared against FULL days, so a total grows monotonically until midnight and the
-    /// tripping population can only grow within a day, whereas a per-run average is scale-free and a
-    /// half-finished day is directly comparable to a whole one.</para>
+    /// <para>Per run, not day totals (#2846), which cannot tell costlier runs from more runs. The baseline is run-weighted. No
+    /// minimum run count on the latest day: <c>index_object_stats</c> runs once a day.</para>
     ///
-    /// <para>The baseline is run-weighted (<c>sum(sql_ms) / sum(runs)</c>) rather than an average of daily
-    /// averages, so a day with very few runs cannot dominate the baseline it contributes to. The total-cost
-    /// floor stays on <c>baseline_ms</c> deliberately: it is what stops a 3 ms/run collector alerting on a
-    /// doubling to 6 ms. There is deliberately NO minimum run count on the latest day — <c>index_object_stats</c>
-    /// legitimately runs once per server per day, so a min-runs guard would blind the alert to every
-    /// daily-cadence collector.</para>
+    /// <para>The latest day must also clear the factor on the baseline's p95 per run over DAYS (#3440). With a short window p95 is
+    /// the maximum, so the window constant in <c>DarlingSelfAlertEvaluator</c> matters. DISC not CONT, since interpolating gives a
+    /// figure no day cost (#2460). <c>CollectorCostRegressionDispersionTests</c> pins both.</para>
     ///
-    /// <para><b>The bound is the factor on the baseline's own UPPER EDGE, not on its mean (#3440).</b>
-    /// <c>baseline_p95_ms_per_run</c> is the 95th percentile of the PRIOR days' per-run cost, and the latest
-    /// day has to clear the factor on it as well as on the run-weighted mean. The mean conjunct stays, so
-    /// the pair is an AND and this predicate can only ever select a SUBSET of what the mean alone selected:
-    /// nothing that was silent can start firing. It is there because a heavy collector's own spread already
-    /// exceeds the factor — measured on one production fleet, <c>p95/avg</c> per run ran 2.03x
-    /// (<c>index_object_stats</c>), 2.95x, 4.74x (<c>procedure_stats</c>) and 5.04x (<c>query_store</c>) —
-    /// so against a mean baseline a perfectly normal upper-mode day cleared a 2.0x ratio by construction,
-    /// and the alert could not tell "this collector got slower" from "this collector had a normal slow day".
-    /// The materiality floor cannot screen those: the expense that makes a collector bimodal also makes its
-    /// upper mode's excess large. The measured firing was 17,548 ms/run against a 6,477 ms mean on a
-    /// once-daily collector whose own worst run that week was 17,935 ms.</para>
-    ///
-    /// <para>The spread is structural rather than incidental on the daily-cadence collectors, which is why
-    /// no choice of factor fixes this. A once-daily collector contributes ONE run per day, so a 14-day
-    /// baseline is the mean of about fourteen single observations and the quantity tested against it is one
-    /// more single observation from the same distribution — there is no within-day averaging to damp either
-    /// side. Widening the window adds observations to the mean without narrowing the thing being tested.</para>
-    ///
-    /// <para><b>The mean conjunct is retained even though it is entailed at this window size.</b> DISC's
-    /// 1-based rank is <c>ceil(0.95 * N)</c>, which equals N for every N up to 19, so on a baseline of at
-    /// most 13 days the p95 IS the maximum of the daily per-run costs; and <c>baseline_ms_per_run</c> is the
-    /// run-weighted mean of that same population, which cannot exceed its maximum. So the mean conjunct can
-    /// never independently exclude a row as shipped. Keeping it is what makes the narrowing property hold by
-    /// CONSTRUCTION — a conjunct added, none removed — rather than by that entailment, whose only
-    /// precondition is the window constant in <c>DarlingSelfAlertEvaluator</c>. Past 19 baseline days DISC
-    /// stops returning the maximum and the entailment ends, at which point a predicate that had dropped this
-    /// line as dead would loosen with nothing to say so.
-    /// <c>CollectorCostRegressionDispersionTests</c> pins both conjuncts and that window precondition.</para>
-    ///
-    /// <para><b>The percentile is taken at the grain of the quantity under test, over DAYS.</b>
-    /// <c>latest_ms_per_run</c> is one day's mean per-run cost, so the distribution it has to be unusual
-    /// against is the distribution of DAILY per-run means, which is what <c>ranked.ms_per_run</c> is. A
-    /// per-run percentile over individual runs is a different population and is far wider on a
-    /// many-runs-per-day collector, where a daily mean is a much more precise figure — taking the bound from
-    /// that would loosen this test exactly where it is most able to discriminate.</para>
-    ///
-    /// <para><b>DISC rather than CONT</b>, the same choice and the same reason as the per-run p95
-    /// <c>get_collection_health</c> serves (#2460): the baseline window holds at most 13 prior days, and an
-    /// interpolation between a bimodal series' two modes is a figure no day ever cost. At 14 days it
-    /// resolves to the most expensive prior day, which is the intended reading — clear twice your own worst
-    /// day — and it degrades correctly rather than by definition if that window ever lengthens, because
-    /// over enough days DISC starts discarding genuine one-offs.</para>
-    ///
-    /// <para><c>latest_metric_time</c> (#2707) is the newest raw hourly row folded into <c>latest_ms</c> —
-    /// the freshness anchor the self-alert needs to tell "this regression got worse" from "the hourly flush
-    /// hasn't landed a new row since I last looked", the same distinction #2704 draws with wait_stats'
-    /// collection_time. Without it, re-asking this query on a cooldown that outpaces the flush hands back the
-    /// exact same latest_ms twice, and the evaluator has no way to know the second answer isn't new.</para>
-    ///
-    /// <para><b>The baseline needs three days with measured sql time (#9523).</b> A day whose runs booked
-    /// no sql time carries no per-run sql measurement, yet it still pulls <c>baseline_ms_per_run</c> toward
-    /// zero and drags the day count past its floor. A collector whose history starts with such days, such
-    /// as the AWS-API collectors' rows from a build that books their AWS call as storage time, would
-    /// otherwise read on its first full day of sql time as a rise from almost nothing, on every server it
-    /// runs against.
-    /// <c>baseline_cost_days</c> holds it until three prior days carry sql time, and by then the
-    /// percentile conjunct judges the latest day against the collector's own measured worst day. It is a
-    /// conjunct added, so the predicate still selects a subset of what it selected without it.</para></summary>
+    /// <para><c>latest_metric_time</c> (#2707) tells a worse regression from a flush that has not landed a new row (#2704). Days
+    /// with no sql time are left out of the baseline (#9523), held in <c>baseline_cost_days</c>.</para></summary>
     public const string RegressionSql = @"
 WITH daily AS
 (
@@ -277,11 +190,9 @@ AND   sc.latest_ms_per_run > sc.baseline_p95_ms_per_run * $3
 AND   (sc.latest_ms_per_run - sc.baseline_ms_per_run) * sc.latest_runs >= $4
 ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
 
-    /// <summary>#2846: <see cref="LatestMsPerRun"/> and <see cref="BaselineMsPerRun"/> are what the
-    /// predicate actually compares; the daily totals and run count are carried so the alert text can still
-    /// show the operator the volume behind the ratio — a per-run rise on a collector that also runs far more
-    /// often is a different conversation from one that does not. Positional and REQUIRED rather than
-    /// defaulted, so the compiler finds every construction site if this shape changes again.</summary>
+    /// <summary>#2846: the predicate compares <see cref="LatestMsPerRun"/> and <see cref="BaselineMsPerRun"/>. The daily totals
+    /// and run count are carried so the alert text shows the volume behind the ratio. Positional and required so the compiler
+    /// finds every construction site.</summary>
     public sealed record CostRegression(
         int ServerId,
         string ServerName,
@@ -294,22 +205,14 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
         double BaselineMsPerRun,
         double BaselineP95MsPerRun)
     {
-        /// <summary>#3440: the per-run figure the latest day has to clear — the factor applied to the
-        /// HIGHER of the two baselines, which is the dispersion-aware bound the query gates on. Derived
-        /// from the members rather than carried, for the same reason
-        /// <see cref="AddedMsPerDay"/> is: this is the number the alert reports as its threshold, and a
-        /// carried copy could disagree with the predicate that actually selected the row. The
-        /// <see cref="Math.Max"/> is also why an incoherent construction cannot loosen the bound — a
-        /// <see cref="BaselineP95MsPerRun"/> below <see cref="BaselineMsPerRun"/> selects the mean and
-        /// yields the pre-#3440 bound, never a lower one.</summary>
+        /// <summary>#3440: the per-run figure the latest day must clear, the factor on the higher of the two baselines. Derived,
+        /// not carried, so it cannot disagree with the query's predicate. <see cref="Math.Max"/> also means an incoherent
+        /// <see cref="BaselineP95MsPerRun"/> below <see cref="BaselineMsPerRun"/> can never loosen the bound.</summary>
         public double ThresholdMsPerRun(double factor) =>
             Math.Max(BaselineMsPerRun, BaselineP95MsPerRun) * factor;
 
-        /// <summary>#3316: the per-run rise multiplied by the volume it is paid on, in ms per day -
-        /// what this regression actually COSTS. Derived from the members rather than carried, so it
-        /// cannot disagree with the parts that explain it, and the query gates on the same
-        /// expression. A truthful per-run doubling on a collector costing 3 ms per run and 305 ms
-        /// per day is 0.16 s here, which is why the ratio alone is not a reason to alert.</summary>
+        /// <summary>#3316: the per-run rise times the volume it is paid on, in ms per day. Derived, so it cannot disagree with the
+        /// query's gate. A per-run doubling on a collector costing 305 ms per day is not a reason to alert.</summary>
         public double AddedMsPerDay => (LatestMsPerRun - BaselineMsPerRun) * LatestRuns;
     }
 
@@ -345,68 +248,14 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
     }
 
     /// <summary>
-    /// Every (server, collector) pair whose per-run cost moved MATERIALLY against its own baseline, in
-    /// either direction, ranked by the collection time the move adds or removes per day (#3443, floored by
-    /// #3462). The digest read: the inclusive twin of <see cref="RegressionSql"/>, which is the paging read
-    /// — inclusive in DIRECTION and in carrying no ratio or dispersion gate, not in magnitude.
-    ///
-    /// <para><b>Why a second read rather than a looser factor on the first.</b> They answer different
-    /// questions and must not share a predicate. The regression read has to decide, and every gate it
-    /// carries — the #3316 added-cost floor, the #3440 dispersion bound — exists to make that decision
-    /// defensible. This read ranks instead of deciding, so it carries NO factor and NO dispersion bound,
-    /// and a pair appears in it whether its cost rose or fell. A collector that got CHEAPER is a movement
-    /// worth a line and is structurally invisible to the regression read, which fires only on rises — the
-    /// shipped plan-render cadence gate (#2915) took <c>procedure_stats</c> from 1,150 to 456 ms per run on
-    /// one fleet and nothing in this series reported it.</para>
-    ///
-    /// <para><b>It DOES share the paging read's materiality floor (#3462), applied to the magnitude of the
-    /// move in either direction.</b> This read shipped with no floor at all, on the argument that the
-    /// ranking made one unnecessary — but the row cap is a presentation bound, not an eligibility one, so
-    /// on a fleet with fewer material movers than the cap the remainder of the list filled with rows worth
-    /// a few hundred milliseconds a day. The firing that produced #3462 showed why that is not harmless: a
-    /// 5.5x regression worth 8.7 s/day next to a genuine 377 s/day one is the same noise in a quieter
-    /// channel, and the operator's reaction to it — "it's a few hundred ms. what's the point?" — applies
-    /// to a digest line as much as to a page. So <c>$2</c> is the SAME floor the regression read gates on,
-    /// taken on <c>abs(...)</c> because a collector that got cheaper by an immaterial amount is equally not
-    /// worth a line, and evaluated here in the read rather than at rendering so anything downstream of the
-    /// metric inherits it. The ratio factor and the dispersion bound stay OUT: those exist to make a
-    /// decision defensible, and this read still makes none — the baseline's own p95 and worst day are
-    /// carried on every line for the reader to judge the ratio with.</para>
-    ///
-    /// <para><b>The row cap remains presentation, and the denominator states what survived the floor.</b>
-    /// <c>$3</c> caps the rows RETURNED, and <c>eligible_pairs</c> carries how many MATERIAL movers the
-    /// ranking chose from, so a digest can state its own denominator rather than implying it showed
-    /// everything. Ranking by <c>abs((latest_ms_per_run - baseline_ms_per_run) * latest_runs)</c> — the
-    /// same expression <see cref="CostMover.AddedMsPerDay"/> derives and the same one the floor gates on,
-    /// so the order, the gate and the printed figure cannot disagree — means a stable heavy collector
-    /// sorts LOW (its delta is near zero) while a cheap collector that moved on high volume sorts high.
-    /// That is what makes a RATIO threshold unnecessary here; it is not what bounds the immaterial tail,
-    /// which is the floor's job.</para>
-    ///
-    /// <para><b>The dispersion figures are carried, not gated on.</b> <c>baseline_p95_ms_per_run</c> and
-    /// <c>baseline_worst_day_ms_per_run</c> are over the prior days' per-run means — the same population and
-    /// the same <c>percentile_disc</c> choice #3440 gates the paging read on (#2460's reasoning: at most 13
-    /// prior days, and an interpolation between a bimodal series' two modes is a figure no day ever cost).
-    /// A reader who can see that a collector's own worst prior day was 17,935 ms/run does not need the
-    /// product to decide for them whether today's 17,548 is alarming, which is the whole argument for
-    /// putting this in a report.</para>
-    ///
-    /// <para><c>baseline_days &gt;= 3</c> is retained from the regression read: below three prior days
-    /// there is no baseline to have moved against, so the ratio would be an artifact rather than an
-    /// inclusive reading. #6215: the days are calendar buckets, and an install's first bucket is a few hours
-    /// of data counted as a day, so three buckets can sit on well under three days of history. The pair must
-    /// ALSO span <c>interval '3 days'</c> between its first and last observation (<c>observed_span</c>), in
-    /// this read and in <see cref="RegressionSql"/>, so a fresh install's first hours are never a baseline.</para>
-    ///
-    /// <para><b>A prior day with runs but no sql time is left out of the baseline (#9523)</b>, the same as
-    /// a day with no runs: it carries no per-run sql measurement, and counting it would dilute the baseline
-    /// mean toward zero for the whole window, so a collector whose history starts with such days, such as
-    /// the AWS-API collectors' rows from a build that books their AWS call as storage time, would rank as
-    /// a top mover on every server until those days age out. The latest day is not filtered, so a collector
-    /// whose sql time fell to zero still appears.</para>
-    ///
-    /// <para>$1 = baseline window start (naive UTC), $2 = minimum absolute added ms per day
-    /// (#3462, the paging read's own floor), $3 = row cap.</para>
+    /// The digest read (#3443): every (server, collector) pair whose per-run cost moved materially either way, ranked by
+    /// collection time added or removed per day. It ranks instead of deciding: no factor or dispersion bound, so it sees
+    /// cheaper collectors that <see cref="RegressionSql"/> never does.
+    /// <para>The <c>abs(...)</c> materiality floor (#3462) is eligibility and the row cap is only presentation. Floor, ranking and
+    /// <see cref="CostMover.AddedMsPerDay"/> share one expression. <c>eligible_pairs</c> counts material movers.</para>
+    /// <para>The p95 and worst day are carried, not gated. Pairs also need the baseline days and observed span of
+    /// <see cref="RegressionSql"/> (#6215). Prior days with no sql time are excluded (#9523), the latest day is not.</para>
+    /// <para>$1 = baseline window start (naive UTC), $2 = minimum absolute added ms per day, $3 = row cap.</para>
     /// </summary>
     public const string MoverSql = @"
 WITH daily AS
@@ -467,15 +316,9 @@ ORDER BY abs((e.latest_ms_per_run - e.baseline_ms_per_run) * e.latest_runs) DESC
          e.server_id, e.collector_name
 LIMIT $3";
 
-    /// <summary>One line of the collector-cost digest (#3443): a (server, collector) pair whose per-run cost
-    /// moved against its own baseline, with everything a reader needs to judge the move without the product
-    /// having judged it for them.
-    ///
-    /// <para>Positional and REQUIRED, like <see cref="CostRegression"/>, so the compiler finds every
-    /// construction site if this shape changes. <see cref="EligiblePairs"/> is the same figure on every row
-    /// of one read — the ranking's denominator, carried per row because that is what
-    /// <c>count(*) OVER ()</c> returns and because a digest that states "20 of 177" must read the 177 from
-    /// the same answer the 20 came out of rather than from a second query that could disagree.</para></summary>
+    /// <summary>One line of the collector-cost digest (#3443): a pair whose per-run cost moved against its own baseline.
+    /// Positional and required so the compiler finds every construction site. <see cref="EligiblePairs"/> is the same on every
+    /// row of one read (<c>count(*) OVER ()</c>), so a digest's "20 of 177" comes from one answer.</summary>
     public sealed record CostMover(
         int ServerId,
         string ServerName,
@@ -489,11 +332,8 @@ LIMIT $3";
         int BaselineDays,
         long EligiblePairs)
     {
-        /// <summary>The per-run move multiplied by the volume it is paid on, in ms per day — what this
-        /// movement is WORTH. Signed: negative is a collector that got cheaper. Derived rather than carried
-        /// for <see cref="CostRegression.AddedMsPerDay"/>'s reason, and <see cref="MoverSql"/> both ranks on
-        /// and floors at (#3462) the absolute value of this same expression, so the printed figure, the
-        /// row's position and its eligibility cannot disagree.</summary>
+        /// <summary>The per-run move times its volume, in ms per day. Signed: negative is a collector that got cheaper. Derived for
+        /// <see cref="CostRegression.AddedMsPerDay"/>'s reason, and <see cref="MoverSql"/> ranks and floors (#3462) on its absolute value.</summary>
         public double AddedMsPerDay => (LatestMsPerRun - BaselineMsPerRun) * LatestRuns;
 
         /// <summary>Latest per-run cost as a multiple of the run-weighted baseline. 0 when the baseline is

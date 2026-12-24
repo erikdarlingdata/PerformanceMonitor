@@ -38,11 +38,9 @@ public sealed record PlanCacheSnapshotRow(
     int AvgSizeKb,
     DateTime? OldestPlanCreateTime);
 
-/// <summary>The Plan Cache summary strip's figures for the latest snapshot in the window: the TRUE total
-/// plan count and single-use plan count (both summed across every group, not just the displayed top-N) and
-/// the oldest cached plan's create time — matching the Dashboard, which computes these over the full latest
-/// snapshot. <see cref="SingleUsePlans"/> feeds the derived bloat-level badge
-/// (<see cref="ViewerDataService.ClassifyPlanCacheBloat"/>).</summary>
+/// <summary>The Plan Cache summary strip's figures for the latest snapshot in the window: the total plan count and single-use plan
+/// count (summed across every group, not just the displayed top-N) and the oldest cached plan's create time, as the Dashboard computes
+/// them. <see cref="SingleUsePlans"/> feeds the bloat-level badge (<see cref="ViewerDataService.ClassifyPlanCacheBloat"/>).</summary>
 public sealed record PlanCacheSummary(
     long TotalPlans, long SingleUsePlans, DateTime? OldestPlanCreateTime, DateTime? CollectionTime = null,
     long TotalSizeMb = 0, long CompiledPlans = 0, long CompiledSingleUsePlans = 0, long CompiledSingleUseSizeMb = 0);
@@ -54,24 +52,17 @@ public sealed record PlanCacheBloat(string Level, string Recommendation);
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Plan Cache size trend read: single-use vs multi-use cache size (MB) per collection, summed
-    /// across every (cacheobjtype, objtype) group, from the <c>v_plan_cache_stats</c> passthrough view —
-    /// the Dashboard's Plan Cache chart shape (single-use vs multi-use bloat), windowed on the settable
-    /// range, then bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234). The per-collection
-    /// sum (inner <c>per_collection</c>) is unchanged; the outer bucket AVERAGES that per-collection sum
-    /// across the collections a bucket holds (ruling item 2, a gauge — the plan cache's total single-use
-    /// MB at an instant, not an accumulating counter). 2,016 rows over 7 days at the collector's 5-minute
-    /// cadence, two objtype groups per collection, with no cap, is the issue's own measured number.
-    /// <c>first_collection_time</c>/<c>collection_count</c> let the C# reader stamp a bucket that merged
-    /// nothing at its one collection's own raw time (ruling item 3). $1 server_id, $2 window start, $3
-    /// window end (all naive UTC), $4 the bucket width in minutes.
+    /// The Plan Cache size trend: single-use vs multi-use cache size (MB) per collection, summed across every (cacheobjtype, objtype)
+    /// group, from the <c>v_plan_cache_stats</c> view, windowed on the settable range and bucketed to <see cref="TrendBudget.Chart"/>'s
+    /// point budget (#4234). The outer bucket averages the inner <c>per_collection</c> sum, since the plan cache size is a gauge.
+    /// <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a single-collection bucket at its raw time.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 the bucket width in minutes.
     /// </summary>
     public static readonly string PlanCacheTrendSql = ServerTrendSql.PlanCache;
 
     /// <summary>
-    /// The Plan Cache latest-snapshot composition read: every (cacheobjtype, objtype) group captured at
-    /// the most recent collection in the window, ordered by total cache size then plan count, capped at
-    /// 30 rows. $1 server_id, $2 start, $3 end (naive UTC).
+    /// The Plan Cache latest-snapshot composition: every (cacheobjtype, objtype) group at the most recent collection in the window,
+    /// ordered by total cache size then plan count, capped at 30 rows. $1 server_id, $2 start, $3 end (naive UTC).
     /// </summary>
     public const string PlanCacheSnapshotSql = """
         WITH latest AS
@@ -102,12 +93,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Plan Cache summary read: the TRUE total plan count (SUM over EVERY group, uncapped) and the
-    /// oldest cached plan's create time (MIN) at the most recent collection in the window — the summary
-    /// strip's two figures, computed independently of the top-30 grid read so "Total Plans" is exact even
-    /// when the composition grid is capped (matching the Dashboard, which sums the full latest snapshot).
-    /// An aggregate with no GROUP BY always returns one row, so an empty window yields (0, NULL).
-    /// $1 server_id, $2 start, $3 end (naive UTC).
+    /// The Plan Cache summary read: the total plan count (SUM over every group, uncapped) and the oldest cached plan's create time (MIN)
+    /// at the most recent collection in the window, independent of the top-30 grid so "Total Plans" is exact. An aggregate with no GROUP BY
+    /// always returns one row, so an empty window yields (0, NULL). $1 server_id, $2 start, $3 end (naive UTC).
     /// </summary>
     public const string PlanCacheSummarySql = $"""
         WITH latest AS
@@ -133,9 +121,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The plan-cache bloat classification (single-use plan bloat), a pure client-side derivation by the one rule
-    /// all surfaces share, <see cref="PlanCacheBloatRule"/> (#7445): a ratio over compiled plans only, and no
-    /// bloat while the single-use plans take under 100 MB. Static + pure so it is unit-testable without Postgres.
+    /// The plan-cache bloat classification, a client-side derivation by the rule all surfaces share, <see cref="PlanCacheBloatRule"/>
+    /// (#7445): a ratio over compiled plans only, and no bloat while the single-use plans take under 100 MB.
     /// </summary>
     public static PlanCacheBloat ClassifyPlanCacheBloat(PlanCacheSummary summary)
     {
@@ -145,11 +132,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The single-use vs multi-use plan-cache size trend over the window, bucketed to
-    /// <see cref="TrendBudget.Chart"/>'s point budget (#4234). A bucket holding exactly one physical
-    /// collection is stamped at that collection's own raw time rather than the bucket grid when EVERY
-    /// bucket this call returned is such a singleton (ruling item 3). Empty when the window holds no
-    /// snapshot.
+    /// The single-use vs multi-use plan-cache size trend over the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget
+    /// (#4234). When every bucket of the call holds one collection, each is stamped at its raw time rather than the bucket grid. Empty when
+    /// the window holds no snapshot.
     /// </summary>
     public async Task<List<PlanCacheTrendPoint>> GetPlanCacheTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

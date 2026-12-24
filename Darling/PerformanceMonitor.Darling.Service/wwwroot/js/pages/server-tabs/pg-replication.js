@@ -10,6 +10,18 @@ import { pgSeverityWord } from "./shared.js";
 
 /* worst_* beside latest on every lag measure. Lag is spiky, a sample catches one instant, and a grid showing
    only the latest value reports a replica that fell an hour behind and caught up as perfectly healthy. */
+/* #12101: the logical replication subscribers, stalled ones first as the read returns them. */
+export const PG_SUBSCRIPTION_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "subscription", label: "Subscription" },
+  { key: "state", label: "State" },
+  { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+  { key: "sync_workers", label: "Sync Workers" },
+  { key: "apply_errors_in_window", label: "Apply Errors" },
+  { key: "sync_errors_in_window", label: "Sync Errors" },
+  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
+];
+
 export const PG_REPLICATION_STATS_COLUMNS = [
   { key: "application_name", label: "Replica" },
   { key: "state", label: "State" },
@@ -38,4 +50,12 @@ export const PG_SLOT_COLUMNS = [
   { key: "inactive_since", label: "Inactive Since", format: "time" },
   { key: "invalidation_reason", label: "Invalidated", wrap: true },
   { key: "conflicting", label: "Conflicting", format: "bool" },
+  /* #12755: what decoding cost each logical slot in the window. A slot with no figures shows a dash, and the note column says why. */
+  { key: "decoding.decoded_bytes", label: "Decoded", format: "bytes" },
+  { key: "decoding.spilled_bytes", label: "Spilled", format: "bytes" },
+  { key: "decoding.spilled_share_pct", label: "Spilled Share", format: "pct" },
+  { key: "decoding.streamed_bytes", label: "Streamed", format: "bytes" },
+  { key: "decoding.spill_txns", label: "Spilled Txns", format: "int" },
+  { key: "decoding.counter_resets", label: "Counter Restarts", align: "right", display: (r) => (r.decoding && r.decoding.counter_resets ? String(r.decoding.counter_resets) : "—"), hideWhenZero: true },
+  { key: "decoding_note", label: "Decoding Note", wrap: true, hideWhenEmpty: true },
 ];

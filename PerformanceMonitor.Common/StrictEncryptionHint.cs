@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The line a failed connection test adds when the entry used <c>encrypt_mode</c> Strict (#9674). A Strict connection that
-/// the server or its certificate refuses at the transport fails with the driver's own text alone, for example "An existing connection was
-/// forcibly closed by the remote host.", and nothing in it says Strict was in use or that Strict ignores
-/// <c>trust_server_certificate</c>. Lite's connection tests (<c>--add-server</c>, the MCP server tools, the Add Server
-/// window) and Darling's <c>add_servers</c> and <c>edit_server</c> all call this, so the wording lives here once.
+/// The line a failed connection test adds when the entry used <c>encrypt_mode</c> Strict (#9674). A Strict connection
+/// refused at the transport fails with only the driver's text, which does not say Strict was used or that Strict
+/// ignores <c>trust_server_certificate</c>. Lite and Darling connection tests share this wording.
 /// Plain strings and numbers only, so this project needs no SqlClient reference.
 /// </summary>
 public static class StrictEncryptionHint
@@ -27,22 +25,19 @@ public static class StrictEncryptionHint
         + "machine, or use Mandatory with trust_server_certificate.";
 
     /// <summary>
-    /// The hint for a failed connection test, or null when none applies. It applies only when <paramref name="encryptMode"/>
-    /// is <c>Strict</c> (any casing, trimmed, as Darling's connection builders read it) and <paramref name="transportFailure"/>
-    /// is true. A transport failure is a <c>SqlException</c> none of whose errors the server sent. A server-sent error has a class
-    /// below 20 and a positive number, such as a login failure, 4064 or 40613. A reset connection (10054), a certificate chain
-    /// failure, a refused port, a timeout and any other client-side error are transport failures. An exception that is not a
-    /// <c>SqlException</c>, such as a secret that cannot be read before any connection is made, is not. Each product computes
-    /// the fact from the exception, because this project has no SqlClient reference. The caller does not ask for a hint on a
-    /// cancellation.
+    /// The hint for a failed connection test, or null. It applies only when <paramref name="encryptMode"/> is
+    /// <c>Strict</c> and <paramref name="transportFailure"/> is true. A transport failure is a <c>SqlException</c>
+    /// none of whose errors the server sent (a server-sent error has class below 20 and a positive number).
+    /// A reset connection (10054), a certificate chain failure, a refused port and a timeout are transport failures.
+    /// A non-<c>SqlException</c> is not. Each product computes the fact, because this project has no SqlClient reference.
     /// </summary>
     public static string? For(string? encryptMode, bool transportFailure) =>
         transportFailure && IsStrict(encryptMode) ? Text : null;
 
     /// <summary>
-    /// True when <paramref name="encryptMode"/> is <c>Strict</c>, trimmed and in any casing. Darling folds a stored mode that way
-    /// (hand-edited darling.json can say "strict"), so Strict here means what Darling connects with. Lite connects with Strict only
-    /// for the exact word, so its callers pass the mode through <c>ServerEntryRules.EncryptOptionFor</c> first.
+    /// True when <paramref name="encryptMode"/> is <c>Strict</c>, trimmed and in any casing, as Darling reads it.
+    /// Lite connects with Strict only for the exact word, so its callers pass the mode through
+    /// <c>ServerEntryRules.EncryptOptionFor</c> first.
     /// </summary>
     public static bool IsStrict(string? encryptMode) =>
         string.Equals(encryptMode?.Trim(), "Strict", StringComparison.OrdinalIgnoreCase);

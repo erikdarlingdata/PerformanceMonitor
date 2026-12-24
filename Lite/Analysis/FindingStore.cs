@@ -15,13 +15,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// What one <see cref="FindingStore.MuteStoryAsync"/> call did to the registry (#3653 A15/A16). Before this the
-/// method returned <c>Task</c>, so muting the same pattern twice wrote two rows and both calls looked the same to
-/// the tool above it — it could not tell a caller "that was already muted". Three outcomes because the caller
-/// acts differently on each: a new row means the pattern was live until this call; an existing row means nothing
-/// changed; a failure means nothing is muted. Twin-local by name with Darling's
-/// <c>PerformanceMonitor.Darling.Analysis.MuteRegistration</c>; this store never returns <see cref="Failed"/>
-/// because it throws instead of swallowing, and the member exists so both SKUs' callers switch on one shape.
+/// What a <see cref="FindingStore.MuteStoryAsync"/> call did (#3653 A15/A16). Twin of Darling's <c>MuteRegistration</c>.
+/// This store throws instead of returning <see cref="Failed"/>, which exists so both SKUs switch on one shape.
 /// </summary>
 public enum MuteRegistration
 {
@@ -39,10 +34,8 @@ public enum MuteRegistration
 }
 
 /// <summary>
-/// The result of <see cref="FindingStore.MuteStoryAsync"/>: what happened, and — when a row was written — the
-/// <c>story_path</c> it carries, or <c>null</c> when the store could not learn the path and stored the hash in
-/// its place (see the method note). <c>StoryPath</c> is <c>null</c> for <see cref="MuteRegistration.AlreadyMuted"/>
-/// too — nothing was written, so there is nothing to report as written. Matches the Darling twin.
+/// The result of <see cref="FindingStore.MuteStoryAsync"/>. <c>StoryPath</c> is null when the path was unknown and the hash
+/// was stored instead, or nothing was written (<see cref="MuteRegistration.AlreadyMuted"/>). Matches the Darling twin.
 /// </summary>
 public sealed record MuteWriteResult(MuteRegistration Registration, string? StoryPath);
 
@@ -50,56 +43,11 @@ public sealed record MuteWriteResult(MuteRegistration Registration, string? Stor
 public sealed record RemovedMute(long MuteId, string StoryPath, DateTime MutedDate, string? Reason);
 
 /// <summary>
-/// Persists analysis findings to DuckDB and checks for muted story hashes.
-/// Handles the write side of the analysis pipeline — after the engine produces
-/// stories, FindingStore saves them and filters out muted patterns.
-///
-/// <para>
-/// The write is two-phase (mirrors Darling's <c>PgFindingStore</c>): <see cref="FilterMutedFindingsAsync"/>
-/// materializes the surviving findings WITHOUT inserting, the orchestrator enriches them with drill-down
-/// and builds each finding's <see cref="AnalysisFinding.Remediation"/>, then <see cref="InsertFindingsAsync"/>
-/// persists the rows — including the BUILT action serialized as <c>remediation_action_json</c> via the
-/// shared <see cref="AlertContextSerializer"/>. The read paths deserialize it back onto each finding so the
-/// Recommendations reader can render the copy-paste command byte-identically to the Darling viewer.
-/// <see cref="SaveFindingsAsync"/> remains as a single-pass convenience wrapper (no action attached).
-/// </para>
-///
-/// <para>
-/// <b>The read lock around the WRITES is deliberate (#2455).</b> It is the first thing in this file
-/// that looks like a bug, so it is answered here rather than left to cost every reader the same five
-/// minutes. <see cref="InsertFindingsAsync"/> INSERTs, <see cref="MuteStoryAsync"/> INSERTs and
-/// <see cref="CleanupOldFindingsAsync"/> DELETEs, and all three hold
-/// <c>DuckDbInitializer.AcquireReadLock</c>. That lock is not a table lock and does not claim "I am
-/// reading": it coordinates everyone against MAINTENANCE — CHECKPOINT, archive DELETEs, compaction —
-/// which take the exclusive write lock and reorganize the file underneath whatever is running. A held
-/// read lock blocks <c>EnterWriteLock</c>, so holding one IS how a write says "not while I am in
-/// flight", and that is the only exclusion these three need. Concurrency between writers is DuckDB's
-/// own job and it does it: two connections writing to <c>analysis_findings</c> at the same time both
-/// succeed, and the retention DELETE overlaps an insert batch cleanly on disjoint rows — both
-/// measured on DuckDB.NET 1.5.5 rather than assumed, and measured with each batch wrapped in a
-/// transaction, which is the longer-held and therefore stronger case (and the shape #2448 gives
-/// them).
-/// </para>
-///
-/// <para>
-/// Taking the write lock instead would be a real cost for a benefit nobody has shown a need for: it
-/// would serialize every finding batch against every UI read for the length of the batch, and #2443
-/// had just made the read-lock WAIT abandonable so the analysis pass could yield to a long archival.
-/// Turning the pass into the thing archival and the UI queue behind reverses that. What a SHARED lock
-/// genuinely cannot protect is a read-modify-write, because it admits concurrent holders — which is
-/// why the ids below do not use one.
-/// </para>
-///
-/// <para>
-/// A reader who checks the neighbours will find <c>DuckDbAlertHistoryStore</c> and
-/// <c>DuckDbMuteRuleStore</c> taking the WRITE lock, and should not conclude that one of the two is
-/// wrong. #2463 settled it: the lock is chosen by what a statement must EXCLUDE, not by whether it
-/// reads or writes, and the rule with its measurements is on <c>DuckDbInitializer.s_dbLock</c>. The
-/// short of it is that these three are on the correct side of it — <see cref="InsertFindingsAsync"/>
-/// and <see cref="MuteStoryAsync"/> APPEND new rows, which DuckDB lets run concurrently, and
-/// <see cref="CleanupOldFindingsAsync"/>'s retention DELETE is disjoint from them. What the write lock
-/// buys is exclusion of another writer of the SAME rows, and nothing else writes these tables.
-/// </para>
+/// Persists analysis findings to DuckDB and filters out muted story hashes. The write is two-phase, as in Darling's
+/// <c>PgFindingStore</c>, so survivors can be enriched before insert.
+/// <para>Writes hold the READ lock on purpose (#2455): it only excludes maintenance, and DuckDB handles concurrent disjoint
+/// writes. The write lock would serialize every batch against UI reads and block archival (#2443). A read-modify-write needs
+/// more, so ids come from <see cref="CollectionIdGenerator"/>. Lock rule: <c>DuckDbInitializer.s_dbLock</c> (#2463).</para>
 /// </summary>
 public class FindingStore
 {
@@ -110,16 +58,8 @@ public class FindingStore
     private readonly BaselineLocalClock _localClock = new(message => AppLogger.Info("FindingStore", message));
 
     /// <summary>
-    /// What <see cref="GetRecentFindingsAsync"/>'s upper bound is when the caller did NOT anchor: an
-    /// instant no row can reach, i.e. no bound at all. Matches the Darling twin's PgFindingStore.
-    ///
-    /// <para><b>Why not "now".</b> Two reasons, and the second is the one that would have hurt. First,
-    /// #2495's promise is that a caller sending only <c>hours_back</c> gets byte-for-byte the window it
-    /// always got, and this read has been half-open for its whole life. Second, <c>analysis_time</c> is
-    /// stamped by the WRITER's clock and would be filtered by the READER's; those are the same process
-    /// today, and the day they are not, a bounded default read would intermittently drop the newest run
-    /// — a findings read that "sometimes misses the analysis that just finished", with nothing in it to
-    /// point at a clock. An anchored read has a caller-supplied end and neither problem.</para>
+    /// The upper bound of an unanchored <see cref="GetRecentFindingsAsync"/> read (#2495). Not "now": <c>analysis_time</c> is
+    /// stamped by the writer's clock, so a bounded read could drop the newest run. Matches the Darling twin.
     /// </summary>
     private static readonly DateTime NoUpperBound = new(9999, 12, 31, 23, 59, 59);
 
@@ -129,43 +69,22 @@ public class FindingStore
     }
 
     /// <summary>
-    /// The read-time forcing and automatic-plan-correction state of the findings' force-plan targets
-    /// (#8542), over this store's database, for a reader that renders a finding's copy-paste command.
-    /// Returns the dictionary and a null reason on success, and null with the reason when the read fails.
+    /// The read-time forcing and automatic-plan-correction state of the findings' force-plan targets (#8542) for a reader
+    /// that renders a finding's copy-paste command. Returns a null reason on success and null states with the reason on failure.
     /// </summary>
     public Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryGetForcePlanTargetStatesAsync(
         int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default) =>
         AnalysisService.ReadForcePlanTargetStatesAsync(_duckDb, serverId, findings, cancellationToken);
 
     /// <summary>
-    /// #2455: finding and mute ids come from the shared process-wide
-    /// <see cref="CollectionIdGenerator"/> rather than a per-instance counter.
-    ///
-    /// <para>The <c>_nextId++</c> this replaces was seeded from <c>DateTime.UtcNow.Ticks</c> per
-    /// INSTANCE and unprotected twice over. The increment is a read-modify-write under a lock that
-    /// admits concurrent holders, which is the half that was filed — but <c>Interlocked.Increment</c>
-    /// on the field would not have fixed the worse half: Lite constructs TWO of these, one in
-    /// <c>AnalysisService</c> and one in <c>RecommendationsTab</c>, and two instances built inside the
-    /// same timer tick start from the SAME value and then hand out the same ids independently, with no
-    /// shared state to make atomic. <c>finding_id</c> and <c>mute_id</c> are both PRIMARY KEY in
-    /// DuckDB, so a collision is a hard INSERT failure — and since #2448 made the batch atomic, one
-    /// such row costs the whole analysis rather than itself.</para>
-    ///
-    /// <para>The generator is process-wide and <c>Interlocked</c>-incremented, and it is what the
-    /// Darling twin's <c>PgFindingStore</c> has always used — whose own class doc names "the twins'
-    /// per-instance tick counters" as the thing it deliberately moved away from. So this closes a
-    /// stated parity gap rather than inventing a mechanism.</para>
+    /// #2455: ids come from the process-wide <see cref="CollectionIdGenerator"/>. Lite builds two stores, and per-instance clock
+    /// seeded counters can hand out one PRIMARY KEY twice, failing the whole batch (#2448).
     /// </summary>
     private static long NextId() => CollectionIdGenerator.Next();
 
     /// <summary>
-    /// Mute-filters the stories and materializes the SURVIVING findings WITHOUT inserting them
-    /// (mirrors Darling's <c>PgFindingStore.FilterMutedFindingsAsync</c> — the recommendations
-    /// rebuild D2/P2 reorder). The orchestrator then enriches these survivors with drill-down and
-    /// builds + attaches each finding's <see cref="AnalysisFinding.Remediation"/> before calling
-    /// <see cref="InsertFindingsAsync"/>, so the BUILT action is persisted on the row (the builders
-    /// require a drill-down the store read-back does not return). Absolution stories (severity 0)
-    /// and muted hashes are dropped here and never enriched.
+    /// Mute-filters stories and materializes survivors without inserting them, so drill-down and
+    /// <see cref="AnalysisFinding.Remediation"/> can be attached first. Severity 0 stories and muted hashes are dropped.
     /// </summary>
     public async Task<List<AnalysisFinding>> FilterMutedFindingsAsync(
         List<AnalysisStory> stories, AnalysisContext context)
@@ -235,45 +154,10 @@ public class FindingStore
     }
 
     /// <summary>
-    /// Inserts the (already mute-filtered, enriched, and action-attached) findings in one batched
-    /// pass on a single connection. Each row persists its BUILT <see cref="AnalysisFinding.Remediation"/>
-    /// as <c>remediation_action_json</c> via the shared <see cref="AlertContextSerializer"/>, so a Lite
-    /// finding's persisted action round-trips byte-identically to a Darling / Dashboard one. Returns the
-    /// same list for caller convenience; the in-memory findings are unchanged.
-    ///
-    /// <para>#2448: the transaction is what makes this method's promise true, and it is the whole
-    /// reason for the shape. A finding set is one indivisible statement about a server: every row
-    /// shares one <c>analysis_time</c>, and <see cref="GetLatestFindingsAsync"/> reads the newest
-    /// <c>analysis_time</c>. So a batch that lands four of forty rows before the store faults does
-    /// NOT read as truncated — it reads as a complete analysis that found four problems, and the
-    /// server looks HEALTHIER for the store having failed. Rolling the batch back instead leaves the
-    /// PREVIOUS pass as the newest complete set: stale, stamped with its own older
-    /// <c>analysis_time</c>, and incapable of misleading anyone. The rollback needs no explicit
-    /// call — a row that throws skips the commit and <c>DuckDBTransaction.Dispose</c> discards the
-    /// batch, measured on DuckDB.NET 1.5.5.</para>
-    ///
-    /// <para>Deliberately identical to the Darling twin, which reached it the same way; a divergence
-    /// here would be a parity bug rather than a local choice. Worth knowing when reading the loop:
-    /// once one statement in a DuckDB transaction fails, every later one is refused
-    /// ("TransactionContext Error: Current transaction is aborted") and there is no <c>SAVEPOINT</c>
-    /// to escape it — 1.5.5 does not parse the keyword — so per-row failure isolation is not
-    /// available inside a transaction on this engine even if it were wanted. It is not: a batch that
-    /// silently drops row 5 and commits the other 39 is this same defect at row granularity.
-    /// <c>Commit</c> on an already-aborted transaction also RETURNS NORMALLY while committing
-    /// nothing, on both this driver and Npgsql, so reaching the commit is never evidence of a
-    /// write.</para>
-    ///
-    /// <para>The batch is small enough for this to be free: a busy production server persists ~10
-    /// rows per pass, as small INSERTs into an embedded file in this process. Two passes on
-    /// different servers can hold open append transactions on this table at once — the read lock
-    /// admits concurrent holders — and both commit; measured, because widening the write window
-    /// under a shared lock is the one way this change could have cost something.</para>
-    ///
-    /// <para>#2443: the read lock and the connection open are still the LAST cancellation points on
-    /// this pass, unchanged by the above. Past them the batch runs to completion, and cancelling
-    /// before the first row costs this cycle's findings and says so. Same call the Darling twin
-    /// makes, and the same call <c>AnalysisService</c> made a layer up in #2419 — "the
-    /// post-enrichment tail carries no check on purpose" — restated at the write it protects.</para>
+    /// Inserts the findings in one batch on one connection and returns the same list.
+    /// <para>#2448: one transaction, since <see cref="GetLatestFindingsAsync"/> would read a partial batch as a complete
+    /// analysis. DuckDB refuses statements after a failure and has no <c>SAVEPOINT</c> (DuckDB.NET 1.5.5). <c>Commit</c> on an
+    /// aborted transaction returns normally while committing nothing. #2443: no cancellation after the connection opens.</para>
     /// </summary>
     public async Task<List<AnalysisFinding>> InsertFindingsAsync(
         List<AnalysisFinding> findings, AnalysisContext context)
@@ -331,12 +215,8 @@ public class FindingStore
     }
 
     /// <summary>
-    /// Saves analysis stories as findings in one pass, filtering out any that match muted hashes —
-    /// the single-pass convenience surface. Implemented as <see cref="FilterMutedFindingsAsync"/> +
-    /// <see cref="InsertFindingsAsync"/>. NOTE: a caller that wants <c>remediation_action_json</c>
-    /// persisted must use the two-phase shape and attach actions between the phases (as
-    /// <c>AnalysisService</c> does); this single pass inserts the findings exactly as filtered, with
-    /// a null action.
+    /// <see cref="FilterMutedFindingsAsync"/> then <see cref="InsertFindingsAsync"/>, with a null action. Use the two-phase
+    /// shape to persist <c>remediation_action_json</c>.
     /// </summary>
     public async Task<List<AnalysisFinding>> SaveFindingsAsync(
         List<AnalysisStory> stories, AnalysisContext context)
@@ -346,12 +226,8 @@ public class FindingStore
     }
 
     /// <summary>
-    /// Returns the most recent findings for a server within the given time range.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist. Matches the Darling twin's PgFindingStore exactly.</para>
+    /// The most recent findings for a server within the time range.
+    /// <para>#2443 exempt: viewer, MCP and retention sweep have no per-pass budget.</para>
     /// </summary>
     public async Task<List<AnalysisFinding>> GetRecentFindingsAsync(
         int serverId, int hoursBack = 24, int limit = 100, DateTime? asOfUtc = null)
@@ -431,15 +307,8 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// The distinct story paths this server has stored under one root fact key, across the findings retention
-    /// (#8012): what the analysis page hold reads, when a story's path has got shorter, to find the wider path of
-    /// the same story that was already paged. Rare by construction (a page-band member with no bucket and no page
-    /// row of its own) and small in answer (the distinct paths of one root), so it reads only the four columns the
-    /// seed needs and no row's drill-down. The server_id predicate is the one the time index leads with; the root
-    /// is a filter on the rows it admits. Matches the Darling twin's PgFindingStore.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the notifier's restart seed, a lifetime with
-    /// no per-pass budget and no wedged analysis to abandon, so its store calls take no pass token.</para>
+    /// The distinct story paths stored under one root fact key (#8012), used by the analysis page hold to find a story's wider
+    /// path. #2443 exempt: the notifier's restart seed has no per-pass budget.
     /// </summary>
     public async Task<IReadOnlyList<StoredStoryPath>> GetStoryPathsAsync(int serverId, string rootFactKey)
     {
@@ -468,12 +337,8 @@ AND   root_fact_key = $2";
     }
 
     /// <summary>
-    /// Returns the latest analysis run's findings for a server (most recent analysis_time).
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist. Matches the Darling twin's PgFindingStore exactly.</para>
+    /// The latest analysis run's findings for a server.
+    /// <para>#2443 exempt: viewer, MCP and retention sweep have no per-pass budget.</para>
     /// </summary>
     public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId)
     {
@@ -585,39 +450,11 @@ WHERE NOT EXISTS (
 RETURNING story_path";
 
     /// <summary>
-    /// Mutes a story pattern so it won't appear in future analysis runs, and reports what the write did:
-    /// <see cref="MuteRegistration.Registered"/> when a new row landed, <see cref="MuteRegistration.AlreadyMuted"/>
-    /// when the registry already held this (scope, hash) and nothing was written. Never
-    /// <see cref="MuteRegistration.Failed"/>: this store throws on a failed INSERT (the Darling twin swallows,
-    /// logs and returns it), and the caller-visible contract is the same either way.
-    ///
-    /// <para>The three-way answer is #3653 A15/A16, which found two lies the MCP mute verb told through this
-    /// method. First, it wrote the HASH into the <c>story_path</c> column, because the MCP entry point knows
-    /// only the hash: a registry row that claims to name a diagnostic chain and names a checksum instead.
-    /// Second, muting the same hash twice registered two rows and reported success twice; the readers were never
-    /// confused by that (they fold by hash), but the caller was, because "registered" was true for a write that
-    /// changed nothing.</para>
-    ///
-    /// <para><paramref name="storyPath"/> is therefore nullable now: pass the path when you hold the finding,
-    /// pass <c>null</c> (or empty — <c>AnalysisFinding.StoryPath</c> defaults to empty) when you hold only the
-    /// hash, and <see cref="MuteStorySql"/> resolves it from the newest retained finding carrying the hash. When
-    /// no retained finding carries it — the pattern's history has been purged, or the hash is mistyped — the
-    /// hash goes into the column as a placeholder, because the column is NOT NULL and relaxing it is a schema
-    /// change. The result's <see cref="MuteWriteResult.StoryPath"/> is <c>null</c> in that case so the caller
-    /// can say so instead of echoing the checksum as a path.</para>
-    ///
-    /// <para>Idempotence is a guarded INSERT under the shared read lock, not a constraint, and the class note's
-    /// "no read-modify-write is left under it" needs one sentence here: the NOT EXISTS guard IS a read-then-write
-    /// inside one statement, and two callers muting the same pattern in the same instant can both land. That
-    /// duplicate is exactly the pre-#3653 state every reader already tolerates (hash-set semantics), so the
-    /// guard is a courtesy to the caller's envelope, not an invariant the lock has to defend — the write lock
-    /// would serialize every mute against every UI read to close a race that needs two operators muting one
-    /// pattern inside a single statement's flight. Matches the Darling twin's PgFindingStore.</para>
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist. Matches the Darling twin's PgFindingStore exactly.</para>
+    /// Mutes a story pattern. Never returns <see cref="MuteRegistration.Failed"/>: this store throws where the Darling twin logs.
+    /// <para>#3653 A15/A16: with no <paramref name="storyPath"/>, <see cref="MuteStorySql"/> resolves it from the newest
+    /// finding, else stores the hash as a placeholder and returns a null path.</para>
+    /// <para>A guarded INSERT under the read lock, so two same-instant mutes can both land and readers fold by hash.
+    /// #2443 exempt: no per-pass budget.</para>
     /// </summary>
     public async Task<MuteWriteResult> MuteStoryAsync(int serverId, string storyPathHash, string? storyPath, string? reason = null)
     {
@@ -668,22 +505,9 @@ WHERE story_path_hash = $1
 RETURNING mute_id, story_path, muted_date, reason";
 
     /// <summary>
-    /// Removes the mute registered for <paramref name="storyPathHash"/> in one scope, so the pattern appears in
-    /// analysis runs again, and returns the registry rows it removed (none when the scope held none, which is
-    /// not an error). <paramref name="serverId"/> 0 is the all-servers scope, as it is for
-    /// <see cref="MuteStoryAsync"/>. Findings the muted pattern would have produced while it was muted were never
-    /// stored, so nothing comes back until the next analysis pass finds the pattern again.
-    ///
-    /// <para><b>WRITE lock, unlike <see cref="MuteStoryAsync"/>.</b> The lock a caller takes is decided by what it
-    /// must exclude (see <c>DuckDbInitializer.s_dbLock</c>): an append of a new row cannot collide with another
-    /// writer, so the mute holds the read lock, but a DELETE of a registry row can lose a race with a second
-    /// DELETE of the same row, and DuckDB fails the loser instead of queueing it. The write lock is what
-    /// serializes two unmutes of one pattern, the same reason <c>DuckDbMuteRuleStore.DeleteAsync</c> takes it.
-    /// The wait has no budget here because the only caller is an MCP tool call, not the UI thread.</para>
-    ///
-    /// <para>Takes the caller's token through every store call, the way <see cref="CountStoredFindingsAsync"/>
-    /// does: the MCP passes none, but a method written like every tokened read here needs no exemption from the
-    /// pass-token census.</para>
+    /// Removes the mute for <paramref name="storyPathHash"/> in one scope (<paramref name="serverId"/> 0 is all servers) and
+    /// returns the removed rows. Takes the WRITE lock, unlike <see cref="MuteStoryAsync"/>: DuckDB fails the loser of two
+    /// deletes of one row instead of queueing it (<c>DuckDbInitializer.s_dbLock</c>).
     /// </summary>
     public async Task<IReadOnlyList<RemovedMute>> UnmuteStoryAsync(int serverId, string storyPathHash, CancellationToken cancellationToken = default)
     {
@@ -711,21 +535,9 @@ RETURNING mute_id, story_path, muted_date, reason";
     }
 
     /// <summary>
-    /// How many STORED findings currently carry <paramref name="storyPathHash"/> — for one server, or across
-    /// every server when <paramref name="serverId"/> is null or the all-servers sentinel 0 — so the MCP mute verb
-    /// can say what it matched at the moment it registered the mute (#3541 A14).
-    ///
-    /// <para><b>A disclosure, not a gate.</b> <c>analysis_muted</c> is a PATTERN registry: no row references a
-    /// finding, and the filter phase consults it by hash on every future pass. A hash matching nothing today is
-    /// therefore a legitimate registration (the pattern may return after retention purged its history) AND the
-    /// most likely shape of a mistyped hash — which is why the count is reported beside the write rather than
-    /// used to refuse it. Two statements rather than a nullable parameter so the all-servers form is a plain
-    /// equality on <c>idx_analysis_findings_hash</c>. Matches the Darling twin's PgFindingStore.</para>
-    ///
-    /// <para>A READ under the read lock, like the other read-backs: the only exclusion it needs is against
-    /// maintenance (CHECKPOINT, archive DELETEs, compaction), which takes the exclusive lock — see the class note
-    /// (#2455). Takes the caller's token through the lock wait and every store call: the MCP passes none, but the
-    /// method is written the way every tokened read here is so the pass-token census needs no exemption for it.</para>
+    /// Counts stored findings with the hash (server null or 0 means all), so the MCP mute verb can say what it matched
+    /// (#3541 A14). A disclosure, not a gate: <c>analysis_muted</c> is a pattern registry. Two statements keep the all-servers
+    /// form a plain equality on <c>idx_analysis_findings_hash</c>. Read lock (#2455).
     /// </summary>
     public async Task<long> CountStoredFindingsAsync(int? serverId, string storyPathHash, CancellationToken cancellationToken = default)
     {
@@ -834,22 +646,9 @@ GROUP BY story_path_hash, root_fact_key, local_bucket
 ORDER BY local_bucket, story_path_hash";
 
     /// <summary>
-    /// #3653 item 3 (Q3): the prior three weeks' occurrences the <see cref="RecurrenceLabeler"/> labels this
-    /// pass's stories from — one statement (<see cref="GetPriorOccurrencesSql"/>), on the pass token, returning
-    /// every chain that fired in the reference instant's hour×weekday slot on the target's clock plus every
-    /// <c>RUNNING_JOBS</c>-rooted card in any slot, collapsed to one row per hour, the reference instant on that
-    /// same clock, and the UTC offset the server reports (null when the store had none and the read fell back to
-    /// UTC). Each row is shifted by the offset in force at its own <c>analysis_time</c> (#4737).
-    /// <paramref name="referenceUtc"/> is the pass's window end (<see cref="AnalysisContext.TimeRangeEnd"/>).
-    ///
-    /// <para>This is the ONE read in this store that catches and degrades, against the class's throw-not-swallow
-    /// discipline, and the reason is what the read is FOR: a label is presentation. Letting a failed history
-    /// read out would reach the pass's catch and cost the pass every finding — the Darling twin's #2299 shape
-    /// with a worse trade, because the rows the read wanted are still in the store and the next pass labels
-    /// from them correctly. So it logs the loss (WARN, one line) and returns <see cref="PriorOccurrenceRead.Empty"/>,
-    /// which labels nothing. An abandonment (#2443) is not swallowed: "the history could not be read" and "we
-    /// stopped reading" are different answers. The returned buckets are the target's LOCAL hours and are left
-    /// Kind-Unspecified: tagging them Utc would be the lie the shift exists to remove.</para>
+    /// The prior three weeks' occurrences for <see cref="RecurrenceLabeler"/> (#3653), shifted by each row's UTC offset
+    /// (#4737). <paramref name="referenceUtc"/> is the pass's window end. The one read here that catches and degrades: a label
+    /// is presentation (#2299), though an abandonment (#2443) is not swallowed. Buckets are local hours, Kind-Unspecified.
     /// </summary>
     public async Task<PriorOccurrenceRead> GetPriorOccurrencesAsync(AnalysisContext context, DateTime referenceUtc)
     {
@@ -911,16 +710,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Cleans up old findings beyond the retention period.
-    ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist. Matches the Darling twin's PgFindingStore exactly.</para>
-    ///
-    /// <para>The default is the shared horizon (<see cref="AnalysisRetentionDefaults.FindingsRetentionDays"/>),
-    /// not a literal: this is the bottom of the chain the scheduler drives, so a literal here could
-    /// silently disagree with the window the caller above it purges on.</para>
+    /// Cleans up findings past retention. #2443 exempt: no per-pass budget. The default is the shared
+    /// <see cref="AnalysisRetentionDefaults.FindingsRetentionDays"/> so it matches the window the caller purges on.
     /// </summary>
     public async Task CleanupOldFindingsAsync(int retentionDays = AnalysisRetentionDefaults.FindingsRetentionDays)
     {
@@ -938,10 +729,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// #3916 PR B: the muted story hashes for one server under its own read lock and connection — the read
-    /// the shared <c>AnalysisNotificationService</c> re-checks at its hold-back flush, so a mute applied
-    /// inside the window drops the queued page. Fails OPEN (an empty set, logged): the finding already
-    /// passed the queue-time mute filter, so an unreadable registry means "not muted".
+    /// #3916: muted story hashes for one server, re-checked by <c>AnalysisNotificationService</c> at its hold-back flush.
+    /// Fails open (empty set, logged) because the finding already passed the queue-time mute filter.
     /// </summary>
     public async Task<IReadOnlySet<string>> GetMutedStoryHashesAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -960,9 +749,8 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// Reads muted story hashes on an already-open connection. The caller owns the read
-    /// lock and connection (NoRecursion lock — do not re-acquire here). Used by
-    /// FilterMutedFindingsAsync so the mute-filter read reuses that phase's connection.
+    /// Reads muted story hashes on an already-open connection. The caller owns the read lock and connection (NoRecursion
+    /// lock, do not re-acquire here).
     /// </summary>
     private static async Task<HashSet<string>> GetMutedHashesAsync(
         DuckDBConnection connection, int serverId, CancellationToken cancellationToken)
@@ -986,20 +774,8 @@ WHERE server_id = $1 OR server_id IS NULL OR server_id = 0";
     }
 
     /// <summary>
-    /// Inserts one finding on an already-open connection, enlisted in the batch's transaction. The
-    /// caller owns the read lock, the connection and the transaction, so a batch of inserts in one
-    /// InsertFindingsAsync call shares a single lock acquisition, connection and transaction.
-    ///
-    /// <para>#2448: this throws rather than logging and continuing, and that is the point. Letting
-    /// it out skips the commit, so the batch is discarded and the pass logs its one line instead of
-    /// a line per remaining row for a single event. Continuing would not work here in any case —
-    /// DuckDB refuses every later statement once one has failed inside the transaction.</para>
-    ///
-    /// <para>#2443 exempt: this write deliberately takes no token. Cancelling inside a single-row
-    /// INSERT buys nothing — the row is microseconds of work in-process — and costs a definite
-    /// answer about whether it landed: DuckDB's cancel is <c>duckdb_interrupt</c>, so an interrupted
-    /// INSERT can leave a row that did commit. <see cref="InsertFindingsAsync"/> carries the full
-    /// reasoning and the abandonment point that replaces this one.</para>
+    /// Inserts one finding in the batch's transaction. Throws rather than continuing, so the batch is discarded (#2448).
+    /// #2443 exempt: takes no token, because an interrupted INSERT (<c>duckdb_interrupt</c>) can leave a committed row.
     /// </summary>
     private static async Task InsertFindingAsync(
         DuckDBConnection connection, DuckDBTransaction transaction, AnalysisFinding finding)

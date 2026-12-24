@@ -166,8 +166,8 @@ public class PgWriteStatsCollectorDefinitionTests
     {
         var columns = PgWriteStatsCollector.Instance.PayloadColumns;
 
-        /* 26 counters and stamps, plus the postmaster start time #3955 appended last. */
-        Assert.Equal(27, columns.Count);
+        /* 26 counters and stamps, the postmaster start time #3955 appended, then the timeline id and the recovery state #12106 appended last. */
+        Assert.Equal(29, columns.Count);
         Assert.Equal(columns.Count, columns.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count());
 
         /* One row per SELECT column, in order — a mismatch here is a silently shifted binary COPY, which
@@ -266,11 +266,15 @@ public class PgWriteStatsCollectorDefinitionTests
     {
         var sql = isAurora ? AuroraSql(major) : Sql(major);
 
-        Assert.Contains("(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC') AS postmaster_start_time\n", sql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC') AS postmaster_start_time,\n", sql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var last = PgWriteStatsCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("postmaster_start_time", last.Name);
-        Assert.Equal(CollectorColumnType.Timestamp, last.Type);
+        /* Last until #12106 put the timeline id and the recovery state after it, so it is the third from the end. */
+        var columns = PgWriteStatsCollector.Instance.PayloadColumns;
+        var postmaster = columns[^3];
+        Assert.Equal("postmaster_start_time", postmaster.Name);
+        Assert.Equal(CollectorColumnType.Timestamp, postmaster.Type);
+        Assert.Equal("timeline_id", columns[^2].Name);
+        Assert.Equal("in_recovery", columns[^1].Name);
     }
 
     /// <summary>

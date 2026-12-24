@@ -235,21 +235,9 @@ public sealed class MuteRuleExternalSourceSurfaceTests
         var without = new MuteRule { ServerName = "SQL01" };
         var rules = new[] { withSource };
 
-        Assert.Null(DarlingMcpAlertTools.FindDuplicate(rules, without, DateTime.UtcNow));
-        Assert.Null(DarlingMcpAlertTools.FindDuplicate(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "zabbix" }, DateTime.UtcNow));
-        Assert.Same(withSource, DarlingMcpAlertTools.FindDuplicate(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "nagios" }, DateTime.UtcNow));
-    }
-
-    [Fact]
-    public void BothComparersNameTheSource_AndThePayloadAndHistoryCarryIt()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs").ReplaceLineEndings("\n");
-
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(tools,
-            @"string\.Equals\(a\.ExternalSource, b\.ExternalSource, StringComparison\.Ordinal\)").Count);
-        Assert.Contains(typeof(PerformanceMonitor.Darling.Storage.MuteRuleImage).GetProperties(),
-            p => System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Text.Json.Serialization.JsonPropertyNameAttribute>(p)!.Name == "external_source");
-        Assert.Contains("external_source = AlertMuteContext.ExternalSourceOf(r.MetricName),", tools, StringComparison.Ordinal);
+        Assert.Null(MuteRuleDuplicates.Find(rules, without, DateTime.UtcNow));
+        Assert.Null(MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "zabbix" }, DateTime.UtcNow));
+        Assert.Same(withSource, MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "nagios" }, DateTime.UtcNow));
     }
 
     [Fact]

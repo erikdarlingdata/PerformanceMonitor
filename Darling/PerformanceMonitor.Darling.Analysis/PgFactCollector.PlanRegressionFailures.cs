@@ -20,23 +20,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The failure half of the PLAN_REGRESSION fact (#6267): a query whose Aborted (timeout) or Exception (error) runs rose.
-/// The cost read counts Regular runs only, so a plan that regresses into timeouts or errors was invisible to it, and its
-/// successful runs can even look cheaper because the slow runs that hit the timeout drop out (Erik, 2026-10-21: "not
-/// counting failures and not showing timeout metrics misses very important query characteristics and i would call it
-/// downright misleading").
-///
-/// <para>Same rule as #6260's regressions read, with the same constants
-/// (<see cref="PlanRegressionFailureRule.MinRecentRuns"/>, <see cref="PlanRegressionFailureRule.RateMultiple"/>,
-/// <see cref="PlanRegressionFailureRule.HighMultiple"/>): a group rises when its per-hour rate in the recent window
-/// is at least the multiple of the baseline's (or any at all where the baseline had none) with at least the minimum number of
-/// runs in the recent window. The recent window is the last <see cref="PlanRegressionFailureRule.RecentHours"/> hours of the
-/// pass, the baseline the rest of the 14-day window.</para>
-///
-/// <para><b>Data.</b> The daily totals and <c>query_store_interval_latest</c> hold Regular intervals only, so the read goes to
-/// <c>query_store_interval_wide</c> with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the predicate of the
-/// partial background index (<see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>), so the planner can
-/// read only those rows. Where the wide table's gate says raw, the read dedupes the raw rows itself.</para>
+/// The failure half of PLAN_REGRESSION (#6267): a query whose Aborted or Exception runs rose. The cost read counts Regular runs
+/// only, so a plan regressing into timeouts can even look cheaper.
+/// <para>Same rule and constants as the #6260 regressions read (<see cref="PlanRegressionFailureRule"/>). The recent window is
+/// the last <see cref="PlanRegressionFailureRule.RecentHours"/> hours, the baseline the rest of the 14 days.</para>
+/// <para>The daily totals and <c>query_store_interval_latest</c> hold Regular intervals only, so this reads
+/// <c>query_store_interval_wide</c> with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the predicate of
+/// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>. Where the wide table's gate says raw, it dedupes
+/// raw rows itself.</para>
 /// </summary>
 public sealed partial class PgFactCollector
 {
@@ -109,11 +100,45 @@ public sealed partial class PgFactCollector
     /// <summary>The failure read over the raw rows: the same, with $6 the collection bound.</summary>
     internal static readonly string PlanRegressionFailureRawSql = FailureRawHead("") + s_failureTail;
 
+    private static readonly string[] s_failureLateColumns = ["database_name", "query_id", "execution_type_desc", "execution_count", "last_execution_time"];
+
+    /// <summary>The wide table's rows the failure read takes, as the statement's own table half bounds them ($2 the window start).</summary>
+    private static readonly string s_failureWideFilter =
+        $"{QueryStoreRegressionBaseline.NonRegularPredicate} AND first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql} AND last_execution_time >= $2";
+
     /// <summary>
     /// <see cref="PlanRegressionFailureWideSql"/> for a pass anchored at an instant: $6 is the window's end. The table holds one
-    /// snapshot of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
+    /// snapshot of each interval, the newest, so a row stored after the end is read as raw's newest snapshot of that interval at or
+    /// before the end (#11347, <see cref="QueryStoreAsOfSplit"/>).
     /// </summary>
-    internal static readonly string PlanRegressionFailureWideAsOfSql = FailureHead(" AND collection_time <= $6") + s_failureTail;
+    internal static readonly string PlanRegressionFailureWideAsOfSql = "WITH "
+        + QueryStoreAsOfSplit.LateCte("query_store_stats", "query_store_interval_wide", s_failureLateColumns, true,
+            "$1", "$6", s_failureWideFilter, "s.last_execution_time >= $2")
+        + $$"""
+        ,
+        src AS (
+            SELECT {{string.Join(", ", s_failureLateColumns)}}
+            FROM (
+                SELECT {{string.Join(", ", s_failureLateColumns)}}
+                FROM query_store_interval_wide
+                WHERE server_id = $1
+                AND   {{s_failureWideFilter}}
+                AND   collection_time <= $6
+                UNION ALL
+                SELECT {{string.Join(", ", s_failureLateColumns)}}
+                FROM late
+            ) AS w
+            WHERE TRUE
+            {{PgSecondaryReplicaScope.Marker}}
+        ),
+        """ + s_failureTail;
+
+    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionFailureRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", "$2");
+
+    /// <summary>The caveat read's second half (#11347): whether the wide table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end).</summary>
+    internal static readonly string PlanRegressionFailureLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
+        "query_store_interval_wide", "$1", "$3", s_failureWideFilter);
 
     /// <summary>
     /// <see cref="PlanRegressionFailureRawSql"/> for a pass anchored at an instant: $7 is the window's end, so each interval
@@ -131,21 +156,33 @@ public sealed partial class PgFactCollector
         var recentStart = AsNaive(context.TimeRangeEnd).AddHours(-PlanRegressionFailureRule.RecentHours);
         var baselineHours = Math.Max(1.0, (recentStart - windowStart).TotalHours);
 
-        /* The gate absorbs its own faults (a failed decision answers raw), so nothing is swallowed here. This read keeps the newest
+        /* A failed decision answers raw, unless raw holds none of the window: then it throws, and the caller records the failure (#13010). This read keeps the newest
            snapshot per interval, which the table holds for a legacy row too, so it does NOT ask for clause 6's legacy-row probe
            (LegacyRows.Allow). The probe decompresses every batch of the server on compressed chunks, and this
            read runs it on every analysis pass. Only the duration trend, which places every snapshot, needs it. */
-        var (useWide, _) = await QueryStoreIntervalWide.ReadsTableAsync(
+        var plan = await QueryStoreIntervalWide.ResolveReadAsync(
             connection, context.ServerId, windowStart, AsNaive(context.TimeRangeEnd), null,
             QueryStoreIntervalWide.TopMinWindow, FactCommandTimeoutSeconds, _logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, context.CancellationToken);
+        if (plan.DecisionError is { } decisionError)
+        {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _postgres, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
+        }
+
+        var useWide = plan.UseTable;
 
         /* A pass anchored at an instant reads nothing stored after its window's end. */
         var anchored = context.AsOfUtc is not null;
-        using var cmd = new NpgsqlCommand(
-            anchored
-                ? (useWide ? PlanRegressionFailureWideAsOfSql : PlanRegressionFailureRawAsOfSql)
-                : useWide ? PlanRegressionFailureWideSql : PlanRegressionFailureRawSql,
-            connection)
+        var failureSql = anchored
+            ? (useWide ? PlanRegressionFailureWideAsOfSql : PlanRegressionFailureRawAsOfSql)
+            : useWide ? PlanRegressionFailureWideSql : PlanRegressionFailureRawSql;
+        if (anchored && useWide)
+        {
+            /* #11358: the late set's table half starts at the measured edge margin below the end, not at the window start's floor. */
+            failureSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                failureSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+        }
+
+        using var cmd = new NpgsqlCommand(failureSql, connection)
         {
             CommandTimeout = FactCommandTimeoutSeconds
         };
@@ -166,6 +203,14 @@ public sealed partial class PgFactCollector
         }
 
         PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name");
+
+        /* #11347: the caveat where a row stored after the end stands for want of a raw snapshot. */
+        if (anchored && useWide)
+        {
+            await RecordLateSnapshotCaveatAsync(
+                connection, context, PlanRegressionFailureRawReachesTheEndSql, PlanRegressionFailureLateRowsSql,
+                windowStart, null, nameof(ReadPlanRegressionFailuresAsync));
+        }
 
         var rows = new List<PlanRegressionFailureRule.Failure>();
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);

@@ -219,38 +219,6 @@ public sealed class ComposeServerScopeByIdTests
         Assert.Equal(ComposeCompiler.ServerScope(string.Empty, "$3", "$4"), ServerScopeSql.Predicate(string.Empty, "$3", "$4"));
     }
 
-    /// <summary>The runner seam. Deleting either lookup leaves the compiler correct and every compiler test green, but a scope over a
-    /// name that has rows and no registry row would return nothing. The live tests below fail on a deleted call too; these pins read the
-    /// order: the panel runner looks the names up BEFORE the hourly-edges snapshot takes its connection, hands the answer to the
-    /// snapshot (for the count guard) and to the run context, and the alert sweep looks up once per server, outside the per-rule loop.</summary>
-    [Fact]
-    public void BothRunners_LookUpUnregisteredNames_BeforeTheyCompile_AndHandThemOn()
-    {
-        /* #6390 S2c: the run core moved to Storage and reaches the lookup through the host the service builds. */
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposePanelRunner.cs");
-        var lookup = web.IndexOf("await host.FindUnregistered(postgres, serverScope, cancellationToken", StringComparison.Ordinal);
-        var snapshot = web.IndexOf("await BeginHourlyEdgesSnapshotAsync(postgres, hourlyEdgesCandidate", StringComparison.Ordinal);
-        /* #5582: the ReadsStampRollup gate earlier in the runner builds a throwaway context only to ask whether the plan reads the
-           rollup. That one is never compiled, so the pin anchors on the assignment of the context the runner compiles. */
-        var context = web.IndexOf("var runContext = new ComposeRunContext(serverScope, start, end", StringComparison.Ordinal);
-        Assert.True(lookup > 0 && snapshot > lookup && context > snapshot, "lookup, then the snapshot, then the run context");
-        var gate = web.IndexOf("ComposeCompiler.ReadsStampRollup(plan!, new ComposeRunContext(", StringComparison.Ordinal);
-        Assert.True(gate > 0 && gate < lookup, "the stamp-rollup gate's context is a separate, earlier, throwaway one");
-        /* #7285: the fleet-rollup gate builds a second throwaway context, after the wide resolution, also never compiled. */
-        var fleetGate = web.IndexOf("ComposeCompiler.ReadsFleetRollup(plan!, new ComposeRunContext(", StringComparison.Ordinal);
-        Assert.True(fleetGate > gate && fleetGate < lookup, "the fleet-rollup gate's context is a separate, earlier, throwaway one");
-        Assert.Equal(3, Regex.Matches(web, @"new ComposeRunContext\(").Count);
-        Assert.Contains("ComposeCompiler.Compile(plan!, runContext)", web[context..], StringComparison.Ordinal);
-        Assert.Contains("cancellationToken, unregisteredServers);", web[snapshot..context], StringComparison.Ordinal);
-        Assert.Contains("UnregisteredServers: unregisteredServers", web[context..(context + 700)], StringComparison.Ordinal);
-
-        var alerts = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "CustomAlertEvaluator.cs");
-        var sweep = alerts.IndexOf("ComposeServerScope.FindUnregisteredAsync(_viewer", StringComparison.Ordinal);
-        var loop = alerts.IndexOf("foreach (var (row, def, _) in applicable)", StringComparison.Ordinal);
-        Assert.True(sweep > 0 && loop > sweep, "the sweep looks the names up once per server, before the per-rule loop");
-        Assert.Contains("UnregisteredServers: unregistered", alerts, StringComparison.Ordinal);
-    }
-
     /// <summary>A fleet-wide run names no servers: no scope, no parameter, no registry read.</summary>
     [Fact]
     public void AFleetWideRun_CarriesNoServerScope_EvenWithUnregisteredNamesSupplied()

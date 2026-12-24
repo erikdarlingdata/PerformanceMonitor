@@ -24,13 +24,10 @@ public sealed record ServerTag(int Id, string Name, int? ParentId, int SortOrder
 public sealed record ServerTagAssignment(int ServerId, int TagId);
 
 /// <summary>
-/// The Lite fleet-tag store (#2020 2b-i): the DuckDB twin of the Darling viewer's <c>config.server_tags</c>
-/// tree + <c>config.server_tag_map</c>. Same shape and semantics; different mechanics, because DuckDB has no
-/// IDENTITY, no self-FK cascade, and no partial/expression unique index — so this store assigns tag ids in
-/// C# (max+1 under the exclusive write lock), enforces "unique name per parent" itself, and cascades a delete
-/// to the subtree + its assignments with an explicit recursive walk. Reads take the read lock, writes the
-/// write lock, mirroring every other Lite store. There is no read-only seat in Lite (single connection, the
-/// user's own credentials), so unlike the viewer no privilege-degrade path is needed.
+/// The Lite fleet-tag store (#2020 2b-i): the DuckDB twin of the Darling viewer's <c>config.server_tags</c> tree + <c>config.server_tag_map</c>.
+/// DuckDB has no IDENTITY, no self-FK cascade and no partial/expression unique index, so this store assigns tag ids in C# (max+1 under the
+/// exclusive write lock), enforces unique name per parent itself, and cascades a delete to the subtree and its assignments with a recursive walk.
+/// Reads take the read lock and writes the write lock. Lite has no read-only seat, so no privilege-degrade path is needed.
 /// </summary>
 public partial class LocalDataService
 {
@@ -74,11 +71,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// Creates a tag (<paramref name="parentId"/> null = a root) and returns its new id, assigning it a
-    /// palette colour derived from that id. Rejects a duplicate name under the same parent with an
-    /// <see cref="InvalidOperationException"/> — the invariant Darling's unique index enforces and DuckDB
-    /// cannot. The whole read-max-then-insert runs under the single exclusive write lock, so the computed id
-    /// can't race another writer.
+    /// Creates a tag (<paramref name="parentId"/> null = a root) and returns its id, assigning a palette colour derived from it. Rejects a
+    /// duplicate name under the same parent with an <see cref="InvalidOperationException"/>, the invariant Darling's unique index enforces.
+    /// The read-max-then-insert runs under the exclusive write lock, so the id cannot race another writer.
     /// </summary>
     public async Task<int> CreateServerTagAsync(string name, int? parentId)
     {
@@ -144,11 +139,9 @@ SELECT $1, $2, $3, 0, $4, $5";
     }
 
     /// <summary>
-    /// Moves a tag one place up or down among its siblings (the tags under the same parent) and renumbers every
-    /// sibling 0 to n-1 with the shared <see cref="TagSiblingOrder"/> rule (#6094). The siblings are read on the
-    /// write connection, under the exclusive write lock, so a second writer is never renumbered from a stale
-    /// snapshot, and the new orders go in ONE statement. Returns false (and writes nothing) when the tag is
-    /// already first (up) or last (down), or no longer exists.
+    /// Moves a tag one place up or down among its siblings and renumbers them 0 to n-1 with the shared <see cref="TagSiblingOrder"/> rule (#6094).
+    /// The siblings are read on the write connection under the exclusive write lock, and the new orders go in ONE statement. Returns false and
+    /// writes nothing when the tag is already first (up) or last (down), or does not exist.
     /// </summary>
     public async Task<bool> MoveServerTagAsync(int tagId, TagMoveDirection direction)
     {
@@ -189,10 +182,8 @@ SELECT $1, $2, $3, 0, $4, $5";
     }
 
     /// <summary>
-    /// Deletes a tag and its whole subtree, plus every assignment those tags carried. Darling leans on a
-    /// self-FK <c>ON DELETE CASCADE</c>; DuckDB has none, so the subtree is gathered with a recursive walk and
-    /// deleted explicitly. Can never reach the server registry — only <c>server_tags</c> / <c>server_tag_map</c>
-    /// rows are touched, so no server, credential, or collected history is affected.
+    /// Deletes a tag and its whole subtree, plus every assignment those tags carried. DuckDB has no self-FK <c>ON DELETE CASCADE</c>, so the
+    /// subtree is gathered with a recursive walk. Only <c>server_tags</c> / <c>server_tag_map</c> rows are touched.
     /// </summary>
     public async Task DeleteServerTagAsync(int tagId)
     {

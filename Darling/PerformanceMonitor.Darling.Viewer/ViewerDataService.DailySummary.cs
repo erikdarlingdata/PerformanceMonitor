@@ -20,22 +20,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
-/// [fromDate, toDate) window and run on the <c>v_wait_stats</c> / <c>v_query_stats</c> / <c>v_deadlocks</c> /
-/// <c>v_blocked_process_reports</c> (with the <c>v_dmv_blocking_snapshots</c> fallback) /
-/// <c>v_cpu_utilization_stats</c> / <c>v_collection_log</c> / <c>v_memory_pressure_events</c> passthrough
-/// views plus <c>config_alert_log</c>. One row is returned for every day that had any collection; days with
-/// none are absent (the calendar renders them No-Data). Each row's composite band is computed by the shared
-/// <see cref="DailyHealthBandCalculator"/> so it bands identically to Lite. This is the single source of
-/// truth for the daily aggregate; <see cref="GetDailySummaryAsync"/> (one day) delegates here.
+/// The Performance Calendar / Daily Summary aggregate: one row per day with any collection over a half-open
+/// [fromDate, toDate) window, from the passthrough views plus <c>config_alert_log</c>. Days with none are absent (the calendar
+/// renders them No-Data). The band comes from the shared <see cref="DailyHealthBandCalculator"/>, so it matches Lite.
+/// <see cref="GetDailySummaryAsync"/> delegates here.
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>
-    /// The daily-summary aggregate SQL. Single definition in <see cref="DailySummarySql"/>, shared with the
-    /// service's <c>DarlingHealthReader</c> (the <c>get_daily_health</c> MCP tool) — the two used to keep
-    /// hand-copied literals with nothing enforcing the copy (#1661).
-    /// </summary>
+    /// <summary>The daily-summary aggregate SQL, shared with the service's <c>DarlingHealthReader</c> (#1661).</summary>
     public static readonly string DailySummaryRangeSql = DailySummarySql.RangeSql;
 
     /// <summary>The tier-routed form. See <see cref="DailySummarySql.RangeSqlFor(RetentionTier)"/>.</summary>
@@ -98,24 +90,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Returns one <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate)
-    /// window. Powers the Performance Calendar month grid.
-    ///
-    /// <para>#1661: routes the query-count CTE to the hourly or daily rollup when the window reaches past the raw
-    /// retention horizon. Without this the calendar silently reported zero distinct queries for every day older
-    /// than ~4 days once retention began dropping chunks. #1664: gated on the rollups actually existing — a
-    /// plain-PostgreSQL store has none (and never drops raw, so raw is complete there); routing by age alone
-    /// threw 42P01 at the user.</para>
-    ///
-    /// <para>#3653 (the viewer port of #3641): every returned day is judged against the store's retention
-    /// horizon — <see cref="DailySummaryRetention.StateFor"/>, the ONE decision the MCP tool makes off the same
-    /// SQL — and a purged or past-horizon day bands <see cref="DailyHealthBand.NoData"/> (grey) rather than
-    /// Healthy. The spine names a day for as long as its longest-lived source (the collection log at 60 days,
-    /// the alert log at 90) still holds it, while every signal the band reads is purged at 30; before this the
-    /// calendar painted that second month green, with a tooltip saying "No issues detected." The horizon is
-    /// computed by <see cref="DailySummaryHorizon"/> from the fleet retention overrides and the same constants
-    /// the purge runs on, off the viewer's WALL CLOCK (a purge is a wall-clock event; the calendar's reads are
-    /// always live, so there is no anchor to be tempted by).</para>
+    /// One <see cref="DailySummaryRow"/> per collected day in [fromDate, toDate), for the Performance Calendar.
+    /// <para>A window past raw retention reads the rollups (#1661), only when they exist: a plain-PostgreSQL store has
+    /// none and keeps raw (#1664).</para>
+    /// <para>Each day is judged against the retention horizon (<see cref="DailySummaryRetention.StateFor"/>, as the MCP
+    /// tool does, #3653): a purged day bands <see cref="DailyHealthBand.NoData"/>, since logs outlive the band signals.
+    /// <see cref="DailySummaryHorizon"/> uses the viewer's wall clock.</para>
     /// </summary>
     public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(
         int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken = default)
@@ -173,14 +153,23 @@ public sealed partial class ViewerDataService
            asked to read (see DailySummaryRangeCache's own doc) — a sub-range resolved on its own could route to
            a different tier than the range it is part of, which would silently change what a day's
            unique_queries means between two rows of the same read. */
-        var routedSql = DailySummaryRangeSqlFor(tier, coverage, fromDate);
+        /* #11482: the raw tail's floor and the stored-count boundary are bound ($9, $10), and #11722 the runs of days the daily rollups hold ($11 to $14), read in the
+           transaction that holds the statement. */
+        var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
+        var routedSql = rangeRead.Sql;
 
         async Task<List<RawDailySummaryDay>> RunRangeAsync(
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             DailySummaryRangeReadHookForTests?.Invoke(start.Date, end.Date);
             var raws = new List<RawDailySummaryDay>();
-            await using var command = _dataSource.CreateCommand(sql);
+            /* #11247: one REPEATABLE READ READ ONLY transaction holds the run read and the statement, so a writer pass between them cannot move a stored day. */
+            var readToken = ViewerReadScope.Effective(ct);
+            await using var connection = await _dataSource.OpenConnectionAsync(readToken);
+            await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, readToken);
+            var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, start.Date, end.Date, DateTime.UtcNow, readToken);
+            var bounds = await rangeRead.ReadBoundsAsync(connection, transaction, sql, serverId, start.Date, end.Date, readToken);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start.Date, DateTimeKind.Unspecified) });
@@ -193,7 +182,10 @@ public sealed partial class ViewerDataService
                 command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = scope.ToArray() });
             }
 
-            await using (var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(ct)))
+            CollectionLogDaily.BindRun(command.Parameters, run, scope is not null);
+            DailySummaryRangeRead.Bind(command.Parameters, sql, bounds);
+
+            await using (var reader = await command.ExecuteReaderAsync(readToken))
             {
                 while (await reader.ReadAsync(ct))
                 {
@@ -270,15 +262,20 @@ public sealed partial class ViewerDataService
             rawResults = await ReadRawAsync(routedSql, null);
         }
 
-        var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon)).ToList();
+        /* #13018: judged on every read and never cached, only for days whose rows the store still holds. */
+        var watches = await CardWatchReader.JudgeDaysAsync(
+            _dataSource, serverId, rawResults.Select(raw => raw.Day.Date).Where(day => day >= horizon.Date).ToArray(), DateTime.UtcNow,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
+            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"Daily summary for server {serverId}: which part of each day was watched could not be read: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Effective(cancellationToken));
+        var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon, watches.GetValueOrDefault(raw.Day.Date))).ToList();
 
         return (results, horizon);
     }
 
     /// <summary>
-    /// Daily summary for one server on a specific date (or today, UTC, when <paramref name="summaryDate"/>
-    /// is null). Delegates to the range query for a single day; returns a No-Data row when the day had no
-    /// collection.
+    /// Daily summary for one server on <paramref name="summaryDate"/> (today UTC when null), through the range query. Returns a
+    /// No-Data row when the day had no collection.
     /// </summary>
     public async Task<DailySummaryRow?> GetDailySummaryAsync(int serverId, DateTime? summaryDate = null, CancellationToken cancellationToken = default)
     {
@@ -304,10 +301,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The store's daily-summary retention horizon as of NOW (#3653): the oldest UTC day every signal source
-    /// still holds, from the shortest effective fleet retention among the aggregate's sources —
-    /// <see cref="DailySummaryHorizon"/>, the computation the MCP health reader runs, over
-    /// <see cref="DailySummaryRetention.HorizonFor"/>'s date arithmetic.
+    /// The daily-summary retention horizon as of now (#3653): the oldest UTC day every signal source still holds
+    /// (<see cref="DailySummaryHorizon"/>, as the MCP health reader computes it).
     /// </summary>
     internal async Task<DateTime> ReadRetentionHorizonAsync(CancellationToken cancellationToken)
     {
@@ -351,7 +346,7 @@ public sealed partial class ViewerDataService
     /// per-range banding inputs. Called fresh for every row (cached or freshly read) on every range read, never
     /// itself cached, so a settings save or a purge horizon crossing mid-cache-lifetime still repaints
     /// correctly.</summary>
-    private static DailySummaryRow ToDailySummaryRow(RawDailySummaryDay raw, DailyHealthThresholds banding, DateTime retentionHorizon)
+    private static DailySummaryRow ToDailySummaryRow(RawDailySummaryDay raw, DailyHealthThresholds banding, DateTime retentionHorizon, DailySummaryWatch? watch)
     {
         var row = new DailySummaryRow
         {
@@ -372,11 +367,13 @@ public sealed partial class ViewerDataService
             SignalSourcesPresent = raw.SignalSourcesPresent,
             HasData = true,
             RetentionHorizon = retentionHorizon,
+            Watch = watch,
         };
         /* Judged AFTER the counts are read, from the same three facts the MCP reader judges on: the day, its run
            count, its signal presence — against the horizon. ToSignals folds the state into HasData, so Classify
            bands a purged day NoData without knowing why. */
-        row.DataState = DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, retentionHorizon);
+        row.DataState = DailySummaryRetention.WithWatch(
+            DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, retentionHorizon), watch);
         row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals(), banding);
         return row;
     }
@@ -440,6 +437,9 @@ public class DailySummaryRow
     /// aggregate's trailing <c>signal_sources_present</c> column.</summary>
     public int SignalSourcesPresent { get; set; }
 
+    /// <summary>What the blocking and deadlock collectors watched of the day (#13018), or null when nobody asked or the read failed.</summary>
+    public DailySummaryWatch? Watch { get; set; }
+
     /// <summary>The composite health band that colors this day's calendar cell.</summary>
     public DailyHealthBand HealthBand { get; set; } = DailyHealthBand.NoData;
 
@@ -453,11 +453,14 @@ public class DailySummaryRow
 
     /// <summary>Multi-line hover text summarizing the day's signals, for the calendar cell tooltip — with the
     /// retention state spoken (#3653): a purged cell says retention took the day, not "No data collected."</summary>
-    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent);
+    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent, Watch);
 
     /// <summary>Projects this row's counts into the shared banding input.</summary>
     public DailyHealthSignals ToSignals() => new()
     {
+        TooLittleWatched = Watch?.TooShortForVerdict == true,
+        BlockingWatched = Watch?.BlockingWatched,
+        DeadlocksWatched = Watch?.DeadlocksWatched,
         /* #3541 A9 / #3653: a purged or past-horizon day is a NoData day to the band, whatever the spine still
            holds for it — its COALESCEd zeros may be absences, and measured-zero-Healthy was the lie. Inside
            retention (Collected, NoRunRecord) a zero IS a measurement and the band stands. The same fold Lite's

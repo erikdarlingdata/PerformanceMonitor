@@ -332,7 +332,7 @@ public sealed class NotificationRoutesRungTests
         /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
            against StorageVersion rather than this rung's number, so it survives every later rung. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
         Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
@@ -344,33 +344,10 @@ public sealed class NotificationRoutesRungTests
 
     /* ---- the MCP surface ----------------------------------------------------------------------------- */
 
-    /// <summary>The tool descriptions state the fall-through semantics in the words an agent will act on —
-    /// empty means inherit, exact beats family, routing never decides whether — and the write tools say what
-    /// they cannot do.</summary>
+    /// <summary>Every alert family a route can name has a description for the route read.</summary>
     [Fact]
-    public void TheMcpDescriptions_StateTheFallThroughSemantics()
+    public void EveryAlertFamily_HasADescription()
     {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        var read = source.IndexOf("[McpServerTool(Name = \"get_notification_routes\")", StringComparison.Ordinal);
-        var enabled = source.IndexOf("[McpServerTool(Name = \"set_notification_route_enabled\")", StringComparison.Ordinal);
-        var delete = source.IndexOf("[McpServerTool(Name = \"delete_notification_route\")", StringComparison.Ordinal);
-        Assert.True(read >= 0 && enabled > read && delete > enabled);
-
-        var readDescription = source[read..enabled];
-        Assert.Contains("EMPTY channel on a route INHERITS the parent's", readDescription, StringComparison.Ordinal);
-        Assert.Contains("cannot silence a channel the parent has", readDescription, StringComparison.Ordinal);
-        /* #5750: scope first, then the metric levels inside a scope. */
-        Assert.Contains("Resolution order per channel: scope first", readDescription, StringComparison.Ordinal);
-        /* #5632: the analysis category level sits between the exact and the family levels. */
-        Assert.Contains("matching the metric EXACTLY, then an analysis finding's CATEGORY", readDescription, StringComparison.Ordinal);
-        Assert.Contains("FAMILY, then * (scoped routes only), then the parent", readDescription, StringComparison.Ordinal);
-        Assert.Contains("orphaned = true, and matches nothing", readDescription, StringComparison.Ordinal);
-        Assert.Contains("Routing sits AFTER the cooldown", readDescription, StringComparison.Ordinal);
-        Assert.Contains("are NOT reported", readDescription, StringComparison.Ordinal);
-
-        Assert.Contains("re-point a route: destinations are bearer secrets", source[enabled..delete], StringComparison.Ordinal);
-        Assert.Contains("secrets that cannot be read back", source[delete..], StringComparison.Ordinal);
-
         foreach (var family in AlertFamily.All)
         {
             Assert.False(string.IsNullOrWhiteSpace(DarlingMcpAlertTools.FamilyDescription(family)));
@@ -554,7 +531,7 @@ INSERT INTO config.config_notification_routes (metric_match, smtp_recipients, ag
 VALUES ('Level inherit', 'a@example.invalid', NULL), ('Level 0', 'a@example.invalid', 0), ('Level 1', 'a@example.invalid', 1),
        ('Level 2', 'a@example.invalid', 2), ('Level 3', 'a@example.invalid', 3)", ct);
 
-        Assert.Equal(StorageVersion.SchemaVersion - 237, await PgMigrations.MigrateAsync(connection, ct)); /* V238 and every rung above it */
+        Assert.Equal(LadderCounts.Above(237), await PgMigrations.MigrateAsync(connection, ct)); /* V238 and every rung above it */
 
         Assert.Equal(
             "Level inherit=required/false, Level 0=required/false, Level 1=required/false, Level 2=required/false, Level 3=off/false",

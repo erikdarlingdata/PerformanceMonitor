@@ -40,8 +40,7 @@ namespace PerformanceMonitorLite.Tests;
 /// outside its net; the floor assertion is what keeps a net that has stopped matching from reading as a
 /// clean pass. <c>App.LoadLogMinimumLevel</c>'s file read is not exercised — that runs inside WPF startup
 /// — so what is pinned of it is the part that decides: the token vocabulary, through the same
-/// <see cref="AppLogger.TryParseMinimumLevel"/> the loader calls. The key's presence in the shipped sample
-/// is covered by <c>SettingsSampleTests</c> in both directions.</para>
+/// <see cref="AppLogger.TryParseMinimumLevel"/> the loader calls.</para>
 /// </summary>
 /// <remarks>
 /// <para>The collection exists because these pins move <see cref="AppLogger"/>'s process-wide minimum,

@@ -61,17 +61,10 @@ public sealed partial class InvestigationRequestStore
     public static string EvidenceReadyOnceKey(Guid requestId) =>
         "evidence_ready:" + requestId.ToString("D", CultureInfo.InvariantCulture);
 
-    /// <summary>Requests that still need evidence, OLDEST first (#6001 review: the oldest are the closest to their grace, so a
-    /// backlog reaches them before a newer request). $1 the oldest open time that still counts (a request older than the
-    /// capture window is left as it is), $2 the page size, $3 and $4 the scope (<see cref="InvestigationEvidenceScope"/>: the
-    /// keys, each a linked metric or <c>family:&lt;name&gt;</c>, and the section each key brings), $5 and $6 the keyset cursor:
-    /// the (opened_at, request_id) of the last request the previous page returned, so a request that stays pending is not
-    /// returned again in the same tick. A request in scope (#6002: ANY linked metric, not only the first, or its family) is a
-    /// candidate while it is open or claimed, and also in any other state (reported, expired) while one of its sections is
-    /// still <c>pending</c> (#6001 round 2): a slow section's grace can outlast the request, and the section then flips to
-    /// <c>ready</c> or <c>not_collected</c> on a later pass instead of staying <c>pending</c> for good. An open or claimed
-    /// request whose evidence is already final is a candidate again when one of its keys' sections has no row yet (#6002): a
-    /// metric that joined after the sections froze.</summary>
+    /// <summary>Requests that still need evidence, OLDEST first (closest to their grace). $1 the oldest open time that counts,
+    /// $2 the page size, $3 and $4 the scope (<see cref="InvestigationEvidenceScope"/>), $5 and $6 the keyset cursor. A request
+    /// in scope (ANY linked metric or its family, #6002) is a candidate while open or claimed, else while a section is
+    /// <c>pending</c> (#6001). Open or claimed with final evidence qualifies again when a key's section has no row (#6002).</summary>
     internal const string EvidenceCandidatesSql = @"
 SELECT r.request_id, r.server_id, r.server_name, r.family, r.first_metric, r.first_alert_at, r.opened_at, s.engine_kind,
        m.names, m.firsts
@@ -200,11 +193,9 @@ UPDATE config.investigation_requests SET evidence_state = $2 WHERE request_id = 
     }
 
     /// <summary>
-    /// The content a <c>ready</c> section is stored with (#6002 review round 2): <paramref name="contentJson"/> through
-    /// <see cref="DerivedStoreScrub.Json"/>, unless the scrub withheld it whole (null) or grew it past
-    /// <see cref="EvidenceContentCapBytes"/> (the write judge replaced a short value with the placeholder after the
-    /// capture filled the section to the cap). Then the section is stored as <c>status: unavailable</c> with the reason's name and
-    /// no collected text, so <c>ck_investigation_evidence_content</c> never fires and no ready row has null content.
+    /// The content a <c>ready</c> section is stored with (#6002). If <see cref="DerivedStoreScrub.Json"/> withholds it or grows
+    /// it past <see cref="EvidenceContentCapBytes"/>, the section is stored as <c>unavailable</c> with no collected text, so
+    /// <c>ck_investigation_evidence_content</c> never fires and no ready row has null content.
     /// </summary>
     internal static string StoredEvidenceContent(string? contentJson)
     {
@@ -232,19 +223,12 @@ UPDATE config.investigation_requests SET evidence_state = $2 WHERE request_id = 
     }
 
     /// <summary>
-    /// Settles <paramref name="sections"/> for a request in one transaction (#6001, D9): a section that is still <c>pending</c>
-    /// (or new) takes the written state and content; a section already <c>ready</c> or <c>not_collected</c> is left alone, so a
-    /// repeated capture changes nothing. Then the request's <c>evidence_state</c> follows its sections (<c>pending</c> while any
-    /// is pending, <c>ready</c> when none is and at least one is ready, else <c>not_collected</c>), and the moment it becomes
-    /// <c>ready</c> the journal gets ONE <see cref="EvidenceReadyEvent"/> row (<see cref="EvidenceReadyOnceKey"/>, the
-    /// journal's <c>once_key</c>), however often this runs.
-    ///
-    /// <para>Slow collectors (#6001): <paramref name="slowSections"/> are the sections whose collector runs too rarely for the
-    /// base grace. Once <paramref name="baseGraceElapsed"/> and every section NOT in that set is final, the one journal row is
-    /// written although a slow section is still <c>pending</c> (and at least one section is ready); its detail lists that
-    /// section under <c>pending</c>. The request's <c>evidence_state</c> stays <c>pending</c> (the table allows no other state
-    /// for it), so the capture keeps visiting the request until the slow section flips in place to <c>ready</c> or
-    /// <c>not_collected</c>; that later flip writes no second journal row.</para>
+    /// Settles <paramref name="sections"/> in one transaction (#6001): a <c>pending</c> or new section takes the written state, a
+    /// <c>ready</c> or <c>not_collected</c> one is left alone. The request's <c>evidence_state</c> follows its sections, and
+    /// becoming <c>ready</c> writes ONE <see cref="EvidenceReadyEvent"/> journal row (<see cref="EvidenceReadyOnceKey"/>).
+    /// <para><paramref name="slowSections"/> have collectors too rare for the base grace. Once <paramref name="baseGraceElapsed"/>
+    /// and every other section is final, the one journal row is written and lists them under <c>pending</c>. The state stays
+    /// <c>pending</c> (the table allows no other), so capture keeps visiting until they settle, writing no second row.</para>
     /// </summary>
     public Task<InvestigationEvidenceRecorded> RecordEvidenceAsync(
         Guid requestId, int serverId, IReadOnlyList<InvestigationEvidenceWrite> sections, CancellationToken cancellationToken = default) =>

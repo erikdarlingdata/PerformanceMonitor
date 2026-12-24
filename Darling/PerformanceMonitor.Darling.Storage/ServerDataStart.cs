@@ -10,12 +10,10 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// When a server was first collected (#7386): the oldest <c>wait_stats</c> row for a SQL Server target, the oldest
-/// <c>pg_database_stats</c> row for a PostgreSQL one. The two tables <c>analyze_server</c> measures its history depth on, so the
-/// charts and that gate agree on what "the server has this much history" means. The desktop viewer and the web viewer's
-/// <c>/api/server-data-start</c> route run these two statements, so the two charts agree on where the data starts.
+/// <c>pg_database_stats</c> row for a PostgreSQL one, the tables <c>analyze_server</c> measures history depth on. The desktop viewer
+/// and the web viewer's <c>/api/server-data-start</c> route run these two statements, so the charts and that gate agree.
 ///
-/// <para>Each reads the oldest row in time order, not a <c>MIN</c>, so the ordered read can stop in the oldest chunk. One row.
-/// $1 server_id.</para>
+/// <para>Each reads the oldest row in time order, not a <c>MIN</c>, so the ordered read can stop in the oldest chunk. $1 server_id.</para>
 /// </summary>
 public static class ServerDataStart
 {

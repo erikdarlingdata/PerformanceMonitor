@@ -69,9 +69,11 @@ public sealed class DataImportOpenFailureTests : IDisposable
         Assert.False(result.Success);
         Assert.Equal(0, retryPrompts);
         Assert.NotNull(result.ErrorMessage);
-        Assert.Contains("corrupt", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("lock", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("cancel", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        /* The message names the file, and the temp folder's own name can hold one of these words ("blocking" holds "lock"). */
+        var message = result.ErrorMessage.Replace(_tempRoot, "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("corrupt", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lock", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cancel", message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -318,5 +320,81 @@ public sealed class DataImportOpenFailureTests : IDisposable
     {
         Assert.False(DuckDbInitializer.IsTransientLockError(new InvalidOperationException("IO Error: Cannot open file \"D:\\conflicting lock\\monitor.duckdb\": Zugriff verweigert")));
         Assert.True(DuckDbInitializer.IsTransientLockError(new InvalidOperationException("IO Error: Could not set lock on file \"D:\\old\\monitor.duckdb\": Conflicting lock is held")));
+    }
+
+    /// <summary>
+    /// #12973: a table that cannot be exported and a file that cannot be copied are named in the result and the closing message,
+    /// which then does not say the import completed successfully.
+    /// </summary>
+    [Fact]
+    public async Task ATableAndAFileThatFail_AreNamed_AndTheImportDoesNotClaimSuccess()
+    {
+        var table = ArchiveService.ArchivableTables[0].Table;
+        var oldInstall = Path.Combine(_tempRoot, "old-install");
+        var oldArchive = Path.Combine(oldInstall, "archive");
+        Directory.CreateDirectory(oldArchive);
+        /* A view under the table's name whose rows cannot be read: the export of that one table fails. */
+        using (var connection = new DuckDB.NET.Data.DuckDBConnection($"Data Source={Path.Combine(oldInstall, "monitor.duckdb")}"))
+        {
+            connection.Open();
+            using var create = connection.CreateCommand();
+            create.CommandText = $"CREATE VIEW {table} AS SELECT CAST(t.v AS INTEGER) AS id FROM (VALUES ('not a number')) t(v)";
+            create.ExecuteNonQuery();
+        }
+        var heldName = "20260101_0000_held.parquet";
+        File.WriteAllText(Path.Combine(oldArchive, heldName), "held by another process");
+        using var current = new DuckDbInitializer(Path.Combine(_tempRoot, "current.duckdb"));
+        var import = new DataImportService(current, Path.Combine(_tempRoot, "archive"));
+
+        DataImportService.ImportResult result;
+        using (new FileStream(Path.Combine(oldArchive, heldName), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await import.RunImportAsync(oldInstall, _ => Task.FromResult(false));
+        }
+
+        Assert.True(result.ViewsRefreshed, result.ErrorMessage);
+        Assert.Equal(table, Assert.Single(result.FailedTables));
+        Assert.Equal(heldName, Assert.Single(result.FailedFiles));
+        var message = DataImportService.ClosingMessage(result);
+        Assert.StartsWith("Import finished with problems.", message, StringComparison.Ordinal);
+        Assert.Contains(table, message, StringComparison.Ordinal);
+        Assert.Contains(heldName, message, StringComparison.Ordinal);
+        Assert.StartsWith("Import completed successfully.", DataImportService.ClosingMessage(new DataImportService.ImportResult { Success = true }), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12973: at most five names are listed, then how many more there are.</summary>
+    [Fact]
+    public void ClosingMessage_NamesAtMostFiveFiles_ThenCountsTheRest()
+    {
+        var files = Enumerable.Range(1, 7).Select(i => $"f{i}.parquet").ToArray();
+
+        var message = DataImportService.ClosingMessage(new DataImportService.ImportResult { Success = true, FailedFiles = files });
+
+        Assert.Contains("f5.parquet and 2 more", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("f6.parquet", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12973: an old database that cannot be opened and an archive file that cannot be copied are both reported.</summary>
+    [Fact]
+    public async Task AnOldStoreThatCannotBeRead_AlsoNamesTheArchiveFileItCouldNotCopy()
+    {
+        var oldInstall = Path.Combine(_tempRoot, "old-install");
+        var oldArchive = Path.Combine(oldInstall, "archive");
+        Directory.CreateDirectory(oldArchive);
+        File.WriteAllBytes(Path.Combine(oldInstall, "monitor.duckdb"), Enumerable.Repeat((byte)0xAB, 8192).ToArray());
+        var heldName = "20260101_0000_held.parquet";
+        File.WriteAllText(Path.Combine(oldArchive, heldName), "held by another process");
+        using var current = new DuckDbInitializer(Path.Combine(_tempRoot, "current.duckdb"));
+        var import = new DataImportService(current, Path.Combine(_tempRoot, "archive"));
+
+        DataImportService.ImportResult result;
+        using (new FileStream(Path.Combine(oldArchive, heldName), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await import.RunImportAsync(oldInstall, _ => Task.FromResult(false));
+        }
+
+        Assert.False(result.Success);
+        Assert.Contains(heldName, result.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("held no parquet files", result.ErrorMessage, StringComparison.Ordinal);
     }
 }

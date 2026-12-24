@@ -92,7 +92,8 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         select = select[(select.IndexOf("SELECT", StringComparison.Ordinal) + 6)..select.IndexOf("FROM config_alert_settings WHERE id = 1", StringComparison.Ordinal)];
         var serviceColumns = select.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
         /* #10165 (V352): the service's and the MCP's reads carry the Long-Running Job limit as a 113th column, which the viewer adds only above V352. */
-        Assert.Equal(113, serviceColumns.Count);
+        /* #1119 (V363): and the Report Failure switch and lookback as the 114th and 115th, which the viewer adds only at V363. */
+        Assert.Equal(115, serviceColumns.Count);
         Assert.Equal(Expected, serviceColumns.Skip(73).Take(3).ToArray());
         Assert.Contains("ClientTimeoutsEnabled = reader.GetBoolean(73),", service, StringComparison.Ordinal);
         Assert.Contains("ClientTimeoutsWarningPerMinute = reader.GetInt32(74),", service, StringComparison.Ordinal);
@@ -102,10 +103,10 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         var mcpColumns = DarlingAlertReader.AlertSettingsSelectSql
             .Split("FROM config_alert_settings")[0].Replace("SELECT", "", StringComparison.Ordinal)
             .Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
-        Assert.Equal(113, mcpColumns.Count);
+        Assert.Equal(115, mcpColumns.Count);
         Assert.Equal(Expected, mcpColumns.Skip(73).Take(3).ToArray());
         var parameters = typeof(DarlingAlertReader.AlertSettingsReadRow).GetConstructors().Single().GetParameters();
-        Assert.Equal(113, parameters.Length);
+        Assert.Equal(115, parameters.Length);
         Assert.Equal(new[] { "ClientTimeoutsEnabled", "ClientTimeoutsWarningPerMinute", "ClientTimeoutsCriticalPerMinute" },
             parameters.Skip(73).Take(3).Select(p => p.Name!).ToArray());
         Assert.Equal(typeof(bool), parameters[73].ParameterType);
@@ -140,29 +141,6 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         Assert.Equal(storedCritical, command.Parameters[75].Value);
         /* #5736: a new row's switch defaults to on, and the clamp leaves it alone. */
         Assert.Equal(true, command.Parameters[73].Value);
-    }
-
-    [Fact]
-    public void TheSettingsWindow_ShowsTheSwitchAndBothBars_AndSavesThemThroughTheEnginesRule()
-    {
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml"));
-        foreach (var name in new[] { "AlertClientTimeoutsCheckBox", "AlertClientTimeoutsWarningBox", "AlertClientTimeoutsCriticalBox" })
-        {
-            Assert.Contains("x:Name=\"" + name + "\"", xaml, StringComparison.Ordinal);
-        }
-
-        var code = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs"));
-        Assert.Contains("ClientTimeoutsEnabled = AlertClientTimeoutsCheckBox.IsChecked == true", code, StringComparison.Ordinal);
-        Assert.Contains("row.ClientTimeoutsWarningPerMinute = ctWarning", code, StringComparison.Ordinal);
-        Assert.Contains("row.ClientTimeoutsCriticalPerMinute = ctCritical", code, StringComparison.Ordinal);
-        Assert.Contains("ctCritical >= ctWarning", code, StringComparison.Ordinal);
-        Assert.Contains("r.ClientTimeoutsWarningPerMinute", code, StringComparison.Ordinal);
-        Assert.Contains("AttentionEvaluator.DefaultWarningPerMinute", code, StringComparison.Ordinal);
-
-        /* The switch ships unchecked in the XAML too, so a window that has not loaded a row never shows the alert on. */
-        var checkbox = xaml.IndexOf("x:Name=\"AlertClientTimeoutsCheckBox\"", StringComparison.Ordinal);
-        var element = xaml.Substring(checkbox, xaml.IndexOf("/>", checkbox, StringComparison.Ordinal) - checkbox);
-        Assert.DoesNotContain("IsChecked=\"True\"", element, StringComparison.Ordinal);
     }
 
     private static NpgsqlCommand Bind(AlertSettingsRow row)

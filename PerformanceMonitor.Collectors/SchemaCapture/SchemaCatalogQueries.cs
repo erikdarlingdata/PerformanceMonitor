@@ -14,12 +14,11 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: the T-SQL that reads one database's user tables and views for the schema capture, as a batch that runs inside that database.
-/// The caller wraps it in <c>EXECUTE [db].sys.sp_executesql</c>, quote-doubled, as IndexObjectStatsCollector.BuildPerItemQuery does;
-/// on Azure it runs the batch directly on the database connection. Result sets, in order: (1) one row, <c>has_view_definition</c> and
-/// <c>object_count</c>; (2) objects; (3) columns; (4) indexes; (5) constraints; (6) triggers. Sets 3 to 6 start with the object_id.
-/// Lists (key, included, foreign key and referenced columns) are comma-joined with <c>\</c> and <c>,</c> escaped by a backslash, built
-/// with FOR XML PATH because STRING_AGG needs SQL Server 2017 and the floor here is 2016.
+/// #7643: the T-SQL that reads one database's user tables and views for the schema capture. It runs inside that database: the
+/// caller wraps it in <c>EXECUTE [db].sys.sp_executesql</c>, or runs it directly on Azure. Result sets: (1) one row,
+/// <c>has_view_definition</c> and <c>object_count</c>; (2) objects; (3) columns; (4) indexes; (5) constraints; (6) triggers.
+/// Lists are comma-joined with <c>\</c> and <c>,</c> backslash-escaped, built with FOR XML PATH because STRING_AGG needs 2017
+/// and the floor is 2016.
 /// </summary>
 public static class SchemaCatalogQueries
 {

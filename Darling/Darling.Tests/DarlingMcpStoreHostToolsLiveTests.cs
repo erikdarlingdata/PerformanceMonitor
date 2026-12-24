@@ -155,7 +155,8 @@ public sealed class DarlingMcpStoreHostToolsLiveTests
                    (this file's own class doc comment) — a regression there is a silent "unavailable" null,
                    not a thrown exception, so only an explicit not-null assertion catches it. */
                 var store = managed.RootElement.GetProperty("store");
-                Assert.NotEqual(JsonValueKind.Null, store.GetProperty("size_bytes").ValueKind);
+                /* #5718: the polled read reports the sweep's stored figure and never pays the live whole-store size walk. */
+                Assert.Equal(123456789L, store.GetProperty("size_bytes").GetInt64());
                 Assert.NotEqual(JsonValueKind.Null, store.GetProperty("size_as_of").ValueKind);
                 Assert.NotEqual(JsonValueKind.Null, store.GetProperty("size_age_seconds").ValueKind);
                 Assert.NotEqual(JsonValueKind.Null, store.GetProperty("timescale_version").ValueKind);

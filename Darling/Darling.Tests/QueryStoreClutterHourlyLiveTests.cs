@@ -849,6 +849,8 @@ ON CONFLICT (server_id, day_utc) DO UPDATE SET built_at = EXCLUDED.built_at, clu
 INSERT INTO collect.query_store_closed_day_built (server_id, day_utc, built_at, source_rows, clutter_built_at) VALUES (@server_id, @day, @at, 0, @at)
 ON CONFLICT (server_id, day_utc) DO UPDATE SET built_at = EXCLUDED.built_at, clutter_built_at = EXCLUDED.built_at, rebuild_needed = false", ct,
             ("server_id", A), ("day", boundaryDay), ("at", boundaryDay.AddDays(span)));
+        /* #12358: these moves cross UTC midnight (the floor's day to the day before, then back), which an UPDATE cannot do on a hypertable chunk (23514).
+           This store is migrated only, so query_store_stats is a plain table here. A conversion to a hypertable would need the DELETE and INSERT ageing of DarlingMcpTestData. */
         const string MoveOldestRows = "UPDATE collect.query_store_stats SET collection_time = @to WHERE server_id = @server_id AND collection_time = @from";
         var partlyHeldFloor = midnight.AddHours(-6);
         await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, MoveOldestRows, ct, ("server_id", A), ("from", floor), ("to", partlyHeldFloor));

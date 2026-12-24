@@ -40,6 +40,7 @@ import { formatComposedValue } from "./compose.js";
 import { gridTable } from "./panels.js";
 import { takePendingAlertSeed, metricSpecFromDesc } from "./alert-seed.js";
 import * as api from "./alerts-api.js";
+import { savedWithNewerEditsStrip, watchUnsavedEdits } from "./unsaved-edits.js";
 
 /* Debounce for the validate + test round-trips, matching the composer's preview debounce. */
 const CHECK_DEBOUNCE_MS = 350;
@@ -227,7 +228,7 @@ function definitionToModel(def, name, description, enabled) {
   const pred = def && def.predicate ? def.predicate : {};
   const hyst = def && def.hysteresis ? def.hysteresis : {};
   const scope = def && def.scope ? def.scope : {};
-  return {
+  const model = {
     name: name || "",
     description: description || "",
     enabled: enabled !== false,
@@ -253,12 +254,38 @@ function definitionToModel(def, name, description, enabled) {
     scopeTagId: typeof scope.tagId === "number" ? scope.tagId : null,
     intervalSeconds: typeof def.evaluationIntervalSeconds === "number" ? String(def.evaluationIntervalSeconds) : "",
   };
+  /* #12845: the editor has no groupBy control and a new write refuses one, so a saved grouped rule keeps its definition to send
+     back while nothing else has changed. */
+  if (Array.isArray(metricJson.groupBy) && metricJson.groupBy.length) {
+    model.stored = def;
+    rememberAsBuilt(model);
+  }
+  return model;
 }
 
-/** The editor model -> the stored rule definition. The metric carries ONLY the compose-authority keys (via
+/** What the editor builds from a grouped rule that nobody has changed. Taken again once the form is drawn, since the metric
+ *  picker fills a missing aggregate or unit then. */
+function rememberAsBuilt(model) {
+  model.storedAsBuilt = JSON.stringify(buildDefinition(model));
+}
+
+/** The editor model -> the definition a save sends: the saved one of a grouped rule when nothing but groupBy differs. */
+function modelToDefinition(model) {
+  const def = buildDefinition(model);
+  return model.stored && JSON.stringify(def) === model.storedAsBuilt ? model.stored : def;
+}
+
+/** The body of the preview's test: the rule's id for a saved grouped rule nobody has changed, since a sent definition with groupBy
+ *  is refused, else the definition. */
+function previewRequest(model, editingId) {
+  const definition = modelToDefinition(model);
+  return editingId != null && model.stored && definition === model.stored ? { rule_id: Number(editingId) } : { definition };
+}
+
+/** The editor model -> a rule definition. The metric carries ONLY the compose-authority keys (via
  *  metricSpecFromDesc) plus the alert window; predicate/hysteresis/scope/cadence map back to the definition shape
  *  the backend's CustomAlertRuleDefinition.TryParse validates. Blank optional fields are omitted. */
-function modelToDefinition(model) {
+function buildDefinition(model) {
   const metric = metricSpecFromDesc(composedPanelToDesc(model.metric));
   metric.hours = model.windowHours;
   /* #10165: kept only while it still means something. A different measure may lack the dimension and an aggregate other than max or
@@ -287,12 +314,12 @@ function modelToDefinition(model) {
   const def = {
     metric,
     predicate,
-    hysteresis: { breachSamples: model.breachSamples, clearSamples: model.clearSamples },
+    hysteresis: { breachSamples: Number(model.breachSamples), clearSamples: Number(model.clearSamples) },
     scope: scopeToDefinition(model),
   };
 
   const interval = model.intervalSeconds.trim();
-  if (interval !== "") def.evaluationIntervalSeconds = parseInt(interval, 10);
+  if (interval !== "") def.evaluationIntervalSeconds = Number(interval);
   return def;
 }
 
@@ -375,9 +402,6 @@ function alertSaveBlocker(model) {
     }
   }
 
-  if (!(model.breachSamples >= 1)) return "Breach samples must be at least 1.";
-  if (!(model.clearSamples >= 1)) return "Clear samples must be at least 1.";
-
   if (model.scopeMode === "servers" && !model.scopeServers.length) {
     return "Pick at least one server, or scope the rule to all servers.";
   }
@@ -386,18 +410,24 @@ function alertSaveBlocker(model) {
     return "Pick a tag, or scope the rule to all servers.";
   }
 
-  const interval = model.intervalSeconds.trim();
-  if (interval !== "") {
-    const n = parseInt(interval, 10);
-    if (!(n >= MIN_INTERVAL_SECONDS)) return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
-  }
+  return cadenceProblem(model);
+}
 
+/** Why the sample counts or the interval cannot be sent, or null: each is digits only, at or above its floor. */
+function cadenceProblem(model) {
+  if (!wholeAtLeast(model.breachSamples, 1)) return "Breach samples must be at least 1.";
+  if (!wholeAtLeast(model.clearSamples, 1)) return "Clear samples must be at least 1.";
+  const interval = model.intervalSeconds.trim();
+  if (interval !== "" && !wholeAtLeast(interval, MIN_INTERVAL_SECONDS)) {
+    return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
+  }
   return null;
 }
 
 /** Whether the definition is complete enough to send to /api/alerts/validate + /test (a chosen metric + a numeric
  *  warning threshold). Below this the preview area shows a neutral hint rather than a stream of "required" errors. */
 function readyToCheck(model) {
+  if (cadenceProblem(model)) return false;
   const metric = model.metric;
   if (!metric.measure && !metric.ratio) return false;
   if (metric.measure && !metric.aggregate) return false;
@@ -479,59 +509,68 @@ function buildAlertEditor(main, ctx) {
     scheduleCheck();
   }
 
+  let saving = false;
   function refreshSaveState() {
     const problem = alertSaveBlocker(model);
-    saveBtn.disabled = problem != null;
-    mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
+    saveBtn.disabled = saving || problem != null;
+    if (!saving) mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
   }
 
   /* The authority preview: POST /api/alerts/validate for the inline verdict, then — only when valid — POST
-     /api/alerts/test for the per-server current-value / would-fire table. Guarded by readyToCheck so an
+     /api/alerts/test for the per-server current-value / would-fire table. An unchanged saved grouped rule goes straight to the test. Guarded by readyToCheck so an
      incomplete draft shows a neutral hint, not a stream of "required" errors. */
   async function runCheck() {
     const seq = ++checkSeq;
     if (!readyToCheck(model)) {
-      mount(previewBox, emptyStrip("Choose a metric and a warning threshold to preview what this rule would do."));
+      mount(previewBox, emptyStrip(cadenceProblem(model) || "Choose a metric and a warning threshold to preview what this rule would do."));
       return;
     }
-    const def = modelToDefinition(model);
+    const request = previewRequest(model, ctx.editingId);
     mount(previewBox, loadingStrip("Checking…"));
 
-    const vres = await api.validateAlertRule(def);
-    if (seq !== checkSeq) return;
-    if (vres.kind === "error") {
-      mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
-      return;
-    }
-    if (vres.kind === "data" && vres.data && vres.data.valid === false) {
-      mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
-      return;
+    if (request.definition) {
+      const vres = await api.validateAlertRule(request.definition);
+      if (seq !== checkSeq) return;
+      if (vres.kind === "error") {
+        mount(previewBox, errorStrip(vres.message || "Could not validate this rule."));
+        return;
+      }
+      if (vres.kind === "data" && vres.data && vres.data.valid === false) {
+        mount(previewBox, errorStrip(vres.data.error || "This rule definition is not valid."));
+        return;
+      }
     }
 
-    const tres = await api.testAlertRule({ definition: def });
+    const tres = await api.testAlertRule(request);
     if (seq !== checkSeq) return;
     mount(previewBox, renderTestResult(tres, model.metric.unit, ctx.recordKey));
   }
 
-  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus) : null;
+  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus, () => edits) : null;
+
+  const saveBody = () => ({
+    name: model.name.trim(),
+    description: model.description ? model.description : null,
+    enabled: model.enabled,
+    expires_at_utc: expiryForSave(model),
+    definition: modelToDefinition(model),
+  });
 
   async function onSave() {
+    if (saving) return;
+    saving = true;
     saveBtn.disabled = true;
     const problem = alertSaveBlocker(model);
     if (problem) {
+      saving = false;
       saveBtn.disabled = false;
       mount(saveStatus, el("span", { class: "strip error", text: problem }));
       return;
     }
 
     mount(saveStatus, el("span", { class: "muted", text: "Saving…" }));
-    const body = {
-      name: model.name.trim(),
-      description: model.description ? model.description : null,
-      enabled: model.enabled,
-      expires_at_utc: expiryForSave(model),
-      definition: modelToDefinition(model),
-    };
+    const body = saveBody();
+    const sent = edits.capture();
 
     let res;
     if (ctx.editingId != null) {
@@ -540,14 +579,25 @@ function buildAlertEditor(main, ctx) {
     } else {
       res = await api.createAlertRule(body);
     }
+    saving = false;
+    if (!edits.isOpen()) return;
 
     if (res.kind === "data" && res.data) {
-      location.hash = storeHash("#/alert-rules");
+      if (edits.saved(sent)) {
+        /* The rule has an id now, so the next save updates it. */
+        ctx.editingId = res.data.id;
+        ctx.loadedVersion = res.data.version;
+        saveBtn.textContent = "Save changes";
+        refreshSaveState();
+        mount(saveStatus, savedWithNewerEditsStrip());
+        return;
+      }
+      edits.leaveTo(storeHash("#/alert-rules"));
       return;
     }
 
-    saveBtn.disabled = false;
-    handleSaveError(res, saveStatus, ctx, main);
+    refreshSaveState();
+    handleSaveError(res, saveStatus, ctx, main, edits);
   }
 
   const footer = [saveBtn, cancelBtn];
@@ -566,7 +616,10 @@ function buildAlertEditor(main, ctx) {
       field("Expires (UTC)", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
     ]),
     el("h3", { class: "section-title", text: "Metric" }),
-    el("div", { class: "panel-editor card" }, [metricBody]),
+    el("div", { class: "panel-editor card" }, [
+      metricBody,
+      model.stored ? el("div", { class: "block-help", text: "This rule has groups. If you change its settings, it checks one value for each server." }) : null,
+    ]),
     el("h3", { class: "section-title", text: "Condition" }),
     el("div", { class: "alert-section card" }, [conditionSection(model, onFieldChange)]),
     el("h3", { class: "section-title", text: "Hysteresis" }),
@@ -579,6 +632,9 @@ function buildAlertEditor(main, ctx) {
     el("div", { class: "editor-footer" }, footer),
   ]);
 
+  if (model.stored) rememberAsBuilt(model);
+  /* A critical range with one bound typed is not in the definition yet, so both boxes are compared too. */
+  const edits = watchUnsavedEdits(main, () => [saveBody(), model.critLower, model.critUpper]);
   refreshSaveState();
   runCheck();
 }
@@ -604,13 +660,7 @@ function conditionSection(model, onChange) {
 
   /** A numeric input bound to model[key], re-checking save state + preview on every edit (like the old warn/crit). */
   function numField(label, key, placeholder) {
-    const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
-    input.value = model[key];
-    input.addEventListener("input", () => {
-      model[key] = input.value;
-      onChange();
-    });
-    return field(label, input);
+    return field(label, thresholdInput(model, label, key, placeholder, onChange));
   }
 
   function drawCondition() {
@@ -686,6 +736,17 @@ function windowLabel(hours) {
   return "Last " + hours + (hours === 1 ? " hour" : " hours");
 }
 
+/** One threshold or bound box, bound to model[key]. */
+function thresholdInput(model, label, key, placeholder, onChange) {
+  const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
+  input.value = model[key];
+  input.addEventListener("input", () => {
+    model[key] = typedText(input);
+    onChange();
+  });
+  return input;
+}
+
 /* ─────────────────────────── hysteresis ─────────────────────────── */
 
 /* How many consecutive evaluations gate a fire and a clear — so a single spike does not page and a single dip does
@@ -694,14 +755,14 @@ function hysteresisSection(model, onChange) {
   const breach = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Breach samples" });
   breach.value = String(model.breachSamples);
   breach.addEventListener("input", () => {
-    model.breachSamples = clampIntAtLeast(breach.value, 1);
+    model.breachSamples = typedText(breach);
     onChange();
   });
 
   const clear = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Clear samples" });
   clear.value = String(model.clearSamples);
   clear.addEventListener("input", () => {
-    model.clearSamples = clampIntAtLeast(clear.value, 1);
+    model.clearSamples = typedText(clear);
     onChange();
   });
 
@@ -819,7 +880,7 @@ function advancedSection(model, onChange) {
   const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval (seconds)" });
   input.value = model.intervalSeconds;
   input.addEventListener("input", () => {
-    model.intervalSeconds = input.value;
+    model.intervalSeconds = typedText(input);
     onChange();
   });
   return el("details", { class: "alert-advanced" }, [
@@ -892,7 +953,7 @@ export function renderTestResult(res, unit, recordKey = "") {
 
 /* ─────────────────────────── delete + errors ─────────────────────────── */
 
-function buildDeleteButton(id, saveStatus) {
+function buildDeleteButton(id, saveStatus, getEdits) {
   const btn = el("button", { class: "btn small danger", type: "button", text: "Delete" });
   btn.addEventListener("click", async () => {
     if (!window.confirm("Delete this alert rule? Any open incident for it is resolved first. This cannot be undone.")) {
@@ -902,7 +963,7 @@ function buildDeleteButton(id, saveStatus) {
     mount(saveStatus, el("span", { class: "muted", text: "Deleting…" }));
     const res = await api.deleteAlertRule(id);
     if (res.kind === "data") {
-      location.hash = storeHash("#/alert-rules");
+      if (getEdits().isOpen()) getEdits().leaveTo(storeHash("#/alert-rules"));
       return;
     }
     btn.disabled = false;
@@ -913,11 +974,11 @@ function buildDeleteButton(id, saveStatus) {
 
 /* On a 409 while EDITING, the row changed under us (stale version) or the name now collides — offer to reload the
    latest (discarding local edits), mirroring the view/notebook composers. */
-function handleSaveError(res, saveStatus, ctx, main) {
+function handleSaveError(res, saveStatus, ctx, main, edits) {
   const parts = [el("span", { text: res.message || "Could not save the alert rule." })];
   if (res.status === 409 && ctx.editingId != null) {
     const reload = el("button", { class: "btn small", type: "button", text: "Reload latest" });
-    reload.addEventListener("click", () => renderAlertEditor(main, ctx.editingId));
+    reload.addEventListener("click", () => edits.confirmReload(() => renderAlertEditor(main, ctx.editingId)));
     parts.push(reload);
   }
   mount(saveStatus, el("div", { class: "strip error" }, parts));
@@ -963,10 +1024,15 @@ function parseNumOrNull(raw) {
   return isFinite(n) ? n : null;
 }
 
-/** An integer >= min from a loose value, falling back to min. */
-function clampIntAtLeast(raw, min) {
-  const n = parseInt(raw, 10);
-  return isFinite(n) && n >= min ? n : min;
+/** A number box's text as typed. A box holding text it cannot read gives "", so that reads as "?" and is refused, not blank. */
+function typedText(input) {
+  return input.validity && input.validity.badInput ? "?" : input.value;
+}
+
+/** True when the value is digits only and at least min. */
+function wholeAtLeast(raw, min) {
+  const text = String(raw).trim();
+  return /^\d+$/.test(text) && Number(text) >= min;
 }
 
 /** An integer from a value, or a fallback. */

@@ -23,24 +23,16 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6291: the web Overview's baseline read, <c>get_overview_baselines</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>; agents already get baselines through analyze_server): the strips
-/// draw the Viewer's band and anomaly markers from it. It asks the SAME provider the Viewer's Overview lanes ask
-/// (<see cref="PgBaselineProvider.GetBaselineStepsSharedAsync"/>, over the same four metrics: CPU, waits, the
-/// <see cref="MetricNames.IoLatencyChart"/> arm the Viewer's I/O lane reads, and blocking) and adds no statistics of its own.
-/// #7644: the answer is a stepped series, one step per local hour from the window start to now, so a window that crosses
-/// hours of the week draws each hour's own band; the page turns each step into mean +- 2 effective sigma, as the Viewer's
-/// lanes do. #7663: an hour that sat at exactly 0 is kept as a step marked <c>zero_activity</c> (no band, but not missing history); a lane with
-/// no step at all is null, and the page says "not enough history" for it. Because the read costs one step per hour of the window, <c>window_start</c> is bounded:
-/// <see cref="ValidateWindowStart"/> refuses one in the future (beyond <see cref="FutureSkew"/>) or older than
-/// <see cref="MaxWindowHours"/> plus <see cref="WindowSlack"/> before now, never clamping it.
+/// #6291: the web Overview's baseline read, web only with no MCP tool, over the Viewer's provider.
+/// #7644: one step per local hour (mean +- 2 effective sigma). #7663: an hour at exactly 0 is a <c>zero_activity</c> step
+/// (no band, not missing history), and a lane with no step is null. <see cref="ValidateWindowStart"/> refuses, never clamps,
+/// a future or too-old <c>window_start</c>.
 /// </summary>
 internal static class DarlingWebOverviewBaselines
 {
     /// <summary>
     /// The longest window the Overview page can ask for, in hours: the raw-table trends' reach (<see cref="WebReadReach.RawTrendHours"/>,
-    /// 30 days), the largest <c>max_hours</c> any of the reads <c>overview-strips.js</c> sends <c>ctx.hours</c> to accepts
-    /// (get_cpu_utilization, get_blocking_trend, get_deadlock_trend, get_memory_trend and get_file_io_trend; get_server_trend stops at 168).
+    /// 30 days), the largest <c>max_hours</c> of the reads <c>overview-strips.js</c> sends <c>ctx.hours</c> to (get_server_trend stops at 168).
     /// </summary>
     internal const int MaxWindowHours = WebReadReach.RawTrendHours;
 
@@ -95,9 +87,9 @@ internal static class DarlingWebOverviewBaselines
     }
 
     /// <summary>
-    /// The reply for the four lanes' steps (in <see cref="Lanes"/> order). A lane with no step is null. A lane holding only zero-activity steps (#7663)
-    /// still counts as an answer, so a strip that sat at 0 on every metric is <c>ok</c>, not <c>empty</c>: the page says each metric sat at 0.
-    /// Not enough history in every lane is its own answer, never a band at 0: the page draws no band and no markers and says why.
+    /// The reply for the four lanes' steps, in <see cref="Lanes"/> order. A lane with no step is null. A lane holding only zero-activity
+    /// steps (#7663) counts as an answer, so a strip at 0 on every metric is <c>ok</c>, not <c>empty</c>. Not enough history in every lane is
+    /// its own answer, never a band at 0.
     /// </summary>
     internal static string BuildReply(string displayName, DateTime startUtc, IReadOnlyList<PgBaselineProvider.BaselineStep>[] lanes)
     {
@@ -125,8 +117,8 @@ internal static class DarlingWebOverviewBaselines
 
     /// <summary>
     /// #7644: null when <paramref name="windowStartUtc"/> is a window the page can ask for at <paramref name="nowUtc"/>, else the
-    /// <see cref="McpHelpers.Refusal"/> envelope. Refused, never clamped: a shorter window than the one asked would draw a band
-    /// for a different span than the strips beside it.
+    /// <see cref="McpHelpers.Refusal"/> envelope. Refused, never clamped, because a shorter window would draw a band for a different span
+    /// than the strips beside it.
     /// </summary>
     internal static string? ValidateWindowStart(DateTime windowStartUtc, DateTime nowUtc)
     {
@@ -139,12 +131,9 @@ internal static class DarlingWebOverviewBaselines
     }
 
     /// <summary>
-    /// #7644: the four lanes' hourly steps over the window, in <see cref="Lanes"/> order. The series is computed and cached
-    /// at <paramref name="nowUtc"/>, not at the window start: the answer holds all 168 hour-of-week buckets, and a
-    /// daily-cache arm (I/O latency, CPU, blocking) keys on the UTC day of the instant it is asked at, so a window
-    /// start of now minus 24 hours landed on yesterday's key, which the worker's pass never fills. Keyed on now it is the
-    /// key the worker uses and the shared tier holds. #7663: an hour keeps its step when it has a band (<see cref="Usable"/>) or sat at exactly 0
-    /// (<see cref="IsZeroActivity"/>, which <see cref="Step"/> marks); an hour with no samples has no step.
+    /// #7644: the four lanes' hourly steps over the window, in <see cref="Lanes"/> order. Computed and cached at
+    /// <paramref name="nowUtc"/>, not the window start: daily-cache arms key on the UTC day asked at, and the worker never fills
+    /// an earlier day's key. #7663: an hour keeps its step when <see cref="Usable"/> or <see cref="IsZeroActivity"/>.
     /// </summary>
     internal static async Task<IReadOnlyList<PgBaselineProvider.BaselineStep>[]> ReadLaneStepsAsync(
         PgBaselineProvider provider, int serverId, DateTime windowStartUtc, DateTime nowUtc, CancellationToken cancellationToken)

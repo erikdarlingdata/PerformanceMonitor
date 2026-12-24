@@ -21,10 +21,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgDrillDownCollector
 {
     /// <summary>
-    /// The newest plan handle for the hash in the finding's database (<c>$3</c>), or in any database when
-    /// <c>$3</c> is empty (#8317), with the statement's byte offsets from the same row (#9195): the pair names one
-    /// statement of one plan. The offsets are NULL on a row collected before they were stored. Byte-identical to
-    /// Lite's <c>CollectPlanAnalysis</c> text.
+    /// The newest plan handle for the hash in the finding's database (<c>$3</c>), or in any database when <c>$3</c> is empty (#8317),
+    /// with the statement's byte offsets from the same row (#9195), NULL on a row collected before they were stored. As Lite's lookup,
+    /// except the two text sort keys are <c>COLLATE "C"</c> (DuckDB's binary order) so a tie on time takes the row Lite's batch read
+    /// takes (#11246).
     /// </summary>
     public const string PlanHandleLookupSql = @"
 SELECT plan_handle, statement_start_offset, statement_end_offset
@@ -33,14 +33,12 @@ WHERE server_id = $1
 AND   query_hash = $2
 AND   ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
-ORDER BY collection_time DESC
+ORDER BY collection_time DESC, database_name COLLATE ""C"" NULLS FIRST, plan_handle COLLATE ""C"", statement_start_offset NULLS LAST
 LIMIT 1";
 
     /// <summary>
-    /// For findings that have query hashes (bad actors), fetch the execution plan
-    /// live from SQL Server via IPlanFetcher, then run PlanAnalyzer to surface
-    /// warnings and missing indexes. No plan storage needed — fetch on demand
-    /// only for queries that make it into high-impact findings.
+    /// For findings that have query hashes (bad actors), fetches the plan live via IPlanFetcher, then runs PlanAnalyzer to surface
+    /// warnings and missing indexes. Nothing is stored.
     /// </summary>
     private async Task CollectPlanAnalysis(AnalysisFinding finding, AnalysisContext context)
     {
@@ -108,9 +106,9 @@ LIMIT 1";
             if (!string.IsNullOrWhiteSpace(plan.ParseError))
                 return;
 
-            // #4530/#4597: one store read per drill-down call so rule 38 can see the server's edition/MAXDOP. The
-            // finding's database scopes the read when the fact carries one (#8317).
-            var metadata = await DarlingServerMetadataReader.ReadAsync(_postgres, context.ServerId, finding.DatabaseName, context.CancellationToken);
+            // #4530/#4597: the store read rule 38 needs to see the server's edition/MAXDOP. The finding's database scopes
+            // the read when the fact carries one (#8317). It is read once per pass and database name (#11353).
+            var metadata = await ServerMetadataOncePerPassAsync(context, finding.DatabaseName);
             PlanAnalysisPipeline.Run(plan, _analyzerConfig, metadata, context.CancellationToken);
 
             // #4514: includes statements nested inside a stored procedure or UDF body, so a
@@ -130,27 +128,18 @@ LIMIT 1";
 
             if (allWarnings.Count == 0 && missingIndexes.Count == 0) return;
 
-            finding.DrillDown["plan_analysis"] = new
+            /* #11912: the warnings go through the grouping the plan tools use (one entry per type and text with a count, a left-off
+               figure when the list is cut), not one line per copy. warning_count counts groups, total_warning_occurrences copies. */
+            var block = new Dictionary<string, object?> { ["query_hash"] = queryHash };
+            foreach (var (key, value) in McpPlanAnalysisFormatter.DrillDownWarnings(allWarnings, 10, 300))
+                block[key] = value;
+            block["missing_indexes"] = missingIndexes.Take(5).Select(idx => new
             {
-                query_hash = queryHash,
-                warning_count = allWarnings.Count,
-                critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
-                warnings = allWarnings
-                    .OrderByDescending(w => w.Severity)
-                    .Take(10)
-                    .Select(w => new
-                    {
-                        severity = w.Severity.ToString(),
-                        type = w.WarningType,
-                        message = McpHelpers.Truncate(w.Message, 300)
-                    }),
-                missing_indexes = missingIndexes.Take(5).Select(idx => new
-                {
-                    table = $"{idx.Schema}.{idx.Table}",
-                    impact = idx.Impact,
-                    create_statement = idx.CreateStatement
-                })
-            };
+                table = $"{idx.Schema}.{idx.Table}",
+                impact = idx.Impact,
+                create_statement = idx.CreateStatement
+            }).ToList();
+            finding.DrillDown["plan_analysis"] = block;
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -159,18 +148,63 @@ LIMIT 1";
         }
     }
 
-    public const string PlanAdvisoryXmlSql = PgFactCollector.PlanAdvisorySql;
+    public static string PlanAdvisoryXmlSql => PgFactCollector.PlanAdvisorySql;
+
+    /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11353).</summary>
+    private sealed class PassReads
+    {
+        internal readonly object Gate = new();
+        internal readonly Dictionary<string, Task<(ServerMetadata? Metadata, bool Succeeded)>> Metadata = new(StringComparer.Ordinal);
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
 
     /// <summary>
-    /// WS4: re-parses the top collected query plans (the same top-10-by-cost set the fact collector
-    /// summarized) and attaches the specific missing indexes / plan warnings to a MISSING_INDEX or
-    /// PLAN_WARNING finding's drill-down. The fact carries only counts (Fact.Metadata is numeric),
-    /// so the strings — CREATE statements, warning messages — are rendered here. Mirrors the
-    /// Lite/Dashboard drill-down collectors. Best-effort: a read/parse failure leaves no detail.
-    ///
-    /// <para>#8570: after a fact pass the plans are the ones that pass read (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>),
-    /// so the window is read once per pass, not once per finding. Without them (a drill-down run on its own, or a fact
-    /// read that failed) this reads the same statement itself.</para>
+    /// Called with the database name of each store read of the server metadata that <see cref="ServerMetadataOncePerPassAsync"/> starts. Null in
+    /// the product. A test counts the reads through it.
+    /// </summary>
+    internal Action<string?>? ServerMetadataReadObserver { get; set; }
+
+    /// <summary>
+    /// Called with the database name by each finding that holds the read of the server metadata and is about to wait on it, the one that
+    /// started it too. Null in the product. A test that holds the read open uses it to know who is waiting before it stops one.
+    /// </summary>
+    internal Action<string?>? ServerMetadataWaitObserver { get; set; }
+
+    /// <summary>
+    /// <see cref="DarlingServerMetadataReader"/>'s metadata, read once per pass and database name (#11353, Lite's #11246). Runs on the pass
+    /// token, so a finding stopped by the drill-down deadline does not stop the read others await. A failed or cancelled read
+    /// is not kept (the reader answers <c>null</c> for failure and for no rows, so its outcome flag tells them apart).
+    /// <para>If every waiter stops, the read holds one pooled connection until the pass token or
+    /// <c>StorageCommandDeadlines.McpReadSeconds</c>.</para>
+    /// </summary>
+    private async Task<ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context, string? databaseName)
+    {
+        var reads = s_passReads.GetOrCreateValue(context);
+        Task<(ServerMetadata? Metadata, bool Succeeded)> read;
+        lock (reads.Gate)
+        {
+            var key = databaseName ?? "";
+            if (!reads.Metadata.TryGetValue(key, out var kept)
+                || (kept.IsCompleted && (kept.IsFaulted || kept.IsCanceled || !kept.Result.Succeeded)))
+            {
+                ServerMetadataReadObserver?.Invoke(databaseName);
+                kept = DarlingServerMetadataReader.ReadWithOutcomeAsync(_postgres, context.ServerId, databaseName, context.PassToken);
+                reads.Metadata[key] = kept;
+            }
+
+            read = kept;
+        }
+
+        ServerMetadataWaitObserver?.Invoke(databaseName);
+        return (await read.WaitAsync(context.CancellationToken)).Metadata;
+    }
+
+    /// <summary>
+    /// Re-parses the top-10-by-cost collected plans and attaches missing indexes and plan warnings to a MISSING_INDEX or
+    /// PLAN_WARNING drill-down, since Fact.Metadata is numeric. Best-effort.
+    /// <para>#8570: uses the fact pass's plans (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>) when present, else reads
+    /// the same statement.</para>
     /// </summary>
     private async Task CollectPlanAdvisoryDetail(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {
@@ -183,10 +217,10 @@ LIMIT 1";
             if (planXmls.Count == 0)
                 return;
 
-            // #4530/#4597: one store read per collector call so rule 38 can see the server's edition/MAXDOP.
+            // #4530/#4597: the store read rule 38 needs to see the server's edition/MAXDOP, once per pass (#11353).
             // This aggregates plans across whatever databases fed the top-10-by-cost set (no single database
             // name), so Database stays null here.
-            var metadata = await DarlingServerMetadataReader.ReadAsync(_postgres, context.ServerId, cancellationToken: context.CancellationToken);
+            var metadata = await ServerMetadataOncePerPassAsync(context, null);
             var details = PlanAdvisoryAggregator.ExtractCancellable(planXmls, _analyzerConfig, metadata, context.CancellationToken);
 
             if (pathKeys.Contains("MISSING_INDEX") && details.MissingIndexes.Count > 0)

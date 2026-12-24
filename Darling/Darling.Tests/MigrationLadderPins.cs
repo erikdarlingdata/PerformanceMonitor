@@ -27,8 +27,7 @@ namespace Darling.Tests;
 /// start. The dogfood box never sees this class — it walks each rung in the era it shipped — so
 /// only a pin can.
 ///
-/// <para>This file also holds the ladder's own invariants, once for every rung: versions distinct, in order and
-/// dense, and the top rung equal to <c>StorageVersion.SchemaVersion</c>. A rung's test class asserts only what is
+/// <para>This file also holds the ladder's own invariants, once for every rung: versions distinct and in order, and dense from V1 to V375, and the top rung equal to <c>StorageVersion.SchemaVersion</c>. A rung's test class asserts only what is
 /// true of that rung alone (its name at its version, its SQL, its probe ordinal) and nothing about its
 /// neighbours or the top, so adding a rung edits no other rung's tests.</para>
 /// </summary>
@@ -147,8 +146,10 @@ public sealed class MigrationLadderPins
            author's own test run: every branch must take max(dev)+1, and two branches that both do
            so collide loudly at rebase instead of coexisting into a field incident. V45 is the one
            sanctioned hole, vacant for many releases and filled by nobody. */
-        var versions = PgMigrations.Scripts.Select(m => m.Version).ToList();
-        var expected = Enumerable.Range(versions[0], versions[^1] - versions[0] + 1).Where(v => v != HistoricalGap).ToList();
+        /* #12180: the density rule covers V1 to V375 only. From V376 on a rung id is a unique id that merges in any order, so gaps are legal there
+           (the ordered-and-distinct pin above still covers them), and the applier runs every rung the store lacks, not the rungs above its maximum. */
+        var versions = PgMigrations.Scripts.Select(m => m.Version).Where(v => v <= PgMigrations.DenseLadderTop).ToList();
+        var expected = Enumerable.Range(1, PgMigrations.DenseLadderTop).Where(v => v != HistoricalGap).ToList();
 
         Assert.Equal(1, versions[0]);
         Assert.Equal(expected, versions.OrderBy(v => v).ToList());
