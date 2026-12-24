@@ -30,7 +30,7 @@ class FakeNode {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   scrollIntoView(o) {
-    const alert = [this, ...this.all(() => true)].some((n) => n.attrs.role === "alert");
+    const alert = [this, ...this.all(() => true)].some((n) => n.attrs.role === "alert" || n.attrs.role === "alertdialog");
     scrolls.push({ text: this.textContent, onPage: this.isConnected, alert, block: o && o.block, inline: o && o.inline });
   }
 }
@@ -45,11 +45,12 @@ globalThis.localStorage = globalThis.sessionStorage = { getItem: () => null, set
 const REFUSED = "The service refused this save.";
 let answer = { status: 400, body: { error: REFUSED, message: REFUSED } };
 const writes = [];
+const reads = {};
 globalThis.fetch = async (url, init) => {
   const write = init && init.method && init.method !== "GET";
   if (write) writes.push(init.method + " " + url);
   const u = String(url);
-  const r = write ? answer
+  const r = write ? answer : reads[u] ? { status: 200, body: reads[u] }
     : { status: 200, body: u.startsWith("/api/session") ? { can_edit: true } : u.includes("/list_query_tags") ? { tags: [] } : u.startsWith("/api/query-tag-rules") ? { rules: [] } : u.includes("fleet") ? { cards: [], tags: [] } : {} };
   return { status: r.status, ok: r.status < 300, headers: { get: () => "application/json" }, text: async () => JSON.stringify(r.body), json: async () => r.body };
 };
@@ -72,6 +73,15 @@ try {
   const tab = (draw) => { const put = () => main.replaceChildren(...[draw(async (keep) => { repaints.push(keep === true); put(); })].flat()); put(); };
   const route = async () => { const m = await load("pages/admin-agent-setup.js"); tab((repaint) => m.routeEditorNodes({ canEdit: true, routes: [], servers: [], tags: [], scopesComplete: true, repaint })); };
 
+  /* An Admin tab that builds itself from one read. */
+  const built = async (file, build, read, data) => {
+    reads[read] = data;
+    const m = await load("pages/" + file);
+    const ctx = { getSession: async () => ({ can_edit: true }), failure: () => null, isCurrent: () => true, repaint: () => m[build](main, 1, ctx) };
+    await ctx.repaint();
+  };
+  const switches = (enabled) => ({ can_decide: true, servers: [{ server_id: 1, server_name: "SQL01", engine_kind: "sqlserver", actions: [{ action: "force_plan", valid: true, enabled }] }] });
+
   const forms = {
     muteBanner: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await type("metric_name", "High CPU"); await click(button("Save")); await type("metric_name", "High CPU 2"); },
     muteField: async () => { answer.body.message = "'metric_name': " + REFUSED; await forms.muteBanner(); },
@@ -85,6 +95,13 @@ try {
     slackToken: async () => { const m = await load("pages/admin-slack-bot.js"); tab((repaint) => m.slackBotTokenNodes({ repaint })); await type("botToken", "abc"); await click(button("Save Slack bot tokens")); await type("botToken", "abcd"); },
     route: async () => { await route(); await type("match", "Blocking Detected"); await click(button("Add route")); await type("match", "Blocking"); },
     routeStale: async () => { answer.status = 409; await forms.route(); },
+    /* The three Admin tabs whose answer is drawn above a long list: the button pressed is below it. */
+    person: async () => { await built("admin-people.js", "buildPeople", "/api/people", { can_decide: true, people: [{ person_id: 7, display_name: "Pat", grants: [], identities: [] }] }); await click(button("Open")); await click(button("Add sign-in")); },
+    serverAction: async () => { await built("admin-server-actions.js", "buildServerActions", "/api/server-actions", switches(true)); await click(button("Turn off")); },
+    serverActionQuestion: async () => { await built("admin-server-actions.js", "buildServerActions", "/api/server-actions", switches(false)); await click(button("Turn on...")); },
+    agentUndo: async () => { await built("admin-agent-changes.js", "buildAgentChanges", "/api/agent-changes", { can_decide: true, enabled: true, changes: [{ called_id: 5, kind: "mute_rule", server_name: "SQL01", can_undo: true }], refusals: [] }); await click(button("Undo")); },
+    /* Cancel while the save is out, then the refusal arrives: there is no form left to draw it in. */
+    muteCancelled: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await type("metric_name", "High CPU"); const saving = button("Save").fire("click"); await button("Cancel").fire("click"); await saving; await settle(); },
     dailyReport: async () => { const m = await load("pages/admin-daily-report.js"); tab((repaint) => m.dailyReportEditor({ enabled: true, send_at: "07:00" }, repaint)); await click(button("Save")); await type("daily-report-title", "t"); },
   };
   await forms[process.argv[3]]();

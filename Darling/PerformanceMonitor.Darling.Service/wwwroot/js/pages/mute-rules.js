@@ -567,7 +567,8 @@ function halfTyped() {
 }
 
 async function submit() {
-  if (halfTyped()) return;
+  const f = form;
+  if (!f || halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;
@@ -587,9 +588,11 @@ async function submit() {
     res = await patchRule(form.id, patch);
   }
   if (res.kind === "ok") {
-    closeForm();
+    if (form === f) closeForm();
     return refreshList(live);
   }
+  /* The form was closed, or another was opened, while the save was out: the refusal is not about what is on screen now. */
+  if (form !== f) return;
   /* The server id has no box of its own, so its refusal is the banner. */
   if (res.kind === "invalid" && res.field && res.field !== SERVER_ID) form.errors[res.field] = res.message;
   else if (res.kind === "exists") form.exists = { id: res.existingId, message: res.message };

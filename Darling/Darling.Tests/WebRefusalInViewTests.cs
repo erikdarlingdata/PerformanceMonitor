@@ -68,6 +68,10 @@ public sealed class WebRefusalInViewTests
     [InlineData("route", "refused this save")]
     [InlineData("routeStale", "refused this save")]
     [InlineData("dailyReport", "refused this save")]
+    [InlineData("person", "sign-in key")]
+    [InlineData("serverAction", "refused this save")]
+    [InlineData("serverActionQuestion", "Turn on: ")]
+    [InlineData("agentUndo", "refused this save")]
     public void ARefusedSave_BringsItsMessageIntoView_Once(string form, string message)
     {
         var scroll = Assert.Single(Run(form).GetProperty("scrolls").EnumerateArray());
@@ -78,6 +82,10 @@ public sealed class WebRefusalInViewTests
         Assert.Equal("nearest", scroll.GetProperty("block").GetString());
         Assert.Equal("nearest", scroll.GetProperty("inline").GetString());
     }
+
+    /// <summary>A mute rule form closed while its save was out has nowhere to draw the refusal, so nothing is drawn and nothing fails.</summary>
+    [Fact]
+    public void ARefusalAfterCancel_DrawsNothing() => Assert.Empty(Run("muteCancelled").GetProperty("scrolls").EnumerateArray());
 
     /// <summary>A refusal of what was typed leaves the tab as it is. A route changed elsewhere is read again, with the page's place kept.</summary>
     [Theory]

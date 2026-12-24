@@ -1818,6 +1818,8 @@ export function noteDecisionOutcome(verb, noteId, res) {
 
 /* The last decision's one-line answer, kept in module scope so the 60 s repaint and the re-read after a decision show it. */
 let notesStatus = null;
+/* The strip it was last drawn in. The Approve and Reject buttons sit below the whole list, so a refusal is brought into view (#13014). */
+let noteStatusShown = null;
 let notesBusy = false;
 
 function noteButtons(row) {
@@ -1867,6 +1869,7 @@ async function decideNote(verb, noteId) {
     setNoteButtons(false);
     drawNoteStatus(shownBody);
   }
+  if (out.isError) showRefusal(noteStatusShown);
 }
 
 function noteStatusNode() {
@@ -1882,6 +1885,7 @@ function drawNoteStatus(body) {
   if (old && node) old.replaceWith(node);
   else if (old) old.remove();
   else if (node) body.insertBefore(node, body.firstChild);
+  noteStatusShown = node;
 }
 
 /* #6265: write a note as a person, the twin of the desktop Viewer's Write note. A note a person writes is approved as written (no
@@ -1961,6 +1965,7 @@ async function buildPending(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = noteStatusNode();
+  noteStatusShown = status;
   if (status) {
     status.setAttribute("data-note-status", "1");
     nodes.push(status);
@@ -2084,6 +2089,8 @@ export function overrideOutcome(verb, res) {
 const EMPTY_OVERRIDE_FORM = { server: "", tag: "", key: "", database: "", value: "" };
 let overrideEntries = { ...EMPTY_OVERRIDE_FORM };
 let overrideStatus = null;
+/* The strip it was last drawn in, so a refusal can be brought into view (#13014). */
+let overrideStatusShown = null;
 let overrideBusy = false;
 
 const overrideStatusNode = () => (overrideStatus ? (overrideStatus.isError ? errorStrip(overrideStatus.message) : noticeStrip(overrideStatus.message)) : null);
@@ -2110,6 +2117,7 @@ async function changeOverride(verb, entry) {
   if (out.message) overrideStatus = { message: out.message, isError: out.isError };
   if (out.isError === false && verb !== "clear") overrideEntries = { ...EMPTY_OVERRIDE_FORM };
   await redrawOverrides();
+  if (out.isError) showRefusal(overrideStatusShown);
 }
 
 function overrideFormNode(servers, keys, tags) {
@@ -2136,6 +2144,7 @@ function overrideFormNode(servers, keys, tags) {
       if (bad) {
         overrideStatus = { message: bad, isError: true };
         await redrawOverrides();
+        showRefusal(overrideStatusShown);
         return;
       }
       await changeOverride("set", overrideEntries);
@@ -2176,6 +2185,7 @@ async function buildOverrides(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = overrideStatusNode();
+  overrideStatusShown = status;
   if (status) nodes.push(status);
   const bad = failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
