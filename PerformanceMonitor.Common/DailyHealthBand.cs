@@ -74,6 +74,19 @@ namespace PerformanceMonitor.Common
         /// </summary>
         public TimeSpan Window { get; init; }
 
+        /// <summary>The watched time the blocking count covers (#13018, <see cref="DailySummaryWatch.BlockingWatched"/>), or null for all of
+        /// <see cref="Window"/>.</summary>
+        public TimeSpan? BlockingWatched { get; init; }
+
+        /// <summary><see cref="BlockingWatched"/> for the deadlock count.</summary>
+        public TimeSpan? DeadlocksWatched { get; init; }
+
+        /// <summary>The denominator of the blocking rate, for the band and its text.</summary>
+        internal TimeSpan BlockingRateWindow => BlockingWatched is { } watched && watched < Window ? watched : Window;
+
+        /// <summary>The denominator of the deadlock rate, for the band and its text.</summary>
+        internal TimeSpan DeadlockRateWindow => DeadlocksWatched is { } watched && watched < Window ? watched : Window;
+
         /// <summary>Collector runs that ended in ERROR in the window. Banded as a SHARE of
         /// <see cref="CollectionRuns"/> (#3539 A2): past the collector-health classifier's own 20% bar the
         /// window is Warning; below it the errors are disclosed but do not band — see
@@ -227,7 +240,7 @@ namespace PerformanceMonitor.Common
                classifier wants — a non-zero count reads Warning, a zero count (Unknown) stays out of the
                deadlock trigger entirely. */
             var deadlockSeverity = ServerHealthClassifier.DeadlockSeverity(
-                signals.Deadlocks, signals.Window, t.DeadlockRates);
+                signals.Deadlocks, signals.DeadlockRateWindow, t.DeadlockRates);
 
             /* Blocking bands the same way (#3539 A2/A3): through the card band's own BlockingSeverity, over
                the same window, with the day's peak block as the wait arm. The count trigger this replaced
@@ -238,7 +251,7 @@ namespace PerformanceMonitor.Common
                undeclared span) is the fallback this classifier wants: a non-zero count reads Warning, a zero
                count (Unknown) stays out of the blocking trigger. */
             var blockingSeverity = ServerHealthClassifier.BlockingSeverity(
-                signals.BlockingReports ?? signals.BlockingEvents, signals.PeakBlockWaitMs / 1000.0, signals.Window, t.BlockingBands,
+                signals.BlockingReports ?? signals.BlockingEvents, signals.PeakBlockWaitMs / 1000.0, signals.BlockingRateWindow, t.BlockingBands,
                 signals.PeakSnapshotWaitMs.HasValue ? signals.PeakSnapshotWaitMs.Value / 1000.0 : null);
 
             var cpuSeverity = HighCpuSeverity(signals.HighCpuEvents, signals.Window, t);
@@ -521,7 +534,7 @@ namespace PerformanceMonitor.Common
 
             var noun = signals.Deadlocks == 1 ? "deadlock" : "deadlocks";
             var line = signals.Deadlocks.ToString("N0", CultureInfo.InvariantCulture) + " " + noun;
-            var rate = ServerHealthClassifier.DeadlockRatePerHour(signals.Deadlocks, signals.Window);
+            var rate = ServerHealthClassifier.DeadlockRatePerHour(signals.Deadlocks, signals.DeadlockRateWindow);
             if (rate.HasValue)
                 line += " (" + RatePerHourText(rate.Value) + "/hr)";
             lines.Add(line);
@@ -561,7 +574,7 @@ namespace PerformanceMonitor.Common
             var line = count.ToString("N0", CultureInfo.InvariantCulture) + " " + noun;
 
             var qualifiers = new List<string>(2);
-            var rate = ServerHealthClassifier.BlockingRatePerHour(signals.BlockingReports ?? count, signals.Window);
+            var rate = ServerHealthClassifier.BlockingRatePerHour(signals.BlockingReports ?? count, signals.BlockingRateWindow);
             if (rate.HasValue)
                 qualifiers.Add(RatePerHourText(rate.Value)
                     + (signals.BlockingReports.HasValue ? " reports/hr" : " waits/hr"));

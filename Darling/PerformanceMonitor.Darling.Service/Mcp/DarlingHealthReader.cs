@@ -285,6 +285,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         public DailyHealthSignals ToSignals() => new()
         {
             TooLittleWatched = Watch?.TooShortForVerdict == true,
+            BlockingWatched = Watch?.BlockingWatched,
+            DeadlocksWatched = Watch?.DeadlocksWatched,
             /* #3541 A9: a purged or past-horizon day is a NoData day to the band, whatever the spine still
                holds for it — the COALESCEd zeros it carries may be absences, and measured-zero-Healthy was the
                lie. HasData alone said "a spine row exists", which the collection log's longer horizon made

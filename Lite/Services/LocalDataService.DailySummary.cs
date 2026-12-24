@@ -483,6 +483,8 @@ public class DailySummaryRow
            a zero is a measurement of the watched part, and TooLittleWatched says when that is too short (#13018). */
         HasData = HasData && DataState is not (DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
         TooLittleWatched = Watch?.TooShortForVerdict == true,
+        BlockingWatched = Watch?.BlockingWatched,
+        DeadlocksWatched = Watch?.DeadlocksWatched,
         Deadlocks = DeadlockCount,
         CollectionErrors = CollectionErrors,
         CollectionRuns = CollectionRuns,

@@ -62,6 +62,13 @@ namespace PerformanceMonitor.Common
         /// longest gap is taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
         public bool TooShortForVerdict => TooShort(Blocking) && TooShort(Deadlocks);
 
+        /// <summary>The watched time the day's blocking count covers, or null when the whole window stands: a rate over unwatched hours is
+        /// too low (#13018).</summary>
+        public TimeSpan? BlockingWatched => WatchedTime(Blocking);
+
+        /// <summary><see cref="BlockingWatched"/> for the deadlock count.</summary>
+        public TimeSpan? DeadlocksWatched => WatchedTime(Deadlocks);
+
         /// <summary>Which part was watched, or null for a whole day.</summary>
         public string? Sentence
         {
@@ -83,8 +90,13 @@ namespace PerformanceMonitor.Common
 
         private static bool TooShort(WatchVerdict? verdict) =>
             Unwatched(verdict)
-            && !(verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to }
-                && to - from - verdict.LongestGap >= ServerHealthThresholds.DeadlockRateMinimumWindow);
+            && !(WatchedTime(verdict) >= ServerHealthThresholds.DeadlockRateMinimumWindow);
+
+        /// <summary>The watched part less its longest gap, for a verdict with a known unwatched part, else null.</summary>
+        private static TimeSpan? WatchedTime(WatchVerdict? verdict) =>
+            Unwatched(verdict) && verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to }
+                ? to - from - verdict.LongestGap
+                : null;
     }
 
     /// <summary>

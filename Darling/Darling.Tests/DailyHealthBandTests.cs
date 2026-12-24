@@ -88,6 +88,16 @@ public class DailyHealthBandTests
 
         Assert.True(WithGap(new TimeSpan(23, 40, 0)).TooShortForVerdict);
         Assert.False(WithGap(TimeSpan.FromHours(20)).TooShortForVerdict);
+
+        /* A count is a rate over the hours that were watched. */
+        var twoHours = WithGap(TimeSpan.FromHours(22));
+        foreach (var counted in new[] { Signals(deadlocks: 60, window: Day), Signals(blocking: 60, window: Day) })
+        {
+            var watched = counted with { BlockingWatched = twoHours.BlockingWatched, DeadlocksWatched = twoHours.DeadlocksWatched };
+            Assert.Equal(DailyHealthBand.Healthy, DailyHealthBandCalculator.Classify(counted));
+            Assert.Equal(DailyHealthBand.Critical, DailyHealthBandCalculator.Classify(watched));
+            Assert.Contains("30.0", Assert.Single(DailyHealthBandCalculator.BuildReasons(watched)), StringComparison.Ordinal);
+        }
     }
 
     /// <summary>

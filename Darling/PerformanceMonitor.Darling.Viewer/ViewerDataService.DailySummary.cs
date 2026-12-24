@@ -459,6 +459,8 @@ public class DailySummaryRow
     public DailyHealthSignals ToSignals() => new()
     {
         TooLittleWatched = Watch?.TooShortForVerdict == true,
+        BlockingWatched = Watch?.BlockingWatched,
+        DeadlocksWatched = Watch?.DeadlocksWatched,
         /* #3541 A9 / #3653: a purged or past-horizon day is a NoData day to the band, whatever the spine still
            holds for it — its COALESCEd zeros may be absences, and measured-zero-Healthy was the lie. Inside
            retention (Collected, NoRunRecord) a zero IS a measurement and the band stands. The same fold Lite's

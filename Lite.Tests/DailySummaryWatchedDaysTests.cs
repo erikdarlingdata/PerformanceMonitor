@@ -127,6 +127,15 @@ FROM range(0, {count}) AS m");
             Assert.Equal(said is not null, tooltip.Contains("was watched.", StringComparison.Ordinal));
         }
 
+        /* 200 deadlocks in the eight watched hours are 25 an hour, not 8.3. */
+        await ExecAsync($@"
+INSERT INTO deadlocks (deadlock_id, collection_time, deadlock_time, server_id, server_name)
+SELECT 1 + m.range, TIMESTAMP '{office:yyyy-MM-dd} 10:00:00', TIMESTAMP '{office:yyyy-MM-dd} 10:00:00' + to_seconds(m.range), {_serverId}, '{ServerName}'
+FROM range(0, 200) AS m");
+        var stormy = (await service.GetDailySummaryAsync(_serverId, office))!;
+        Assert.Equal("Critical", stormy.OverallHealth);
+        Assert.Contains("200 deadlocks (25.0/hr)", stormy.SignalsTooltip, StringComparison.Ordinal);
+
         /* Ten minutes at each end of a day are not 24 hours. The restarted session keeps the deadlocks run from catching up on the gap. */
         var ends = _today.AddDays(-15);
         foreach (var collector in new[] { "dmv_blocking_snapshot", "deadlocks" })
