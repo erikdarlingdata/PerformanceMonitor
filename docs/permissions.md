@@ -363,6 +363,11 @@ Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants a
 
 The exact statements are in the Darling operator guide, in [Permissions on a PostgreSQL target](darling/postgresql-targets.md#permissions-on-a-postgresql-target).
 
+Two managed services need a cloud permission as well, for the identity that Darling uses there:
+
+- Amazon RDS and Aurora: the IAM actions in the [first-target runbook](postgres-first-target-runbook.md#iam-for-the-collectors-that-call-aws-server-log-cpu-and-host-memory). Instance events need `rds:DescribeEvents`, and CloudWatch signals need `cloudwatch:GetMetricData`.
+- Azure Database for PostgreSQL flexible server: the **Monitoring Reader** role, for CPU and memory from Azure Monitor. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
+
 ### Optional Darling logins
 
 Darling can use two more logins, each with its own grants. Neither is part of the grant block above. The monitoring login stays read-only.

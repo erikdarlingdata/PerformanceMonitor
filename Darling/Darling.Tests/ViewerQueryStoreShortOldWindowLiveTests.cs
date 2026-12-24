@@ -238,11 +238,12 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
     [Theory]
     [InlineData(BrokenRead)]
     [InlineData(BrokenDecision)]
+    [InlineData(BrokenConnection)]
     public async Task AFailedTableRead_ReachesTheCaller_OnlyWhereRawHoldsNoneOfTheRange(string fault)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
-        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(OneConnection(rig));
         await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
         await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
         await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
@@ -258,17 +259,19 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         };
 
         /* The trend's gate chooses raw for a fixed end before the table's applied point, so only a failed decision reaches the rule here. */
-        if (fault == BrokenDecision)
+        if (fault != BrokenRead)
         {
             reads["trend"] = async end => (await viewer.GetQueryStoreDurationTrendAsync(ServerId, S.AddDays(-2), end, literalEndUtc: end, cancellationToken: ct)).Points.Count > 0 ? "True" : "False";
         }
 
         var held = await AnswersAsync(reads, End);
-        Assert.Equal("2,6", held["regressions"]);
-        Assert.Equal("1,2,6", held["grid"]);
-        Assert.Equal("1", held["history"]);
         /* ViewerQueryStoreRawStartLiveTests covers the comparison that raw answers: its rows need Windows. */
-        Assert.Equal(("True", "True"), (held["slicer"], held.GetValueOrDefault("trend", "True")));
+        Assert.Multiple(
+            () => Assert.Equal("2,6", held["regressions"]),
+            () => Assert.Equal("1,2,6", held["grid"]),
+            () => Assert.Equal("1", held["history"]),
+            () => Assert.DoesNotContain(held["comparison"], new[] { nameof(PostgresException), nameof(InvalidOperationException), nameof(NpgsqlException) }),
+            () => Assert.Equal(("True", "True"), (held["slicer"], held.GetValueOrDefault("trend", "True"))));
 
         await DropDaySFromRawAsync(rig, ct);
         Assert.All(await AnswersAsync(reads, End), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
