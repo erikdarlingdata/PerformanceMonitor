@@ -8,7 +8,7 @@
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
-import { panelSlot } from "../../refresh-in-place.js";
+import { panelSlot, neverShown } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -495,23 +495,41 @@ export function rankedCard(kind, build, cmp) {
   return slot.outer;
 }
 
+/* The cards that draw again when the page narrows (#6301). The slot is held weakly and the rest through it, so a card the page drops is freed (#13107). */
+const slicedSlots = new Set();
+const sliceDrawOf = new WeakMap();
+
+/* The slots a slice can still reach. A slot off the page waits to be swapped in until its read fails or a newer build aborts the signal it was
+   built on. A slot on the page stays through that abort, because a refresh keeps it until the new card lands (#13124). */
+function reachableSlots() {
+  const reachable = [];
+  for (const ref of [...slicedSlots]) {
+    const node = ref.deref();
+    const built = node && sliceDrawOf.get(node).built;
+    if (node && (node.isConnected !== false || !((built && built.aborted) || neverShown(node)))) reachable.push(node);
+    else slicedSlots.delete(ref);
+  }
+  return reachable;
+}
+
+onSliceChange((server) => {
+  for (const node of reachableSlots()) {
+    const card = sliceDrawOf.get(node);
+    if (card.server === server) card.redraw();
+  }
+});
+
 /* The slicer panel over a card's grid slot, and the card drawing again when ANY card narrows the page for this server (#6301). */
 function mountSliced(slot, slicer, cmp, draw, follow = false) {
   /* `follow`: a grid with no strip of its own (a slicer for another grid narrows it too) still draws again when the page narrows. */
   if ((slicer && slicer.node) || (follow && cmp)) {
-    const off = onSliceChange((server) => {
-      if (slot.inner.isConnected === false) return off();
-      if (server !== cmp.server) return;
+    reachableSlots();
+    const redraw = () => {
       if (slicer) slicer.follow();
       draw();
-    });
-    /* A page redraw (the 60 s poll, a range or tab change) aborts this signal. The listener goes with it, because a listener left behind keeps
-       its whole card in memory (#6301 review). */
-    const outer = getPanelSignal();
-    if (outer) {
-      if (outer.aborted) off();
-      else outer.addEventListener("abort", off, { once: true });
-    }
+    };
+    sliceDrawOf.set(slot.inner, { server: cmp.server, built: getPanelSignal(), redraw });
+    slicedSlots.add(new WeakRef(slot.inner));
   }
   if (slicer && slicer.node) mount(slot.outer, [el("div", { class: "panel card span-2 slicer-panel" }, [slicer.node]), slot.inner]);
 }
@@ -652,7 +670,6 @@ function rankedSlicer(kind, cmp) {
     onCommit: (sel) => setSlice(server, rangeKey, sel),
   });
   if (!slicer.node) return null;
-  const signal = getPanelSignal();
   /* #7416: a window with no samples has nothing to narrow, so the strip (and the panel around it) is not drawn: a "Drag across the strip" line
      over an empty strip, above a grid with no rows, sent the reader to a control that did nothing. A narrowing already held keeps its strip,
      because the strip is where its Reset button lives. */
@@ -665,7 +682,7 @@ function rankedSlicer(kind, cmp) {
      asks for the chart's plot budget (#7661). The two requests are then the same path, and apiGetJoined shares one answer between them instead of
      the tool running twice per paint: while the chart's read is in flight, and (#11848, PASS_SHARED_READS) after it landed, for the rest of the
      pass, because a lazy card's strip can load later than the chart above it. */
-  readToolWithinKeptHistory(strip.tool, strip.params, signal, strip.bucketed ? { plotPx: estimatedPlotPx() } : undefined).then((res) => {
+  readToolWithinKeptHistory(strip.tool, strip.params, getPanelSignal(), strip.bucketed ? { plotPx: estimatedPlotPx() } : undefined).then((res) => {
     if (res.kind === "empty") return hideEmpty();
     if (res.kind !== "data" || !res.data) return;
     const rows = strip.rows(res.data);
@@ -686,7 +703,8 @@ function rankedSlicer(kind, cmp) {
     const cacheKey = overlay.key(row) + "|" + ranking;
     let pending = drawnReads.get(cacheKey);
     if (!pending) {
-      pending = overlay.read(row, ranking, signal).then(
+      /* The signal held now: a card kept on the page by a refresh outlives the one it was built on (#13124). */
+      pending = overlay.read(row, ranking, getPanelSignal()).then(
         (drawn) => {
           if (!drawn) drawnReads.delete(cacheKey);
           return drawn;

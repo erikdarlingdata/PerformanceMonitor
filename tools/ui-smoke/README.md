@@ -91,7 +91,7 @@ happens once passes. The window is 6000 px tall, because a refresh redraws only 
 module-level list, or a listener on something that outlives the page, still points at a grid that the page has dropped. To find which, take a
 heap snapshot in the browser's developer tools and look at what retains a detached element.
 
-The pass leaves out the pages that Refresh does not redraw (`triage`, `query-tag-usage`, `store-health`) and names them in its last line.
+The pass leaves out the pages that Refresh does not redraw (`triage`, `query-tag-usage`, `store-health`, `perfcast`) and names them in its last line.
 It does not cover growth from visiting a page again and again. Three pages are measured at a time. The counts are also in
 `<out>/memory-report.json`. A page can be exempted with `"memoryExempt": "<reason and issue>"` in `pages.json`, and the pass prints each one
 as a `MEMORY-EXEMPT` line. `UI_SMOKE_MEMORY=off` skips the pass.

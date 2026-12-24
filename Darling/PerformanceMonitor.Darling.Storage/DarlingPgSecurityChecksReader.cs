@@ -35,7 +35,7 @@ public static class DarlingPgSecurityChecksReader
             SELECT DISTINCT ON (check_name, CASE WHEN scope = 'database' THEN database_name END)
                    check_name, scope, CASE WHEN scope = 'database' THEN database_name END AS database_name,
                    state, item_count, items, reason, collection_time,
-                   collection_time < newest.at OR collection_time < $2 - interval '1 day' AS is_old
+                   collection_time < newest.at OR collection_time < $2::timestamp - interval '1 day' AS is_old
             FROM pg_security_checks, newest
             WHERE server_id = $1
             AND   collection_time >= newest.at - interval '1 day'

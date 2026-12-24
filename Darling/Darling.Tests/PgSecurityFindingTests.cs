@@ -62,4 +62,13 @@ public sealed class PgSecurityFindingTests
         Assert.Single(Facts(Row("password_encryption", "warning", age: TimeSpan.FromHours(23))));
         Assert.Empty(Facts(Row("password_encryption", "warning", age: TimeSpan.FromHours(25))));
     }
+
+    [Fact]
+    public void ADatabaseTheNewestRunDidNotRead_IsNotNamed()
+    {
+        var fact = Assert.Single(Facts(
+            Row("public_schema_create", "warning", "kept"),
+            Row("public_schema_create", "warning", "dropped") with { IsOld = true }));
+        Assert.Equal("kept", fact.ObjectName);
+    }
 }

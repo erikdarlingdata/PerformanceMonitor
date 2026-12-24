@@ -179,14 +179,33 @@ public sealed class WebTopCompareBehaviourTests
     }
 
     [Fact]
-    public void ADragOnTheTimeSlicerAfterARefresh_RedrawsTheRefreshedGrids_AndAnotherServersSliceRedrawsNone()
+    public void ADragOnTheTimeSlicerAfterARefresh_RedrawsEveryGridOnThePage_AndAnotherServersSliceRedrawsNone()
     {
         var page = Run().GetProperty("page");
 
-        // far0 is drawn again when it comes into view (lazy-panels.js), so the drag leaves it as it is.
-        Assert.Equal(new[] { "near4:off:narrowed", "far0:off", "store4:off:narrowed" }, Names(page, "shownAfterDrag"));
-        Assert.Equal(new[] { "near4", "store4" }, Names(page, "drawnByDrag"));
+        // far0 is still the card on the page, so the drag reaches it too.
+        Assert.Equal(new[] { "near4:off:narrowed", "far0:off:narrowed", "store4:off:narrowed" }, Names(page, "shownAfterDrag"));
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(page, "drawnByDrag"));
         Assert.Empty(Names(page, "drawnByOtherServer"));
+    }
+
+    /* Each line is what the page shows, then every card the drag drew: a card that is gone must not be among them (#13124). */
+    [Fact]
+    public void ADragDuringARefresh_OrAfterAFailedOne_ReachesTheCardOnThePageAndTheOneWaiting_AndNoOther()
+    {
+        var slices = Run().GetProperty("slices");
+        var steps = slices.EnumerateObject().Select(p => p.Name + ": " + p.Value.GetString()).ToArray();
+
+        Assert.Equal(
+            string.Join("\n",
+                "dragDuringRefresh: shown ranked0:6h tag0:6h | drawn ranked0:6h ranked1:6h tag0:6h tag1:6h",
+                "afterSwap: shown ranked1:6h tag1:6h | drawn ",
+                "dragAfterSwap: shown ranked1:12h tag1:12h | drawn ranked1:12h tag1:12h",
+                "dragAfterFailedRefresh: shown ranked1:3h tag1:3h | drawn ranked1:3h tag1:3h",
+                "overlayAfterFailedRefresh: Overlay: d, select 1 (avg CPU ms)",
+                "dragAfterSupersededRefresh: shown ranked5:6h tag5:6h | drawn ranked5:6h ranked7:6h tag5:6h tag7:6h",
+                "lastDrag: shown ranked7:12h tag7:12h | drawn ranked7:12h tag7:12h"),
+            string.Join("\n", steps));
     }
 
     [Fact]
@@ -204,5 +223,10 @@ public sealed class WebTopCompareBehaviourTests
         Assert.True(notRedrawn.Length == 0, "Not redrawn after a pick: " + string.Join(", ", notRedrawn));
         Assert.True(r.GetProperty("errorAfterFailedRefresh").GetBoolean(), "a failed refresh must say so on the page");
         Assert.False(r.GetProperty("errorAfterPick").GetBoolean(), "a pick must take the failed refresh line away");
+
+        // The picked panel's line, a neighbour panel's line, the page-wide line: only the first goes.
+        var nested = r.GetProperty("nested").EnumerateObject().Select(p => p.Name + ": " + p.Value.GetString()).ToArray();
+        Assert.Equal(4, nested.Length);
+        Assert.All(nested, n => Assert.EndsWith(": true,true,true > false,true,true", n));
     }
 }

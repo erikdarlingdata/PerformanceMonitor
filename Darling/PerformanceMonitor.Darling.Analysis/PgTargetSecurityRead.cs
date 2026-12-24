@@ -32,13 +32,13 @@ public static class PgSecurityCheckFinding
         ("public_schema_create", PgTargetFactKeys.SecurityPublicSchemaCreate),
     ];
 
-    /// <summary>A row captured more than a day before <paramref name="windowEnd"/> gives no fact.</summary>
+    /// <summary>A row captured more than a day before <paramref name="windowEnd"/>, or that the newest run no longer read, gives no fact.</summary>
     public static IEnumerable<Fact> ToFacts(IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow> rows, int serverId, DateTime windowEnd)
     {
         var oldest = windowEnd.AddDays(-1);
         foreach (var (check, key) in s_checks)
         {
-            var open = rows.Where(r => r.CheckName == check && r.State == "warning" && r.CapturedAt >= oldest).ToList();
+            var open = rows.Where(r => r.CheckName == check && r.State == "warning" && !r.IsOld && r.CapturedAt >= oldest).ToList();
             if (open.Count == 0)
                 continue;
 
