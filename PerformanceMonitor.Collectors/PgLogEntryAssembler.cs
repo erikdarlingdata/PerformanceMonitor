@@ -238,7 +238,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
+        return WithApplicationNames(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -261,7 +262,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines);
+        return WithApplicationNames(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -441,6 +443,30 @@ public static class PgLogEntryAssembler
         }
 
         return start;
+    }
+
+    /* #12817: %a is read from each entry's primary line, ahead of the label the walk matched. A second label in the line could be the
+       real one behind a planted one, so such a line gives no name. */
+    private static List<PgLogEntry> WithApplicationNames(List<PgLogEntry> entries, string? logLinePrefix)
+    {
+        if (PgLogApplicationName.PrefixPattern(logLinePrefix) is not { } pattern)
+        {
+            return entries;
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var raw = entries[i].RawText;
+            var end = raw.IndexOf('\n');
+            var match = s_prefixLine.Match(end < 0 ? raw : raw[..end]);
+
+            if (match.Success && !s_nextLabel.IsMatch(match.Groups["text"].Value))
+            {
+                entries[i] = entries[i] with { ApplicationName = PgLogApplicationName.FromPrefix(pattern, raw[..match.Groups["label"].Index]) };
+            }
+        }
+
+        return entries;
     }
 
     /// <summary>The walk itself, parameterised over the #4501 forgery rule (see <see cref="IsForgedLabel"/>)
