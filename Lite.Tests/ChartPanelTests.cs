@@ -167,6 +167,28 @@ public sealed class ChartPanelTests
         }
     }
 
+    /// <summary>#12805: an unwatched card shows one sentence with the collector's name in words. The whole text is its tooltip.</summary>
+    [Fact]
+    public void AnUnwatchedCard_ShowsOneSentenceInWords_AndKeepsTheRestInTheTooltip()
+    {
+        const string full = "The wait_stats collector did not run in this range. Check its schedule in Collection Health.";
+        Shown(() => new ChartPanel { Title = "Waits", Content = new WpfPlot() }, panel =>
+        {
+            var chart = (WpfPlot)panel.Content;
+            var text = (TextBlock)panel.Template.FindName("PART_Empty", panel);
+
+            ChartPanel.ShowUnwatched(chart, full);
+            Assert.Equal("The Wait Stats collector did not run in this range.", text.Text);
+            Assert.Equal(full, ((TextBlock)text.ToolTip).Text);
+            Assert.Equal(full, System.Windows.Automation.AutomationProperties.GetHelpText(text));
+
+            ChartPanel.ShowUnwatched(chart, null);
+            Assert.Null(text.ToolTip);
+            Assert.Equal("", System.Windows.Automation.AutomationProperties.GetHelpText(text));
+            return true;
+        });
+    }
+
     [Fact]
     public void ALongSubtitle_WrapsInsteadOfEndingInAnEllipsis()
     {

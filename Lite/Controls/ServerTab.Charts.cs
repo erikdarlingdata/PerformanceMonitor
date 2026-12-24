@@ -494,6 +494,10 @@ public partial class ServerTab : UserControl
 
         MemoryPressureEventsChart.Refresh();
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
+        /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
+        MemoryPressureEventsChart.Visibility = MemoryPressureEventsNoDataMessage.Visibility == System.Windows.Visibility.Visible
+            ? System.Windows.Visibility.Hidden
+            : System.Windows.Visibility.Visible;
     }
 
     private void UpdateTempDbChart(List<TempDbRow> data, int hoursBack, DateTime? fromDate, DateTime? toDate)

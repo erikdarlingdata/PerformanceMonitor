@@ -1151,7 +1151,7 @@ public partial class ServerTab : UserControl
         }
         else
         {
-            banner.Text = sentence;
+            banner.Text = CollectorWords.InWords(sentence); // #12805: a name in words, as in the empty texts
             banner.Visibility = System.Windows.Visibility.Visible;
         }
 

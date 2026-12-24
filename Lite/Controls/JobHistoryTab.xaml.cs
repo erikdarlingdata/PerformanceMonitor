@@ -279,7 +279,7 @@ public partial class JobHistoryTab : UserControl
         }
     }
 
-    internal const string NoJobsText = "No job runs recorded in this window";
+    internal const string NoJobsText = "No job runs recorded in this window.";
 
     /// <summary>An empty grid says how much of its range was watched (#12948), and the banner does not repeat it.</summary>
     internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched)

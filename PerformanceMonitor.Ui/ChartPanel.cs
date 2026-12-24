@@ -100,7 +100,8 @@ public sealed class ChartPanel : ContentControl
 
     /// <summary>
     /// Puts <paramref name="unwatched"/>, the sentence for a range that was not watched, in place of the plot and drops the plot's flat zero
-    /// line and its all-clear text. Null gives the plot back (#12948).
+    /// line and its all-clear text. Null gives the plot back (#12948). The card shows its first sentence with the collector's name in
+    /// words, and the whole text is the sentence's tooltip and help text (#12805).
     /// </summary>
     public static void ShowUnwatched(ScottPlot.WPF.WpfPlot chart, string? unwatched)
     {
@@ -114,7 +115,9 @@ public sealed class ChartPanel : ContentControl
 
         if (chart.Parent is ChartPanel card)
         {
-            card.EmptyText = unwatched ?? string.Empty;
+            card.EmptyText = unwatched is null ? string.Empty : EmptyState.ShownText(unwatched);
+            card._emptyDetail = card.EmptyText == (unwatched ?? string.Empty) ? null : unwatched;
+            card.ApplyEmptyDetail();
             card.IsEmpty = unwatched is not null;
         }
     }
@@ -132,6 +135,8 @@ public sealed class ChartPanel : ContentControl
     private Border? _card;
     private FrameworkElement? _header;
     private TextBlock? _subtitle;
+    private TextBlock? _empty;
+    private string? _emptyDetail;
 
     public override void OnApplyTemplate()
     {
@@ -140,6 +145,28 @@ public sealed class ChartPanel : ContentControl
         _header = GetTemplateChild("PART_Header") as FrameworkElement;
         _subtitle = GetTemplateChild("PART_Subtitle") as TextBlock;
         ApplySubtitleDetail();
+        _empty = GetTemplateChild("PART_Empty") as TextBlock;
+        ApplyEmptyDetail();
+    }
+
+    private void ApplyEmptyDetail()
+    {
+        if (_empty is null)
+        {
+            return;
+        }
+
+        if (_emptyDetail is null)
+        {
+            _empty.ClearValue(ToolTipProperty);
+            _empty.ClearValue(IsHitTestVisibleProperty);
+            _empty.ClearValue(System.Windows.Automation.AutomationProperties.HelpTextProperty);
+            return;
+        }
+
+        _empty.ToolTip = new TextBlock { Text = _emptyDetail, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        _empty.IsHitTestVisible = true;
+        System.Windows.Automation.AutomationProperties.SetHelpText(_empty, _emptyDetail);
     }
 
     private void ApplySubtitleDetail()

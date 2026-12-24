@@ -23,12 +23,12 @@ public static class PgStatementEvictionNote
                view's own two preconditions are the causes left. */
             if (info is { AuroraWithoutExtension: true })
             {
-                return "Eviction count unknown for this target. The pg_stat_statements extension is not created in the collector's database. "
+                return "Eviction count unknown for this server. The pg_stat_statements extension is not created in the collector's database. "
                      + "Aurora's aurora_stat_statements() serves the statements without it, but the eviction counter lives in "
                      + "the extension's pg_stat_statements_info; CREATE EXTENSION pg_stat_statements in that database to read it.";
             }
 
-            return "Eviction count unknown for this target. The pg_stat_statements_info view is absent: PostgreSQL before 14, "
+            return "Eviction count unknown for this server. The pg_stat_statements_info view is absent: PostgreSQL before 14, "
                  + "or the extension is below 1.9 (ALTER EXTENSION pg_stat_statements UPDATE adds it).";
         }
 

@@ -221,7 +221,7 @@ public partial class TimeRangeSlicerControl : UserControl
 
         var tb = new TextBlock
         {
-            Text = _emptyText,
+            Text = CollectorWords.InWords(_emptyText),
             FontSize = 12,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,

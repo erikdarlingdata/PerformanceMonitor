@@ -243,6 +243,10 @@ public partial class FleetSweepsTab : UserControl
 
         TransitionsDataGrid.ItemsSource = FleetSweepsRows.Transitions(detail);
         PerformanceMonitor.Ui.EmptyState.SetMessage(ChangesNote, FleetSweepsRows.ChangesNote(detail));
+        /* An empty grid's note stands in its middle. Under rows it stays at the bottom, off them. */
+        var noRows = TransitionsDataGrid.Items.Count == 0;
+        ChangesNote.HorizontalAlignment = noRows ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+        ChangesNote.VerticalAlignment = noRows ? VerticalAlignment.Center : VerticalAlignment.Bottom;
 
         /* The ledger tab shows whenever the sweep carries one (every master-off sweep), empty included: the operator sees what silence cost,
            or that it cost nothing. An alerts-on sweep carries none, because no such check was made. */

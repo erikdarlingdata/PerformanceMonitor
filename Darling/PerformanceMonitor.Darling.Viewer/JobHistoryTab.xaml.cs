@@ -280,7 +280,7 @@ public partial class JobHistoryTab : UserControl
 
             _watchSentence = watchSentence;
             var displayCount = JobHistoryDataGrid.Items.Count;
-            NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence);
+            EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence));
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ViewerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title ("Run Time (server)") widens its column
@@ -493,7 +493,7 @@ public partial class JobHistoryTab : UserControl
         PopulateCategoryFilter(rows);
 
         /* #6391: the empty-grid sentence follows the picked server, and the engine list may have arrived after the grid bound. */
-        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence);
+        EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence));
     }
 
     /// <summary>The Azure SQL Database servers among the Server choices, as the last read found them (they have no SQL Agent, so they never have rows).</summary>
@@ -530,7 +530,7 @@ public partial class JobHistoryTab : UserControl
     /// <summary>#12948: what the last empty read may claim, or null when its range was watched to its end.</summary>
     private string? _watchSentence;
 
-    private const string UsualEmptyNote = "No job runs recorded in this window";
+    private const string UsualEmptyNote = "No job runs recorded in this window.";
 
     /// <summary>The web Job History's sentence for an Azure SQL Database (job-history.js AZURE_NO_AGENT_LINE).</summary>
     internal const string AzureNoAgentLine = "Azure SQL Database has no SQL Agent, so it has no job history.";
@@ -795,7 +795,7 @@ public partial class JobHistoryTab : UserControl
             CategoryFilterComboBox.SelectionChanged += Filter_SelectionChanged;
         }
 
-        NoJobsMessage.Text = EmptyNote(GetSelectedServerId(), _servers, _watchSentence = null);
+        EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence = null));
 
         if (IsLoaded)
         {
