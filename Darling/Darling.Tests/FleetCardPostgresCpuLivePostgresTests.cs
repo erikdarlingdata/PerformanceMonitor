@@ -165,6 +165,10 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
 
             /* The SQL Server arm, so "additive only" is asserted against a live read rather than argued. */
             await InsertSqlServerCpuAsync(connection, SqlServerServerId, SqlServerName, now.AddMinutes(-1), 30, 4, ct);
+            /* A current grant snapshot without waiters: memory is measured only when one was taken in the card's window (#13018). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO memory_grant_stats (collection_id, collection_time, server_id, server_name, granted_memory_mb, waiter_count, timeout_error_count_delta, forced_grant_count_delta) VALUES ($1, $2, $3, $4, 100, 0, 0, 0)",
+                CollectionIdGenerator.Next(), DateTime.SpecifyKind(now.AddMinutes(-1), DateTimeKind.Unspecified), SqlServerServerId, SqlServerName);
 
             /* #3539: the PostgreSQL deadlock arm. The pg_database_stats collector's health row makes the
                two targets COVERED; the counter series below is what the count is differenced from. */
@@ -429,7 +433,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)", connection);
     {
         var ids = string.Join(", ", SentinelIds.Select(i => i.ToString(CultureInfo.InvariantCulture)));
 
-        foreach (var table in new[] { "pg_database_stats", "pg_cpu_utilization", "cpu_utilization_stats", "collection_log", "servers" })
+        foreach (var table in new[] { "pg_database_stats", "pg_cpu_utilization", "cpu_utilization_stats", "memory_grant_stats", "collection_log", "servers" })
         {
             using var cleanup = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id IN ({ids});", connection);
             await cleanup.ExecuteNonQueryAsync(ct);

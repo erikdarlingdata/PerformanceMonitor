@@ -198,6 +198,12 @@ public sealed class ProcedureDurationTrendOneProcedureLiveTests
             Assert.Equal(3_000 / 1000.0 / 10, one.GetProperty("trend").EnumerateArray()
                 .First(p => DateTime.Parse(p.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind) == hourOne)
                 .GetProperty("avg_cpu_ms").GetDouble(), 6);
+            /* #13018: no row is "empty" only over a range the collector watched, so its runs are logged first. */
+            Assert.Equal("unavailable", (await Read(A, "dbo.usp_NoSuch")).GetProperty("status").GetString());
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  SELECT $1 + row_number() OVER (), $2, $3, 'procedure_stats', t, 10, 'SUCCESS', 0 FROM generate_series($4::timestamp, $5::timestamp, INTERVAL '1 minute') AS t",
+                CollectionIdGenerator.Next(), serverId, serverName, windowStart.AddMinutes(-5), windowEnd);
             Assert.Equal("empty", (await Read(A, "dbo.usp_NoSuch")).GetProperty("status").GetString());
 
             bodySucceeded = true;
