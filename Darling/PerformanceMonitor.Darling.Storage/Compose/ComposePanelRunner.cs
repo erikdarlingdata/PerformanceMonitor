@@ -1053,8 +1053,8 @@ internal static class ComposePanelRunner
             {
                 if (decisionError is not null)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                        decisionError, postgres, [.. rawServers], end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+                        decisionError, connection, aborted: null, [.. rawServers], end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
                 }
 
                 return default;
