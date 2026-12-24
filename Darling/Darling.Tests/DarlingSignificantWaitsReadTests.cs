@@ -79,7 +79,7 @@ public sealed class DarlingSignificantWaitsReadTests
             var quietText = quietDoc.RootElement.GetProperty("message").GetString()!;
             /* #12948: the only capture is 48 hours old and no run is logged in the hour, so nobody watched it: that sentence, not "widen". */
             Assert.True(quietDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-            Assert.StartsWith("No wait_info events were captured for ", quietText, StringComparison.Ordinal);
+            Assert.StartsWith("The system_health_events collector did not run in this range", quietText, StringComparison.Ordinal);
             Assert.EndsWith("so nothing was watched.", quietText, StringComparison.Ordinal);
 
             /* Same zero rows as the branch above, and it must NOT reach for the same word. */

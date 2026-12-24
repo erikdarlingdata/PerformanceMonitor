@@ -9,7 +9,10 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Darling.Tests;
 using PerformanceMonitorLite.Database;
 using Xunit;
@@ -322,5 +325,184 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
         initializer.RecordReadHold(TimeSpan.FromMinutes(3));
 
         AssertNear(TimeSpan.FromSeconds(1), initializer.EffectiveWriteLockParkTail(budget));
+    }
+
+    /* ── #13023: what a timed-out writer names, and the tail it parks for, on a clock that moves only when the writer waits ── */
+
+    /// <summary>Moves by what the writer waits for, then runs the test's step on the writer's thread.</summary>
+    private sealed class SteppedPollClock(Action? onWait = null) : IWritePollClock
+    {
+        private long _now;
+
+        public TimeSpan Elapsed => Stopwatch.GetElapsedTime(0, _now);
+
+        public long NowTicks() => _now;
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+            /* Rounded up, so the last wait before the park reaches it. */
+            _now += (long)Math.Ceiling(duration.TotalSeconds * Stopwatch.Frequency) + 1;
+            onWait?.Invoke();
+        }
+    }
+
+    private static readonly TimeSpan VirtualBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>A read hold that began <paramref name="ago"/> ago, in the registry only: the reader thread below is what keeps the writer out.</summary>
+    private static long RegisterRead(string name, TimeSpan ago) => StoreLockHolders.Register(
+        name, "HoldRow.cs", write: false, Stopwatch.GetTimestamp() - (long)(ago.TotalSeconds * Stopwatch.Frequency));
+
+    /// <summary>Asks for the write lock behind a reader that holds it throughout, on the stepped clock, and returns the timeout.</summary>
+    private static StoreLockTimeoutException TimeOutBehindAReader(DuckDbInitializer initializer, SteppedPollClock clock)
+    {
+        initializer.WritePollClockForTests = clock;
+        using var held = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var reader = StartThread(() =>
+        {
+            using (initializer.AcquireReadLock(holderMember: "Holding", holderFile: "HoldRow.cs"))
+            {
+                held.Set();
+                release.Wait(HangBackstop);
+            }
+        });
+        try
+        {
+            Assert.True(held.Wait(HangBackstop), "the reader never took the read lock");
+            return Assert.Throws<StoreLockTimeoutException>(() => initializer.AcquireWriteLock(VirtualBudget));
+        }
+        finally
+        {
+            release.Set();
+            reader.Join(HangBackstop);
+        }
+    }
+
+    [Fact]
+    public void ATimedOutWriter_NamesAHoldThatEndedDuringItsWait_BesideTheOneThatStillHolds_AndNoHoldFromOutsideTheWait()
+    {
+        using var initializer = NewInitializer(TimeSpan.Zero);
+        StoreLockHolders.Unregister(RegisterRead("EndedBefore", TimeSpan.FromSeconds(40)));
+        var gone = RegisterRead("EndedDuring", TimeSpan.FromSeconds(30));
+        /* Stands for a reader the park kept out and the timeout let in: it begins after the wait is over. */
+        var after = RegisterRead("BeganAfter", TimeSpan.FromHours(-1));
+        StoreLockTimeoutException ex;
+        try
+        {
+            ex = TimeOutBehindAReader(initializer, new SteppedPollClock(() => StoreLockHolders.Unregister(gone)));
+        }
+        finally
+        {
+            StoreLockHolders.Unregister(gone);
+            StoreLockHolders.Unregister(after);
+        }
+
+        var ended = Assert.Single(ex.Holders, h => h.Name == "HoldRow.EndedDuring");
+        Assert.True(ended.Held >= TimeSpan.FromSeconds(30), $"the ended hold was given {ended.Held}");
+        var holding = Assert.Single(ex.Holders, h => h.Name == "HoldRow.Holding");
+        Assert.DoesNotContain(ex.Holders, h => h.Name is "HoldRow.EndedBefore" or "HoldRow.BeganAfter");
+
+        /* With the name and the figure taken out, the text still tells the one that let go from the one that holds. */
+        static string State(StoreLockHolder h) =>
+            Regex.Replace(StoreLockTimeoutException.FormatHolders([h]).Replace(h.Name, "", StringComparison.Ordinal), @"[\d.]+", "");
+        Assert.NotEqual(State(holding), State(ended));
+        Assert.Contains("HoldRow.EndedDuring", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("HoldRow.Holding", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The first holder is the one the dialogs blame, so it is the one that kept the writer out, not a longer one that let go at once.</summary>
+    [Fact]
+    public void ATimedOutWriter_NamesTheHoldThatCoveredItsWait_AheadOfALongerOneThatEndedAsItBegan()
+    {
+        using var initializer = NewInitializer(TimeSpan.Zero);
+        var gone = RegisterRead("EndedAtOnce", TimeSpan.FromSeconds(60));
+        StoreLockTimeoutException ex;
+        try
+        {
+            ex = TimeOutBehindAReader(initializer, new SteppedPollClock(() => StoreLockHolders.Unregister(gone)));
+        }
+        finally
+        {
+            StoreLockHolders.Unregister(gone);
+        }
+
+        var mine = ex.Holders.Where(h => h.Name.StartsWith("HoldRow.", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["HoldRow.Holding", "HoldRow.EndedAtOnce"], mine.Select(h => h.Name));
+        Assert.True(mine[1].Held >= TimeSpan.FromSeconds(60), $"the ended hold was given {mine[1].Held}, not its whole length");
+    }
+
+    [Fact]
+    public void ATimedOutWriterBehindManyHolds_NamesTheLongest_AndCountsTheRest()
+    {
+        using var initializer = NewInitializer(TimeSpan.Zero);
+        /* Released in this order, so the longest also covers most of the wait. */
+        var seconds = new[] { 10, 20, 30, 40, 50, 60 };
+        var ids = seconds.Select(s => RegisterRead($"Row{s}", TimeSpan.FromSeconds(s))).ToArray();
+        StoreLockTimeoutException ex;
+        try
+        {
+            ex = TimeOutBehindAReader(initializer, new SteppedPollClock(() => Array.ForEach(ids, StoreLockHolders.Unregister)));
+        }
+        finally
+        {
+            Array.ForEach(ids, StoreLockHolders.Unregister);
+        }
+
+        var longestFirst = seconds.OrderByDescending(s => s).Select(s => $"HoldRow.Row{s}").ToList();
+        Assert.Equal(longestFirst, ex.Holders.Select(h => h.Name).Where(n => n.StartsWith("HoldRow.Row", StringComparison.Ordinal)));
+
+        var named = longestFirst.Where(n => ex.Message.Contains(n, StringComparison.Ordinal)).ToList();
+        Assert.InRange(named.Count, 1, longestFirst.Count - 1);
+        Assert.Equal(longestFirst.Take(named.Count), named);
+        var unnamed = ex.Holders.Count(h => !ex.Message.Contains(h.Name, StringComparison.Ordinal));
+        Assert.Matches($@"\b{unnamed} more", ex.Message);
+    }
+
+    /// <summary>
+    /// The row of holds that runs a 5 s budget out: a read that begins just before the park and outlasts the tail. A writer that has seen a
+    /// 2 s read parks early enough to outwait the next one, however many short reads ended since.
+    /// </summary>
+    [Fact]
+    public void AWriterParksInTimeToOutwaitALongReadItHasSeen_AfterABurstOfShortReads()
+    {
+        var longRead = TimeSpan.FromSeconds(2);
+        using var initializer = NewInitializer(DuckDbInitializer.DefaultWriteLockParkTail);
+        initializer.NotesNoMeasuredReadHoldForTests = true;
+        initializer.RecordReadHold(longRead);
+        for (var i = 0; i < 1_000; i++) initializer.RecordReadHold(TimeSpan.FromMilliseconds(5));
+
+        var clock = new SteppedPollClock();
+        TimeSpan? parkedAt = null;
+        /* Ends the budget at the park, so the test does not wait out the tail. */
+        initializer.WriterParkedForTests = () =>
+        {
+            parkedAt = clock.Elapsed;
+            throw new OperationCanceledException();
+        };
+        initializer.WritePollClockForTests = clock;
+        using var held = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var reader = StartThread(() =>
+        {
+            using (initializer.AcquireReadLock())
+            {
+                held.Set();
+                release.Wait(HangBackstop);
+            }
+        });
+        try
+        {
+            Assert.True(held.Wait(HangBackstop), "the reader never took the read lock");
+            Assert.Throws<OperationCanceledException>(() => initializer.AcquireWriteLock(VirtualBudget));
+        }
+        finally
+        {
+            release.Set();
+            reader.Join(HangBackstop);
+        }
+
+        Assert.NotNull(parkedAt);
+        Assert.True(parkedAt > TimeSpan.Zero, "the writer parked without polling first");
+        Assert.True(VirtualBudget - parkedAt >= longRead, $"the writer parked {parkedAt.Value.TotalSeconds:0.##} s into its 5 s budget, too late to outwait a {longRead.TotalSeconds:0} s read that began just before");
     }
 }

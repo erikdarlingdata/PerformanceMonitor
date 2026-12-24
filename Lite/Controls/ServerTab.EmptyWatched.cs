@@ -147,6 +147,31 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>
+    /// #13021: a trend's points, and for a trend without one why its chart is not an all-clear. Judged before the draw, so a refresh never
+    /// flashes the plain empty chart over a range nobody watched.
+    /// </summary>
+    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(Task<List<QueryTrendPoint>> read, Func<Task<string?>> unwatched)
+    {
+        var points = await read;
+        return (points, points.Count > 0 ? null : await unwatched());
+    }
+
+    /// <summary>What an empty trend chart says: an engine gap or nothing collected first, then how much was watched, or null for an all-clear.</summary>
+    private async Task<string?> TrendUnwatchedAsync(string collectorName, DateTime startUtc, DateTime endUtc)
+    {
+        var outranks = EmptyPanelText(collectorName, 0, "");
+        if (outranks.Length > 0)
+        {
+            return outranks;
+        }
+
+        var watched = await JudgeCollectorAsync(collectorName, startUtc, endUtc);
+        /* A superseded pass draws nothing over the newer one. */
+        ReadScope.Current.ThrowIfCancellationRequested();
+        return watched?.Sentence;
+    }
+
     /// <summary>The verdict of a collector whose relation has none of its own (query_stats, query_store), in this tab's zone.</summary>
     private Task<WatchVerdict?> JudgeCollectorAsync(string collectorName, DateTime startUtc, DateTime endUtc)
     {

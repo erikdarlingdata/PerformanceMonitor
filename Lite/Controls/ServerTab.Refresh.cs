@@ -842,12 +842,31 @@ public partial class ServerTab : UserControl
                     var qsdt = Helpers.MethodProfiler.TimeAsync("QueryPerformance.QsDurationTrends", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetQueryStoreDurationTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
                     var ect = Helpers.MethodProfiler.TimeAsync("QueryPerformance.ExecutionTrends", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetExecutionCountTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
                     var disc = Helpers.MethodProfiler.TimeAsync("QueryPerformance.Discontinuities", () => Task.Run(() => SafeDiscontinuitiesAsync(hoursBack, fromDate, toDate)));
+                    var (trendStart, trendEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    /* Query Duration and Executions both come from query_stats, so they share one verdict. */
+                    var queriesUnwatched = new Lazy<Task<string?>>(() => TrendUnwatchedAsync("query_stats", trendStart, trendEnd));
                     /* #9232: each chart is drawn when ITS read (and the small discontinuity read) lands, not after the slowest of the five. */
                     await System.Threading.Tasks.Task.WhenAll(
-                        LandedPanels.DrawAsync(qdt, disc, (trend, markers) => UpdateQueryDurationTrendChart(trend, hoursBack, fromDate, toDate, markers)),
-                        LandedPanels.DrawAsync(pdt, disc, (trend, markers) => UpdateProcDurationTrendChart(trend, hoursBack, fromDate, toDate, markers)),
-                        LandedPanels.DrawAsync(qsdt, disc, (trend, markers) => UpdateQueryStoreDurationTrendChart(trend, hoursBack, fromDate, toDate, markers)),
-                        LandedPanels.DrawAsync(ect, disc, (trend, markers) => UpdateExecutionCountTrendChart(trend, hoursBack, fromDate, toDate, markers)));
+                        LandedPanels.DrawAsync(WithWatchAsync(qdt, () => queriesUnwatched.Value), disc, (trend, markers) =>
+                        {
+                            UpdateQueryDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, trend.Unwatched);
+                        }),
+                        LandedPanels.DrawAsync(WithWatchAsync(pdt, () => TrendUnwatchedAsync("procedure_stats", trendStart, trendEnd)), disc, (trend, markers) =>
+                        {
+                            UpdateProcDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, trend.Unwatched);
+                        }),
+                        LandedPanels.DrawAsync(WithWatchAsync(qsdt, () => TrendUnwatchedAsync("query_store", trendStart, trendEnd)), disc, (trend, markers) =>
+                        {
+                            UpdateQueryStoreDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, trend.Unwatched);
+                        }),
+                        LandedPanels.DrawAsync(WithWatchAsync(ect, () => queriesUnwatched.Value), disc, (trend, markers) =>
+                        {
+                            UpdateExecutionCountTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
+                            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, trend.Unwatched);
+                        }));
                     break;
                 case ActiveQueriesSubTabIndex: // Active Queries
                     var includeMonitor = ActiveQueriesIncludeMonitor;
@@ -1237,7 +1256,7 @@ public partial class ServerTab : UserControl
                     UpdateMemoryPressureEventsChart(pressureEvents, hoursBack, fromDate, toDate);
                     /* #4966: where the stored events start, over the SAME UTC window the chart read. */
                     await ShowEmptyPanelWatchedAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
-                        () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count, hoursBack, fromDate, toDate));
+                        () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count(e => e.MemoryIndicatorsProcess >= 2 || e.MemoryIndicatorsSystem >= 2), hoursBack, fromDate, toDate));
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
                     await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);
