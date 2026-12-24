@@ -39,6 +39,26 @@ public sealed class NothingCollectedTests
         Assert.Equal(text, tooltip);
     }
 
+    /// <summary>#12805: a note added to a panel's message shows one sentence, and the next message takes its tooltip off again.</summary>
+    [Fact]
+    public void AnAddedNote_ShowsItsFirstSentence_AndLeavesWithTheNextMessage()
+    {
+        var (shown, tooltip, after, tooltipAfter) = StaTestThread.Run(() =>
+        {
+            var block = new TextBlock();
+            EmptyState.SetMessage(block, "Nothing ran.");
+            EmptyState.AddMessage(block, "The count is unknown. The view is absent.");
+            var first = (block.Text, ((TextBlock)block.ToolTip).Text);
+            EmptyState.SetMessage(block, "Nothing ran.");
+            return (first.Item1, first.Item2, block.Text, block.ToolTip);
+        });
+
+        Assert.Equal("Nothing ran. The count is unknown.", shown);
+        Assert.Equal("Nothing ran.\n\nThe count is unknown. The view is absent.", tooltip);
+        Assert.Equal("Nothing ran.", after);
+        Assert.Null(tooltipAfter);
+    }
+
     [Fact]
     public async Task HasCollected_IsFalseUntilOneRunSucceeded_AndASkippedLatestRunGivesItsNote()
     {

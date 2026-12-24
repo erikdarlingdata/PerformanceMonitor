@@ -179,11 +179,34 @@ public static class EmptyState
             return;
         }
 
+        SetDetail(block, full);
+    }
+
+    private static void SetDetail(TextBlock block, string full)
+    {
         block.ToolTip = new TextBlock { Text = full, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
         ToolTipService.SetShowDuration(block, 120000);
         AutomationProperties.SetHelpText(block, full);
         block.Cursor = System.Windows.Input.Cursors.Help;
         block.IsHitTestVisible = true;
+    }
+
+    /// <summary>
+    /// #12805: adds the first sentence of <paramref name="text"/> to a message set through <see cref="SetMessage(TextBlock, string?)"/>.
+    /// The whole of both texts is the tooltip and the help text.
+    /// </summary>
+    public static void AddMessage(TextBlock block, string text)
+    {
+        var shown = block.Text;
+        var earlier = AutomationProperties.GetHelpText(block) is { Length: > 0 } help ? help : shown;
+        var first = CollectorWords.InWords(ShortText.FirstSentence(text, max: 0));
+        block.Text = shown.Length == 0 ? first : shown + " " + first;
+
+        var full = earlier.Length == 0 ? text : earlier + "\n\n" + text;
+        if (first != text || earlier != shown)
+        {
+            SetDetail(block, full);
+        }
     }
 
     /// <summary>What a surface says between the moment its tab is picked and the moment its first read returns (#8647).</summary>

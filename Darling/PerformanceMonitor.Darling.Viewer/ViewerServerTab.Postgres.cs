@@ -820,13 +820,13 @@ public partial class ViewerServerTab
         /* Same wording as get_pg_top_queries' evictions.note: unknown says so, a counter read as 0 says nothing. */
         if (!statementsGatedOff && PgStatementEvictionNote.Build(evictionsTask.Result) is { } evictionNote)
         {
-            PgStatementsNote.Text += " " + evictionNote;
+            PerformanceMonitor.Ui.EmptyState.AddMessage(PgStatementsNote, evictionNote);
         }
 
         /* #12055: the per-query grid only, since the grouped one carries no waits. */
         if (!byStatement && PgDisplay.InsightsNotJoinedNote(statementsTask.Result.Waits) is { } insightsNote)
         {
-            PgStatementsNote.Text += " " + insightsNote;
+            PerformanceMonitor.Ui.EmptyState.AddMessage(PgStatementsNote, insightsNote);
         }
 
         UpdateTruncationBanner(PgStatementsDataStartBanner, await DataStartOrNullAsync(statementsStartTask, "PostgreSQL Top Queries"), startUtc);
