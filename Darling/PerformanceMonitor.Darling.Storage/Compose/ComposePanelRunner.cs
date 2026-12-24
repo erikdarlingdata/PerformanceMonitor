@@ -483,7 +483,7 @@ internal static class ComposePanelRunner
         var rawServerIds = wideResolution.RawServerIds;
 
         /* #5582: a wide-table read the daily summary says cannot finish inside the statement timeout is refused here, in
-           milliseconds, before any fact row is read. Both callers of this runner (the web endpoint and the MCP tool
+           milliseconds, before any fact row is read. When a rollup answers the range, the panel reads the rollup instead (#13096). Both callers of this runner (the web endpoint and the MCP tool
            run_custom_view_panel) get it, because it lives in the shared body. Fails open: no built day, or a fault in
            the lookup, never refuses. The range passed is the one the wide table is read for. */
         DateTime? stampThrough = null;
@@ -1218,7 +1218,7 @@ internal static class ComposePanelRunner
 
     /// <summary>The words of <see cref="QueryStoreHourStraddleNotice"/>.</summary>
     internal const string QueryStoreHourStraddleText =
-        "In this range, a Query Store interval that was collected across an hour boundary counts in both hours, so totals can be too high.";
+        "In this range, a Query Store interval that was collected across an hour boundary counts in both hours, so totals can be too high and averages can be off.";
 
     /// <summary>#13096: what a Query Store panel says when a rollup answered it, or null. The day-grain daily keeps an interval once a day, and a
     /// repeated running total changes no minimum or maximum.</summary>

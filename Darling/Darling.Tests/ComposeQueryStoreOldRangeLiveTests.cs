@@ -115,6 +115,9 @@ public sealed class ComposeQueryStoreOldRangeLiveTests
                 await InsertAsync(connection, "query_store_interval_wide", server, collected.AddMinutes(65), collected.AddMinutes(40), 2, Once, ct);
             }
 
+            /* A recent row keeps one raw chunk, so raw has a floor and a range older than it takes the check for ranges below that floor. */
+            await InsertAsync(connection, "query_store_stats", 3, hourNow.AddHours(-1), hourNow.AddHours(-1), 3, 1, ct);
+
             foreach (var view in new[] { TimescaleSupport.QueryStoreStatsIntervalHourlyView, TimescaleSupport.QueryStoreStatsCorrectedHourlyView })
             {
                 await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
