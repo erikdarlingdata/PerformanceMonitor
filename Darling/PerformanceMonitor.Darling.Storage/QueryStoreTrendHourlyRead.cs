@@ -76,7 +76,7 @@ FROM hours";
 
     /// <summary>
     /// $1 server, $2/$3 range, $4 databases or NULL, $5 the built hours, $6 the other hours. A row with no interval start gives a point with no time,
-    /// and the reader then leaves the range to today's route. The interval table is read per hour with the bounds the hourly build uses.
+    /// and the reader then leaves the range to today's route. The interval table is read per run of hours with the bounds the hourly build uses.
     /// </summary>
     internal static readonly string PointsSql = $@"
 WITH parts AS
@@ -97,7 +97,21 @@ WITH parts AS
     UNION ALL
 
     SELECT w.*
-    FROM unnest($6) AS o(hour)
+    FROM
+    (
+        /* Neighbouring hours are one read, because each read scans more than a day of first_execution_time around its hours. */
+        SELECT
+            MIN(numbered.hour) AS from_hour,
+            MAX(numbered.hour) + interval '1 hour' AS to_hour
+        FROM
+        (
+            SELECT
+                u.hour,
+                u.hour - ROW_NUMBER() OVER (ORDER BY u.hour) * interval '1 hour' AS run
+            FROM unnest($6) AS u(hour)
+        ) AS numbered
+        GROUP BY numbered.run
+    ) AS o
     CROSS JOIN LATERAL
     (
         SELECT
@@ -108,10 +122,10 @@ WITH parts AS
             SUM(f.avg_duration_us * f.execution_count) AS dur_wsum
         FROM collect.query_store_interval_wide AS f
         WHERE f.server_id = $1
-        AND   f.collection_time >= o.hour
-        AND   f.collection_time < o.hour + interval '1 hour'
-        AND   f.first_execution_time >= o.hour - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
-        AND   f.first_execution_time <= o.hour + interval '1 hour' + {QueryStoreIntervalWide.FirstExecUpperSlackSql}
+        AND   f.collection_time >= o.from_hour
+        AND   f.collection_time < o.to_hour
+        AND   f.first_execution_time >= o.from_hour - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
+        AND   f.first_execution_time <= o.to_hour + {QueryStoreIntervalWide.FirstExecUpperSlackSql}
         AND   ($4::text[] IS NULL OR f.database_name = ANY($4))
         AND   (({StraddlesStart})
                OR (f.interval_start_time_utc IS NULL AND f.collection_time >= $2))

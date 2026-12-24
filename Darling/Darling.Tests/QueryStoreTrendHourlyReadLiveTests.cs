@@ -118,6 +118,8 @@ GROUP BY 1 ORDER BY 1", connection);
         await InsertAsync(connection, twice.AddMinutes(51), "dbA", 2, twice, 2, 100, ct);
         await InsertAsync(connection, twice.AddMinutes(66), "dbA", 3, twice, 7, 2000, ct);
         await InsertAsync(connection, twice.AddMinutes(71), "dbB", 1, twice, 3, 500, ct);
+        /* A built hour between the two that are not, so their reads must leave it out. */
+        await InsertAsync(connection, hourNow.AddHours(-2).AddMinutes(15), "dbA", 4, hourNow.AddHours(-2), 5, 700, ct);
         await BuildAllAsync(source, ct, ClockWithin(hourNow));
         /* A late row makes its built hour the interval table's, and the newest interval is still open. */
         await InsertAsync(connection, hourNow.AddHours(-3).AddMinutes(41), "dbA", 5, hourNow.AddHours(-3), 4, 900, ct);
