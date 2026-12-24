@@ -24,11 +24,12 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class SharedScratchStore : IAsyncDisposable
 {
-    /// <summary>The relations, triggers and functions of the store's own schemas, so a renamed or dropped table shows.</summary>
+    /// <summary>The definitions and grants of everything in the store's own schemas, so any change to the schema shows.</summary>
     private const string SchemaSql = @"
 SELECT md5(string_agg(o.item, '|' ORDER BY o.item))
 FROM (
-    SELECT 'c' || c.oid || c.relname || c.relkind::text AS item
+    SELECT 'c' || c.oid || c.relname || c.relkind::text || coalesce(c.relacl::text, '') || coalesce(c.reloptions::text, '')
+        || CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid) ELSE '' END AS item
     FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm')
     UNION ALL
@@ -36,11 +37,23 @@ FROM (
     FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p') AND a.attnum > 0
     UNION ALL
-    SELECT 't' || t.oid || t.tgenabled::text
+    SELECT 'd' || d.adrelid || ' ' || d.adnum || pg_get_expr(d.adbin, d.adrelid)
+    FROM pg_attrdef AS d JOIN pg_class AS c ON c.oid = d.adrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('collect', 'config', 'public')
+    UNION ALL
+    SELECT 'i' || i.indexrelid || i.indisvalid || pg_get_indexdef(i.indexrelid)
+    FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('collect', 'config', 'public')
+    UNION ALL
+    SELECT 'k' || k.oid || k.convalidated || pg_get_constraintdef(k.oid)
+    FROM pg_constraint AS k JOIN pg_namespace AS n ON n.oid = k.connamespace
+    WHERE n.nspname IN ('collect', 'config', 'public')
+    UNION ALL
+    SELECT 't' || t.oid || t.tgenabled::text || pg_get_triggerdef(t.oid)
     FROM pg_trigger AS t JOIN pg_class AS c ON c.oid = t.tgrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname IN ('collect', 'config', 'public') AND NOT t.tgisinternal
     UNION ALL
-    SELECT 'p' || p.oid
+    SELECT 'p' || p.oid || p.prosrc || coalesce(p.proacl::text, '') || coalesce(p.proconfig::text, '')
     FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
     WHERE n.nspname IN ('collect', 'config')
 ) AS o";
