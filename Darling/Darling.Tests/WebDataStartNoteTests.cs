@@ -644,8 +644,8 @@ public sealed class WebDataStartNoteTests
 
         var notices = Strings(r, "notices");
         Assert.Equal(2, notices.Length);
-        Assert.Contains(notices, n => n.StartsWith("Query Store Clutter", StringComparison.Ordinal) && n.EndsWith("Plan churn covers the last 4 days, not the whole time range.", StringComparison.Ordinal));
-        Assert.Contains(notices, n => n.StartsWith("Query Store Overhead", StringComparison.Ordinal) && n.EndsWith("The QDS wait table covers the last 3 days, not the whole time range.", StringComparison.Ordinal));
+        Assert.Contains(notices, n => n.StartsWith("Query Store Clutter", StringComparison.Ordinal) && n.EndsWith("Plan churn covers only the last 4 days of the time range.", StringComparison.Ordinal));
+        Assert.Contains(notices, n => n.StartsWith("Query Store Overhead", StringComparison.Ordinal) && n.EndsWith("The QDS wait table covers only the last 3 days of the time range.", StringComparison.Ordinal));
         Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerk", StringComparison.Ordinal));
     }
 
@@ -716,10 +716,8 @@ public sealed class WebDataStartNoteTests
     {
         string At(string key) => local.GetProperty(answer[key]!.GetValue<string>()).GetString()!;
         return answer["oldest_shown_utc"] is not null
-            ? "Partial window: this grid shows only the newest rows, back to " + At("oldest_shown_utc") + ", because it stops at its row limit. "
-              + "The window you asked for runs from " + At("window_start_utc") + " to " + At("window_end_utc") + "."
-            : "Partial window: this panel's data starts at " + At("data_start_utc") + ", after the window's start at " + At("window_start_utc") + ". "
-              + "It runs to " + At("window_end_utc") + ".";
+            ? "Newest rows only, back to " + At("oldest_shown_utc")
+            : "Data starts " + At("data_start_utc");
     }
 
     /// <summary>What a coverage note's answer carries: the sentence the server builds, and the three instants as fields.</summary>
@@ -869,7 +867,7 @@ public sealed class WebDataStartNoteTests
         foreach (var scenario in new[] { "queryStoreLocal", "topQueriesLocal" })
         {
             if (!WebRangeKeptHistoryBehaviourTests.TryRun(scenario + ":" + NewYork, out var r, answer.ToJsonString())) return;
-            Assert.Equal(Note, Assert.Single(Strings(r, "notices")));
+            Assert.Equal("Older data in this range was not read.More detail" + Note, Assert.Single(Strings(r, "notices")));
         }
     }
 }

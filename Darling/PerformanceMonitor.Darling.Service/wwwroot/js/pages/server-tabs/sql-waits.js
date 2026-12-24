@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtInt, fmtPlain, fmtStatusWord, windowFromHours } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtInt, fmtPlain, fmtStatusWord, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { getPanelSignal, setPanelSignal, drawController, VIZ } from "../../panels.js";
 import { panelSlot } from "../../refresh-in-place.js";
@@ -19,8 +19,8 @@ const MAX_WAITS_CHARTED = 10;
 
 /** The metrics the wait trend read carries. It has no waits-per-interval count, so the desktop's ms/wait is not offered. */
 const WAIT_METRICS = [
-  { value: "wait_time_ms_per_second", label: "Wait ms/s" },
-  { value: "signal_wait_time_ms_per_second", label: "Signal wait ms/s" },
+  { value: "wait_time_ms_per_second", label: "Wait ms/sec" },
+  { value: "signal_wait_time_ms_per_second", label: "Signal wait ms/sec" },
 ];
 
 /**
@@ -34,13 +34,13 @@ const WAIT_METRICS = [
  * the metric live in multi-picker.js's module state keyed by server, so the 60 s rebuild keeps them.
  */
 export function waitsPanel(server, ctx) {
-  const { panel, body } = panelShell("Wait Stats", ctx.label + ", with a trend for the waits you check", 2, "get_wait_stats");
+  const { panel, body } = panelShell("Wait Stats", "check waits to see their trend", 2, "get_wait_stats");
   const signal = getPanelSignal();
   (async () => {
     const res = await readToolWithinKeptHistory("get_wait_stats", { server, hours: ctx.hours, limit: 20 }, signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), plainEmptyStrip(res)]);
 
     const waits = res.data.waits || [];
     /* #4966: the Wait Stats grid says where its table's data starts when that is after the window's start. */
@@ -131,12 +131,11 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
       xKey: "time",
       series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
       formatValue: (v, o) => fmtInt(v, o),
-      unit: "ms/s",
+      unit: "ms/sec",
       /* #2802: axis spans the requested window (ctx.hours ending now), not the data's own extent. A narrowed
          read spans the hours it answered for. */
       ...windowFromHours(keptHours || ctx.hours),
     }, "wait-trend|" + server + "|" + metric, chartZoomScope(ctx.hours)),
-    el("div", { class: "mp-metric-note", text: metricLabel + ", one line per checked wait." }),
   ]);
 }
 
@@ -193,7 +192,7 @@ export function waitingTasksPanel(server, ctx) {
       { server, hours: ctx.hours, limit: 30, ...(waitingTasksMonitor.include ? { include_monitor: true } : {}) },
       "tasks",
       withWaitLink(WAITING_TASK_COLUMNS, server, "collection_time"),
-      ctx.label,
+      "",
       "No waiting tasks were captured in this window.",
       2,
       picker
@@ -207,14 +206,14 @@ export function waitingTasksPanel(server, ctx) {
 
 export const LATCH_COLUMNS = [
   { key: "latch_class", label: "Latch Class" },
-  /* #7699: the band is judged on the latest interval only (DarlingLatchSpinlockReader), as the ms/s column beside it says, so the header names that window. */
+  /* #7699: the band is judged on the latest interval only (DarlingLatchSpinlockReader), as the ms/sec column beside it says, so the header names that window. */
   { key: "severity", label: "Severity, latest interval", display: (r) => (r.severity == null || r.severity === "" ? "—" : fmtStatusWord(String(r.severity).toLowerCase())), statusSev: true },
   { key: "total_delta_wait_time_ms", label: "Wait", format: "ms" },
   { key: "total_delta_waiting_requests", label: "Requests", format: "int" },
   /* #7699: the figure is milliseconds, beside a Wait column that prints in minutes. */
   { key: "avg_wait_ms_per_request", label: "Avg ms/req", format: "num2" },
   /* #5644 W10: the panel reads "last 24 hours" and the totals are, but this rate is the latest interval's only. */
-  { key: "wait_ms_per_second", label: "ms/s, latest interval", format: "num2" },
+  { key: "wait_ms_per_second", label: "ms/sec, latest interval", format: "num2" },
   { key: "description", label: "What it means", wrap: true },
 ];
 
@@ -241,11 +240,11 @@ const NAMED_TRENDS = {
     rowsKey: "latches",
     nameKey: "latch_class",
     seriesKey: "latch_class",
-    unit: "ms/s",
+    unit: "ms/sec",
     noun: "latch class",
     plural: "latch classes",
     label: "Latch classes",
-    note: "Wait ms/s, one line per checked latch class.",
+    note: "Wait ms/sec, one line per checked latch class.",
     noOptions: "No latch classes accumulated waits in this window.",
   },
   spinlock: {
@@ -268,12 +267,12 @@ const DEFAULT_NAMES_CHECKED = 5;
 export function namedTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = NAMED_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, ctx.label + ", with a trend for the " + spec.plural + " you check", 2, spec.optionsTool);
+  const { panel, body } = panelShell(spec.title, "check " + spec.plural + " to see their trend", 2, spec.optionsTool);
   (async () => {
     const res = await readToolWithinKeptHistory(spec.optionsTool, { server, hours: ctx.hours, top: MAX_NAMES_CHARTED }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message || spec.noOptions)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), (res.message ? plainEmptyStrip(res) : emptyStrip(spec.noOptions))]);
     const options = (res.data[spec.rowsKey] || []).map((r) => r[spec.nameKey]).filter(Boolean);
     if (!options.length) return mount(body, emptyStrip(spec.noOptions));
 
@@ -325,7 +324,7 @@ export async function drawNamedTrends(slot, server, ctx, kind, checked) {
   };
   const missingStrip = (data) => (missingOf(data).length ? noticeStrip("No samples in this window for: " + missingOf(data).join(", ") + ".") : null);
   if (trend.kind === "empty") {
-    return mount(slot, [keptWindowStrip(trend), missingStrip(trend.hints || {}), emptyStrip(trend.message || "No " + spec.noun + " samples in this window.")]);
+    return mount(slot, [keptWindowStrip(trend), missingStrip(trend.hints || {}), (trend.message ? plainEmptyStrip(trend) : emptyStrip("No " + spec.noun + " samples in this window."))]);
   }
 
   const drawn = (trend.data.series || []).map((s, i) => ({

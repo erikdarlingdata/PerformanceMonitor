@@ -14,7 +14,7 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 
@@ -80,12 +80,14 @@ export async function runLiveActiveQueries(server) {
   return { ok: false, message: "The service did not return the live active queries in time. It may still be reading: try again." };
 }
 
+export const LIVE_UNAVAILABLE_SHORT = "Run live now is not available.";
+
 /** The note for a store login that cannot queue the read. A managed store always can; a store brought along may need its roles script run again. */
 export function liveUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "the live read cannot be queued from this page", "To read the active queries live")
-    : "Run live now is not available. This seat can edit, but the store login this dashboard connects with (postgres.webConnectionString) is not allowed to queue a live read: the store's roles script has not been run since the service was upgraded. " +
-      "To fix it, run provision-roles.sql (from the Darling/tools folder of the project's GitHub repository) against the store as its owner, then reload this page. Or use the Viewer's Current Active Queries.";
+    : LIVE_UNAVAILABLE_SHORT + " The store login in postgres.webConnectionString cannot queue a live read. " +
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Current Active Queries.";
 }
 
 /** The note a read-only seat sees where the Run live now button would be: the same sentence every list-only page gives that seat
@@ -158,7 +160,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     const avail = await apiGet("/api/active-queries/live/available", signal);
     if (avail.kind !== "data" || !avail.data) return;
     if (avail.data.can_queue !== true) {
-      mount(slot, [noticeStrip(liveUnavailableNote(avail.data.managed_store === true))]);
+      mount(slot, [noticeStripWithDetail(LIVE_UNAVAILABLE_SHORT, liveUnavailableNote(avail.data.managed_store === true))]);
       slot.dataset.status = "unavailable";
       return;
     }
@@ -169,7 +171,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
       {
         type: "button",
         class: "btn",
-        title: "Reads the requests running on this server right now, through the service. The stored snapshots below are not changed.",
+        title: "Queries the requests running on this server now.",
       },
       ["Run live now"]
     );
@@ -189,7 +191,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
           server,
           rows.length === 0
             ? "Nothing is running on this server right now." + (includeMonitor ? "" : " The monitor's own statements are left out.")
-            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept on the store for about an hour.",
+            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour.",
           rows
         );
       } finally {
@@ -200,7 +202,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     /* #7416: the sentence says what the button does, then how long
        the result stays: until a live read made more than an hour later replaces it, or retention removes it first. */
     const note = el("p", { class: "muted" }, [
-      "Reads the running requests from the monitored server once, now. The result is shown here and kept on the store. A newer live read more than an hour later replaces it, and without one retention removes it.",
+      "Queries the monitored server once. The result is kept for about an hour.",
     ]);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);
     slot.dataset.status = "ready";

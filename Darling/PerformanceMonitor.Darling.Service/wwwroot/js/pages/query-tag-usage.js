@@ -53,10 +53,16 @@ export const MANAGE_TAGS_HASH = "#/manage-query-tags";
 /** The page's one line for a store with no query tag: the sentence, with the page that defines one as a link. */
 export function noTagsStrip() {
   return el("div", { class: "strip empty no-tags" }, [
-    "No query tags are defined. Define one in ",
+    "No query tags are defined. Define a tag and a rule in ",
     el("a", { href: MANAGE_TAGS_HASH, text: "Manage Query Tags" }),
     " to see resource use by tag.",
   ]);
+}
+
+/** The read's own sentence for a window with nothing to show (no work at all, or none under the tag), or null. Each section says itself when it was not served. */
+export function nothingLine(data) {
+  const text = String((data && data.message) || "").split("Sections not served:")[0].trim();
+  return text ? emptyStrip(plainText(text)) : null;
 }
 
 /** #8083: whether list_query_tags answered that the store defines no tag: the empty envelope, or a data answer whose tag list is empty. */
@@ -382,7 +388,7 @@ export function renderQueryTagUsage(main) {
   const rangePicker = pageRangePicker({
     read: "get_resource_use_by_tag",
     spec: state.spec,
-    label: "Window",
+    label: "Range",
     onChange: (spec) => {
       state.spec = spec;
       load();
@@ -411,7 +417,7 @@ export function renderQueryTagUsage(main) {
       el("h2", { text: "Query Tag Usage" }),
       el("div", { class: "spacer" }),
       el("label", { class: "range-control" }, [el("span", { text: "Server" }), serverSel]),
-      el("div", { class: "range-control" }, [el("span", { text: "Window" }), rangePicker.node]),
+      el("div", { class: "range-control" }, [el("span", { text: "Range" }), rangePicker.node]),
     ]),
     tagSlot,
     body,
@@ -469,7 +475,7 @@ export function renderQueryTagUsage(main) {
     const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,
-      noticeStrip("Each section counts from its own source, so sections are not added together: the plan cache and Query Store count the same executions, and procedures overlap both."),
+      nothingLine(data) || noticeStrip("Each table is its own source and is never added to another: the plan cache and Query Store count the same executions."),
       ...cards,
     ]);
   }

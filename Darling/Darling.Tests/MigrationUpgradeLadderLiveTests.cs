@@ -292,11 +292,21 @@ public sealed class MigrationUpgradeLadderLiveTests : IClassFixture<MigrationUpg
         }
 
         /* The previous release's store now exists exactly as its own code built it. Run the CURRENT
-           ladder over it — the operator's upgrade, the path #2119 broke. */
+           ladder over it — the operator's upgrade, the path #2119 broke. Right after a release its own
+           fixture stands at the top of dev's ladder, so there the climb has nothing to apply. */
+        var held = new HashSet<int>();
+        await using (var versions = new NpgsqlCommand("SELECT version FROM collect.darling_schema_version", connection))
+        await using (var reader = await versions.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                held.Add(reader.GetInt32(0));
+            }
+        }
+
+        Assert.NotEmpty(held);
         var applied = await PgMigrations.MigrateAsync(connection, null);
-        Assert.True(applied > 0,
-            "The current ladder applied nothing over the previous-release fixture — either the fixture " +
-            "is stale (regenerate it from the release tag) or the ladder top never moved this cycle.");
+        Assert.Equal(PgMigrations.Scripts.Count(m => !held.Contains(m.Version)), applied);
 
         await using (var top = new NpgsqlCommand(
             "SELECT MAX(version) FROM collect.darling_schema_version", connection))
@@ -391,9 +401,8 @@ public sealed class MigrationUpgradeLadderLiveTests : IClassFixture<MigrationUpg
     ///
     /// <para>Derived from CHANGELOG.md's newest SHIPPED release — the newest release heading that is NOT the
     /// in-development version in Directory.Build.props — rather than from a pinned constant that would decay
-    /// the same way. It is deliberately the release users upgrade FROM, not the one being cut: a fixture of
-    /// the version being cut is already at the top of the ladder and would climb nothing, failing the
-    /// applied>0 assertion above. The release cut adds the new heading, and this fails until the previous
+    /// the same way. It is deliberately the release users upgrade FROM, not the one being cut, which has no
+    /// tag yet. The release cut adds the new heading, and this fails until the previous
     /// release's fixture exists beside it. No live PostgreSQL needed, so it runs on every build rather than
     /// only where DARLING_TEST_PG is set — the climb tests are gated, and a gate is a poor place for the
     /// check that says the gated thing is testing the right store.</para>
@@ -407,9 +416,8 @@ public sealed class MigrationUpgradeLadderLiveTests : IClassFixture<MigrationUpg
         var changelog = File.ReadAllText(Path.Combine(root!, "CHANGELOG.md"));
 
         /* The fixture we need is the most recent SHIPPED release — the store users upgrade FROM — not the
-           version currently being cut, whose changelog heading now sits at the top. A fixture of the version
-           being cut is already at the top of the ladder, so the climb theory above would apply nothing and
-           fail its applied>0 assertion. So take the newest changelog release that is NOT the in-development
+           version currently being cut, whose changelog heading now sits at the top and which has no tag to make
+           a fixture from. So take the newest changelog release that is NOT the in-development
            version carried in Directory.Build.props. */
         var props = File.ReadAllText(Path.Combine(root!, "Directory.Build.props"));
         var current = Regex.Match(props, @"<Version>(\d+\.\d+\.\d+)</Version>");

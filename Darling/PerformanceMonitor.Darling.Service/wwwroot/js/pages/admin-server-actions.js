@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Admin > Server actions (#6269): each server's agent action switches, who changed each and when, and an on/off control.
+/* Admin > Server Actions (#6269): each server's agent action switches, who changed each and when, and an on/off control.
      GET /api/server-actions                          {can_decide, signed_in_admin, servers: [{server_id, server_name, engine, engine_kind, actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}
      PUT /api/servers/{id}/actions/{action}           {"enabled": true|false}  ->  200 {status: set|unchanged, message}; 403 viewer role; 404; 409 wrong engine
    Every switch is off until a person turns it on. Turning one ON shows a plain warning first and writes only after the person confirms it.
@@ -44,12 +44,10 @@ const ENGINE_CANNOT_RUN =
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists the switches only", "To turn one on or off", adminWritesOff);
 const NOT_SIGNED_IN =
-  "Sign in to the dashboard as an admin to turn a switch on or off; this page lists the switches only. A dashboard with no sign-in configured " +
-  "never changes them. Or use the Viewer app.";
+  "Sign in as a dashboard admin, or use the Viewer app, to change a switch.";
 const CAN_DECIDE =
-  "Each server's agent action switches. Every switch is off until a person turns it on. A switch that is on lets agents change that server, " +
-  "and it also needs the remediation login and its grants (see the Darling README). Every agent change is journaled and can be undone where that is possible. " +
-  "Turning a switch on or off is recorded with your name.";
+  "A switch lets agents change that server, and is off until a person turns it on. It also needs the remediation login and grants, " +
+  "see the Darling README. Changes are journaled and recorded with your name.";
 
 /** An action in plain words. */
 export function serverActionLabel(action) {

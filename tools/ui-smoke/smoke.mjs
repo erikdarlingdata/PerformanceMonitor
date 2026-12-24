@@ -268,7 +268,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off") {
    source tag longer). It fails when the two tops differ by more than ALIGN_TOLERANCE px. UI_SMOKE_LAYOUT=off skips it with the pass. */
 const ALIGN_TOLERANCE = 1;
 const ALIGN_PAGE = "ui-sql-blocking";
-const ALIGN_TITLES = ["Blocked process report trend", "Deadlock trend"];
+const ALIGN_TITLES = ["Blocked Process Report Trend", "Deadlock Trend"];
 const LONG_SOURCE = " Source: blocked-process-report collected from the extended events session and the DMV snapshot together";
 const LONG_OTHER = " compared with the same window a week earlier on every monitored server in the fleet";
 if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.length || only.includes(ALIGN_PAGE))) {
@@ -299,7 +299,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
       for (const name of variants) {
         if (name === "long source label") {
           await page.evaluate((text) => {
-            const panel = document.querySelector('#main [data-title="Blocked process report trend"]');
+            const panel = document.querySelector('#main [data-title="Blocked Process Report Trend"]');
             let sp = panel.querySelector(".panel-source");
             if (!sp) { sp = document.createElement("span"); sp.className = "panel-sub panel-source"; panel.querySelector("h3").appendChild(sp); }
             sp.hidden = false;
@@ -307,8 +307,9 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
           }, LONG_SOURCE);
         } else if (name === "long label on the other heading") {
           await page.evaluate((text) => {
-            const panel = document.querySelector('#main [data-title="Deadlock trend"]');
-            const sub = panel.querySelector(".panel-sub");
+            const panel = document.querySelector('#main [data-title="Deadlock Trend"]');
+            let sub = panel.querySelector(".panel-sub");
+            if (!sub) { sub = document.createElement("span"); sub.className = "panel-sub"; panel.querySelector("h3").appendChild(sub); }
             sub.textContent = sub.textContent + text;
           }, LONG_OTHER);
         }
@@ -321,7 +322,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
         const diff = Math.abs(t[0].top - t[1].top);
         console.log(`align @${width} ${name}: plot tops ${t[0].top.toFixed(1)} vs ${t[1].top.toFixed(1)} (heading heights ${t[0].head.toFixed(1)} / ${t[1].head.toFixed(1)})`);
         if (diff > ALIGN_TOLERANCE) {
-          alignFailures.push({ page: ALIGN_PAGE, width, check: "trend-plot-alignment", selector: "[data-title=Blocked process report trend] vs [data-title=Deadlock trend]", detail: `${name}: plot tops ${t[0].top.toFixed(1)} and ${t[1].top.toFixed(1)}, ${diff.toFixed(1)} px apart (allowed ${ALIGN_TOLERANCE})` });
+          alignFailures.push({ page: ALIGN_PAGE, width, check: "trend-plot-alignment", selector: "[data-title=Blocked Process Report Trend] vs [data-title=Deadlock Trend]", detail: `${name}: plot tops ${t[0].top.toFixed(1)} and ${t[1].top.toFixed(1)}, ${diff.toFixed(1)} px apart (allowed ${ALIGN_TOLERANCE})` });
         }
       }
     }

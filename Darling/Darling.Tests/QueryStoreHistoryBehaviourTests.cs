@@ -98,6 +98,21 @@ public sealed class QueryStoreHistoryBehaviourTests
     }
 
     [Fact]
+    public void TheSnapshotsButton_ReadsOnce_ARebuildKeepsTheRows_AndAFailedReadSaysSo()
+    {
+        var r = Run("snapshots");
+        var q = r.GetProperty("query");
+        Assert.Equal("snapshots", q.GetProperty("detail").GetString());
+        Assert.Equal("24", q.GetProperty("hours").GetString());
+        Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Equal(2, r.GetProperty("fetches").GetInt32());
+        Assert.Equal(2, r.GetProperty("rebuiltTables").GetInt32());
+        Assert.Equal(1, r.GetProperty("hiddenTables").GetInt32());
+        Assert.Contains("The store read failed.", Assert.Single(r.GetProperty("errors").EnumerateArray()).GetString());
+        Assert.Equal(1, r.GetProperty("errorTables").GetInt32());
+    }
+
+    [Fact]
     public void AnOpenPanel_SurvivesARebuild_WithoutASecondRead()
     {
         var r = Run("rebuild");
@@ -154,8 +169,8 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal(1, shared.GetArrayLength());
         Assert.Equal(new[] { "p7", "p9" }, shared[0].EnumerateArray().Select(e => e.GetString()));
         var tip = r.GetProperty("tooltip");
-        Assert.Equal("100 ms", tip.GetProperty("Plan 7").GetString());
-        Assert.Equal("10 ms", tip.GetProperty("Plan 9").GetString());
+        Assert.Equal("40 ms", tip.GetProperty("Plan 7").GetString());
+        Assert.Equal("5 ms", tip.GetProperty("Plan 9").GetString());
     }
 
     [Fact]

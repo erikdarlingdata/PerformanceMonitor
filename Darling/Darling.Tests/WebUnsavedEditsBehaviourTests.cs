@@ -134,4 +134,112 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.Equal(2, run.GetProperty("writes").GetInt32());
         Assert.Equal(1, run.GetProperty("reloads").GetInt32());
     }
+
+    [Theory]
+    [InlineData("settings", "#/admin/settings", "20")]
+    [InlineData("daily", "#/admin/settings", "First")]
+    [InlineData("protection", "#/admin/settings", "200")]
+    [InlineData("states", "#/admin/states", "OFFLINE")]
+    [InlineData("schedules", "#/admin/schedules", "5")]
+    public void AdminEditors_AskBeforeAnotherTabOrPageDropsTypedText(string kind, string editor, string typed)
+    {
+        var run = Run(kind, "adminLeave");
+        Assert.False(run.GetProperty("tabClean").GetBoolean());
+        Assert.False(run.GetProperty("clean").GetProperty("asked").GetBoolean());
+        Assert.Equal("#/admin/pending", run.GetProperty("clean").GetProperty("hash").GetString());
+        AssertSeen(run.GetProperty("redrawn"), false, editor, typed);
+        Assert.True(run.GetProperty("tabDirty").GetBoolean());
+        AssertSeen(run.GetProperty("tab"), true, editor, typed);
+        AssertSeen(run.GetProperty("stayed"), false, editor, typed);
+        AssertSeen(run.GetProperty("back"), true, editor, typed);
+        AssertSeen(run.GetProperty("page"), true, editor, typed);
+        Assert.False(run.GetProperty("left").GetProperty("asked").GetBoolean());
+        Assert.Equal("#/fleet", run.GetProperty("left").GetProperty("hash").GetString());
+        AssertSeen(run.GetProperty("again"), false, editor, run.GetProperty("before").GetString());
+        Assert.False(run.GetProperty("tabAgain").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("settings", "#/admin/settings", "25")]
+    [InlineData("daily", "#/admin/settings", "Second")]
+    [InlineData("protection", "#/admin/settings", "300")]
+    [InlineData("states", "#/admin/states", "RESTORING")]
+    [InlineData("schedules", "#/admin/schedules", "10")]
+    public void AdminEditors_KeepWhatIsTypedDuringASave_AndDoNotAskOnceItIsSaved(string kind, string editor, string second)
+    {
+        var run = Run(kind, "adminSave");
+        AssertSeen(run.GetProperty("during"), false, editor, second);
+        Assert.True(run.GetProperty("tabDuring").GetBoolean());
+        Assert.False(run.GetProperty("tabSaved").GetBoolean());
+        Assert.False(run.GetProperty("asked").GetBoolean());
+        Assert.Equal("#/fleet", run.GetProperty("hash").GetString());
+    }
+
+    [Theory]
+    [InlineData("states", "#/admin/states", "OFFLINE")]
+    [InlineData("schedules", "#/admin/schedules", "5")]
+    public void AdminServerPicker_AsksBeforeItDropsTheEditsOfTheServerOnScreen(string kind, string editor, string typed)
+    {
+        var run = Run(kind, "adminPicker");
+        AssertSeen(run.GetProperty("ask"), true, editor, typed);
+        Assert.True(run.GetProperty("kept").GetBoolean());
+        AssertSeen(run.GetProperty("stayed"), false, editor, typed);
+        AssertSeen(run.GetProperty("left"), false, editor, run.GetProperty("before").GetString());
+        Assert.Equal("SRV2", run.GetProperty("server").GetString());
+        AssertSeen(run.GetProperty("watched"), true, editor, typed);
+    }
+
+    [Theory]
+    [InlineData("settings", "#/admin/settings", "20")]
+    [InlineData("daily", "#/admin/settings", "First")]
+    [InlineData("protection", "#/admin/settings", "200")]
+    [InlineData("states", "#/admin/states", "OFFLINE")]
+    [InlineData("schedules", "#/admin/schedules", "5")]
+    public void AdminEditors_KeepTypedTextWhenARedrawFindsTheSessionExpired(string kind, string editor, string typed)
+    {
+        var run = Run(kind, "adminExpired");
+        AssertSeen(run, false, editor, typed);
+        Assert.True(run.GetProperty("says").GetBoolean());
+        Assert.Equal(0, run.GetProperty("reloadsBefore").GetInt32());
+        Assert.Equal(1, run.GetProperty("reloads").GetInt32());
+    }
+
+    [Fact]
+    public void ServersEditForm_AsksBeforeATabSwitchOrAnotherRowDropsEdits_AndClosesWhenTheSessionExpires()
+    {
+        const string Editor = "#/admin/servers";
+        var run = Run("servers", "servers");
+        JsonElement At(string step) => run.GetProperty(step);
+        AssertSeen(At("cleanRow"), false, Editor, "host2");
+        AssertSeen(At("cleanTab"), false, "#/admin/pending", null);
+        foreach (var edit in At("each").EnumerateObject())
+            Assert.True(edit.Value.GetBoolean() != edit.Name.EndsWith(" put back", StringComparison.Ordinal), edit.Name);
+
+        AssertSeen(At("otherAddress"), false, "#/admin", "typed");
+        AssertSeen(At("tab"), true, Editor, "typed");
+        AssertSeen(At("stayed"), false, Editor, "typed");
+        AssertSeen(At("row"), true, Editor, "typed");
+        AssertSeen(At("rowStayed"), false, Editor, "typed");
+        foreach (var step in new[] { "otherAddress", "stayed", "rowStayed" })
+            Assert.Equal("pw", At(step).GetProperty("secret").GetString());
+
+        AssertSeen(At("rowLeft"), false, Editor, "host2");
+        AssertSeen(At("cancelled"), false, Editor, null);
+        AssertSeen(At("tabLeft"), false, "#/admin/pending", null);
+        AssertSeen(At("beforeSave"), true, Editor, "host1");
+        AssertSeen(At("saving"), false, Editor, "host1");
+        Assert.Equal(1, At("saving").GetProperty("held").GetInt32());
+        Assert.False(At("saving").GetProperty("tabAsks").GetBoolean());
+        AssertSeen(At("refused"), false, Editor, "host1");
+        Assert.True(At("refused").GetProperty("tabAsks").GetBoolean());
+
+        AssertSeen(At("expired"), false, Editor, null);
+        Assert.False(At("expired").GetProperty("kept").GetBoolean());
+        Assert.True(At("expired").GetProperty("signIn").GetBoolean());
+        foreach (var step in new[] { "rowLeft", "tabLeft", "expired" })
+        {
+            Assert.Equal("", At(step).GetProperty("secret").GetString());
+            Assert.Equal("", At(step).GetProperty("external").GetString());
+        }
+    }
 }

@@ -264,7 +264,7 @@ public sealed class PgTargetTempTests
         Assert.Contains("the counters were reset 1 time in the window (1 rewind seen), each clamped to zero", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("is fleet-measured, about the 99.7th percentile of the measured fleet's five-minute spill rates (threshold_lineage = 1)", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("work_mem on this host is 4 MB, the shipped default", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("pg_temp_spill_statements", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("wrote the most temp blocks", block.Investigation, StringComparison.Ordinal);
         /* The counter-objective with the host's numbers: 4 MB × 200 = 800 MB. */
         Assert.Contains("Here: 4 MB × 200 connections = 800 MB at a full house of one-sort backends", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("SET LOCAL work_mem", block.Remediation, StringComparison.Ordinal);

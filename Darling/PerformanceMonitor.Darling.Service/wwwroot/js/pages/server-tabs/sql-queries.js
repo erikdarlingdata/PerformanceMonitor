@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
 import { setPanelSignal, getPanelSignal, drawController, VIZ } from "../../panels.js";
 import { panelSlot } from "../../refresh-in-place.js";
 import { activeQueriesSnapshotSlot, SNAPSHOT_ROW_CAP } from "../active-snapshots.js";
@@ -16,7 +16,7 @@ import { statsHistoryColumn } from "../stats-history.js";
 import { windowParams } from "../../time-slicer.js";
 import { activePlanColumns, planColumn } from "../plan-viewer.js";
 import { comparePick, compareControl } from "../top-compare.js";
-import { activeQueriesMonitor, codeDisclosure, listCell, panelShell, discontinuityStrip, pickerControl, topRankingLabel, rankedParams, withTagPick, tagFilterPicker, tagColumn, compareDrawn, rankedCard, slicedSlot, tablePanel, linePanel, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS } from "./shared.js";
+import { narrowedLabel, activeQueriesMonitor, codeDisclosure, listCell, panelShell, discontinuityStrip, pickerControl, topRankingLabel, rankedParams, withTagPick, tagFilterPicker, tagColumn, compareDrawn, rankedCard, slicedSlot, tablePanel, linePanel, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS } from "./shared.js";
 
 /**
  * Top Queries by CPU, plus that ONE query's per-collection history — the browser's per-query drill-down (#2520).
@@ -49,7 +49,7 @@ export function topQueriesPanel(server, ctx) {
 function topQueriesCard(server, ctx, ranking, picker, w = ctx, onRow = null) {
   const { panel, body } = panelShell(
     "Top Queries by " + topRankingLabel(ranking),
-    w.label + ", with a per-collection trend for the query you pick",
+    [narrowedLabel(w), "pick a query to see its trend"].filter(Boolean).join(", "),
     2,
     "get_top_queries_by_cpu",
     null,
@@ -112,7 +112,7 @@ function topQueriesCard(server, ctx, ranking, picker, w = ctx, onRow = null) {
       const chartSlot = el("div", {}, [loadingStrip()]);
       const options = trendable.map((t, i) => ({
         value: String(i),
-        label: "#" + t.rank + " · " + t.query.database_name + " · " + truncate(t.query.query_text || "(no statement text captured)", 60),
+        label: "#" + t.rank + " " + t.query.database_name + ", " + truncate(t.query.query_text || "(no statement text captured)", 60),
       }));
       const picker = pickerControl("Query", options, (i) => drawQueryTrend(chartSlot, server, ctx, trendable[Number(i)].query, signal));
       parts.push(el("div", { class: "picker-row" }, [picker]), chartSlot);
@@ -150,7 +150,7 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
   }, signal);
   if (trend.kind === "aborted") return;
   if (trend.kind !== "data") {
-    mount(slot, trend.kind === "empty" ? [keptWindowStrip(trend), emptyStrip(trend.message)] : readErrorStrip(trend.message));
+    mount(slot, trend.kind === "empty" ? [keptWindowStrip(trend), plainEmptyStrip(trend)] : readErrorStrip(trend.message));
     return;
   }
 
@@ -163,16 +163,20 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
   /* #6359: what a point covers, from the read's own width fields: its `aggregate_note` is written for an MCP caller. */
   const pointNote = chartNoteText(trend.data, "summed", true);
   if (pointNote) notes.push(pointNote);
+  const why = [chartNoteDetail(trend.data, "summed")];
   /* #3653 item 17: the window floor is `window_truncated` — the page dialect's `truncated` (a limit biting,
      which this read has none of) is a different fact with the opposite remedy, and the two used to share a
      spelling. Reading the old key here would silently drop this notice: undefined is falsy. */
   if (trend.data.window_truncated) {
     notes.push(trendHeadNote(trend.data, "History for this query"));
+    why.push(trendHeadReason(trend.data));
   }
+  const head = notes.length ? noticeStrip(notes.join(" ")) : null;
+  if (head) head.setAttribute("title", why.filter(Boolean).join(" "));
 
   mount(slot, [
     keptWindowStrip(trend),
-    notes.length ? noticeStrip(notes.join(" ")) : null,
+    head,
     /* #3653 A5, #7416: the payload's baseline discontinuities, beside the #2353 coverage notes above. */
     discontinuityStrip(trend.data),
     zoomableLineChart({
@@ -181,7 +185,7 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
       xKey: "collection_time",
       series: [
         { key: "avg_cpu_ms", label: "Avg CPU", color: SERIES_COLORS[0] },
-        { key: "avg_elapsed_ms", label: "Avg Elapsed", color: SERIES_COLORS[1] },
+        { key: "avg_elapsed_ms", label: "Avg Duration", color: SERIES_COLORS[1] },
       ],
       /* #7586: the unit the grid prints (ms, s, min), taken from the largest tick so one axis has one unit, and carried by every tick, not a caption. */
       formatValue: fmtMs,
@@ -191,11 +195,11 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
          A narrowed read spans the hours it answered for. */
       ...windowFromHours(trend.keptHours || ctx.hours),
     }, "query-trend|" + query.query_hash, chartZoomScope(ctx.hours)),
-    VIZ.table(trend.data, {
+    el("div", { class: "below-chart" }, [VIZ.table(trend.data, {
       rowsKey: "trend",
       columns: QUERY_TREND_COLUMNS,
       emptyText: "No collection recorded this query in the part of the window that is stored.",
-    }),
+    })]),
   ]);
 }
 
@@ -242,7 +246,7 @@ export const DURATION_SERIES = [{ key: "value", label: "Avg duration" }];
 export const EXECUTION_RATE_SERIES = [{ key: "executions_per_second", label: "Executions/sec" }];
 
 /* The Active Queries grid. With a wait filter set (a wait row or the wait trend chart opened this tab on a wait) it reads
-   that wait only, at Lite's drill-down cap of 500 rows so a one-hour drill holds the clicked minute, and a strip above the
+   that wait only, at the apps' drill-down cap of 1,000 rows, and a strip above the
    grid names the wait as text and clears the filter. The heading stays "Active Queries" (the scroll finder matches it).
    Unfiltered, the read is the 50-row page it always was. */
 export function activeQueriesPanel(server, ctx) {
@@ -264,10 +268,11 @@ export function activeQueriesPanel(server, ctx) {
         activeQueriesMonitor.include ? "show" : "hide"
       )
     );
-    return activeQueriesSnapshotSlot(server, w, wait, withTagPick(activeQueriesMonitor.include ? { include_monitor: true } : {}, "active"), (snapshotTime, snapPicker) =>
+    const listParams = { ...(activeQueriesMonitor.include ? { include_monitor: true } : {}), ...(wait ? { related: true } : {}) };
+    return activeQueriesSnapshotSlot(server, w, wait, withTagPick(listParams, "active"), (snapshotTime, snapPicker) =>
       activeQueriesGrid(server, w, wait, snapshotTime, snapPicker ? el("div", {}, [tagPicker, snapPicker]) : tagPicker),
       /* #11930: the card the grid becomes (its title, one picker row under it, a loading body of the grid's reserved height) holds the slot while the snapshot list is read. */
-      () => panelShell("Active Queries", w.label, 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
+      () => panelShell("Active Queries", narrowedLabel(w), 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
     );
   });
   /* #6386: the live read ("Run live now") sits above the stored snapshots, in the stored grid's columns. */
@@ -279,7 +284,14 @@ export function activeQueriesPanel(server, ctx) {
 function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   /* The "All snapshots" grid is an event list, cut to the selection; a picked snapshot is one instant and is read as it is. */
   const monitorParam = activeQueriesMonitor.include ? { include_monitor: true } : {};
-  const base = windowParams(wait ? { server, hours: ctx.hours, limit: 500, wait_type: wait, ...monitorParam } : { server, hours: ctx.hours, limit: 50, ...monitorParam }, ctx, !snapshotTime);
+  const base = windowParams(wait ? { server, hours: ctx.hours, limit: 1000, wait_type: wait, related: true, ...monitorParam } : { server, hours: ctx.hours, limit: 50, ...monitorParam }, ctx, !snapshotTime);
+  /* #12805: a wait drill-down's strip says what the server chose to show for this wait; the server classifies, never the page. */
+  const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
+  const describeWait = (data) => {
+    const view = data && data.wait_view;
+    if (view && view.kind !== "filtered") waitText.textContent = wait + ". " + view.description + " ";
+    return null;
+  };
   const panel = tablePanel(
     "Active Queries",
     "get_active_queries",
@@ -287,8 +299,8 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       ? withTagPick({ ...base, limit: SNAPSHOT_ROW_CAP, collection_time: snapshotTime }, "active")
       : withTagPick(base, "active"),
     "queries",
-    [...ACTIVE_COLUMNS, ...activePlanColumns(server)],
-    snapshotTime ? "snapshot at " + localTime(snapshotTime) : wait ? ctx.label + ", waiting on " + wait : ctx.label,
+    [...(wait ? DRILL_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
+    snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
     snapshotTime
       ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
       : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.",
@@ -303,11 +315,11 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     null,
     false,
     /* #11930: an empty Active Queries keeps the height it reserved while loading, so the panels below do not move up. */
-    { holdHeight: true }
+    wait ? { holdHeight: true, noteFrom: describeWait } : { holdHeight: true }
   );
   if (wait) {
     const strip = el("div", { class: "strip notice wait-filter-strip" }, [
-      el("span", { text: "Only requests waiting on " + wait + ". " }),
+      waitText,
       el("button", {
         type: "button",
         class: "btn small",
@@ -335,7 +347,7 @@ const QUERY_TREND_COLUMNS = [
   { key: "cpu_ms", label: "CPU", format: "ms" },
   { key: "elapsed_ms", label: "Elapsed", format: "ms" },
   { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-  { key: "avg_elapsed_ms", label: "Avg Elapsed", format: "ms" },
+  { key: "avg_elapsed_ms", label: "Avg Duration", format: "ms" },
   { key: "spills", label: "Spilled Pages", format: "int" },
   { key: "min_dop", label: "Min DOP", format: "int" },
   { key: "max_dop", label: "Max DOP", format: "int" },
@@ -365,7 +377,7 @@ export function orderRegressionRows(rows) {
 }
 
 export const QUERY_STORE_REGRESSION_COLUMNS = [
-  { key: "severity", label: "Severity" },
+  { key: "severity", label: "Severity", format: "status" },
   { key: "regression_reason", label: "Why" },
   { key: "database_name", label: "Database", name: true },
   { key: "query_text", label: "Query", valueList: false, render: (r) => codeDisclosure(r.query_text) },
@@ -625,5 +637,23 @@ const ACTIVE_COLUMNS = [
   { key: "open_transaction_count", label: "Open Tran", format: "int" },
   { key: "percent_complete", label: "% Done", format: "num1" },
   { key: "query_hash", label: "Query Hash" },
+];
+
+/* #12805: the wait drill-down's grid, the apps' window: the head blocker columns lead and the memory, tempdb and transaction columns follow Memory (GB). Each shows only when a row has it. */
+const drillColumn = (key, label, format) => ({ key, label, ...(format ? { format } : {}), hideWhenEmpty: true });
+const DRILL_COLUMNS = [
+  drillColumn("blocked_session_count", "Blocked sessions", "int"),
+  drillColumn("blocking_path", "Blocking path"),
+  ...ACTIVE_COLUMNS.flatMap((c) => (c.key !== "granted_query_memory_gb" ? [c] : [
+    c,
+    drillColumn("requested_memory_mb", "Req Mem (MB)", "num1"),
+    drillColumn("used_memory_mb", "Used Mem (MB)", "num1"),
+    drillColumn("max_used_memory_mb", "Max Used Mem (MB)", "num1"),
+    drillColumn("tempdb_current_mb", "tempdb Cur (MB)", "num1"),
+    drillColumn("tempdb_allocations_mb", "tempdb Alloc (MB)", "num1"),
+    drillColumn("tran_log_used_mb", "Tran Log (MB)", "num1"),
+    drillColumn("tran_start_time", "Tran Start", "time"),
+    drillColumn("request_id", "Req ID", "id"),
+  ])),
 ];
 

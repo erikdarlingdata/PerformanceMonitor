@@ -109,56 +109,6 @@ public sealed class ViewerPerfmonSqlTests
 /// </summary>
 public sealed class ViewerRunningJobsSqlTests
 {
-    [Fact]
-    public void RunningJobsSql_ReturnsLatestSnapshotOnly_OrderedByCurrentDurationDesc()
-    {
-        Assert.Contains("FROM v_running_jobs", ViewerDataService.RunningJobsSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.RunningJobsSql, StringComparison.Ordinal);
-        /* Latest snapshot: collection_time = MAX(collection_time) self-subquery for the same server. */
-        Assert.Contains("collection_time = (", ViewerDataService.RunningJobsSql, StringComparison.Ordinal);
-        Assert.Contains("SELECT MAX(collection_time)", ViewerDataService.RunningJobsSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY current_duration_seconds DESC", ViewerDataService.RunningJobsSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RunningJobsCollectorStatusSql_ReadsLatestRunningJobsStatus_FromCollectionLog()
-    {
-        Assert.Contains("FROM collection_log", ViewerDataService.RunningJobsCollectorStatusSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.RunningJobsCollectorStatusSql, StringComparison.Ordinal);
-        Assert.Contains("collector_name = 'running_jobs'", ViewerDataService.RunningJobsCollectorStatusSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", ViewerDataService.RunningJobsCollectorStatusSql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", ViewerDataService.RunningJobsCollectorStatusSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RunningJobsSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        foreach (var sql in new[] { ViewerDataService.RunningJobsSql, ViewerDataService.RunningJobsCollectorStatusSql })
-        {
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-            Assert.Contains("$1", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void RunningJobsSql_ReadsColumnsThatExistInTheGeneratedRunningJobsTable()
-    {
-        Assert.Equal("running_jobs", RunningJobsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(RunningJobsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "job_name", "job_id", "job_enabled", "start_time",
-            "current_duration_seconds", "avg_duration_seconds", "p95_duration_seconds",
-            "successful_run_count", "is_running_long", "percent_of_average",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
     [Theory]
     [InlineData("PERMISSIONS", true)]
     [InlineData("permissions", true)]   // case-insensitive

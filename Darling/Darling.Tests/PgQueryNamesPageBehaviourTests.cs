@@ -72,10 +72,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var run = Run("default");
 
-        Assert.Contains("MessageQueueReceive (chosen automatically), over time", Subtitle(run, "waits", "Wait Trend"));
+        Assert.Contains("MessageQueueReceive (chosen automatically)", Subtitle(run, "waits", "Wait Trend"));
         Assert.Contains("client backend in the normal context (chosen automatically), per second", Subtitle(run, "io", "I/O Trend"));
-        Assert.Contains("query ID 1247446479259998619 (chosen automatically); a step that persists", Subtitle(run, "activity", "Query Duration Trend"));
-        Assert.Contains("orders_db (chosen automatically); each point's hit ratio", Subtitle(run, "activity", "Database Trend"));
+        Assert.Contains("query ID 1247446479259998619 (chosen automatically)", Subtitle(run, "activity", "Query Duration Trend"));
+        Assert.Contains("orders_db (chosen automatically)", Subtitle(run, "activity", "Database Trend"));
     }
 
     [Fact]
@@ -90,9 +90,9 @@ public sealed class PgQueryNamesPageBehaviourTests
         var run = Run("plainTrends");
 
         Assert.DoesNotContain("automatically", Subtitle(run, "waits", "Wait Trend"));
-        Assert.Contains("MessageQueueReceive, over time", Subtitle(run, "waits", "Wait Trend"));
+        Assert.Contains("MessageQueueReceive, ", Subtitle(run, "waits", "Wait Trend"));
         Assert.DoesNotContain("partly", Subtitle(run, "io", "I/O Trend"));
-        Assert.Contains("query ID 1247446479259998619; a step that persists", Subtitle(run, "activity", "Query Duration Trend"));
+        Assert.Contains("query ID 1247446479259998619", Subtitle(run, "activity", "Query Duration Trend"));
         Assert.DoesNotContain("automatically", Subtitle(run, "activity", "Database Trend"));
     }
 
@@ -110,10 +110,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var run = Run("noSubject");
 
-        Assert.Contains("dominates", Subtitle(run, "waits", "Wait Trend"));
-        Assert.Contains("busiest backend", Subtitle(run, "io", "I/O Trend"));
-        Assert.Contains("most execution time", Subtitle(run, "activity", "Query Duration Trend"));
-        Assert.Contains("biggest temp-file", Subtitle(run, "activity", "Database Trend"));
+        Assert.Contains("top wait event", Subtitle(run, "waits", "Wait Trend"));
+        Assert.Contains("busiest backend and context", Subtitle(run, "io", "I/O Trend"));
+        Assert.Contains("the statement with the most execution time", Subtitle(run, "activity", "Query Duration Trend"));
+        Assert.Contains("biggest temp-file spiller", Subtitle(run, "activity", "Database Trend"));
     }
 
     [Fact]

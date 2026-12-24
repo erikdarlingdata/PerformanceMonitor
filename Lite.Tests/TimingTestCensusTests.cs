@@ -46,7 +46,6 @@ public sealed class TimingTestCensusTests
         ["PlanRegressionReducedSourceTests.PollingWriter.cs"] = HangGuard + " (the virtual poll clock's Advance stops after 10 s if the writer neither waits nor leaves its poll, and the tests that need the writer to win inside the read's yield raise its real-time bound to 5 s or 30 s, which the writer's arrival ends at once, so the bound is only a ceiling; the one test that pins the bound itself sets 200 ms and asserts only that the yield returns, #10673)",
         ["PostCollectionCheckpointBudgetTests.cs"] = OwnCollection + " (CollectionResetGate)",
         ["ReadLockWaitLogTests.cs"] = OwnCollection + " (app-logger-statics); the 150 ms is a lower bound the writer holds the lock for, which load only lengthens",
-        ["QuerySnapshotPlanOnDemandTests.cs"] = Diagnostic + " (old and new read shapes compared on rows and allocations)",
         ["ServerTabOpenNativeMemoryTests.cs"] = Diagnostic + " (the Overview open's time after a trim and warm goes into the table the test writes, #8535)",
         ["TestCpuAccountantTests.cs"] = HangGuard + " (the loops spin until the accountant has moved, with 30 s as the stop)",
     };

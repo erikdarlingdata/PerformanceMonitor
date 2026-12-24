@@ -389,7 +389,19 @@ public static partial class DarlingWebEndpoints
         app.MapGet("/api/alerts", async (HttpContext context) =>
         {
             var rules = await store.ListAsync(context.RequestAborted);
-            return JsonNodeResult(BuildRuleSummariesNode(rules));
+            Dictionary<long, int>? firing = null;
+            try
+            {
+                var rows = await new CustomAlertStateStore(postgres, McpCommandDeadlines.ReadSeconds).ListAllWithRuleAsync(context.RequestAborted);
+                firing = rows.Where(r => r.Firing).GroupBy(r => r.RuleId).ToDictionary(g => g.Key, g => g.Count());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* The list still draws; a card without firing_servers shows no state rather than "Quiet". */
+                logger.LogWarning(ex, "Could not read the alert rules' firing state.");
+            }
+
+            return JsonNodeResult(BuildRuleSummariesNode(rules, firing));
         });
 
         /* Get one — full, including the definition and 'enabled'; 404 when missing. */

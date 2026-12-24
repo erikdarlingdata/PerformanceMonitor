@@ -122,7 +122,7 @@ try {
   await wait(60);
 
   const headers = findAll(root, (n) => n.tag === "th").map((n) => n.textContent);
-  const heatColumns = ["Row lock wait", "Page lock wait", "Page latch", "Page IO latch"].map((h) => headers.indexOf(h));
+  const heatColumns = ["Row lock wait", "Page lock wait", "Page latch", "Page I/O latch"].map((h) => headers.indexOf(h));
   const bodyRows = findAll(root, (n) => n.tag === "tr").filter((tr) => tr.children.length && tr.children.every((c) => c.tag === "td"));
   const out = { headers: headers.length, rows: {} };
   for (const tr of bodyRows) {

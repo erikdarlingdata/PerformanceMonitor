@@ -79,7 +79,7 @@ import {
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
 import { bucketMsOf } from "./chart-gaps.js";
-import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine } from "./plain-text.js";
+import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine, longEmptyLine, emptyCaveat } from "./plain-text.js";
 import { panelPlotPx } from "./trend-points.js";
 import { withheldDisplayText } from "./mute-context.js";
 import { toTsv, toCsv, isListValue, csvFileName, copyText, downloadCsv } from "./grid-tools.js";
@@ -132,9 +132,11 @@ export function drawController(outer) {
   return mine;
 }
 
+/** True when the panel draws the reply's own note about a partly covered window above its empty text (#12933), so the text need not repeat it. */
+const windowNoteShown = (desc, res) => !!(desc && res.data && res.data.window_truncated === true && windowFloorStrip(res.data, desc));
 /* #13034: true when a panel's own sentence must give way because its read left events uncounted; the reply's message says so. A panel over one
-   half of a read (`windowKey`) is left out: the loss is counted over both halves. */
-const saysLoss = (desc, res) => !!(desc.emptyWins && !desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
+   half of a read (`windowKey`) is left out: the loss is counted over both halves, and emptyCaveat() words it. */
+const saysLoss = (desc, res) => !!(!desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
 
 /**
  * The sentence an empty envelope shows (#5644 W16). A panel that sets `emptyWins` has ONE agreed sentence for its
@@ -148,13 +150,7 @@ export function emptyHeadline(desc, res) {
   if (!(desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld)) return res.message;
   if (saysLoss(desc, res)) return res.message;
   /* #12948: the panel's sentence is a claim about the whole range, so a range that was not watched to its end shows the server's. */
-  return claimBlockedBy(res, desc) || desc.emptyText;
-}
-
-/** The strip a hand-built panel draws for an empty reply: emptyHeadline()'s sentence, or the server's window sentence (#12948). */
-export function emptyHeadlineStrip(desc, res) {
-  const said = emptyHeadline(desc, res);
-  return said && said !== res.message && said !== desc.emptyText ? claimStrip(said) : emptyStrip(said || desc.emptyText);
+  return claimBlockedBy(res, desc) || (emptyCaveat(res) ? res.message : desc.emptyText);
 }
 
 /**
@@ -182,14 +178,20 @@ export function panelEmptyStrip(desc, res) {
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
-  /* #12948: a panel with its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
-  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ((desc.emptyWins && desc.emptyText) || desc.emptyLine) ? claimBlockedBy(res, desc) : null;
+  const noteShown = windowNoteShown(desc, res);
+  /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
+  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.offLine);
+  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
+  const setup = shortEmptyLine(res, extension);
+  const long = setup ? null : longEmptyLine(res, desc.emptyText, noteShown);
+  /* #12948: a panel that would say its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
+  const ownSentence = desc.emptyText && (desc.emptyWins || long) || desc.emptyLine;
+  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ownSentence ? claimBlockedBy(res, desc) : null;
   if (claim) return claimStrip(claim);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
-  if (desc.emptyLine && res.status === "empty" && !res.notHeld) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
-  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
-  return plainEmptyStrip(res, shortEmptyLine(res, extension));
+  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  return plainEmptyStrip(res, setup || long);
 }
 
 /** #12948: true for a strip that already says why the range is no all-clear, so the window note is not drawn a second time above it. */
@@ -1711,7 +1713,8 @@ function vizStat(data, desc) {
      which the descriptor's sentence is more informative than the tiles, so that is exactly when it wins; one
      key with a value still renders the tiles, and a descriptor with no emptyText (every stored view, and
      every SQL Server tile on the server page) falls through unchanged. */
-  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
+  /* `emptyStands`: the sentence is about these figures and not about the range, so where the data starts does not replace it. */
+  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return (!desc.emptyStands && dataClaimStrip(data, desc)) || emptyStrip(desc.emptyText);
   /* `hideWhenEmpty` drops a tile whose value is missing (and that has no sentence of its own to show instead): a panel
      of fifteen tiles, half of them dashes, said less than the seven that had a value. */
   const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))) && !(s.hideWhenDisplayEmpty && typeof s.display === "function" && s.display(data) == null));
@@ -1723,7 +1726,7 @@ function vizStat(data, desc) {
     /* `display(data)` is a tile whose text is made from more than one field of the answer (the Alert setup tile says how many gaps there are). */
     /* #12948: `measuredKey` names the field that is false when nothing watched the range, so the figure is no measurement. */
     const unmeasured = s.measuredKey && getPath(data, s.measuredKey) === false;
-    const made = unmeasured ? "n/a" : typeof s.display === "function" ? s.display(data) : null;
+    const made = unmeasured ? "--" : typeof s.display === "function" ? s.display(data) : null;
     const found = made != null ? made : getPath(data, s.key);
     /* #7578: `nullAs` is the value a missing figure means when the read answered at all (Runnable %: no other request was running, so the share is 0). */
     const raw = found == null && s.nullAs != null ? s.nullAs : found;
@@ -1733,7 +1736,7 @@ function vizStat(data, desc) {
     const hasValue = raw != null || (why != null && why !== "");
     /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, a sentence
        that says why the value is missing, and text made by `display(data)` (an error message a touch screen could not read from a title) wrap instead. */
-    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore);
+    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore && !s.wrap);
     const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;

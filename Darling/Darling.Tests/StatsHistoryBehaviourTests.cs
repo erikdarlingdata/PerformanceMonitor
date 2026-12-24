@@ -66,7 +66,7 @@ public sealed class StatsHistoryBehaviourTests
         Assert.Equal("dbo.usp_Ship", q.GetProperty("procedure_name").GetString());
         Assert.Equal("24", q.GetProperty("hours").GetString());
         Assert.Equal(1, r.GetProperty("fetches").GetInt32());
-        Assert.Equal(new[] { "Avg Duration (ms)", "Avg CPU (ms)", "Duration (ms/s)", "Executions (per second)" },
+        Assert.Equal(new[] { "Avg Duration (ms)", "Avg CPU (ms)", "Duration (ms/sec)", "Executions (per second)" },
             r.GetProperty("options").EnumerateArray().Select(o => o.GetString()));
         Assert.DoesNotContain("reads", r.GetProperty("options").GetRawText(), System.StringComparison.OrdinalIgnoreCase);
 
@@ -97,8 +97,12 @@ public sealed class StatsHistoryBehaviourTests
         var q = r.GetProperty("query");
         Assert.Equal("0xABC", q.GetProperty("query_hash").GetString());
         Assert.Equal("Orders", q.GetProperty("database_name").GetString());
-        Assert.Equal(new[] { "avg_cpu_ms", "avg_elapsed_ms" }, r.GetProperty("chart")[0].GetProperty("series").EnumerateArray().Select(s => s.GetString()));
-        Assert.Equal(0, r.GetProperty("selects").GetInt32());
+        /* #12805: one metric at a time, the viewer's seven, and a pick holds over the redraw without a second read. */
+        Assert.Equal(new[] { "avg_cpu_ms" }, r.GetProperty("chart")[0].GetProperty("series").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(7, r.GetProperty("options").GetArrayLength());
+        Assert.Equal(new[] { "execution_count" }, r.GetProperty("afterPick").GetProperty("series").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal("execution_count", r.GetProperty("redrawnValue").GetString());
+        Assert.Equal(1, r.GetProperty("fetches").GetInt32());
     }
 
     /// <summary>#7586: on a page that has its own Query picker and chart, the History button selects the row there and opens nothing in the
@@ -154,7 +158,7 @@ public sealed class StatsHistoryBehaviourTests
         // reader can do neither). The panel states the width from the read's bucket fields instead.
         var r = Run("mcpAdviceNote");
         Assert.Equal(
-            new[] { "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." },
+            new[] { "Each point covers 1 hour." },
             r.GetProperty("notices").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(new[] { "Each point is one collection." }, r.GetProperty("queryNotices").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(
@@ -223,11 +227,13 @@ public sealed class StatsHistoryBehaviourTests
 
         foreach (var late in new[] { Note("lateProcedure"), Note("lateQuery") })
         {
-            Assert.Contains("starts 4.9 hours back, not the 24 the window asked for. The store holds nothing earlier in this window at this tier.", late);
+            Assert.Contains("starts 4.9 hours back.", late);
+            Assert.Contains("Short of the 24 hours asked for. The store holds nothing earlier in this window at this tier.", late);
             Assert.DoesNotContain("aged out", late);
         }
 
-        Assert.Contains("History starts 90 hours back, not the 168 the window asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
+        Assert.Contains("History starts 90 hours back.", Note("oldProcedure"));
+        Assert.Contains("Short of the 168 hours asked for. The earlier part has aged out of this tier, which keeps 4 days of data.", Note("oldProcedure"));
         Assert.Contains("The earlier part has aged out of this tier, which keeps 90 days of data.", Note("oldQuery"));
         Assert.EndsWith("The earlier part has aged out of this tier.", Note("oldQueryNoDays"));
     }
@@ -253,8 +259,8 @@ public sealed class StatsHistoryBehaviourTests
         var r = Run("tooltipRates");
 
         var msPerSecond = r.GetProperty("msPerSecond");
-        Assert.Equal(new[] { "0.17 ms/s", "0 ms/s", "200 ms/s" }, msPerSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
-        Assert.Equal(new[] { "0.0 ms/s", "0.2 ms/s", "0.4 ms/s" }, msPerSecond.GetProperty("ticks").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(new[] { "0.17 ms/sec", "0 ms/sec", "200 ms/sec" }, msPerSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(new[] { "0.0 ms/sec", "0.2 ms/sec", "0.4 ms/sec" }, msPerSecond.GetProperty("ticks").EnumerateArray().Select(s => s.GetString()));
 
         var perSecond = r.GetProperty("perSecond");
         Assert.Equal(new[] { "0.00028", "0", "4" }, perSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));

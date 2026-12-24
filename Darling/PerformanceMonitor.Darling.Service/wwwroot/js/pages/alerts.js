@@ -25,11 +25,11 @@
 
 import { countWord } from "../plain-text.js";
 import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emptyStrip, dataClaimStrip, plainEmptyStrip, noticeStrip, disclosure,
-         ALERT_STATE_LABELS, applyFormat, alertDeliveryState, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero } from "../util.js";
+         ALERT_STATE_LABELS, applyFormat, alertDeliveryState, alertValueText, parseUtc, localizeAlertDetail, rowsUnder, storeHash, NO_MESSAGE_TEXT_PREFIX, isStateZero, fmtStatusWord } from "../util.js";
 import { VIZ, reapplyGridSort, gridRowOf, gridRowShown } from "../panels.js";
 import { copyText } from "../grid-tools.js";
 import { pageRangePicker, windowResultOfSpec } from "../page-range.js";
-import { relativeSpec, specName } from "../time-range.js";
+import { relativeSpec } from "../time-range.js";
 import { mutePrefillParams } from "../mute-context.js";
 import { orderServers } from "../server-order.js";
 import { getSession, peekSession } from "../views-api.js";
@@ -47,9 +47,7 @@ const SEVERITY_RANK = { critical: 0, warning: 1, info: 2, resolution: 3 };
    its stored 0 shows as a dash, as the Viewer's grid does, not as "0.0". A nonzero value on such a row is a real measurement and
    stays a number. The rule is util.js's isStateZero, shared with the triage card and the notebook. The CSV export and the copy
    commands carry the same dash (copyValue), and the raw number on every other row. */
-function stateOrNumber(a, key) {
-  return isStateZero(a, key) ? "—" : applyFormat("num1", a[key]);
-}
+const bareNumber = (v) => applyFormat("num1", v);
 function stateOrRaw(a, key) {
   return isStateZero(a, key) ? "—" : a[key];
 }
@@ -57,11 +55,11 @@ function stateOrRaw(a, key) {
 const ALERT_COLUMNS = [
   { key: "alert_time", label: "Time", format: "time" },
   { key: "server_name", label: "Server" },
-  { key: "metric_name", label: "Metric" },
+  { key: "metric_name", label: "Alert Type" },
   { key: "severity", label: "Severity", sortValue: (a) => (a.severity == null ? null : (SEVERITY_RANK[a.severity] ?? 9)), render: (a) => severityCell(a) },
-  { key: "current_value", label: "Value", format: "num1", display: (a) => stateOrNumber(a, "current_value"), copyValue: (a) => stateOrRaw(a, "current_value") },
-  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => stateOrNumber(a, "threshold_value"), copyValue: (a) => stateOrRaw(a, "threshold_value") },
-  { key: "status", label: "Status", render: (a) => statusCell(a) },
+  { key: "current_value", label: "Value", format: "num1", display: (a) => alertValueText(a, "current_value", bareNumber), copyValue: (a) => stateOrRaw(a, "current_value") },
+  { key: "threshold_value", label: "Threshold", format: "num1", display: (a) => alertValueText(a, "threshold_value", bareNumber), copyValue: (a) => stateOrRaw(a, "threshold_value") },
+  { key: "status", label: "Channel", render: (a) => statusCell(a) },
   { key: "detail_text", label: "Detail", render: (a) => detailCell(a), copyValue: (a) => detailFullText(a) },
 ];
 
@@ -139,7 +137,7 @@ function muteCell(a) {
   const link = (text, params) => el("a", { href: storeHash("#/mute-rules") + buildQuery(params), text });
   return el("span", {}, [
     link("Mute this alert", mutePrefillParams(a)),
-    " · ",
+    ", ",
     link("Mute similar", { metric_name: a.metric_name }),
   ]);
 }
@@ -151,15 +149,15 @@ function muteCell(a) {
  * is what the map says about the name. The tone classes are the status cell's own. */
 const SEVERITY_TONE = { critical: "Critical", warning: "Warning", resolution: "Healthy", info: "Unknown" };
 const SEVERITY_SOURCE_TITLE = {
-  fired: "The tier this alert fired at, read from the row",
-  metric_name: "Implied by the metric name; this row carries no fired tier",
+  fired: "The severity this alert fired at",
+  metric_name: "Implied by the metric name. This alert has no recorded severity",
 };
 
 function severityCell(a) {
   if (a.severity == null) return el("span", { class: "muted", text: "—" });
   return el("span", {
     class: "status-cell sev-" + (SEVERITY_TONE[a.severity] || "Unknown"),
-    text: String(a.severity),
+    text: fmtStatusWord(a.severity),
     title: SEVERITY_SOURCE_TITLE[a.severity_source] || null,
   });
 }
@@ -348,6 +346,8 @@ function detailBody(a, details, attached) {
   } else if (hasDetail) {
     body.push(el("div", { class: "detail-raw", text: shownDetail }));
   }
+  /* #12805: the Viewer's "Routing reason" row, not only the status cell's tooltip. */
+  if (a.routing_reason) body.push(el("div", { class: "detail-fields" }, [el("div", {}, [el("strong", { text: "Routing reason: " }), el("span", { text: a.routing_reason })])]));
   /* #7084 part 4: the analysis findings held back from paging because this engine alert was open (get_alert_details'
    * attached_findings, read when the row opened): each finding's time and story. */
   if (Array.isArray(attached) && attached.length > 0) {
@@ -531,10 +531,6 @@ export function trimAlertsToStart(alerts, startMs) {
     const d = parseUtc(a && a.alert_time);
     return d === null || d.getTime() >= startMs;
   });
-}
-
-function windowLabel() {
-  return specName(choices.spec).toLowerCase();
 }
 
 /* The server names list_servers reported on the last successful read; the picker keeps the chosen server in the
@@ -745,7 +741,7 @@ export async function renderAlerts(main) {
     el("h2", { text: "Alert History" }),
     meta,
     el("div", { class: "spacer" }),
-    el("div", { class: "range-control" }, [el("span", { text: "Range" }), rangePicker.node]),
+    el("div", { class: "range-control" }, [el("span", { text: "Time Range" }), rangePicker.node]),
     control("Rows", limitSel),
     control("Server", serverSel),
     el("label", { class: "range-control" }, [dismissedBox, el("span", { text: "Show dismissed" })]),
@@ -865,7 +861,7 @@ export function investigationRows(listData, reportsData) {
 /* One journal row as a line: time, event, actor and the reason when there is one. */
 function journalLine(j) {
   const when = parseUtc(j.event_time);
-  return [when ? when.toLocaleString() : String(j.event_time || ""), j.event, j.actor, j.reason].filter((x) => x != null && x !== "").join(" · ");
+  return [when ? when.toLocaleString() : String(j.event_time || ""), j.event, j.actor, j.reason].filter((x) => x != null && x !== "").join(", ");
 }
 
 /* The row's journal, read on the first expand for this request only. A failed read is not kept: opening it again asks again. */
@@ -891,7 +887,7 @@ function journalCell(r) {
 function buildInvestigationsPanel() {
   const box = el("div", {});
   const panel = el("details", { class: "disclosure investigations-panel" }, [
-    el("summary", { class: "disc-summary", text: "Investigations (agent requests, read only)" }),
+    el("summary", { class: "disc-summary", text: "Investigations" }),
     box,
   ]);
   const state = { panel, box, seq: 0 };
@@ -908,7 +904,7 @@ async function refreshInvestigations(state) {
   ]);
   if (seq !== state.seq) return;
   if (list.kind === "error" || list.kind === "empty") {
-    mount(state.box, list.kind === "error" ? errorStrip(list.message) : emptyStrip(list.message));
+    mount(state.box, list.kind === "error" ? errorStrip(list.message) : plainEmptyStrip(list));
     return;
   }
   const rows = investigationRows(list.data, reports.kind === "error" || reports.kind === "empty" ? null : reports.data);
@@ -933,7 +929,7 @@ async function refreshInvestigations(state) {
 export function emptyAlertsStrip(res) {
   const n = res.hints && Number(res.hints.dismissed_excluded_count);
   if (n > 0) return plainEmptyStrip(res, n + (n === 1 ? " alert in this range was dismissed, so it is hidden." : " alerts in this range were dismissed, so they are hidden.") + " Tick Show dismissed to see them.");
-  return emptyStrip(res.message);
+  return plainEmptyStrip(res);
 }
 
 async function refreshAlerts(state) {
@@ -953,8 +949,8 @@ async function refreshAlerts(state) {
     return;
   }
   /* #7945: the picked server is named as the Server picker names it (its display name), not by the raw value. */
-  const pickedServer = choices.server ? (serverNames.find((r) => r.name === choices.server) || { label: choices.server }).label : "fleet-wide";
-  state.meta.textContent = pickedServer + " · " + windowLabel();
+  const pickedServer = choices.server ? (serverNames.find((r) => r.name === choices.server) || { label: choices.server }).label : "";
+  state.meta.textContent = pickedServer;
   mount(state.noticeBox, []);
   if (res.kind === "error" || res.kind === "empty") {
     state.alerts = [];
@@ -991,7 +987,7 @@ function drawAlerts(state) {
   if (!rows.length) {
     state.tbody = null;
     state.rowMap = null;
-    mount(state.tableBox, q ? emptyStrip('No alerts match "' + state.filter.value + '".') : dataClaimStrip(state.answer) || emptyStrip("No alerts in this window."));
+    mount(state.tableBox, q ? emptyStrip('No alerts match "' + state.filter.value + '".') : dataClaimStrip(state.answer) || emptyStrip("No alerts recorded in this window"));
     return;
   }
 

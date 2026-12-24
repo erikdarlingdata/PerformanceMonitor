@@ -39,6 +39,8 @@ const noRangeEnd = util.activeRangeEnd("SRV1") ?? null;
 console.log(JSON.stringify({
   rangeEnd, otherServerEnd, noRangeEnd,
   dated, aurora,
+  runsOutShown: activity.PG_CAPACITY_COLUMNS.find((c) => c.key === "runs_out").display(dated[0]) === new Date(2027, 0, 3).toLocaleDateString(),
+  saysShown: activity.PG_CAPACITY_COLUMNS.find((c) => c.key === "says").display({ says: "Full on 2027-01-03." }) === "Full on " + new Date(2027, 0, 3).toLocaleDateString() + ".",
   nullUsed: usedColumn.display(aurora[0]),
   growth: activity.pgDatabaseGrowthRows(data({ volumes: [] })),
   chipValue: fleet.pgCapacityValue({ pg_capacity: { resource: "disk", name: "/data", date: "2027-01-03", days: 12 } }),

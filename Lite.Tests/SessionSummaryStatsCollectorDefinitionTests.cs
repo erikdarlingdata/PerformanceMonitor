@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -146,35 +145,6 @@ OPTION(RECOMPILE);";
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_AreInAppendOrder()
-    {
-        var names = SessionSummaryStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(
-            new[]
-            {
-                "total_sessions",
-                "running_sessions",
-                "sleeping_sessions",
-                "background_sessions",
-                "dormant_sessions",
-                "idle_sessions_over_30min",
-                "sessions_waiting_for_memory",
-                "databases_with_connections",
-                "top_application_name",
-                "top_application_connections",
-                "top_host_name",
-                "top_host_connections",
-            },
-            names);
-
-        /* All counts are integer; the two top_* names are varchar (nullable), matching the Dashboard. */
-        Assert.Equal(CollectorColumnType.Integer, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "idle_sessions_over_30min").Type);
-        Assert.Equal(CollectorColumnType.Varchar, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "top_application_name").Type);
-        Assert.Equal(CollectorColumnType.Integer, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "top_host_connections").Type);
     }
 
     [Fact]

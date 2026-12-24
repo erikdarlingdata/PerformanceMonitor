@@ -239,7 +239,7 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
         async Task<JsonElement> ReadAsync() => JsonDocument.Parse(
-            await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "qsA", 1, ServerName, 6, AsOf(OldEnd), ct)).RootElement;
+            await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "qsA", 1, ServerName, 6, AsOf(OldEnd), cancellationToken: ct)).RootElement;
 
         var before = await ReadAsync();
         Assert.Equal(1, before.GetProperty("points").GetArrayLength());
