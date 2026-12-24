@@ -249,11 +249,16 @@ w.git("merge", "-q", "-X", "ours", "-m", "resolve", "dev")
 r = w.start()
 check("a resolved conflict counts as a change of that file", {"TestA", "TestAB", "LiteA"} <= set(r["ran"]), True)
 
-w = after_first("moved-line")
-w.edit("pr", A, 5, "// line 5")
-w.edit("pr", A, 20, "// line 20\n// pr")
-r = w.start()
-check("the same added line at another place is a change", "TestA" in r["ran"], True)
+for dev_too in (False, True):
+    w = World(os.path.join(tmp_root.name, f"moved-line-{dev_too}"))
+    w.edit("pr", A, 5, "// line 5\n// added")
+    w.start()
+    w.finish("success")
+    w.write("pr", {A: "".join(f"// line {i}\n" + ("// added\n" if i == 20 else "") for i in range(40))})
+    if dev_too:
+        w.edit("dev", A, 35, "// dev")
+    r = w.start()
+    check(f"the same added line at another place is a change (dev changed the file too: {dev_too})", "TestA" in r["ran"], True)
 
 # --- a class with no good result runs -----------------------------------------------------------------------------
 r = after_first("no-result", results={"TestA": None}, conclusion="success").start()
@@ -276,7 +281,7 @@ check("a leg whose results hold no XML: its classes run", one_leg("no-xml", {"co
 check("an XML with errors: its classes run", one_leg("errors", {"files": {DARLING_XML: xml(D_ALL, errors=1)}})["ran"], D_RUN)
 check("a leg that failed with no failed test: its classes run",
       one_leg("silent", {"conclusion": "failure", "files": {DARLING_XML: xml(D_ALL)}})["ran"], D_RUN)
-check("a cancelled leg: its classes run", one_leg("leg-cancelled", {"conclusion": "cancelled", "files": {DARLING_XML: xml(D_ALL)}})["ran"], D_RUN)
+check("a cancelled leg: its classes run", one_leg("leg-cancelled", {"conclusion": "cancelled", "files": {DARLING_XML: xml({**D_ALL, "TestB": "Fail"})}})["ran"], D_RUN)
 check("a leg that ran into its time limit: its classes run",
       one_leg("leg-long", {"conclusion": "failure", "completed_at": "2026-11-05T10:38:00Z",
                            "files": {DARLING_XML: xml({**D_ALL, "TestB": "Fail"})}})["ran"], D_RUN)
@@ -397,7 +402,7 @@ def narrow(files=(A,), picked=None, **kw):
     return cp.narrow_repeat(rules, "dev", list(files), CATALOG, None, {**GOOD, **kw}, picked or PICKED)[0]
 
 
-check("the stand-in answer narrows", narrow()["darling_classes"], ["TestB"])
+check("the stand-in answer narrows", (narrow() or {}).get("darling_classes"), ["TestB"])
 check("a class both passed and failed runs", narrow(failed={"darling": ["TestA"], "lite": []}), None)
 check("a failed class the plan no longer picks still runs", narrow(failed={"darling": ["TestC"], "lite": []})["darling_classes"], ["TestB", "TestC"])
 check("a failed class the sources no longer hold: nothing is left out", narrow(failed={"darling": ["Removed"], "lite": []}), None)
