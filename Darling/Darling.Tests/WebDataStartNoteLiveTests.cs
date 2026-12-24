@@ -760,6 +760,8 @@ public sealed class WebDataStartNoteLiveTests
         "blocked_process_reports" => "blocked_process_report_xml = '<blocked-process-report/>'",
         "deadlocks" => "deadlock_graph_xml = '<deadlock/>'",
         "pg_deadlocks" => "deadlock_hash = 'x'",
+        /* Medium pressure: rows below it read as "no pressure", and that reply names its own watched range (#13021). */
+        "memory_pressure_events" => "memory_indicators_process = 2",
         "pg_log_events" => "raw_line_hash = 'x', severity = 'ERROR', family = 'error'",
         _ => null,
     };

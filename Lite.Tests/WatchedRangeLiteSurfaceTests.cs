@@ -692,7 +692,10 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         });
     }
 
-    /// <summary>#13021: the four Performance Trends charts. A watched range read after a stopped one gets its own look back.</summary>
+    /// <summary>
+    /// #13021: the four Performance Trends charts. A watched range read after a stopped one gets its own look back. The procedure chart draws
+    /// a measured zero at each logged run, so a range its collector ran in for a while keeps that line.
+    /// </summary>
     [Theory]
     [InlineData(Held)]
     [InlineData(Stopped)]
@@ -717,8 +720,9 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
                     var chart = (ScottPlot.WPF.WpfPlot)tab.FindName(name);
                     var card = (PerformanceMonitor.Ui.ChartPanel)chart.Parent;
                     var drawn = System.Linq.Enumerable.Any(chart.Plot.GetPlottables());
-                    if (card.IsEmpty == watched || drawn != watched
-                        || (!watched && !card.EmptyText.Contains(shape == Stopped ? "was watched" : "no run succeeded", StringComparison.Ordinal)))
+                    var line = watched || (name == "ProcDurationTrendChart" && shape == Stopped);
+                    if (card.IsEmpty == line || drawn != line
+                        || (!line && !card.EmptyText.Contains(shape == Stopped ? "was watched" : "no run succeeded", StringComparison.Ordinal)))
                     {
                         problems.Add($"{name} to {to:HH:mm}, drawn {drawn}, said: {card.EmptyText}");
                     }
