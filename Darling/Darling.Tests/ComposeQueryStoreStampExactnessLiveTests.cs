@@ -83,9 +83,10 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
         var compared = counter.Compared;
         var withRows = counter.WithRows;
         var stampText = counter.StampText;
+        var oracleRun = await QueryStoreRankedHarness.RunAsync(connection, QueryStoreRankedHarness.Parse(json), without, QueryStoreRankedHarness.Oracle, ct);
         foreach (var candidate in new[] { QueryStoreRankedHarness.Product, QueryStoreRankedHarness.Oracle })
         {
-            var result = await QueryStoreRankedHarness.CompareAsync(connection, json, withStamp, candidate, without, QueryStoreRankedHarness.Oracle, 0d, ct);
+            var result = await QueryStoreRankedHarness.CompareAsync(connection, json, withStamp, candidate, without, QueryStoreRankedHarness.Oracle, oracleRun, 0d, ct);
             compared++;
             withRows += result.OracleRows > 0 ? 1 : 0;
             Assert.True(result.Equal, $"{label} | {json}: {result.Difference}");
