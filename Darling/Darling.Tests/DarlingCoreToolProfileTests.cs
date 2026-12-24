@@ -154,6 +154,7 @@ public sealed class DarlingCoreToolProfileTests
     /// get_pg_index_gaps (#12137) takes the place of get_pg_wait_trend the same way: the trend is the wait profile as a series,
     /// and the wait reads beside it in the row already name the waits.
     /// get_pg_connections (#12769) takes the place of get_pg_io_trend the same way: the trend is the I/O stats read as a series.
+    /// get_pg_security_checks (#12816) takes the place of get_deadlock_trend: the trend counts the events get_deadlocks lists.
     /// </summary>
     private static readonly List<string> ExpectedClosure =
     [
@@ -175,7 +176,6 @@ public sealed class DarlingCoreToolProfileTests
         "get_database_config_changes",
         "get_database_sizes",
         "get_deadlock_detail",
-        "get_deadlock_trend",
         "get_deadlocks",
         "get_default_trace_events",
         "get_file_io_stats",
@@ -216,6 +216,7 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_query_duration_trend",
         "get_pg_replication_slots",
         "get_pg_replication_stats",
+        "get_pg_security_checks",
         "get_pg_sequence_capacity",
         "get_pg_server_config",
         "get_pg_server_config_changes",

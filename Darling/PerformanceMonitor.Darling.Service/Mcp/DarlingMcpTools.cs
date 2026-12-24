@@ -1735,9 +1735,9 @@ internal static class ToolRecommendations
         ["DEADLOCKS"] =
         [
             new("get_deadlocks", "Get recent deadlock events with victim info"),
-            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis"),
-            new("get_deadlock_trend", "Track deadlock frequency over time")
+            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis")
         ],
+        /* #12816: no get_deadlock_trend in the row above, because /core's tool set is full. It counts the events get_deadlocks lists. */
         ["SCH_M"] =
         [
             new("get_waiting_tasks", "See what's waiting on schema locks"),

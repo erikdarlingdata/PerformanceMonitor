@@ -126,6 +126,26 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.SecurityHbaNoPassword] =
+        [
+            new("get_pg_security_checks", "Each pg_hba.conf rule that uses trust, with its line number"),
+        ],
+        [PgTargetFactKeys.SecurityHbaClearPassword] =
+        [
+            new("get_pg_security_checks", "Each pg_hba.conf rule that uses password, with its line number"),
+        ],
+        [PgTargetFactKeys.SecurityPasswordEncryption] =
+        [
+            new("get_pg_security_checks", "The password_encryption check and how to fix it"),
+        ],
+        [PgTargetFactKeys.SecurityUnencryptedSessions] =
+        [
+            new("get_pg_security_checks", "The unencrypted sessions per database by user, application and client address"),
+        ],
+        [PgTargetFactKeys.SecurityPublicSchemaCreate] =
+        [
+            new("get_pg_security_checks", "Each database where PUBLIC can create in the public schema"),
+        ],
         [PgTargetFactKeys.ConfigHugePages] =
         [
             new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),

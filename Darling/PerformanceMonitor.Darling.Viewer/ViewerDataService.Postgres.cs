@@ -514,6 +514,14 @@ LIMIT 1";
     public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, null, cancellationToken);
 
+    /// <summary>Overview tab: the current security checks (#12816), the same read as <c>get_pg_security_checks</c>.</summary>
+    public Task<IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow>> GetPgSecurityChecksAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetLatestAsync(_dataSource, serverId, cancellationToken);
+
+    /// <summary>The databases the newest security check run did not read (#12816).</summary>
+    public Task<IReadOnlyList<string>> GetPgSecurityNotReadAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(_dataSource, serverId, cancellationToken);
+
     /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
     /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
     /// Null when no snapshot has been collected: an audit of nothing would read as a verdict.</summary>

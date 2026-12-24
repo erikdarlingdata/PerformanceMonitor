@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -323,6 +324,7 @@ public partial class ViewerServerTab
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
             Section("schema changes", PgSchemaChangesNote, () => LoadPgSchemaChangesAsync(startUtc, endUtc, timer), PgSchemaChangesGrid),
+            Section("security checks", PgSecurityChecksNote, () => LoadPgSecurityChecksAsync(timer), PgSecurityChecksGrid),
             Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
@@ -566,6 +568,48 @@ public partial class ViewerServerTab
         var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
         return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
     }
+
+    /// <summary>#12816: the current security checks, not windowed. A store that does not have the table yet leaves the grid empty.</summary>
+    private async Task LoadPgSecurityChecksAsync(ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_security_checks"))
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, PanelNote("pg_security_checks", 0, string.Empty));
+            return;
+        }
+
+        IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow> rows;
+        try
+        {
+            rows = await Timed(timer, "PostgreSQL security checks read", _dataService.GetPgSecurityChecksAsync(_server.ServerId));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, "Update the collector service to see security checks.");
+            return;
+        }
+
+        ClientStep(timer, "PostgreSQL security checks grid build", () => PgSecurityChecksGrid.ItemsSource = rows.Select(PgDisplay.SecurityCheck).ToList());
+        if (rows.Count > 0)
+        {
+            var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            return;
+        }
+
+        var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+        var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
+        ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
+    internal static (string Short, string Full) SecurityChecksEmptyText(string serverName, string? status, string? error, DateTime? atUtc) =>
+        status is null ? (PgSecurityCheckText.NoRunYet, PgSecurityCheckText.NoRunYet)
+        : status == "SUCCESS" ? ("The last security check stored no rows.", PgSecurityCheckText.LastRunDetail(status, error, atUtc))
+        : (PgSecurityCheckText.LastRunFailed,
+            CollectorOutcomeNote(serverName, "pg_security_checks", status, error, atUtc) ?? PgSecurityCheckText.LastRunDetail(status, error, atUtc));
 
     /// <summary>
     /// The logging-settings audit (#6387), the same judgment as <c>get_pg_logging_audit</c>. Takes no window.

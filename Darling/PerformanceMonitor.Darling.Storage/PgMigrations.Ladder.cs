@@ -1426,5 +1426,7 @@ END $$;";
         new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
         /* V402 (#12809): PostgreSQL schema change tracking, three new tables. Nothing existing is altered, so a rollback reads nothing differently. */
         new Migration(PgSchemaChangesTable.Version, "pg-schema-changes", PgSchemaChangesTable.MigrationSql),
+        /* V403 (#12816): collect.pg_security_checks, a new table, so a rollback reads nothing differently. */
+        new Migration(PgSecurityChecksTable.Version, "pg-security-checks", PgSecurityChecksTable.MigrationSql),
     };
 }

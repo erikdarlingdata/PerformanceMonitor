@@ -191,6 +191,10 @@ export function panelEmptyStrip(desc, res) {
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
   if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  /* #12816: `notYetLine` is for a collector with no logged run and `lastRunFailedLine` for one whose last run failed. */
+  const why = res.status === "unavailable" && res.hints ? res.hints.reason : null;
+  if (desc.lastRunFailedLine && why === "last_run_failed") return plainEmptyStrip(res, desc.lastRunFailedLine);
+  if (desc.notYetLine && why === "no_run") return plainEmptyStrip(res, desc.notYetLine);
   return plainEmptyStrip(res, setup || long);
 }
 
