@@ -137,6 +137,31 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.Equal(new[] { -1 }, reached.ToArray());
     }
 
+    /// <summary>#13074: the metric box's first selection, raised while the tab is built, starts no chart update. A change the user makes draws the chart.</summary>
+    [Fact]
+    public void TheWaitStatsMetricBox_StartsAChartUpdate_OnlyOnceTheChartExists()
+    {
+        int runsWhenBuilt = -1, runsWhenChanged = -1;
+        var redrawn = false;
+        RunThemed(() =>
+        {
+            using var store = new FastFailingStore();
+            var tab = NewTab(store, postgres: false, "metric-box");
+            var chart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var runs = typeof(ViewerServerTab).GetField("_waitStatsPickerGen", Instance)!;
+            runsWhenBuilt = (int)runs.GetValue(tab)!;
+            var plotWhenBuilt = chart.Plot;
+            ((ComboBox)tab.FindName("WaitStatsMetricCombo")).SelectedIndex = 1;
+            runsWhenChanged = (int)runs.GetValue(tab)!;
+            redrawn = !ReferenceEquals(plotWhenBuilt, chart.Plot) && chart.Plot.GetPlottables().Any();
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal((0, 1), (runsWhenBuilt, runsWhenChanged));
+        /* An update starts the chart over on a new plot. */
+        Assert.True(redrawn, "the change did not draw the chart");
+    }
+
     /// <summary>The first refresh of a tab never laid out reads the store and stamps "refreshed" in the status line.</summary>
     [Fact]
     public async Task TheFirstRefresh_OfATabNeverLaidOut_ReadsTheStore_AndStampsRefreshed()

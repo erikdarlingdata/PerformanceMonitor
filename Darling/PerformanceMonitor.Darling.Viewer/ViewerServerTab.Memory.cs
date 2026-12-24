@@ -106,7 +106,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
         await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
         await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count));
-        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc);
+        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc, timer);
         ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
 
         /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
@@ -581,14 +581,14 @@ public partial class ViewerServerTab
     /// A pressure chart with no bar says how much of its range was watched (#13021). An engine gap answers first, and the banner does not
     /// repeat the sentence.
     /// </summary>
-    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc)
+    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         if (PressureRowsDrawn(rows).Count > 0 || MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible)
         {
             return;
         }
 
-        var unwatched = await UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc);
+        var unwatched = await Timed(timer, "Memory pressure watched range read", UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
         /* A newer load words its own chart. */
         if (unwatched is null || !ReferenceEquals(rows, _pressureRowsShown))
         {

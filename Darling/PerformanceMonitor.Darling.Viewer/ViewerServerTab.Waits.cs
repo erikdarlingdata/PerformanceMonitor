@@ -161,6 +161,9 @@ public partial class ViewerServerTab
 
     private void WaitStatsMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        /* #13074: the markup's SelectedIndex raises this while the tab is still loading, before the chart exists. The first load draws it. */
+        if (WaitStatsChart is null) return;
+
         _ = UpdateWaitStatsChartFromPickerAsync();
     }
 
@@ -183,7 +186,7 @@ public partial class ViewerServerTab
             () => PickerRefreshCoalescer.SignatureOf(_waitTypeItems.Where(i => i.IsSelected).Select(i => i.DisplayName)))).Request();
     }
 
-    /* The metric box raises its first change before any read: until the list is read, an empty list says nothing about the range. */
+    /* Until the list is read, an empty list says nothing about the range. */
     private bool _waitTypeListLoaded;
 
     private async Task UpdateWaitStatsChartFromPickerAsync(ViewerLoadTimer? timer = null)

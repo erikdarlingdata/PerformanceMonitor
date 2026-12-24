@@ -135,6 +135,9 @@ public partial class ServerTab : UserControl
 
     private void WaitStatsMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        /* #13074: the markup's SelectedIndex raises this while the tab is still loading, before the chart exists. The first load draws it. */
+        if (WaitStatsChart is null) return;
+
         _ = UpdateWaitStatsChartFromPickerAsync();
     }
 

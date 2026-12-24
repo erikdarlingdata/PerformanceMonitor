@@ -403,14 +403,25 @@ public partial class ViewerServerTab
 
     private const string ProcedureStatsEmptyText = "No procedure executions in the selected time window.";
 
+    /* #13050: what the empty Top Procedures grid was told of its range, so the strip above it does not ask again. Null when the grid has rows. */
+    private (DateTime StartUtc, DateTime EndUtc, bool ReadRaw, string? Sentence)? _procStatsGridNote;
+
     /// <summary>#12948: an empty grid says so when no run in the range succeeded.</summary>
     private async Task SetProcedureStatsEmptyTextAsync(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            return;
+        }
+
+        _procStatsGridNote = null;
         if (read.Rows.Count == 0)
         {
-            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw: read.Tier == "raw");
+            var readRaw = read.Tier == "raw";
+            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw);
             if (mine.IsNewest)
             {
+                _procStatsGridNote = (startUtc, endUtc, readRaw, claim);
                 EmptyState.SetText(ProcedureStatsGrid, claim ?? ProcedureStatsEmptyText);
             }
         }
@@ -830,16 +841,17 @@ public partial class ViewerServerTab
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
+        var gridNamesStart = false;
         if (read.Rows.Count == 0)
         {
-            EmptyState.SetText(QueryStoreRegressionsGrid,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw")
-                ?? (floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null)
-                ?? QueryStoreRegressionsEmptyText);
+            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw");
+            var afterRange = floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null;
+            gridNamesStart = claim is null && afterRange is not null;
+            EmptyState.SetText(QueryStoreRegressionsGrid, claim ?? afterRange ?? QueryStoreRegressionsEmptyText);
         }
 
         ShowQueryStoreRegressionsRows(read);
-        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
+        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc, gridNamesStart);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
@@ -974,13 +986,15 @@ public partial class ViewerServerTab
     /// <param name="probe">The grid's data-start probe, started beside its read.</param>
     /// <param name="startUtc">The start of the RANGE the grid just drew (not of its baseline).</param>
     /// <param name="endUtc">The end of that range.</param>
-    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
+    /// <param name="gridNamesStart">The empty grid already says the data starts after the range, so the banner does not repeat it (#13075).</param>
+    internal static async Task ShowQueryStoreRegressionsDataStartAsync(
+        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc, bool gridNamesStart = false)
     {
         var since = await DataStartOrNullAsync(probe, "Query Store Regressions");
         if (QueryStoreRegressionsStartAfterRangeText(since, endUtc) is { } afterRange)
         {
             banner.Text = afterRange;
-            banner.Visibility = Visibility.Visible;
+            banner.Visibility = gridNamesStart ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
 
@@ -1106,8 +1120,10 @@ public partial class ViewerServerTab
     /// <summary>#13021: how much of an empty window <paramref name="collectorName"/> watched, or null when it watched it all.</summary>
     private async Task<string?> ReadRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, ViewerLoadTimer? timer)
     {
-        var sentence = await Timed(timer, "watched range read",
-            _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current));
+        var sentence = collectorName == "procedure_stats" && _procStatsGridNote is { } grid && (grid.StartUtc, grid.EndUtc, grid.ReadRaw) == (startUtc, endUtc, readRaw)
+            ? grid.Sentence
+            : await Timed(timer, "watched range read",
+                _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current));
         _stripRangeNote = (collectorName, startUtc, endUtc, sentence);
         return sentence;
     }
@@ -1304,7 +1320,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow;
 
     /// <summary>
     /// #8541: follows the Query Store panel saying its window is empty. It asks the store why
