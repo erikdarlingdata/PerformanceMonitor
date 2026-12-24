@@ -25,7 +25,8 @@ internal record PgConfigRecommendation(
     string Status,
     string Recommendation,
     double? ThresholdLineage,
-    string? ObjectName)
+    string? ObjectName,
+    string? SuggestedValue = null)
 {
     /// <summary>The status as the Viewer grid shows it. <see cref="Status"/> is the reply's value.</summary>
     public string StatusText => Status == "not_applicable" ? "not applicable" : Status;
@@ -48,6 +49,7 @@ internal record PgConfigRecommendation(
             setting = Setting,
             fact_key = FactKey,
             current_value = CurrentValue,
+            suggested_value = SuggestedValue,
             status = Status,
             recommendation = Recommendation,
             threshold_lineage = ThresholdLineage
@@ -57,6 +59,7 @@ internal record PgConfigRecommendation(
             setting = Setting,
             fact_key = FactKey,
             current_value = CurrentValue,
+            suggested_value = SuggestedValue,
             status = Status,
             recommendation = Recommendation,
             threshold_lineage = ThresholdLineage,
@@ -71,6 +74,7 @@ internal static class PgConfigAuditRows
     public static List<PgConfigRecommendation> Build(IReadOnlyList<Fact> facts, bool isAurora)
     {
         var factsByKey = facts.ToFactLookup();
+        var suggestions = PgConfigSizing.Suggest(factsByKey);
 
         /* By KEY prefix, not source: the CONFIG_PG_* family lives on three sources. A list, because the per-table
            autovacuum check repeats its key. */
@@ -89,6 +93,10 @@ internal static class PgConfigAuditRows
 
                 var settingName = PgTargetFactKeys.ConfigPgSettingName(fact.Key) ?? fact.Key;
                 var currentValue = FormatConfigPgValue(fact);
+                var suggestion = notApplicable ? null : suggestions.GetValueOrDefault(fact.Key);
+                var suggested = suggestion?.Text;
+                /* Out of range with no value: the sentence says what blocks the change. */
+                var hasSuggestion = suggested is not null || suggestion?.OutOfRange == true;
 
                 return new PgConfigRecommendation(
                     Setting: settingName,
@@ -96,17 +104,19 @@ internal static class PgConfigAuditRows
                     CurrentValue: currentValue,
                     Status: notApplicable ? "not_applicable"
                         : fact.Severity >= 0.5 ? "warning"
-                        : fact.Severity > 0 ? "review"
+                        : fact.Severity > 0 || hasSuggestion ? "review"
                         : "ok",
-                    /* #7447: a severity 0 row states the setting and value only. checkpoint_timeout gets the Aurora sentence by
+                    /* #7447: a severity 0 row with no suggestion states the setting and value only. checkpoint_timeout gets the Aurora sentence by
                        KEY, not by the stamp, because its advice block has no Aurora arm. */
                     Recommendation: PgConfigAuditText.Compose(
                         fact, settingName, currentValue, advice, notApplicable,
-                        isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout),
+                        isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout,
+                        hasSuggestion: hasSuggestion),
                     /* The fact's own stamp: 0 = chosen bar, 1 = measured. Absent is normal for config facts (the bar is
                        PostgreSQL's default). */
                     ThresholdLineage: fact.Metadata.TryGetValue("threshold_lineage", out var lineage) ? lineage : null,
-                    ObjectName: fact.ObjectName);
+                    ObjectName: fact.ObjectName,
+                    SuggestedValue: suggested);
             })
             .ToList();
     }

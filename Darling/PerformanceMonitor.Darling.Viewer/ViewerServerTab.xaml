@@ -5024,6 +5024,7 @@
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
                             <DataGridTextColumn Header="Current" Binding="{Binding CurrentValue}" Width="140"/>
+                            <DataGridTextColumn Header="Suggested" Binding="{Binding SuggestedValue}" Width="140"/>
                             <DataGridTextColumn Header="Table" Binding="{Binding ObjectName}" Width="180"/>
                             <DataGridTextColumn Header="Why" Binding="{Binding Recommendation}" MinWidth="300" Width="*">
                                 <DataGridTextColumn.ElementStyle>
