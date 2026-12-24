@@ -33,7 +33,7 @@ public sealed class McpRingBufferLossToolTests : IDisposable
     private const string ServerName = "RingBufferLossServer";
     private const string AsOf = "2026-09-10T12:00:00Z";
     private const string LossNote = "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
-    private const string RestartNote = "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
+    private const string UncountedNote = "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
     private static readonly DateTime Anchor = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
     private readonly int _serverId;
@@ -286,16 +286,16 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         Assert.Contains("lost", message, StringComparison.Ordinal);
     }
 
-    /* #13034: a session that only restarted counted no loss, so nothing says "lost", and the span it could not count still bars the all-clear. */
+    /* #13034: a run that met another capture session counted no loss, so nothing says "lost" or claims a restart, and its span still bars the all-clear. */
     [Fact]
-    public async Task EmptyWindow_WithOnlyARestart_SaysRestartedAndNeitherLostNorAllClear()
+    public async Task EmptyWindow_WithOnlyAnUncountedRun_SaysNeitherLostNorAllClear()
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDeadlockAsync(Anchor.AddDays(-3));
         await SeedBlockedReportAsync(Anchor.AddDays(-3));
         for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
         {
-            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), minutes == 120 ? RestartNote : null);
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), minutes == 120 ? UncountedNote : null);
             await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), null);
         }
 
@@ -310,7 +310,8 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
             Assert.DoesNotContain("hints.ring_buffer_loss", message, StringComparison.Ordinal);
             Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
-            Assert.Contains("restarted", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("session restarted", message, StringComparison.Ordinal);
+            Assert.Contains("different capture session", message, StringComparison.Ordinal);
         }
     }
 

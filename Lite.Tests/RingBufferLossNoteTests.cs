@@ -244,7 +244,7 @@ public sealed class RingBufferLossNoteTests
         Assert.Contains("found by the runs between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note, StringComparison.Ordinal);
     }
 
-    /* #13034: only a counted eviction or drop is a loss. A restart alone names the restart and its run's time. */
+    /* #13034: only a counted eviction or drop is a loss. An uncounted run alone says which run met another session, and claims no restart. */
     [Theory]
     [InlineData(false, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
     [InlineData(false, "ring_buffer_loss_unknown=1")]
@@ -262,9 +262,22 @@ public sealed class RingBufferLossNoteTests
 
         Assert.Equal(lost, claim.Contains("lost", StringComparison.Ordinal));
         Assert.Equal(lost, claim.Contains("incomplete", StringComparison.Ordinal));
-        Assert.Equal(!lost, claim.Contains("restarted", StringComparison.Ordinal));
-        Assert.Equal(!lost, claim.Contains("2026-09-10 09:00", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("different capture session", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("2026-09-10 09:00:00 UTC", StringComparison.Ordinal));
         Assert.DoesNotContain("hints.", claim, StringComparison.Ordinal);
+    }
+
+    /* #13034: the blocked process and deadlock collectors can meet the new session in the same second, which is one time and not a range. */
+    [Fact]
+    public void Claim_TwoRunsAtOneTime_GivesTheTimeOnce()
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var one = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60") });
+
+        var claim = RingBufferLossAnswer.Claim(RingBufferLossAnswer.Combine(one, one)!.Value);
+
+        Assert.Equal(2, claim.Split("2026-09-10 09:00").Length);
+        Assert.Contains("2 collector runs", claim, StringComparison.Ordinal);
     }
 
     [Fact]

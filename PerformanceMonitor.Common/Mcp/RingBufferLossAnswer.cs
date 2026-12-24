@@ -30,8 +30,8 @@ public static class RingBufferLossAnswer
         "the ring buffer lost events before they were collected, so the window is incomplete and finding nothing does not mean nothing happened";
 
     /// <summary>
-    /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it names the
-    /// session restart and the span that could not be counted (#13034). The times are the runs that found the restart.
+    /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
+    /// what those runs know: they met another capture session than the run before (#13034). The times are those runs' own.
     /// </summary>
     public static string Claim(RingBufferLossNote.LossWindow loss)
     {
@@ -40,23 +40,23 @@ public static class RingBufferLossAnswer
             return LostEventsClaim;
         }
 
-        var inv = CultureInfo.InvariantCulture;
+        const string causes = "(restarted, created again, or on another replica), so events in between could not be counted and some may be missing";
+        var first = Stamp(loss.FirstLossUtc);
+        var last = Stamp(loss.LastLossUtc);
         if (loss.UnknownRuns > 1)
         {
-            return string.Format(
-                inv,
-                "a capture session had restarted before {0:N0} collector runs (from {1:yyyy-MM-dd HH:mm} to {2:yyyy-MM-dd HH:mm} UTC), so events in the span before each of those runs could not be counted and some may be missing",
-                loss.UnknownRuns, loss.FirstLossUtc, loss.LastLossUtc);
+            var when = first == last ? "at " + first : "between " + first + " and " + last;
+            return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found a different capture session than the run before " + causes;
         }
 
         var span = RingBufferLossNote.TryParse(loss.NewestNote, out var newest) && newest.WindowSeconds > 0
-            ? "in the " + RingBufferTruncationNote.FormatAge(newest.WindowSeconds)
-            : "shortly";
-        return string.Format(
-            inv,
-            "the capture session restarted {0} before the collector run at {1:yyyy-MM-dd HH:mm} UTC, so events in that span could not be counted and some may be missing",
-            span, loss.LastLossUtc);
+            ? ", " + RingBufferTruncationNote.FormatAge(newest.WindowSeconds) + " earlier"
+            : "";
+        return "the collector run at " + last + " found a different capture session than the run before it" + span + " " + causes;
     }
+
+    /* With seconds and " UTC", the web page shows the time in the reader's own zone. */
+    private static string Stamp(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
 
     /// <summary><see cref="Claim"/> as a sentence of its own.</summary>
     public static string ClaimSentence(RingBufferLossNote.LossWindow loss)
