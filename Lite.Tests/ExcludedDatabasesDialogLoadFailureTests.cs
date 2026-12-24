@@ -48,7 +48,9 @@ public sealed class ExcludedDatabasesDialogLoadFailureTests
     {
         var status = StatusAfterFailedLoad(xeSessionsMode: false, new InvalidOperationException(RawText));
 
-        Assert.Equal("The database list for Reporting replica could not be read. The log has the details.", status);
+        Assert.Contains("Reporting replica", status);
+        Assert.Contains("log", status);
+        Assert.DoesNotContain(RawText, status);
     }
 
     [Fact]

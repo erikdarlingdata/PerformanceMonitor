@@ -35,6 +35,36 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// What an empty surface of a capture-session collector says in place of <paramref name="ownText"/>, or null to keep it (#13066): the
+    /// watched-range sentence alone, else <see cref="LossSentenceAsync"/>.
+    /// </summary>
+    internal async Task<string?> UnwatchedOrLossAsync(
+        int serverId, string collectorName, string? orCollectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        (await JudgeWatchedRangeAsync(serverId, collectorName, orCollectorName, startUtc, endUtc, formatTime)).Sentence
+            ?? await LossSentenceAsync(serverId, collectorName, ownText, startUtc, endUtc, formatTime);
+
+    /// <summary>
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
+    /// A failed read is logged and gives null.
+    /// </summary>
+    internal async Task<string?> LossSentenceAsync(
+        int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+    {
+        var cancel = ViewerReadScope.Effective(default);
+        try
+        {
+            var loss = await CollectorLossReader.ReadAsync(
+                _dataSource, serverId, collectorName, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel);
+            return loss is { } window ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime) : null;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The {collectorName} lost-events read failed | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The "No Block Chain" message. A range with no blocking rows that neither blocking collector watched says so (#13021). A range with
     /// rows keeps the plain text, because the sentence says nothing was found.
     /// </summary>
@@ -43,7 +73,7 @@ public sealed partial class ViewerDataService
         var unwatched = pairRows > 0
             ? null
             : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence;
-        return $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+        return $"No reconstructable blocking chain for SPID {spid} in this window.\n\n" +
             (unwatched ?? "The session may not have been blocked (or blocking) in any captured blocked-process " +
                 "report or DMV blocking snapshot in this window.");
     }

@@ -91,7 +91,7 @@ public sealed class LiteRecommendationsReader
     /// reflects the current batch. No-op for a single card.
     /// </summary>
     private static void AppendCoFired(List<LiteRecommendationItem> items) =>
-        RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
+        RecommendationCardCore.AppendCoFired(items, it => it.CoFiredTitle, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
     /// Keeps only the most-recent analysis run's findings, because <see cref="FindingStore.GetRecentFindingsAsync"/> returns
@@ -130,13 +130,15 @@ public sealed class LiteRecommendationsReader
         // with the static block as the fallback for legacy findings. StoryText now holds advice
         // JSON, never the old (always-empty) story prose, so it is no longer a Title/text fallback.
         var advice = FactAdvice.GetComposedForFinding(finding);
+        var title = RecommendationCardCore.TitleFor(finding);
 
         return new LiteRecommendationItem
         {
             Severity = SeverityBand(finding.Severity),
             RawSeverity = finding.Severity,
             Database = string.IsNullOrEmpty(finding.DatabaseName) ? null : finding.DatabaseName,
-            Title = RecommendationCardCore.TitleFor(finding),
+            Title = title,
+            CoFiredTitle = RecommendationCardCore.CoFiredTitleFor(finding, title),
             AdviceText = ComposeAdvice(advice),
             // Persisted-action render is the PRIMARY source (mirrors the Darling viewer); the live
             // drill-down generator is only a fallback when no action was persisted (see class remarks).

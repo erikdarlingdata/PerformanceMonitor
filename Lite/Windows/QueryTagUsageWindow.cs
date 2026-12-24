@@ -12,6 +12,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Services;
 
@@ -28,13 +31,18 @@ public sealed class QueryTagUsageWindow : Window
     private readonly List<(int Id, string Name)> _fleet;
     private readonly PerformanceMonitor.Analysis.Baselines.ServerClock _clock;
     private readonly ComboBox _scope = new() { Width = 130, Margin = new Thickness(0, 0, 8, 0) };
-    private readonly ComboBox _hours = new() { Width = 110, Margin = new Thickness(0, 0, 8, 0) };
+    private readonly TimeRangePicker _range = new() { Margin = new Thickness(0, 0, 8, 0) };
     private readonly ComboBox _tag = new() { Width = 220, Margin = new Thickness(0, 0, 8, 0) };
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
     private readonly StackPanel _tables = new();
 
+    internal StackPanel TablesPanel => _tables;
+    internal string MessageText => _message.Text;
+
     internal const string NoTagsMessage = PerformanceMonitor.Common.QueryTagUsageLabels.NoTagsWindowMessage;
     private List<QueryTagRow> _tags = [];
+    private bool _loading;
+    private readonly Dictionary<int, DateTime?> _dataStarts = [];
     private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
 
     public QueryTagUsageWindow(LocalDataService data, (int Id, string Name) here, List<(int Id, string Name)> fleet, PerformanceMonitor.Analysis.Baselines.ServerClock clock)
@@ -43,7 +51,7 @@ public sealed class QueryTagUsageWindow : Window
         _data = data;
         _here = here;
         _fleet = fleet;
-        Title = "Resource use by query tag";
+        Title = "Query Tag Usage";
         Width = 900;
         Height = 650;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -52,15 +60,15 @@ public sealed class QueryTagUsageWindow : Window
 
         _scope.ItemsSource = new[] { "This server", "All servers" };
         _scope.SelectedIndex = 0;
-        _hours.ItemsSource = new[] { "Last 1 hour", "Last 24 hours", "Last 7 days" };
-        _hours.SelectedIndex = 1;
+        _range.ZoneProvider = () => ServerTimeHelper.CurrentDisplayZone;
+        _range.Value = TimeRangePresets.Find("1d")!;
         _tag.ItemsSource = new[] { QueryTagGrid.AllChoice };
         _tag.SelectedIndex = 0;
         var refresh = new Button { Content = "Refresh", Padding = new Thickness(10, 3, 10, 3) };
         refresh.Click += async (_, _) => await LoadAsync();
 
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-        foreach (var element in new UIElement[] { _scope, _hours, _tag, refresh })
+        foreach (var element in new UIElement[] { _scope, _range, _tag, refresh })
         {
             bar.Children.Add(element);
         }
@@ -74,28 +82,84 @@ public sealed class QueryTagUsageWindow : Window
         Content = root;
 
         _scope.SelectionChanged += async (_, _) => await LoadAsync();
-        _hours.SelectionChanged += async (_, _) => await LoadAsync();
+        _range.RangeChanged += async (_, _) => await LoadAsync();
         _tag.SelectionChanged += async (_, _) => await LoadAsync();
         Loaded += async (_, _) => await LoadAsync();
     }
 
-    private Task LoadAsync() => _reads.ReadNewestAsync(ReadAsync, Draw, ex => _message.Text = $"Could not read resource use by tag: {ex.Message}");
+    /// <summary>Loads the tables, then the picker's note of where the stored data starts. A choice made while a load runs is read by that load.</summary>
+    private async Task LoadAsync()
+    {
+        if (_loading)
+        {
+            await LoadTablesAsync();
+            return;
+        }
 
-    private async Task<(QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers)> ReadAsync()
+        _loading = true;
+        try
+        {
+            await LoadTablesAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        await ShowDataStartAsync();
+    }
+
+    /// <summary>The picker's note of where the stored data starts. Read after the tables, once per server, and a failed read only leaves the note out.</summary>
+    private async Task ShowDataStartAsync()
+    {
+        var picked = _scope.SelectedIndex;
+        try
+        {
+            var servers = picked == 1 ? _fleet : [_here];
+            foreach (var server in servers)
+            {
+                if (!_dataStarts.ContainsKey(server.Id))
+                {
+                    _dataStarts[server.Id] = await Task.Run(() => _data.GetOldestRetainedAsync(server.Id));
+                }
+            }
+
+            if (_scope.SelectedIndex == picked)
+            {
+                _range.DataStartUtc = servers.Select(s => _dataStarts[s.Id]).Min();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _range.DataStartUtc = null;
+        }
+    }
+
+    internal Task LoadTablesAsync() => _reads.ReadNewestAsync(ReadAsync, Draw, DrawError);
+
+    /// <summary>#12805: old figures never sit under an error.</summary>
+    private void DrawError(Exception ex)
+    {
+        _message.Text = $"Could not read resource use by tag: {ex.Message}";
+        _tables.Children.Clear();
+    }
+
+    private async Task<(QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, double RangeHours)> ReadAsync()
     {
         var allServers = _scope.SelectedIndex == 1;
-        var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
         var scope = allServers ? _fleet : [_here];
-        var end = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
+        var (start, until) = LiteTimeRange.BoundsOf(_range, 24, now);
+        var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
         /* #12948: several servers share no server clock, so an all-servers sentence takes local time (or UTC). */
         var mode = ServerTimeHelper.CurrentDisplayMode;
         var zone = ServerTimeHelper.DisplayZoneFor(allServers && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
         var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(
-            scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
-        return (data, scope, allServers);
+            scope.Select(s => s.Id).ToList(), start, until ?? now, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
+        return (data, scope, allServers, rangeHours);
     }
 
-    private void Draw((QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers) answer)
+    private void Draw((QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, double RangeHours) answer)
     {
         var data = answer.Data;
         if (_tag.Items.Count <= 1)
@@ -123,16 +187,56 @@ public sealed class QueryTagUsageWindow : Window
             filter = paths.Where(p => p.Value == picked).Select(p => (int?)p.Key).FirstOrDefault();
         }
 
-        Render(QueryTagUsageView.Build(data, answer.Scope, answer.AllServers, filter));
+        Render(QueryTagUsageView.Build(data, answer.Scope, answer.AllServers, filter, rangeHours: answer.RangeHours));
     }
 
-    private void Render(QueryTagUsageResult result)
+    /// <summary>#12805: the tag a row opens (its path, which is the tag picker's choice), or null for the untagged and total rows.</summary>
+    internal static string? TagToOpen(QueryTagUsageRow? row) => row?.Kind == "tag" ? row.Label : null;
+
+    private void OpenTagsFrom(DataGrid grid)
+    {
+        var style = new Style(typeof(DataGridRow), TryFindResource(typeof(DataGridRow)) as Style);
+        var tagRow = new DataTrigger { Binding = new System.Windows.Data.Binding("Kind"), Value = "tag" };
+        tagRow.Setters.Add(new Setter(ToolTipProperty, PerformanceMonitor.Common.QueryTagUsageLabels.ShowTagTooltip));
+        tagRow.Setters.Add(new Setter(CursorProperty, Cursors.Hand));
+        style.Triggers.Add(tagRow);
+        grid.RowStyle = style;
+
+        void Open(QueryTagUsageRow? row)
+        {
+            if (TagToOpen(row) is { } path && _tag.Items.Contains(path))
+            {
+                _tag.SelectedItem = path;
+            }
+        }
+
+        grid.MouseLeftButtonUp += (_, e) =>
+        {
+            var at = e.OriginalSource as DependencyObject;
+            while (at is Visual && at is not DataGridRow)
+            {
+                at = VisualTreeHelper.GetParent(at);
+            }
+
+            Open((at as DataGridRow)?.Item as QueryTagUsageRow);
+        };
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                Open(grid.CurrentItem as QueryTagUsageRow);
+            }
+        };
+    }
+
+    internal void Render(QueryTagUsageResult result)
     {
         _message.Text = result.Message ?? "Each table is its own source and is never added to another: the plan cache and Query Store count the same executions.";
         _tables.Children.Clear();
         foreach (var table in result.Tables)
         {
-            var title = new TextBlock { Text = table.Title + (table.Status == "ok" ? "" : $"  ({table.Status})"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) };
+            var title = new TextBlock { Text = table.Title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) };
             title.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             _tables.Children.Add(title);
             if (table.Message is not null && table.Status != "ok")
@@ -140,6 +244,22 @@ public sealed class QueryTagUsageWindow : Window
                 var why = new TextBlock { Text = table.Message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
                 why.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
                 _tables.Children.Add(why);
+            }
+
+            /* #12805: nothing tagged is one line, not an untagged row and a total that repeats it (the web page's untaggedOnly). */
+            var untaggedOnly = table.Status == "ok" && table.Rows is [{ Kind: "untagged" }, { Kind: "total" }];
+            if (untaggedOnly)
+            {
+                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
+                line.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
+                _tables.Children.Add(line);
+            }
+
+            /* #12805: an empty section, or one that is not served, is its heading and sentence, with no grid of zeros. */
+            if (untaggedOnly || table.Status is "empty" or "not_collected" or "unavailable")
+            {
+                AddNote(table.Note);
+                continue;
             }
 
             var grid = new DataGrid
@@ -156,13 +276,21 @@ public sealed class QueryTagUsageWindow : Window
                 });
             }
 
+            OpenTagsFrom(grid);
             _tables.Children.Add(grid);
-            if (table.Note is not null)
-            {
-                var note = new TextBlock { Text = table.Note, TextWrapping = TextWrapping.Wrap, FontSize = 11 };
-                note.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
-                _tables.Children.Add(note);
-            }
+            AddNote(table.Note);
         }
+    }
+
+    private void AddNote(string? text)
+    {
+        if (text is null)
+        {
+            return;
+        }
+
+        var note = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11 };
+        note.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
+        _tables.Children.Add(note);
     }
 }

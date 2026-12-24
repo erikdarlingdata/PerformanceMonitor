@@ -53,6 +53,13 @@ public partial class MainWindow
         finally { AdvancedWebAccessCheckBox.IsEnabled = !_storeUnavailable; }
     }
 
+    /* #12805: always shown; a read-only seat gets one sentence in the window. */
+    private void McpTokens_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dataService is null) return;
+        new McpTokensWindow(_dataService) { Owner = this }.ShowDialog();
+    }
+
     private async void WebAccessGroups_Click(object sender, RoutedEventArgs e)
     {
         if (_dataService is null) return;

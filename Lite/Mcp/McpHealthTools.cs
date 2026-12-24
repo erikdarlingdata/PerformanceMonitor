@@ -109,7 +109,7 @@ public sealed class McpHealthTools
             if (row is { DataState: DailySummaryDataState.Purged })
                 return McpHelpers.Status(
                     "unavailable",
-                    $"{row.SummaryDate:yyyy-MM-dd} is before {resolved.DisplayName}'s retention_horizon ({row.RetentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.",
+                    DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
                     {
                         summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -573,37 +573,22 @@ public sealed class McpHealthTools
                The verdict compares the collectors' combined execution demand (average duration amortized
                by cadence) against the minute the fastest cadence holds; heaviest_collectors names where
                the budget goes, which is the actionable half of the answer. */
-            var pressure = SweepPressureClassifier.Compute(
-                rows.Select(r => (r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.FrequencyMinutes)));
-            var heaviest = rows
-                .Where(r => r.FrequencyMinutes > 0 && r.AvgDurationMs > 0)
-                .OrderByDescending(r => r.AvgDurationMs / r.FrequencyMinutes)
-                .Take(3)
-                .Select(r => new
-                {
-                    collector = r.CollectorName,
-                    avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-                    p95_duration_ms = Math.Round(r.P95DurationMs, 0),
-                    max_duration_ms = Math.Round(r.MaxDurationMs, 0),
-                    frequency_minutes = r.FrequencyMinutes,
-                    /* #4938: the run time beside the shipped cadence it replaces for a daily collector; null when the
-                       collector has none. */
-                    run_at = runTimeReadings.TryGetValue(r.CollectorName, out var heaviestRunTime) ? heaviestRunTime.RunAt : null,
-                    /* #2446: the ranking key said out loud, beside the single-run cost it is derived from.
-                       The list still ranks by amortized contribution, because that is what explains
-                       busy_percent — but an operator reading it to find the collector that overran a body
-                       was reading the wrong column with nothing on the row to say so. */
-                    amortized_ms_per_minute = Math.Round(r.AvgDurationMs / r.FrequencyMinutes, 0),
-                    /* #2460: "% of the budget PER RUN" now comes from the run that actually costs
-                       something — PeakRunMs, the p95 floored at the mean — rather than from a mean that
-                       on a bimodal collector describes no run at all. It is the same number the peak
-                       cycle charges this collector, so the column and the cycle reconcile by hand;
-                       taken from the mean, this row said query_store cost 23% of a body when its heavy
-                       run costs 135% of one. Through the shared helper rather than re-derived here, so
-                       the floor rule cannot drift between the two SKUs' tools. */
-                    pct_of_sweep_budget_per_run = Math.Round(
-                        SweepPressureClassifier.PeakRunMs(r.AvgDurationMs, r.P95DurationMs) / SweepPressureClassifier.SweepBudgetMs * 100.0, 1)
-                });
+            var (pressure, heaviestRows) = LiteSweepPressure.From(rows);
+            var heaviest = heaviestRows.Select(r => new
+            {
+                collector = r.Collector,
+                avg_duration_ms = r.AvgDurationMs,
+                p95_duration_ms = r.P95DurationMs,
+                max_duration_ms = r.MaxDurationMs,
+                frequency_minutes = r.FrequencyMinutes,
+                /* #4938: the run time beside the shipped cadence it replaces for a daily collector; null when the
+                   collector has none. */
+                run_at = runTimeReadings.TryGetValue(r.Collector, out var heaviestRunTime) ? heaviestRunTime.RunAt : null,
+                /* #2446: the ranking key said out loud, beside the single-run cost it is derived from. */
+                amortized_ms_per_minute = r.AmortizedMsPerMinute,
+                /* #2460: from the run that actually costs something (PeakRunMs, the p95 floored at the mean). */
+                pct_of_sweep_budget_per_run = r.PctOfSweepBudgetPerRun
+            });
 
             /* #2446: the collector that owns the most of ONE sweep, which is a different collector from
                the ones above whenever it is infrequent enough for amortization to hide it. Named on every

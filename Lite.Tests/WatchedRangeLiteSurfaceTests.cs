@@ -163,6 +163,8 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
             var calendar = (PerformanceMonitor.Ui.PerformanceCalendar)tab.FindName("DailyCalendar");
             var reasons = (System.Windows.Controls.ItemsControl)calendar.FindName("DayDetailReasons");
 
+            var note = (System.Windows.Controls.TextBlock)calendar.FindName("DayDetailNote");
+
             async Task<string[]> SaidAsync(DateTime day)
             {
                 calendar.DisplayMonth = new DateTime(day.Year, day.Month, 1);
@@ -172,11 +174,38 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
             }
 
             Assert.Equal(["No issues detected."], await SaidAsync(whole));
+            Assert.Equal(System.Windows.Visibility.Collapsed, note.Visibility);
             var said = await SaidAsync(part);
-            Assert.Equal(2, said.Length);
+            Assert.Single(said);
             Assert.StartsWith("Too little of this day was watched", said[0], StringComparison.Ordinal);
             var from = PerformanceMonitor.Ui.DisplayZone.Format(part.AddHours(9), zone, "yyyy-MM-dd HH:mm:ss");
-            Assert.Contains("Only " + from + " to ", said[1], StringComparison.Ordinal);
+            /* #12805: a short line on screen, the watched part in its tooltip. */
+            Assert.Equal(System.Windows.Visibility.Visible, note.Visibility);
+            Assert.Contains("only part of this day", note.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain(from, note.Text, StringComparison.Ordinal);
+            Assert.Contains("Only " + from + " to ", System.Windows.Automation.AutomationProperties.GetHelpText(note), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13074: the metric box's first selection, raised while the tab is built, starts no chart update. A change the user makes draws the chart.</summary>
+    [Fact]
+    public async Task WaitStatsMetricBox_StartsAChartUpdate_OnlyOnceTheChartExists()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        WithTab(tab =>
+        {
+            var chart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var runs = typeof(ServerTab).GetField("_waitStatsPickerGen", Private)!;
+            Assert.Equal(0, (int)runs.GetValue(tab)!);
+            var plotWhenBuilt = chart.Plot;
+
+            ((System.Windows.Controls.ComboBox)tab.FindName("WaitStatsMetricCombo")).SelectedIndex = 1;
+
+            Assert.Equal(1, (int)runs.GetValue(tab)!);
+            /* An update starts the chart over on a new plot. */
+            Assert.NotSame(plotWhenBuilt, chart.Plot);
+            Assert.NotEmpty(chart.Plot.GetPlottables());
+            return Task.CompletedTask;
         });
     }
 
@@ -302,12 +331,12 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
 
             var blockingTabs = Find<System.Windows.Controls.TabControl>("BlockingSubTabControl");
             blockingTabs.SelectedIndex = 3;
-            await Strip("DeadlockSlicer", "No deadlocks in the selected time window.", "DeadlocksWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
+            await Strip("DeadlockSlicer", "No deadlocks in this window.", "DeadlocksWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
             blockingTabs.SelectedIndex = 2;
-            await Strip("BlockingSlicer", "No blocked process reports in the selected time window.", "BlockedProcessReportsWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
-            await Strip("ActiveQueriesSlicer", "No active query samples in the selected time window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync", [null]));
-            await Strip("QueryStatsSlicer", "No query statistics in the selected time window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to, null));
-            await Strip("ProcStatsSlicer", "No procedure statistics in the selected time window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync", [null]));
+            await Strip("BlockingSlicer", "No blocked process reports in this window.", "BlockedProcessReportsWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
+            await Strip("ActiveQueriesSlicer", "No active query samples in this window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync", [null]));
+            await Strip("QueryStatsSlicer", "No query statistics in this window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to, null));
+            await Strip("ProcStatsSlicer", "No procedure statistics in this window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync", [null]));
             await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, System.Threading.CancellationToken.None));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
@@ -370,6 +399,82 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
                     () => message.Visibility == System.Windows.Visibility.Visible ? message.Text : charts.Visibility.ToString(),
                     nameof(System.Windows.Visibility.Visible), "DefaultTraceWindowTruncatedBanner");
                 Assert.NotEqual(message.Visibility, charts.Visibility);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
+    /// <summary>
+    /// #13066: an empty Blocking or Long Query surface over a watched range says that events were lost, and the summary counts stay zeros.
+    /// Over a stopped range it gives only the watched-range sentence.
+    /// </summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    public async Task ServerTab_EmptyCaptureSurfaces_SayTheLoss_OnlyOverAWatchedRange(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "deadlocks", "blocked_process_report", "dmv_blocking_snapshot", "wait_stats", "long_query_completions");
+        await _seed.ExecuteAsync("UPDATE collection_log SET error_message = 'ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000' WHERE collection_time = $1",
+            Naive(_end.AddHours(-20)));
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            void Check(string name, string? said, string own)
+            {
+                var ok = shape == Held
+                    ? said?.StartsWith(own, StringComparison.Ordinal) == true && said.Contains("lost events", StringComparison.Ordinal)
+                    : said?.Contains("was watched", StringComparison.Ordinal) == true && !said.Contains("lost events", StringComparison.Ordinal);
+                if (!ok)
+                {
+                    problems.Add($"{name} said: {said}");
+                }
+            }
+
+            string Card(string chart) => ((PerformanceMonitor.Ui.ChartPanel)Find<ScottPlot.WPF.WpfPlot>(chart).Parent).EmptyText;
+            const string noReports = "No blocked process reports";
+            const string noDeadlocks = "No deadlocks";
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+            var tabs = Find<System.Windows.Controls.TabControl>("BlockingSubTabControl");
+            for (var index = 0; index <= 4; index++)
+            {
+                tabs.SelectedIndex = index;
+                await Call(tab, "RefreshBlockingAsync", 24, from, to);
+            }
+
+            Check("BlockingSlicer", Find<TimeRangeSlicerControl>("BlockingSlicer").EmptyText, noReports);
+            Check("DeadlockSlicer", Find<TimeRangeSlicerControl>("DeadlockSlicer").EmptyText, noDeadlocks);
+            foreach (var chart in new[] { "BlockingTrendChart", "BlockingDurationChart", "BlockingTotalDurationChart" })
+            {
+                Check(chart, Card(chart), noReports);
+            }
+
+            foreach (var chart in new[] { "DeadlockTrendChart", "DeadlockWaitChart", "DeadlockTotalWaitChart" })
+            {
+                Check(chart, Card(chart), noDeadlocks);
+            }
+
+            foreach (var count in new[] { "BlockingStatsEventCountText", "BlockingStatsDeadlockCountText", "BlockingStatsDeadlockVictimsText" })
+            {
+                Assert.Equal(shape == Held ? "0" : "--", Find<System.Windows.Controls.TextBlock>(count).Text);
+            }
+
+            /* The trace switch decides whether the grid asks for the loss. */
+            var trace = typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!;
+            const string own = "No long-running query completions";
+            var grid = Find<System.Windows.Controls.DataGrid>("LongQueryCompletionsGrid");
+            trace.SetValue(tab, (Func<bool>)(() => true));
+            await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+            Check("LongQueryCompletionsGrid", PerformanceMonitor.Ui.EmptyState.GetText(grid), own);
+            if (shape == Held)
+            {
+                trace.SetValue(tab, (Func<bool>)(() => false));
+                await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+                Assert.DoesNotContain("lost events", PerformanceMonitor.Ui.EmptyState.GetText(grid) ?? "", StringComparison.Ordinal);
             }
 
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
@@ -930,11 +1035,11 @@ VALUES ($1, $2, $3, $4, 'PAGEIOLATCH_SH', 10, 5000, 100)",
             var data = Service();
             foreach (var (window, load, own) in new (System.Windows.Window, string, string)[]
             {
-                (new WaitDrillDownWindow(data, _serverId, "S", "LCK_M_X", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query-level data found for LCK_M_X in the selected time range."),
-                (new WaitDrillDownWindow(data, _serverId, "S", "SOS_SCHEDULER_YIELD", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query snapshots found in the selected time range."),
-                (new ProcedureHistoryWindow(data, _serverId, "S", "Db", "dbo", "p", 4, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this procedure in the selected time range."),
-                (new QueryStatsHistoryWindow(data, _serverId, "S", "Db", "0x11", 4, null, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
-                (new QueryStoreHistoryWindow(data, _serverId, "S", "Db", 11, 22, "SELECT 1", 4, null, () => TimeZoneInfo.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+                (new WaitDrillDownWindow(data, _serverId, "S", "LCK_M_X", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query-level data found for LCK_M_X in this window."),
+                (new WaitDrillDownWindow(data, _serverId, "S", "SOS_SCHEDULER_YIELD", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query snapshots found in this window."),
+                (new ProcedureHistoryWindow(data, _serverId, "S", "Db", "dbo", "p", 4, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this procedure in this window."),
+                (new QueryStatsHistoryWindow(data, _serverId, "S", "Db", "0x11", 4, null, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this query in this window."),
+                (new QueryStoreHistoryWindow(data, _serverId, "S", "Db", 11, 22, "SELECT 1", 4, null, () => TimeZoneInfo.Utc), "LoadHistoryAsync", "No history data found for this query in this window."),
             })
             {
                 await (Task)window.GetType().GetMethod(load, Private)!.Invoke(window, [])!;

@@ -116,7 +116,7 @@ public partial class ManageTagsWindow : Window
            content tree), so it cannot drift as buttons are added. */
         if (dataService.IsReadOnly)
         {
-            Title += ", read-only seat (tag editing needs the admin connection)";
+            Title += ": read-only connection, editing tags needs the admin connection";
             if (Content is FrameworkElement root)
             {
                 root.IsEnabled = false;
@@ -218,6 +218,11 @@ public partial class ManageTagsWindow : Window
         }
 
         TagTree.ItemsSource = nodes;
+        NoTagsMessage.Visibility = nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (reselect is null)
+        {
+            MembersHeader.Text = nodes.Count == 0 ? "No tags yet, so there is nothing to assign servers to." : "Select a tag to assign servers";
+        }
 
         _selectedNode = reselect;
         UpdateButtons();

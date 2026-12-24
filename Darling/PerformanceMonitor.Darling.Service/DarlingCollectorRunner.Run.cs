@@ -1088,7 +1088,7 @@ public sealed partial class DarlingCollectorRunner
                     if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
                     {
                         await FetchQueryStorePlansAndTextAsync(
-                            perDbProvider, dbConnection, pgConnection, server, databaseName, definition.Name, context, perDbTimeout, batch, dbToken);
+                            perDbProvider, dbConnection, pgConnection, server, databaseName, definition.Name, context, perDbTimeout, batch, dbToken, cancellationToken);
 
                         dbFetchMs = context.PerItemPlanFetchMs + context.PerItemTextFetchMs;
                         sqlMs += dbFetchMs;
@@ -1750,7 +1750,7 @@ public sealed partial class DarlingCollectorRunner
        runtime-stats read. One method, because the Azure SQL Database per-database loop runs the
        same two for each database it reads; the why and the shape are on the method. */
     await FetchQueryStorePlansAndTextAsync(
-        targetProvider, readConnection, pgConnection, server, item, definition.Name, context, itemTimeout, batch, ct);
+        targetProvider, readConnection, pgConnection, server, item, definition.Name, context, itemTimeout, batch, ct, cancellationToken);
 
     if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
     {

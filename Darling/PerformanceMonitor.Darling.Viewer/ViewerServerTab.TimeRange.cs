@@ -252,6 +252,7 @@ public partial class ViewerServerTab
     private async void RefreshDataButton_Click(object sender, RoutedEventArgs e)
     {
         RefreshDataButton.IsEnabled = false;
+        _alertReadsAsked = false; // #12805: the automatic refresh leaves it set
         try
         {
             await RefreshActiveInnerTabAsync();

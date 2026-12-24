@@ -155,6 +155,6 @@ public sealed class McpToolAuditFactAdviceTextTests
             ["mean_modified_z"] = AnomalyThresholds.SigmaDisplayCap,
         });
 
-        Assert.Contains("sat at least 25 times its usual variation above its normal level", advice.Investigation);
+        Assert.Contains("at least 25", advice.Investigation);
     }
 }

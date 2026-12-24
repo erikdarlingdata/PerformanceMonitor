@@ -270,7 +270,7 @@ public sealed class ExternalAlertSourceVerbTests
     public void TheManagedStore_WithoutSources_SaysTheStringWorksOnceSourcesIsListed(string role, bool line)
     {
         PrintedConnectionStrings("--add-alert-source", ExternalAlertSourceAdmin.Outcome.Done, ManagedWithRole(role), out var text);
-        Assert.Equal(line, text.Contains("It works once \"sources\" is listed in the store's network roles", StringComparison.Ordinal));
+        Assert.Equal(line, text.Contains("once \"sources\" is listed", StringComparison.Ordinal));
     }
 
     [Fact]

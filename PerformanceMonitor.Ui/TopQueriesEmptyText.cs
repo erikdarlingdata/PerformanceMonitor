@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Ui;
 /// </summary>
 public static class TopQueriesEmptyText
 {
-    public const string NoQueryRan = "No query ran in the selected time window. The strip above counts the collector's samples.";
+    public const string NoQueryRan = "No query ran in this window. The strip above counts the collector's samples.";
 
     /// <summary>The grid's sentence, or null when the grid has rows or the strip has no samples to explain.</summary>
     public static string? Text(int rowCount, bool stripHasSamples) => rowCount == 0 && stripHasSamples ? NoQueryRan : null;
