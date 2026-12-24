@@ -1727,6 +1727,15 @@ internal static class DarlingTrendReader
         => HasAnySampleAsync(postgres, HasAnyQueryStoreStatSql, serverId, cancellationToken);
 
     /// <summary>
+    /// Whether the store holds any Query Store history for this server (#13018): raw, or the interval table, which outlives raw's purge.
+    /// Each is one LIMIT 1 seek on a key that leads with server_id.
+    /// </summary>
+    public static async Task<bool> HasAnyQueryStoreHistoryAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
+        await HasAnyQueryStoreStatAsync(postgres, serverId, cancellationToken)
+        || await HasAnySampleAsync(postgres, "SELECT 1 FROM collect.query_store_interval_wide WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
+
+    /// <summary>
     /// Whether this server was EVER sampled as far as a routed trend can tell (#3541): raw, or a row in the hourly rollup,
     /// since a long-disabled server has no raw rows. Probed only when the route says the rollup exists, because the view
     /// is resolved at parse time. The name is <see cref="DurationTrendRoute.ProbeHourlyViewOrDefault"/> (#3653).

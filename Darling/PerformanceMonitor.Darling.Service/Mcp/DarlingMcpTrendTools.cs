@@ -996,15 +996,15 @@ public sealed class DarlingMcpTrendTools
                     (that rank IS the #2736 timeout), or in history only a backfill can materialize. Saying
                     "widen hours_back" here would send the caller in the wrong direction.
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
+                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
                 {
                     /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
                     var remedy = rebuilding
                         ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                         : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
-                        "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
+                        "unavailable",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized, so the whole window is UNSERVED rather than quiet. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
@@ -1537,17 +1537,35 @@ public sealed class DarlingMcpTrendTools
 
         if (route.Tier == RetentionTier.Hourly)
         {
+            /* The floor is the rollup's oldest hour for ANY server, so it says what the store can serve and not what this server had. The
+               collector's runs answer for this server (#13018), and they alone: the raw rows of such a range are past retention. */
             var floor = route.Coverage.HourlyFloorUtc;
-            var reach = floor is DateTime f
-                ? (f <= startUtc
-                    ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
-                    : $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw rows for it were dropped by retention. Run --backfill-rollups to materialize deeper history.")
-                : "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw rows for this span were dropped by retention and only --backfill-rollups can materialize them.";
+            WatchVerdict? servedWatch = null;
+            string reach;
+            if (floor is not DateTime f)
+            {
+                reach = "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw tier no longer serves this span and only --backfill-rollups can materialize it.";
+            }
+            else if (f >= windowEndUtc)
+            {
+                reach = $"The rollup has materialized history only from {f:o}, so the whole window is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any.";
+            }
+            else
+            {
+                servedWatch = await DarlingMcpWindowNotice.JudgeHeldAsync(
+                    postgres, serverId, collectorName, f > startUtc ? f : startUtc, windowEndUtc, heldElsewhere: true, cancellationToken);
+                reach = f > startUtc
+                    ? $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any."
+                        + (servedWatch.IsAllClear ? "" : $" For the part from {f:o}: {servedWatch.Sentence}")
+                    : servedWatch.IsAllClear
+                        ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
+                        : $"The rollup has materialized history from {f:o}, which covers the whole window. {servedWatch.Sentence}";
+            }
 
             return EmptyStatus(
-                "empty",
+                servedWatch is null ? "unavailable" : "empty",
                 $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
-                disclosure, databases);
+                servedWatch is null ? disclosure : WithWatch(disclosure, servedWatch), databases, servedWatch is null ? null : WatchedState(servedWatch));
         }
 
         /*
@@ -1588,10 +1606,20 @@ public sealed class DarlingMcpTrendTools
             ? $"The raw tier's oldest row for any server is {o:o}"
             : $"The raw tier keeps about {TimescaleSupport.RawRetentionSpan.TotalDays:0} days";
 
+        /* #13018: raw holds nothing of a range that ends before its oldest row, so there is no served part to call quiet. */
+        if (route.Coverage.RawOldestUtc is not DateTime servedFrom || servedFrom >= windowEndUtc)
+        {
+            return EmptyStatus(
+                "unavailable",
+                $"No {what} samples are held for {scoped} in this window, which starts at {startUtc:o}. {oldest}: the whole window is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+                disclosure, databases);
+        }
+
+        var rawWatch = await JudgeAsync(postgres, probeServerName, collectorName, servedFrom, windowEndUtc, cancellationToken);
         return EmptyStatus(
             "empty",
-            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. This server HAS been sampled before. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
-            disclosure, databases);
+            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. {(rawWatch.IsAllClear ? "This server HAS been sampled before." : rawWatch.Sentence)} Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+            WithWatch(disclosure, rawWatch), databases, WatchedState(rawWatch));
     }
 
     /// <summary>

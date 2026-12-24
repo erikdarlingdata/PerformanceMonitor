@@ -320,6 +320,14 @@ public sealed class JobHistoryPageTests
         var empty = Run().GetProperty("emptyPartial");
         Assert.Equal(1, empty.GetProperty("noticeCount").GetInt32());
         Assert.Contains("Partial window: the store keeps job history from ", empty.GetProperty("text").GetString());
+
+        /* #13018: a range nobody watched shows the answer's sentence and does not blame the store's retention. */
+        var unwatched = Run().GetProperty("unwatched");
+        Assert.Equal(0, unwatched.GetProperty("noticeCount").GetInt32());
+        Assert.Contains("No server was watched.", unwatched.GetProperty("text").GetString());
+        var floorCut = Run().GetProperty("floorCut");
+        Assert.Equal(1, floorCut.GetProperty("noticeCount").GetInt32());
+        Assert.Contains("Partial window: the store keeps job history from ", floorCut.GetProperty("text").GetString());
     }
 
     [Fact]

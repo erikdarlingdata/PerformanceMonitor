@@ -651,6 +651,26 @@ public static class CollectorRuntimePrecondition
     }
 
     /// <summary>
+    /// #13018: a Query Store range that ends before the server's stored history starts, when nothing shows that the server was collected
+    /// before the range. The first-interval answer is for a server with no sample at all.
+    /// </summary>
+    public static string QueryStoreRangeBeforeHistoryMessage(DateTime rangeStart, DateTime rangeEnd, DateTime historyStart, string dataKind) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "This window ({0:MMM d} to {1:MMM d}) is older than this server's {3}, which starts {2:MMM d}, so there is nothing to compare. "
+            + "Nothing shows that Query Store was collected for this server before this window began, so this is NOT a report of zero regressions. "
+            + "Ask for a window that starts after {2:MMM d}.",
+            rangeStart, rangeEnd, historyStart, dataKind);
+
+    /// <summary>#13018: a server with stored Query Store samples and none in the range or its baseline.</summary>
+    public static string QueryStoreNothingInRangeMessage(string serverName, DateTime rangeStart, DateTime rangeEnd) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} has Query Store samples, but none between {1:yyyy-MM-dd HH:mm}Z and {2:yyyy-MM-dd HH:mm}Z (this window and its baseline), so there is "
+            + "nothing to compare and this is NOT a report of zero regressions. get_collection_health shows whether the collector was running then.",
+            serverName, rangeStart, rangeEnd);
+
+    /// <summary>
     /// The explanation when every recorded state says Query Store is not collecting, else null. Null for an empty
     /// snapshot or any READ_WRITE database. The caller passes only the databases its read covered.
     /// </summary>

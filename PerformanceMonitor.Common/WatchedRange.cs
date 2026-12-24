@@ -35,6 +35,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     public bool IsAllClear => Kind == WatchKind.AllClear;
 
+    /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
+    /// not unwatched (#13018).</summary>
+    public bool OnlyOlderPartUnknown { get; init; }
+
     /// <summary>The <c>window_state</c> word of a reply.</summary>
     public string State => Kind switch
     {
@@ -209,9 +213,13 @@ public sealed record WatchedRange(
 
         /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. */
         var storedNothing = RowsStored == 0;
+        /* A run before or after the range can be the one that covers it (#13018). */
+        var notStored = OkRuns == 0
+            ? $"The store no longer holds the {CollectorName} collector's rows from the time of this range."
+            : $"The {CollectorName} collector ran in this range, but its rows are no longer stored.";
         if (HeldFromUtc is null && !storedNothing)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var from = !startCaughtUp && FirstOkUtc is { } first && first > StartUtc ? first : StartUtc;
@@ -223,7 +231,7 @@ public sealed record WatchedRange(
         var to = ends ? EndUtc : LastOkUtc ?? EndUtc;
         if (from > to)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var hole = CountedHole();
@@ -246,7 +254,10 @@ public sealed record WatchedRange(
                 : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
                 + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
-            from, to);
+            from, to)
+        {
+            OnlyOlderPartUnknown = historyEdge && ends && hole is null,
+        };
     }
 
     /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).</summary>
