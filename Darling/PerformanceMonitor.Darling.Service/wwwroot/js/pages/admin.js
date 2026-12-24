@@ -28,7 +28,8 @@
    it reaches a row. */
 
 import { VIZ } from "../panels.js";
-import { routeHash, el, mount, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { keepScroll } from "../refresh-in-place.js";
+import { routeHash, el, mount, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
 import { getSession } from "../views-api.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, overLimit, limitLine, SIGN_IN_SENTENCE, FEEDBACK_MAX_LENGTH, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
@@ -1273,6 +1274,7 @@ async function submitEdit() {
     f.passwordInput.value = "";
     f.externalIdInput.value = "";
     showBanner(f, withheldIfSecretRepeated(problem, "The message", password, externalId));
+    showRefusal(f.bannerBox);
     return;
   }
   const body = buildEditBody(f.original, f.values, f.token, password, externalId);
@@ -1294,6 +1296,7 @@ async function submitEdit() {
     if (editForm === f) showStatus(f, "");
     setBusy(false);
   }
+  if (editForm === f) showRefusal(f.bannerBox);
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
@@ -1321,7 +1324,7 @@ export function signingStatusLines(data) {
   return lines;
 }
 
-async function buildRoutes(body, generation) {
+async function buildRoutes(body, generation, keepPlace) {
   const [res, signing, session, approvers] = await Promise.all([readTool("get_notification_routes", {}), apiGet("/api/webhook-signing"), getSession(),
     apiGet("/api/notification-routes/nobody-can-approve")]);
   if (generation !== renderGeneration) return;
@@ -1340,11 +1343,12 @@ async function buildRoutes(body, generation) {
     servers: scopes.servers,
     tags: scopes.tags,
     scopesComplete: scopes.complete,
-    repaint: () => (shownTab === "routes" && shownBody ? startBuilder("routes", shownBody, ++renderGeneration) : undefined),
+    /* `keep` is true after a refused write: the page stays where the person was reading (#13014). */
+    repaint: (keep) => (shownTab === "routes" && shownBody ? startBuilder("routes", shownBody, ++renderGeneration, keep === true) : undefined),
   };
   /* A failed signing read leaves the strip out; the routes below are the page. */
   const signingNodes = signing && signing.kind === "data" ? signingStatusLines(signing.data).map((t) => noticeStrip(t)) : [];
-  mount(body, [
+  const nodes = [
     ...(access.routes ? routeEditorNodes(options) : routeListOnlyNodes(access.message, access.managed, access.adminWritesOff)),
     /* #7656: the Slack bot's tokens, for the same seat that edits routes. */
     ...(access.routes ? slackBotTokenNodes(options) : []),
@@ -1356,7 +1360,9 @@ async function buildRoutes(body, generation) {
       columns: routeColumns(ROUTE_COLUMNS, options),
       emptyText: "No routes. Every alert goes to every channel configured in Settings.",
     }),
-  ]);
+  ];
+  if (keepPlace) keepScroll(() => mount(body, nodes));
+  else mount(body, nodes);
 }
 
 /** The servers and tags the scope pickers offer: [{id, name, disabled}] and [{id, name}]. #7949: the servers come from the Servers tab's read, which
@@ -1812,6 +1818,8 @@ export function noteDecisionOutcome(verb, noteId, res) {
 
 /* The last decision's one-line answer, kept in module scope so the 60 s repaint and the re-read after a decision show it. */
 let notesStatus = null;
+/* The strip it was last drawn in. The Approve and Reject buttons sit in the rows below it, so a refusal is brought into view (#13014). */
+let noteStatusShown = null;
 let notesBusy = false;
 
 function noteButtons(row) {
@@ -1861,6 +1869,7 @@ async function decideNote(verb, noteId) {
     setNoteButtons(false);
     drawNoteStatus(shownBody);
   }
+  if (out.isError) showRefusal(noteStatusShown);
 }
 
 function noteStatusNode() {
@@ -1876,6 +1885,7 @@ function drawNoteStatus(body) {
   if (old && node) old.replaceWith(node);
   else if (old) old.remove();
   else if (node) body.insertBefore(node, body.firstChild);
+  noteStatusShown = node;
 }
 
 /* #6265: write a note as a person, the twin of the desktop Viewer's Write note. A note a person writes is approved as written (no
@@ -1955,6 +1965,7 @@ async function buildPending(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = noteStatusNode();
+  noteStatusShown = status;
   if (status) {
     status.setAttribute("data-note-status", "1");
     nodes.push(status);
@@ -2078,6 +2089,8 @@ export function overrideOutcome(verb, res) {
 const EMPTY_OVERRIDE_FORM = { server: "", tag: "", key: "", database: "", value: "" };
 let overrideEntries = { ...EMPTY_OVERRIDE_FORM };
 let overrideStatus = null;
+/* The strip it was last drawn in, so a refusal can be brought into view (#13014). */
+let overrideStatusShown = null;
 let overrideBusy = false;
 
 const overrideStatusNode = () => (overrideStatus ? (overrideStatus.isError ? errorStrip(overrideStatus.message) : noticeStrip(overrideStatus.message)) : null);
@@ -2104,6 +2117,7 @@ async function changeOverride(verb, entry) {
   if (out.message) overrideStatus = { message: out.message, isError: out.isError };
   if (out.isError === false && verb !== "clear") overrideEntries = { ...EMPTY_OVERRIDE_FORM };
   await redrawOverrides();
+  if (out.isError) showRefusal(overrideStatusShown);
 }
 
 function overrideFormNode(servers, keys, tags) {
@@ -2130,6 +2144,7 @@ function overrideFormNode(servers, keys, tags) {
       if (bad) {
         overrideStatus = { message: bad, isError: true };
         await redrawOverrides();
+        showRefusal(overrideStatusShown);
         return;
       }
       await changeOverride("set", overrideEntries);
@@ -2170,6 +2185,7 @@ async function buildOverrides(body, generation) {
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = overrideStatusNode();
+  overrideStatusShown = status;
   if (status) nodes.push(status);
   const bad = failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
@@ -2225,8 +2241,8 @@ const BUILDERS = { servers: buildServers, routes: buildRoutes, settings: buildSe
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */
-function startBuilder(tabId, body, generation) {
-  return BUILDERS[tabId](body, generation).catch((e) => {
+function startBuilder(tabId, body, generation, keepPlace) {
+  return BUILDERS[tabId](body, generation, keepPlace).catch((e) => {
     if (generation !== renderGeneration) return;
     const strip = errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e)));
     mount(tabId === "servers" && layout && layout.body === body ? layout.tableBox : body, strip);

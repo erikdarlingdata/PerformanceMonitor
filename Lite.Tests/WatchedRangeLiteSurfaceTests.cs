@@ -19,6 +19,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Windows;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -139,6 +140,71 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         });
     }
 
+    /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task OverviewLanesAndWaitStatsChart_Empty_SayWhatWasWatched_Once(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "cpu_utilization", "wait_stats", "memory_stats", "file_io_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
+            var clock = (ServerClock)typeof(ServerTab).GetField("_serverClock", Private)!.GetValue(tab)!;
+            var expected = shape == Stopped ? "was watched" : "no run succeeded";
+            var waitChart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var waitCard = (PerformanceMonitor.Ui.ChartPanel)waitChart.Parent;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                await lanes.RefreshAsync(24, from, to, clock, null);
+                foreach (var name in new[] { "CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart" })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)lanes.FindName(name);
+                    var said = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>(), a => a.LabelText.Replace('\n', ' ')));
+                    if (said.Count != 1 || (watched ? !said[0].EndsWith("data in this window", StringComparison.Ordinal) : !said[0].Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm} said: {string.Join(" | ", said)}");
+                    }
+                }
+
+                var banner = (System.Windows.Controls.TextBlock)lanes.FindName("BlockingLaneDataStartBanner");
+                if (banner.Visibility == System.Windows.Visibility.Visible && banner.Text.Contains(expected, StringComparison.Ordinal))
+                {
+                    problems.Add("the blocking banner repeats: " + banner.Text);
+                }
+
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshWaitStatsAsync", 24, from, to);
+                CheckWaits("no type to pick");
+                typeof(ServerTab).GetMethod("PopulateWaitTypePicker", Private)!.Invoke(tab, [new System.Collections.Generic.List<string> { "LCK_M_X" }]);
+                await Call(tab, "UpdateWaitStatsChartFromPickerAsync");
+                CheckWaits("a picked type with no row");
+
+                void CheckWaits(string what)
+                {
+                    if (waitCard.IsEmpty == watched || (!watched && !waitCard.EmptyText.Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"Wait Stats, {what}, to {to:HH:mm} said: {waitCard.EmptyText}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
     /// <summary>
     /// Every empty strip, grid and panel of the server tab gives its all-clear only for a range watched to its end. A watched range read
     /// after a stopped one gets the surface's own text back, and no banner repeats the sentence.
@@ -205,6 +271,40 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, System.Threading.CancellationToken.None));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
+            /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */
+            var compare = Find<System.Windows.Controls.ComboBox>("CompareToCombo");
+            foreach (var (subTab, name, table, key, count) in new[]
+            {
+                (2, "QueryStats", "query_stats", "query_hash", "delta_execution_count"),
+                (3, "ProcStats", "procedure_stats", "object_name", "delta_execution_count"),
+                (4, "QueryStore", "query_store_stats", "query_id, plan_id, query_hash", "execution_count"),
+            })
+            {
+                Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = subTab;
+                compare.SelectedIndex = 1;
+                var (message, stripMessage) = (Find<System.Windows.Controls.TextBlock>(name + "ComparisonEmptyText"), Find<System.Windows.Controls.TextBlock>(name + "EmptyMessage"));
+                await CheckAsync(name + " comparison", to => Call(tab, "Refresh" + name + "ComparisonAsync", from, to),
+                    () => message.Visibility == System.Windows.Visibility.Visible && stripMessage.Opacity == 0 ? message.Text : null,
+                    PerformanceMonitor.Ui.ComparisonBaselineNote.NoRowsInEither, name + "WindowTruncatedBanner");
+                Assert.Equal(System.Windows.Visibility.Visible, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Visibility);
+
+                /* One row in the baseline period only: the strip's sentence moves above the comparison rows. */
+                await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(name == "QueryStore" ? "1, 1, " : "")}'k', 1)",
+                    _nextId++, from.AddHours(-6), _serverId, ServerName);
+                _seed.Flush();
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
+                var note = Find<System.Windows.Controls.Border>(name + "ComparisonStripNote");
+                var noteText = (System.Windows.Controls.TextBlock)note.Child;
+                Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
+                Assert.NotEqual("", stripMessage.Text);
+                Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
+
+                compare.SelectedIndex = 0;
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                Assert.Equal((System.Windows.Visibility.Collapsed, 1.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
+            }
+
             Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = 5;
             await Grid("PlanCorrectionGrid", ServerTab.PlanCorrectionsQuietWindowText, "PlanCorrectionsWindowTruncatedBanner", to => Call(tab, "RefreshQueriesAsync", 24, from, to));
 
@@ -220,6 +320,18 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             }
 
             await Panel("DefaultTrace", "LoadDefaultTraceEventsAsync");
+
+            /* #13043: these two sub-tabs hold charts and no banner. A watched range keeps the charts, any other gives them up to the message. */
+            foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+            {
+                var message = Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage");
+                var charts = Find<System.Windows.Controls.Grid>(name + "Charts");
+                await CheckAsync(name, to => Call(tab, "RefreshSystemHealthChartsAsync", 24, from, to),
+                    () => message.Visibility == System.Windows.Visibility.Visible ? message.Text : charts.Visibility.ToString(),
+                    nameof(System.Windows.Visibility.Visible), "DefaultTraceWindowTruncatedBanner");
+                Assert.NotEqual(message.Visibility, charts.Visibility);
+            }
+
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
         });
     }
@@ -341,11 +453,14 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     [InlineData(Held, Stopped)]
     [InlineData(Held, Failed)]
     [InlineData(Failed, Held)]
+    [InlineData(Failed, Stopped)]
     public async Task GetBlockingStats_NeedsBothSeriesWatched(string blocking, string deadlocks)
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(blocking, 24, "dmv_blocking_snapshot");
         await SeedRunsAsync(deadlocks, 24, "deadlocks");
+        /* Another collector succeeds at the end, so the server is not offline. */
+        await SeedRunsAsync(Held, 1, "wait_stats");
 
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
@@ -363,6 +478,10 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
             AssertSentence(deadlocks == Held ? blocking : deadlocks, message);
         }
+
+        /* #13036: a half that was watched keeps its zero beside the half that was not, and only that half. */
+        Assert.Equal(blocking != Failed, message.StartsWith("No blocking", StringComparison.Ordinal));
+        Assert.Equal(blocking == Failed && deadlocks != Failed, message.StartsWith("No deadlocks recorded for", StringComparison.Ordinal));
     }
 
     private static string State(string shape) => shape switch { Held => "all_clear", Stopped => "partly_watched", _ => "every_run_failed" };
@@ -545,7 +664,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(shape, 24, "query_stats");
 
-        var text = await FinOpsTab.HighImpactEmptyTextAsync(Service(), _serverId, 24, TimeZoneInfo.Utc);
+        var text = await FinOpsTab.EmptyRangeTextAsync(Service(), _serverId, "query_stats", FinOpsTab.HighImpactNoneFound, 24, TimeZoneInfo.Utc);
 
         if (shape == Held)
         {
@@ -555,6 +674,154 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         {
             AssertSentence(shape, text);
         }
+    }
+
+    /// <summary>#13021: the Expensive queries and Wait categories panels, loaded as the tab loads them.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task FinOpsPanels_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "query_stats", "wait_stats");
+
+        WithTab(async _ =>
+        {
+            var tab = new FinOpsTab();
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb));
+            foreach (var (load, name, own) in new[]
+            {
+                ("LoadExpensiveQueriesAsync", "ExpensiveQueriesNoDataMessage", FinOpsTab.ExpensiveQueriesNoneFound),
+                ("LoadWaitCategorySummaryAsync", "WaitCategorySummaryNoDataMessage", FinOpsTab.WaitCategoriesNoneFound),
+            })
+            {
+                await (Task)typeof(FinOpsTab).GetMethod(load, Private)!.Invoke(tab, [_serverId, System.Threading.CancellationToken.None])!;
+                var message = (System.Windows.Controls.TextBlock)tab.FindName(name);
+                Assert.Equal(System.Windows.Visibility.Visible, message.Visibility);
+                if (shape == Held)
+                {
+                    Assert.Equal(own, message.Text);
+                }
+                else
+                {
+                    AssertSentence(shape, message.Text);
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// #13021: the four Performance Trends charts. A watched range read after a stopped one gets its own look back. The procedure chart draws
+    /// a measured zero at each logged run, so a range its collector ran in for a while keeps that line.
+    /// </summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task PerformanceTrends_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "query_stats", "procedure_stats", "query_store");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 0;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshQueriesAsync", 24, from, to);
+                foreach (var name in new[] { "QueryDurationTrendChart", "ProcDurationTrendChart", "QueryStoreDurationTrendChart", "ExecutionCountTrendChart" })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)tab.FindName(name);
+                    var card = (PerformanceMonitor.Ui.ChartPanel)chart.Parent;
+                    var drawn = System.Linq.Enumerable.Any(chart.Plot.GetPlottables());
+                    var line = watched || (name == "ProcDurationTrendChart" && shape == Stopped);
+                    if (card.IsEmpty == line || drawn != line
+                        || (!line && !card.EmptyText.Contains(shape == Stopped ? "was watched" : "no run succeeded", StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm}, drawn {drawn}, said: {card.EmptyText}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
+    /// <summary>#13021: the Lock Wait, latch and spinlock trends and the two snapshot grids. A watched range read after a stopped one gets its own look back.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task LockWaitLatchAndSpinlock_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "wait_stats", "latch_stats", "spinlock_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            var expected = shape == Stopped ? "was watched" : "no run succeeded";
+            ((System.Windows.Controls.TabControl)tab.FindName("BlockingSubTabControl")).SelectedIndex = 0;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshBlockingAsync", 24, from, to);
+                await Call(tab, "RefreshLatchSpinlockAsync", 24, from, to);
+
+                foreach (var (name, bannerName) in new[]
+                {
+                    ("LockWaitTrendChart", "LockWaitTrendTruncationBanner"),
+                    ("LatchStatsChart", "LatchStatsWindowTruncatedBanner"),
+                    ("SpinlockStatsChart", "SpinlockStatsWindowTruncatedBanner"),
+                })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)tab.FindName(name);
+                    var card = (PerformanceMonitor.Ui.ChartPanel)chart.Parent;
+                    var drawn = System.Linq.Enumerable.Any(chart.Plot.GetPlottables());
+                    if (card.IsEmpty == watched || drawn != watched || (!watched && !card.EmptyText.Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm}, drawn {drawn}, said: {card.EmptyText}");
+                    }
+
+                    if (tab.FindName(bannerName) is System.Windows.Controls.TextBlock { Visibility: System.Windows.Visibility.Visible } banner)
+                    {
+                        problems.Add($"{name} to {to:HH:mm} has a banner: {banner.Text}");
+                    }
+                }
+
+                foreach (var name in new[] { "LatchStatsGrid", "SpinlockStatsGrid" })
+                {
+                    var cell = (System.Windows.Controls.Grid)((System.Windows.Controls.DataGrid)tab.FindName(name)).Parent;
+                    var said = string.Join(" | ", System.Linq.Enumerable.Select(System.Linq.Enumerable.Where(
+                        System.Linq.Enumerable.OfType<System.Windows.Controls.TextBlock>(cell.Children), t => t.Visibility == System.Windows.Visibility.Visible), t => t.Text));
+                    if (watched ? said != PerformanceMonitor.Ui.EmptyState.DefaultGridText : !said.Contains(expected, StringComparison.Ordinal))
+                    {
+                        problems.Add($"{name} to {to:HH:mm} said: {said}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
     }
 
     [Theory]
@@ -606,6 +873,54 @@ VALUES ($1, $2, $3, $4, 'PAGEIOLATCH_SH', 10, 5000, 100)",
             Assert.Equal(LiteRecommendationsState.WindowEmpty, vm.State);
             AssertSentence(shape, vm.WindowEmptyMessage);
         }
+    }
+
+    /// <summary>#13021: the drill-down and history windows and the Block Chain message.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task TheQueryWindows_AndTheBlockChainMessage_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 4, "query_snapshots", "query_stats", "procedure_stats", "query_store", "blocked_process_report", "dmv_blocking_snapshot");
+
+        WithTab(async _ =>
+        {
+            var data = Service();
+            foreach (var (window, load, own) in new (System.Windows.Window, string, string)[]
+            {
+                (new WaitDrillDownWindow(data, _serverId, "S", "LCK_M_X", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query-level data found for LCK_M_X in the selected time range."),
+                (new WaitDrillDownWindow(data, _serverId, "S", "SOS_SCHEDULER_YIELD", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query snapshots found in the selected time range."),
+                (new ProcedureHistoryWindow(data, _serverId, "S", "Db", "dbo", "p", 4, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this procedure in the selected time range."),
+                (new QueryStatsHistoryWindow(data, _serverId, "S", "Db", "0x11", 4, null, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+                (new QueryStoreHistoryWindow(data, _serverId, "S", "Db", 11, 22, "SELECT 1", 4, null, () => TimeZoneInfo.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+            })
+            {
+                await (Task)window.GetType().GetMethod(load, Private)!.Invoke(window, [])!;
+                var text = ((System.Windows.Controls.TextBlock)window.FindName("SummaryText")).Text;
+                window.Close();
+                if (shape == Held)
+                {
+                    Assert.Equal(own, text);
+                }
+                else
+                {
+                    AssertSentence(shape, text);
+                    Assert.DoesNotContain(own, text, StringComparison.Ordinal);
+                }
+            }
+
+            const string OwnChain = "The session may not have been blocked";
+            var chain = await data.NoBlockChainTextAsync(_serverId, 57, pairRows: 0, _end.AddHours(-4), _end, TimeZoneInfo.Utc);
+            Assert.Equal(shape == Held, chain.Contains(OwnChain, StringComparison.Ordinal));
+            if (shape != Held)
+            {
+                AssertSentence(shape, chain);
+            }
+
+            Assert.Contains(OwnChain, await data.NoBlockChainTextAsync(_serverId, 57, pairRows: 2, _end.AddHours(-4), _end, TimeZoneInfo.Utc), StringComparison.Ordinal);
+        });
     }
 
     [Theory]

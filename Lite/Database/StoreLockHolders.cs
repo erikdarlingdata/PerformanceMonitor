@@ -9,11 +9,12 @@ using System.Threading;
 
 namespace PerformanceMonitorLite.Database;
 
-/// <summary>One holder of the process-wide store lock at a moment (#5650).</summary>
+/// <summary>One holder of the process-wide store lock, at a moment (#5650) or during a writer's wait (#13023).</summary>
 /// <param name="Name">The caller, as <c>File.Method</c> (for example <c>ArchiveService.ExportAsync</c>).</param>
 /// <param name="Write">True for the write lock, false for a read lock.</param>
-/// <param name="Held">How long it had held the lock when the snapshot was taken.</param>
-public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held);
+/// <param name="Held">How long it had held the lock when the snapshot was taken or the wait ended, or its whole length when it had been released.</param>
+/// <param name="StillHolds">False when it released the lock before the wait ended.</param>
+public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held, bool StillHolds = true);
 
 /// <summary>
 /// Who holds <c>DuckDbInitializer</c>'s process-wide lock (#5650). The lock is one <see cref="ReaderWriterLockSlim"/> with no owner,
@@ -22,7 +23,7 @@ public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held);
 /// </summary>
 internal static class StoreLockHolders
 {
-    private sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label);
+    internal sealed record Entry(string Name, bool Write, long StartedTimestamp, string Label);
 
     private static readonly ConcurrentDictionary<long, Entry> s_holds = new();
     private static long s_nextId;
@@ -144,16 +145,84 @@ internal static class StoreLockHolders
         return open;
     }
 
-    internal static void Unregister(long id)
+    internal static void Unregister(long id) => Unregister(id, Stopwatch.GetTimestamp());
+
+    internal static void Unregister(long id, long endedTimestamp)
     {
         /* #11654: a write hold leaves its span in the read wait history before the registry drops it, so a reader that asks in between finds it in one place or the other. */
-        if (s_holds.TryGetValue(id, out var ended) && ended.Write)
+        if (s_holds.TryGetValue(id, out var ended))
         {
-            StoreLockWaitHistory.RecordHold(id, ended.Label, ended.StartedTimestamp, Stopwatch.GetTimestamp());
+            if (ended.Write) StoreLockWaitHistory.RecordHold(id, ended.Label, ended.StartedTimestamp, endedTimestamp);
+            /* #13023: also before the drop, for the same reason. With no budgeted writer waiting this is one read of an empty array. */
+            foreach (var wait in Volatile.Read(ref s_writeWaits)) wait.Ended(id, ended, endedTimestamp);
         }
 
         if (!s_holds.TryRemove(id, out var entry) || entry.Write) return;
         foreach (var watch in Volatile.Read(ref s_watches)) watch.Closed(id);
+    }
+
+    private static WriteWait[] s_writeWaits = [];
+    /* Taken by budgeted writers only, never by a release. */
+    private static readonly object s_writeWaitGate = new();
+
+    /// <summary>#13023: collects the holds that end while a budgeted writer waits. Dispose it when the wait is over.</summary>
+    internal static WriteWait BeginWriteWait()
+    {
+        var wait = new WriteWait();
+        lock (s_writeWaitGate) s_writeWaits = [.. s_writeWaits, wait];
+        return wait;
+    }
+
+    /// <summary>
+    /// One budgeted writer's wait (#13023). A release pushes its hold with one compare-and-swap, so it never waits for the writer's report.
+    /// </summary>
+    internal sealed class WriteWait : IDisposable
+    {
+        private sealed record EndedHold(long Id, Entry Entry, long EndedTimestamp, EndedHold? Next);
+
+        private readonly long _started = Stopwatch.GetTimestamp();
+        private long? _parked;
+        private EndedHold? _ended;
+
+        /// <summary>The writer stopped polling and queued for the lock, which keeps new readers out.</summary>
+        internal void Parked(long timestamp) => _parked = timestamp;
+
+        internal void Ended(long id, Entry entry, long endedTimestamp)
+        {
+            EndedHold? head;
+            do
+            {
+                head = Volatile.Read(ref _ended);
+            }
+            while (!ReferenceEquals(Interlocked.CompareExchange(ref _ended, new EndedHold(id, entry, endedTimestamp, head), head), head));
+        }
+
+        /// <summary>
+        /// Every hold that overlapped the wait up to now, the one that covered most of the wait first, so a long hold that ended as the wait
+        /// began is not blamed ahead of the one that kept the writer out. Equal cover: the longer hold first. Stale holds are last.
+        /// </summary>
+        internal IReadOnlyList<StoreLockHolder> Holders()
+        {
+            var now = Stopwatch.GetTimestamp();
+            /* The writer's timeout lets in the readers its park kept out, before this line runs. A read that began in the later half of the
+               park is one of those, not a hold the writer waited for. */
+            var lastReadStart = _parked is { } parked ? parked + (now - parked) / 2 : now;
+            bool Overlaps(Entry e) => e.StartedTimestamp <= (e.Write ? now : lastReadStart);
+
+            /* Open holds first: one that ends between the two reads is in both, and its ended entry replaces the open one. */
+            var holds = s_holds.Where(h => Overlaps(h.Value)).ToDictionary(h => h.Key, h => (h.Value, Until: now, StillHolds: true));
+            for (var e = Volatile.Read(ref _ended); e is not null; e = e.Next)
+            {
+                if (e.EndedTimestamp > _started && Overlaps(e.Entry)) holds[e.Id] = (e.Entry, e.EndedTimestamp, false);
+            }
+
+            return Ordered(holds.Values, _started);
+        }
+
+        public void Dispose()
+        {
+            lock (s_writeWaitGate) s_writeWaits = s_writeWaits.Where(w => !ReferenceEquals(w, this)).ToArray();
+        }
     }
 
     /// <summary>
@@ -164,18 +233,26 @@ internal static class StoreLockHolders
 
     /// <summary>The snapshot as of <paramref name="now"/> (a <see cref="Stopwatch"/> timestamp), so a test can age the registry.</summary>
     internal static IReadOnlyList<StoreLockHolder> Snapshot(long now)
-        => s_holds.Values
-            .Select(e => (Held: Stopwatch.GetElapsedTime(e.StartedTimestamp, now), Entry: e))
-            .Select(x => (x.Held, Stale: x.Held > StaleAfter, x.Entry))
+        => Ordered(s_holds.Values.Select(e => (e, now, true)), long.MinValue);
+
+    /// <summary>
+    /// The longest part held after <paramref name="from"/> first, then the longest hold, the stale ones last. A released hold is never
+    /// stale: its releaser did not leak.
+    /// </summary>
+    private static List<StoreLockHolder> Ordered(IEnumerable<(Entry Entry, long Until, bool StillHolds)> holds, long from)
+        => holds
+            .Select(x => (Held: Stopwatch.GetElapsedTime(x.Entry.StartedTimestamp, x.Until), Covered: x.Until - Math.Max(x.Entry.StartedTimestamp, from), x.Entry, x.StillHolds))
+            .Select(x => (x.Held, x.Covered, Stale: x.StillHolds && x.Held > StaleAfter, x.Entry, x.StillHolds))
             .OrderBy(x => x.Stale)
+            .ThenByDescending(x => x.Covered)
             .ThenByDescending(x => x.Held)
-            .Select(x => new StoreLockHolder(x.Stale ? x.Entry.Name + StaleMark : x.Entry.Name, x.Entry.Write, x.Held))
+            .Select(x => new StoreLockHolder(x.Stale ? x.Entry.Name + StaleMark : x.Entry.Name, x.Entry.Write, x.Held, x.StillHolds))
             .ToList();
 }
 
 /// <summary>
 /// The write lock was not free within the caller's budget (#5650). Still a <see cref="TimeoutException"/>, so existing catches work.
-/// The message says how long the caller waited and who held the lock and for how long, or only that the lock was not free when no holder is registered.
+/// The message says how long the caller waited and who held the lock during the wait and for how long, or only that the lock was not free when no holder is registered.
 /// </summary>
 public sealed class StoreLockTimeoutException : TimeoutException
 {
@@ -193,19 +270,19 @@ public sealed class StoreLockTimeoutException : TimeoutException
     /// <summary>How long the caller waited before giving up.</summary>
     public TimeSpan Waited { get; }
 
-    /// <summary>Who held the lock when the wait ended, longest-held first. Empty when none was registered.</summary>
+    /// <summary>Who held the lock at any time during the wait (#13023), the one that covered most of the wait first. Empty when none was registered.</summary>
     public IReadOnlyList<StoreLockHolder> Holders { get; }
 
     /// <summary>The caller that gave up, as <c>File.Method</c>.</summary>
     public string Requester { get; }
 
-    /// <summary>"Held by A (read lock, held 41 s), B (...)", or an empty string when nothing was registered.</summary>
+    /// <summary>"Held by A (read lock, held 41 s), B (read lock, held 3 s, then released)", or an empty string when nothing was registered.</summary>
     public static string FormatHolders(IReadOnlyList<StoreLockHolder> holders)
     {
         if (holders.Count == 0) return string.Empty;
         var named = holders.Take(MaxNamedHolders)
             .Select(h => string.Create(CultureInfo.InvariantCulture,
-                $"{h.Name} ({(h.Write ? "write" : "read")} lock, held {h.Held.TotalSeconds:0.#} s)"));
+                $"{h.Name} ({(h.Write ? "write" : "read")} lock, held {h.Held.TotalSeconds:0.#} s{(h.StillHolds ? string.Empty : ", then released")})"));
         var more = holders.Count > MaxNamedHolders ? $" and {holders.Count - MaxNamedHolders} more" : string.Empty;
         return "Held by " + string.Join(", ", named) + more + ".";
     }

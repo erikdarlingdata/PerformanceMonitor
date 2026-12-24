@@ -298,7 +298,7 @@ public partial class ViewerServerTab
 
             _queryStatsSlicerReadsRollup = slicerReadsRollup;
             await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, slicerTask,
-                () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
+                () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed))
             {
                 OnQueryStatsSlicerChanged(QueryStatsSlicer, new SlicerRangeEventArgs(startUtc, endUtc));
@@ -439,7 +439,7 @@ public partial class ViewerServerTab
 
             _procStatsSlicerReadsRollup = slicerReadsRollup;
             await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, slicerTask,
-                () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
+                () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed))
             {
                 OnProcStatsSlicerChanged(ProcStatsSlicer, new SlicerRangeEventArgs(startUtc, endUtc));
@@ -534,7 +534,7 @@ public partial class ViewerServerTab
             }
 
             _queryStoreSlicerPlan = slicerPlan;
-            await LoadQueryStoreSlicerAsync(startUtc, endUtc, slicerTask);
+            await LoadQueryStoreSlicerAsync(startUtc, endUtc, slicerTask, timer);
             if (mine.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed))
             {
                 OnQueryStoreSlicerChanged(QueryStoreSlicer, new SlicerRangeEventArgs(startUtc, endUtc));
@@ -800,18 +800,20 @@ public partial class ViewerServerTab
 
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
-        if (read.Rows.Count == 0)
-        {
-            EmptyState.SetText(QueryStoreRegressionsGrid,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw") ?? QueryStoreRegressionsEmptyText);
-        }
-
-        ShowQueryStoreRegressionsRows(read);
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
-        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
-        AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
+        if (read.Rows.Count == 0)
+        {
+            EmptyState.SetText(QueryStoreRegressionsGrid,
+                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw")
+                ?? (floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null)
+                ?? QueryStoreRegressionsEmptyText);
+        }
+
+        ShowQueryStoreRegressionsRows(read);
+        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
+        AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
     }
@@ -897,11 +899,23 @@ public partial class ViewerServerTab
     /// <param name="banner">The grid's banner.</param>
     /// <param name="probe">The grid's data-start probe, started beside its read.</param>
     /// <param name="startUtc">The start of the RANGE the grid just drew (not of its baseline).</param>
-    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc) =>
-        UpdateTruncationBanner(
-            banner,
-            await DataStartOrNullAsync(probe, "Query Store Regressions"),
-            ViewerDataService.QueryStoreRegressionsBaselineStart(startUtc));
+    /// <param name="endUtc">The end of that range.</param>
+    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
+    {
+        var since = await DataStartOrNullAsync(probe, "Query Store Regressions");
+        if (QueryStoreRegressionsStartAfterRangeText(since, endUtc) is { } afterRange)
+        {
+            banner.Text = afterRange;
+            banner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        UpdateTruncationBanner(banner, since, ViewerDataService.QueryStoreRegressionsBaselineStart(startUtc));
+    }
+
+    /// <summary>#13021: what the banner and the empty grid say when the stored data starts at or after the range's end, else null.</summary>
+    internal static string? QueryStoreRegressionsStartAfterRangeText(DateTime? sinceUtc, DateTime endUtc) =>
+        sinceUtc is { } since && since >= endUtc ? $"The stored Query Store data starts {BannerTime(since)}, after this range." : null;
 
     /// <summary>
     /// #6750: the start the regressions banner names. When the interval tables served below raw's floor, the read compared cost
@@ -914,11 +928,12 @@ public partial class ViewerServerTab
     /// #6750: after <see cref="ShowQueryStoreRegressionsDataStartAsync"/>, a store that starts at or after the range's start has a
     /// baseline with no hours: timeouts and errors are flagged on recent runs alone, and cost only against a run that predates the
     /// window that was collected later. The banner says so, because "Showing since" alone read as a shorter baseline. A probe that
-    /// failed or was cancelled adds nothing, since the first step already logged it.
+    /// failed or was cancelled adds nothing, since the first step already logged it. A start at or after <paramref name="endUtc"/>
+    /// adds nothing either: the range holds no recent run to flag (#13021).
     /// </summary>
-    internal static void AddQueryStoreRegressionsEmptyBaselineNote(TextBlock banner, Task<DateTime?> probe, DateTime startUtc)
+    internal static void AddQueryStoreRegressionsEmptyBaselineNote(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
     {
-        if (banner.Visibility == Visibility.Visible && probe.IsCompletedSuccessfully && probe.Result is DateTime since && since >= startUtc)
+        if (banner.Visibility == Visibility.Visible && probe.IsCompletedSuccessfully && probe.Result is DateTime since && since >= startUtc && since < endUtc)
         {
             banner.Text += QueryStoreRegressionsEmptyBaselineSuffix;
         }
@@ -1011,7 +1026,38 @@ public partial class ViewerServerTab
         return null;
     }
 
-    private async Task LoadQueryStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
+    /* #13021: the newest watched range note a Queries strip read, so the comparison grid under it does not read it again. */
+    private (string Collector, DateTime StartUtc, DateTime EndUtc, string? Sentence)? _stripRangeNote;
+
+    /// <summary>#13021: how much of an empty window <paramref name="collectorName"/> watched, or null when it watched it all.</summary>
+    private async Task<string?> ReadRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, ViewerLoadTimer? timer)
+    {
+        var sentence = await Timed(timer, "watched range read",
+            _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current));
+        _stripRangeNote = (collectorName, startUtc, endUtc, sentence);
+        return sentence;
+    }
+
+    /// <summary>A blank that holds an empty strip until its note is read. Each is its own instance, so a load knows its own by reference.</summary>
+    private static string PendingStripText() => new(' ', 1);
+
+    /// <summary>
+    /// #13021: an empty strip claims an empty window only when its collector watched it. The strip stays blank until that is known,
+    /// and a note that lands after a newer load wrote the strip is dropped.
+    /// </summary>
+    private async Task ShowEmptyStripWatchedAsync(
+        TimeRangeSlicerControl strip, string ownText, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, ViewerLoadTimer? timer)
+    {
+        var pending = PendingStripText();
+        strip.ShowEmpty(pending);
+        var note = await ReadRangeNoteAsync(collectorName, startUtc, endUtc, readRaw, timer);
+        if (ReferenceEquals(strip.EmptyText, pending))
+        {
+            strip.ShowEmpty(note ?? ownText);
+        }
+    }
+
+    private async Task LoadQueryStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Queries by Duration", read, again);
         /* #13019: a newer load owns the strip. */
@@ -1031,7 +1077,7 @@ public partial class ViewerServerTab
         _queryStatsSlicerData = data;
         _queryStatsSlicerMetric = "TotalCpu";
         if (data.Count == 0)
-            QueryStatsSlicer.ShowEmpty("No query statistics in the selected time window.");
+            await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in the selected time window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
         else
             QueryStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
         UpdateQueryStatsEmptyMessage();
@@ -1090,7 +1136,7 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadProcStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
+    private async Task LoadProcStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Procedures by Duration", read, again);
         /* #13019: a newer load owns the strip. */
@@ -1109,7 +1155,7 @@ public partial class ViewerServerTab
         _procStatsSlicerData = data;
         _procStatsSlicerMetric = "TotalCpu";
         if (data.Count == 0)
-            ProcStatsSlicer.ShowEmpty("No procedure statistics in the selected time window.");
+            await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in the selected time window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
         else
             ProcStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -1168,15 +1214,16 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadQueryStoreSlicerAsync(DateTime startUtc, DateTime endUtc, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)> read)
+    private async Task LoadQueryStoreSlicerAsync(DateTime startUtc, DateTime endUtc, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)> read, ViewerLoadTimer? timer = null)
     {
-        var data = (await read).Buckets;
+        var (data, plan) = await read;
         _queryStoreSlicerData = data;
         _queryStoreSlicerMetric = "TotalCpu";
         if (data.Count == 0)
         {
-            QueryStoreSlicer.ShowEmpty(QueryStoreEmptyWindowText);
-            await ShowQueryStoreEmptyReasonAsync(QueryStoreSlicer, _dataService, _server);
+            QueryStoreSlicer.ShowEmpty(PendingStripText());
+            await ShowQueryStoreEmptyReasonAsync(QueryStoreSlicer, _dataService, _server,
+                async () => await ReadRangeNoteAsync("query_store", startUtc, endUtc, readRaw: plan is null, timer) ?? QueryStoreEmptyWindowText);
         }
         else
             QueryStoreSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
@@ -1190,8 +1237,10 @@ public partial class ViewerServerTab
     /// (<see cref="ViewerDataService.GetQueryStoreEmptyReasonAsync"/>) and shows the readable-secondary sentence the MCP reads
     /// give, or the stale-capture sentence, on the same slicer. The empty-window sentence stays when the store has no reason.
     /// Nothing is shown when the slicer moved on while the store was asked.
+    /// #13021: <paramref name="windowText"/> words the window once no readable secondary explains it. Without it the text on the slicer stands.
     /// </summary>
-    internal static async Task ShowQueryStoreEmptyReasonAsync(TimeRangeSlicerControl slicer, ViewerDataService dataService, DarlingServer server)
+    internal static async Task ShowQueryStoreEmptyReasonAsync(
+        TimeRangeSlicerControl slicer, ViewerDataService dataService, DarlingServer server, Func<Task<string>>? windowText = null)
     {
         ArgumentNullException.ThrowIfNull(slicer);
         ArgumentNullException.ThrowIfNull(dataService);
@@ -1204,8 +1253,14 @@ public partial class ViewerServerTab
         }
 
         var (readableSecondary, staleCapture) = await dataService.GetQueryStoreEmptyReasonAsync(server.ServerId, server.DisplayName);
-        var text = readableSecondary ?? (staleCapture is null ? null : shown + " " + staleCapture);
-        if (text is not null && ReferenceEquals(slicer.EmptyText, shown))
+        var text = readableSecondary;
+        if (text is null)
+        {
+            var window = windowText is null ? shown : await windowText();
+            text = staleCapture is null ? window : window + " " + staleCapture;
+        }
+
+        if (ReferenceEquals(slicer.EmptyText, shown))
         {
             slicer.ShowEmpty(text);
         }

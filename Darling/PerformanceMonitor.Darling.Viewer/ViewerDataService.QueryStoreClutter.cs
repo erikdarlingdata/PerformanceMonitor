@@ -103,6 +103,9 @@ public partial class ViewerDataService
         /// collector's top 25" — a RANK, not a zero.</summary>
         public string MemoryClerk { get; init; } = "";
 
+        /// <summary>#13036: why the empty wait grid is no finding, or null when it has rows or its range was watched.</summary>
+        public string? WaitsNote { get; init; }
+
         /// <summary>Set when every Query-Store-bearing database on this server is a readable secondary:
         /// no per-database verdict is issued, and the sentence says to read the primary.</summary>
         public string? ServerNote { get; init; }
@@ -206,7 +209,15 @@ public partial class ViewerDataService
             .Select(Project)
             .ToList();
 
-        return new QueryStoreClutterResult(rows, ProjectOverhead(waits, clerk, config));
+        /* #13036: no wait and no capture is a finding only over a range their own collectors watched. */
+        var waitsNote = waits.Any(QueryStoreClutter.HasCost)
+            ? null
+            : await EmptyRangeClaimAsync(serverId, "wait_stats", startUtc, endUtc, readRaw: true, cancellationToken);
+        var clerkNote = clerk.Captures > 0
+            ? null
+            : await EmptyRangeClaimAsync(serverId, "memory_clerks", startUtc, endUtc, readRaw: true, cancellationToken);
+
+        return new QueryStoreClutterResult(rows, ProjectOverhead(waits, clerk, config, waitsNote, clerkNote));
     }
 
     private static QueryStoreClutterRow Project(QueryStoreClutter.DatabaseClutter row)
@@ -247,7 +258,9 @@ public partial class ViewerDataService
     private static QueryStoreOverheadSummary ProjectOverhead(
         IReadOnlyList<DarlingQueryStoreClutterReader.QdsWaitRow> waits,
         DarlingQueryStoreClutterReader.ClerkRow clerk,
-        IReadOnlyList<DarlingQueryStoreClutterReader.ConfigRow> config)
+        IReadOnlyList<DarlingQueryStoreClutterReader.ConfigRow> config,
+        string? waitsNote,
+        string? clerkNote)
     {
         var included = waits
             .Where(w => !QueryStoreClutter.IsExcludedWaitType(w.WaitType))
@@ -264,7 +277,7 @@ public partial class ViewerDataService
             .ToList();
 
         var clerkLine = clerk.Captures == 0
-            ? "No memory_clerks capture in this window, so nothing is known about MEMORYCLERK_QUERYDISKSTORE."
+            ? clerkNote ?? "No memory_clerks capture in this window, so nothing is known about MEMORYCLERK_QUERYDISKSTORE."
             : clerk.ClerkSamples == 0
                 ? "MEMORYCLERK_QUERYDISKSTORE never appeared in this window. memory_clerks stores the top 25 clerks over 1 MB per capture, so that is a RANK, not a zero."
                 : string.Create(CultureInfo.CurrentCulture, $"MEMORYCLERK_QUERYDISKSTORE: {clerk.LatestMemoryMb:N1} MB latest, {clerk.MaxMemoryMb:N1} MB window max, on {clerk.ClerkSamples:N0} of {clerk.Captures:N0} captures.")
@@ -277,6 +290,7 @@ public partial class ViewerDataService
             Waits = included,
             ExcludedWaitTypes = string.Join(", ", QueryStoreClutter.ExcludedQdsWaitTypes),
             MemoryClerk = clerkLine,
+            WaitsNote = waitsNote,
             ServerNote = QueryStoreClutter.IsReplicaServer(config)
                 ? "Every Query-Store-bearing database on this server is a readable secondary (readonly_reason bit 8): its Query Store is its primary's, replicated, and no per-database verdict is issued here. The overhead below is real on a replica and is reported. Read the primary for the clutter."
                 : null,

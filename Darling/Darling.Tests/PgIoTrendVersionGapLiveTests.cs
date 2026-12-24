@@ -127,7 +127,7 @@ VALUES ($1, $2, $2, TRUE, $3, $4, $5, $5)",
 
             using var named = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(dataSource, name, "client backend", null, 24, null, null, null, ct));
             var namedMessage = named.RootElement.GetProperty("message").GetString()!;
-            Assert.Contains("Nothing matching backend type 'client backend'", namedMessage, StringComparison.Ordinal);
+            Assert.Equal(state != "failed", namedMessage.Contains("Nothing matching backend type 'client backend'", StringComparison.Ordinal));
             Assert.Equal(state == "stopped", namedMessage.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
             Assert.Equal(state == "failed", namedMessage.Contains("and no run succeeded", StringComparison.Ordinal));
 

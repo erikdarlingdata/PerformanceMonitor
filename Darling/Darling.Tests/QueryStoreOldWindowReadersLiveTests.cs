@@ -13,6 +13,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -96,17 +98,27 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(3, Executions(before));
         Assert.Equal(6, before.GetProperty("shown").GetProperty("minutes_since_query_last_execution").GetDouble());
         Assert.False(Forced(before));
+        Assert.DoesNotContain("plan_already_forced", Unknown(before));
         await DropDaySFromRawAsync(rig, ct);
 
         var after = await PrecheckAsync(rig, 4, 6, asOf, ct);
         Assert.Equal(9, Executions(after));
         Assert.Equal(JsonValueKind.Null, after.GetProperty("shown").GetProperty("minutes_since_query_last_execution").ValueKind);
         Assert.True(Forced(after));
+        Assert.Equal("not_blocked", after.GetProperty("verdict").GetString());
+        Assert.Contains("plan_already_forced", Unknown(after));
 
         /* The note says more than the figures' sentence: the plan's forced state is the later one too. */
         var note = after.GetProperty("truncation_note").GetString()!;
         Assert.StartsWith(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note, StringComparison.Ordinal);
         Assert.NotEqual(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note);
+
+        /* #13012: a capture before as_of gives the forced state as of then, so only the figures are later. */
+        await AddCaptureAsync(rig, asOf.AddMinutes(-5), ct);
+        var captured = await PrecheckAsync(rig, 4, 6, asOf, ct);
+        Assert.False(Forced(captured));
+        Assert.DoesNotContain("plan_already_forced", Unknown(captured));
+        Assert.Equal(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), captured.GetProperty("truncation_note").GetString());
     }
 
     [Fact]
@@ -118,6 +130,325 @@ public sealed class QueryStoreOldWindowReadersLiveTests
 
         Assert.Equal(77, Executions(await PrecheckAsync(rig, 8, 24, at.AddHours(2), ct)));
     }
+
+    /// <summary>#13009: the plan was forced after as_of, so as of then nothing blocks the force.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_IgnoresAForceOfThePlanMadeAfterAsOf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(5), "Off", null, ct);
+        await WriteAsync(rig, 5, S.AddHours(7), ct, intervalId: 501, forced: true);
+
+        var before = await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct);
+        Assert.Equal("not_blocked", before.GetProperty("verdict").GetString());
+        Assert.Empty(Codes(before, "blockers"));
+        Assert.Empty(Codes(before, "warnings"));
+
+        var after = await PrecheckAsync(rig, 5, 6, S.AddHours(8), ct);
+        Assert.Equal("plan_already_forced", Assert.Single(Codes(after, "blockers")));
+    }
+
+    /// <summary>#13009: the same with another plan of the query, which is a warning and not a blocker.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_IgnoresAForceOfAnotherPlanMadeAfterAsOf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(5), "Off", null, ct);
+        await WriteAsync(rig, 5, S.AddHours(7), ct, intervalId: 501, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET plan_id = 51 WHERE server_id = @server_id AND query_id = 5 AND collection_time > @at", S.AddHours(7), ct);
+
+        Assert.Empty(Codes(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct), "warnings"));
+        Assert.Contains("already_forced", Codes(await PrecheckAsync(rig, 5, 6, S.AddHours(8), ct), "warnings"));
+    }
+
+    /// <summary>#13009: automatic plan correction was turned on, and took the plan up, after as_of.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_IgnoresPlanCorrectionStateCollectedAfterAsOf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(3), "Off", null, ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(7), "On", "Verifying", ct);
+
+        /* The newest row as of then is three hours old, so the pass over the whole lookback finds it, not the probe of its last hour. */
+        Assert.Empty(Codes(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct), "warnings"));
+        var after = Codes(await PrecheckAsync(rig, 5, 6, S.AddHours(8), ct), "warnings");
+        Assert.Contains("apc_owns_it", after);
+        Assert.Contains("apc_enabled_for_database", after);
+    }
+
+    /// <summary>#13009: raw no longer holds the state as of then. It is reported as not known, not read from a later force.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_SaysTheStateIsNotKnown_WhenRawDroppedIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await WriteAsync(rig, 5, S.AddHours(25), ct, intervalId: 501, forced: true);
+        await DropDaySFromRawAsync(rig, ct);
+
+        var answer = await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct);
+        Assert.Equal("not_blocked", answer.GetProperty("verdict").GetString());
+        Assert.Contains("state_unavailable", Codes(answer, "warnings"));
+    }
+
+    /// <summary>#13009: plan_correction outlives raw, so the state is not empty. The half that raw held is still reported as not known.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_SaysTheForcingStateIsNotKnown_WhenOnlyPlanCorrectionIsKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(5), "Off", null, ct);
+        Assert.DoesNotContain("forcing_state", Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+        await DropDaySFromRawAsync(rig, ct);
+
+        var answer = await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct);
+        Assert.DoesNotContain("state_unavailable", Codes(answer, "warnings"));
+        Assert.Contains("forcing_state", Unknown(answer));
+    }
+
+    /// <summary>#13009: the plan's own row of the last day is what can say that a force of it failed. A plan that ran before that is reported as
+    /// not known, also beside another forced plan, and also without as_of.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_SaysTheForcingStateIsNotKnown_WhenThePlanDidNotRunInTheLastDay()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct);
+        await WriteAsync(rig, 5, S.AddHours(30), ct, intervalId: 501, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET plan_id = 51 WHERE server_id = @server_id AND query_id = 5 AND collection_time > @at", S.AddHours(30), ct);
+        var besideAnother = await PrecheckAsync(rig, 5, 48, S.AddHours(31), ct);
+        Assert.Contains("already_forced", Codes(besideAnother, "warnings"));
+        Assert.Contains("forcing_state", Unknown(besideAnother));
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await WriteAsync(rig, 6, now.AddHours(-30), ct);
+        await AddPlanCorrectionAsync(rig, 6, now.AddHours(-1), "Off", null, ct);
+        var live = JsonDocument.Parse(await DarlingMcpPlanForcePrecheckTools.GetPlanForcePrecheck(
+            rig.Postgres, "qsA", 6, 60, Server, hours_back: 48, cancellationToken: ct)).RootElement;
+        Assert.Contains("forcing_state", Unknown(live));
+    }
+
+    /// <summary>#13009: a row kept from before as_of decides only while the later snapshot of the next interval agrees with it. When the two
+    /// differ, the change can lie on either side of as_of.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_SaysTheForcedStateIsNotKnown_WhenTheLaterSnapshotDiffers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        foreach (var (query, forcedThen, forcedLater) in new[] { (5L, false, true), (6L, true, false), (7L, true, true) })
+        {
+            await WriteAsync(rig, query, S.AddHours(3), ct, forced: forcedThen);
+            await WriteAsync(rig, query, S.AddHours(5), ct, intervalId: query * 100 + 1, forced: forcedThen);
+            await WriteAsync(rig, query, S.AddHours(5), ct, collectedAfterMinutes: 90, intervalId: query * 100 + 1, forced: forcedLater);
+        }
+
+        await DropDaySFromRawAsync(rig, ct);
+        var asOf = S.AddHours(5).AddMinutes(15);
+
+        foreach (var query in new[] { 5L, 6L })
+        {
+            var differs = await PrecheckAsync(rig, query, 6, asOf, ct);
+            Assert.Equal("not_blocked", differs.GetProperty("verdict").GetString());
+            Assert.Contains("plan_already_forced", Unknown(differs));
+        }
+
+        var agrees = await PrecheckAsync(rig, 7, 6, asOf, ct);
+        Assert.Equal("plan_already_forced", Assert.Single(Codes(agrees, "blockers")));
+        Assert.DoesNotContain("plan_already_forced", Unknown(agrees));
+    }
+
+    /// <summary>#13009: a call without as_of has no end, so a row stamped by a clock ahead of the caller's still answers.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_WithoutAsOf_ReadsTheNewestRow_WhicheverClockStampedIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await WriteAsync(rig, 5, now.AddHours(-2), ct);
+        await WriteAsync(rig, 5, now.AddHours(-1), ct, collectedAfterMinutes: 120, intervalId: 501, forced: true);
+
+        var answer = JsonDocument.Parse(await DarlingMcpPlanForcePrecheckTools.GetPlanForcePrecheck(
+            rig.Postgres, "qsA", 5, 50, Server, cancellationToken: ct)).RootElement;
+        Assert.Equal("plan_already_forced", Assert.Single(Codes(answer, "blockers")));
+    }
+
+    /// <summary>
+    /// #13012: every plan here last ran before the first capture, and its force changed afterwards. Query 5's force moved from plan 50 to plan 51,
+    /// query 6's was removed, and plan 70 of query 7 was forced after its last run. The newest capture at or before as_of decides.
+    /// </summary>
+    [Theory]
+    [InlineData(5, "blocked", "not_blocked", true)]
+    [InlineData(6, "blocked", "not_blocked", false)]
+    [InlineData(7, "not_blocked", "blocked", false)]
+    public async Task PlanForcePrecheck_TakesTheForcedStateFromTheCapture_NotFromThePlansLastRun(long query, string verdictBefore, string verdictAfter, bool otherIsForced)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, query, S.AddHours(1), ct, forced: query != 7);
+        await AddPlanCorrectionAsync(rig, query, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(2), ct, (5, 50), (6, 60));
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51), (7, 70));
+
+        foreach (var (asOf, verdict, other) in new[] { (S.AddHours(2.5), verdictBefore, false), (S.AddHours(4), verdictAfter, otherIsForced) })
+        {
+            var answer = await PrecheckAsync(rig, query, 6, asOf, ct);
+            Assert.Equal(verdict, answer.GetProperty("verdict").GetString());
+            Assert.Equal(verdict == "blocked" ? ["plan_already_forced"] : [], Codes(answer, "blockers"));
+            Assert.Equal(other ? ["already_forced"] : [], Codes(answer, "warnings"));
+            Assert.Equal(verdict == "blocked", Forced(answer));
+            Assert.DoesNotContain("forced_plan_capture", Unknown(answer));
+        }
+    }
+
+    /// <summary>#13012: with no capture of the database in the last day, no capture table, or a capture read that fails, the stats rows answer and the
+    /// reply says that the capture is missing. A failed read is also a state that no unattended force may rest on.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_KeepsTheStatsAnswer_AndSaysSo_WithoutACapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct, forced: true);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(-30), ct);
+        await AddCaptureAsync(rig, S.AddHours(2), ct, "qsB");
+
+        foreach (var (change, failed) in new[]
+        {
+            ("SELECT 1", false),
+            ("ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", true),
+            ("DROP TABLE collect.query_store_forced_plans CASCADE", false),
+        })
+        {
+            await ExecAsync(rig, change, null, ct);
+            var answer = await PrecheckAsync(rig, 5, 6, S.AddHours(4), ct);
+            Assert.Single(Unknown(answer), "forced_plan_capture");
+            Assert.Equal("plan_already_forced", Assert.Single(Codes(answer, "blockers")));
+            Assert.Equal(failed ? ["state_unavailable"] : [], Codes(answer, "warnings"));
+        }
+    }
+
+    /// <summary>
+    /// #13012: one read over databases with a capture, without one, and with one cut at the collector's row cap. A stats row newer than the capture
+    /// decides over it, and a query has one forced plan, so the later force ends the earlier one.
+    /// </summary>
+    [Fact]
+    public async Task ForcePlanTargetState_TakesTheNewestObservation_PerDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+
+        /* Older than the capture: 100's failed force was removed, and it keeps its count. 110 to 130 are in databases without a whole capture. */
+        await WriteAsync(rig, 10, S.AddHours(1), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET force_failure_count = 3 WHERE server_id = @server_id AND query_id = 10", null, ct);
+        await WriteAsync(rig, 11, S.AddHours(1), ct, forced: true);
+        await WriteAsync(rig, 12, S.AddHours(1), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET database_name = CASE query_id WHEN 11 THEN 'qsB' ELSE 'qsC' END WHERE server_id = @server_id AND query_id IN (11, 12)", null, ct);
+
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51), (6, 60), (7, 71), (8, 80), (9, 91));
+        await AddCaptureAsync(rig, S.AddHours(3), ct, "qsC", Enumerable.Range(1, 500).Select(static n => (9000L + n, 90000L + n)).ToArray());
+
+        /* Newer than the capture: 50 took the force over, 60 lost it, 71 lost it, and 81 took it over from 80. */
+        await WriteAsync(rig, 5, S.AddHours(4), ct, forced: true);
+        await WriteAsync(rig, 6, S.AddHours(4), ct);
+        await WriteAsync(rig, 7, S.AddHours(4), ct);
+        await WriteAsync(rig, 8, S.AddHours(4), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET plan_id = plan_id + 1 WHERE server_id = @server_id AND query_id IN (7, 8)", null, ct);
+
+        (string Database, long Query, long Plan, bool? Forced, long? Other, long? Failures)[] expected =
+        [
+            ("qsA", 5, 50, true, null, 0),
+            ("qsA", 6, 60, false, null, 0),
+            ("qsA", 7, 70, false, null, null),
+            ("qsA", 8, 80, false, 81, 0),
+            ("qsA", 9, 90, false, 91, null),
+            ("qsA", 9, 91, true, null, 0),
+            ("qsA", 10, 100, false, null, 3),
+            ("qsB", 11, 110, true, null, 0),
+            ("qsC", 12, 120, true, null, 0),
+            ("qsC", 13, 130, null, null, null),
+        ];
+        var states = await DarlingForcePlanTargetStateReader.ReadAsync(
+            rig.Postgres, ServerId, expected.Select(static e => new ForcePlanTarget(e.Database, e.Query, e.Plan)).ToList(), S.AddHours(5), 60, S.AddHours(5), cancellationToken: ct);
+
+        Assert.Equal(expected, expected.Select(e =>
+        {
+            var state = states[new ForcePlanTargetKey(e.Database, e.Query, e.Plan)];
+            return (e.Database, e.Query, e.Plan, state.PlanIsForced, state.OtherForcedPlanId, state.ForceFailureCount);
+        }).ToArray());
+
+        /* The capture's time stands on what it says, and a row's own time on what the row says. */
+        DateTime? At(long query, long plan) => states[new ForcePlanTargetKey("qsA", query, plan)].PlanObservedAtUtc;
+        Assert.Equal(S.AddHours(3), At(9, 90));
+        Assert.Equal(S.AddHours(4).AddMinutes(10), At(5, 50));
+    }
+
+    /// <summary>#13012: the bot's own read. Plan 50 ran unforced, and the capture shows that plan 51 is forced since. When the capture cannot be read
+    /// the bot stands down too, and the journal's audit read keeps that line as written. A force that the capture no longer lists does not block.</summary>
+    [Fact]
+    public async Task ThePlanForceBot_RefusesAPlan_WhenTheCaptureShowsAnotherForced_OrCannotBeRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51));
+
+        await WriteAsync(rig, 10, S.AddHours(1), ct, forced: true);
+        await AddCaptureAsync(rig, S.AddHours(3), ct, "qsB");
+
+        async Task<string[]> BlockersAsync(string database, long query = 5)
+        {
+            var target = new ForcePlanTarget(database, query, query * 10);
+            var (states, reason) = await new PgPlanForceActionStore(rig.Postgres).TryGetTargetStatesAsync(ServerId, [target], S.AddHours(4), ct);
+            Assert.NotNull(states);
+            var blockers = ForcePlanBotPolicy.Blockers(target, states[ForcePlanTargetKey.Of(target)], reason, enablementIsCollected: true);
+            var detail = ForcePlanBotPolicy.Evidence(blockers);
+            Assert.Equal(detail, PgPlanForceActionStore.SanitizeDetailForAudit(detail));
+            return ForcePlanBotPolicy.Names(blockers).ToArray();
+        }
+
+        Assert.Equal(["already_forced"], await BlockersAsync("qsA"));
+        Assert.Empty(await BlockersAsync("qsA", query: 10));
+        /* qsB has a capture without a forced plan and nothing else, so whether a force of this plan failed before is not known. */
+        Assert.Equal(["state_unavailable"], await BlockersAsync("qsB"));
+        await ExecAsync(rig, "ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", null, ct);
+        Assert.Equal(["state_unavailable"], await BlockersAsync("qsA"));
+    }
+
+    private static Task AddCaptureAsync(Rig rig, DateTime at, CancellationToken ct, params (long Query, long Plan)[] forced) =>
+        AddCaptureAsync(rig, at, ct, "qsA", forced);
+
+    /// <summary>One pass of the forced-plan collector over a database: its marker row, then one row per forced plan.</summary>
+    private static Task AddCaptureAsync(Rig rig, DateTime at, CancellationToken ct, string database, params (long Query, long Plan)[] forced) =>
+        ExecAsync(rig, $"""
+            INSERT INTO collect.query_store_forced_plans
+                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, plan_forcing_type, force_failure_count)
+            VALUES {string.Join(", ", forced.Select(static f => FormattableString.Invariant($"{f.Query}, {f.Plan}, 'MANUAL', 0")).Prepend("NULL, NULL, NULL, NULL").Select(v => $"(1, @at, @server_id, '{Server}', '{database}', {v})"))}
+            """, at, ct);
+
+    private static string[] Unknown(JsonElement answer) =>
+        answer.GetProperty("unknown").EnumerateArray().Select(static u => u.GetProperty("check").GetString()!).ToArray();
+
+    private static string[] Codes(JsonElement answer, string list) =>
+        answer.GetProperty(list).EnumerateArray().Select(static f => f.GetProperty("code").GetString()!).ToArray();
+
+    /// <summary>One plan_correction capture for the query's database: the enablement, and with <paramref name="state"/> a recommendation whose
+    /// last good plan is the query's plan.</summary>
+    private static Task AddPlanCorrectionAsync(Rig rig, long queryId, DateTime at, string enablement, string? state, CancellationToken ct) =>
+        ExecAsync(rig, $"""
+            INSERT INTO collect.plan_correction
+                (collection_id, collection_time, server_id, server_name, database_name, force_last_good_plan_actual_state,
+                 recommendation_name, recommendation_state, score, query_id, regressed_plan_id, last_good_plan_id)
+            VALUES (1, @at, @server_id, '{Server}', 'qsA', '{enablement}',
+                    {(state is null ? "NULL, NULL, NULL, NULL, NULL, NULL" : $"'PR_{queryId}', '{state}', 50, {queryId}, {queryId * 10 + 1}, {queryId * 10}")})
+            """, at, ct);
 
     /* ---- composed panels ----------------------------------------------------------------------------------- */
 

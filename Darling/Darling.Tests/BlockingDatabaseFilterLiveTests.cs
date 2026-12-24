@@ -167,7 +167,7 @@ public sealed class BlockingDatabaseFilterLiveTests
                 postgres, ServerName, 1, 50, null, false, now.AddDays(-30).ToString("o"), DatabaseFilter.All, 150, cancellationToken: ct)).RootElement;
             Assert.Equal("unavailable", emptyAll.GetProperty("status").GetString());
             /* #12948: a range from before the server was added was not watched, and says so. */
-            Assert.StartsWith("No blocking events found in this window. This server was added on ", emptyAll.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith("This server was added on ", emptyAll.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             /* A dedup_key from A's incident, asked over B alone: a miss that says the scan was limited to the chosen databases. */
             string aKey;
@@ -222,7 +222,7 @@ public sealed class BlockingDatabaseFilterLiveTests
             var emptyAll = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockedProcessXml(
                 postgres, ServerName, 1, 50, now.AddDays(-30).ToString("o"), DatabaseFilter.All, cancellationToken: ct)).RootElement;
             /* #12948: a range from before the server was added was not watched, and says so. */
-            Assert.StartsWith("No blocked process report XML available in this window. This server was added on ", emptyAll.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith("This server was added on ", emptyAll.GetProperty("message").GetString(), StringComparison.Ordinal);
         });
     }
 
