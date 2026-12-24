@@ -763,7 +763,7 @@ SELECT EXISTS
 
     /// <summary><see cref="IntervalStartSlack"/> as a Postgres interval literal (whole minutes, rounded up), the
     /// <c>first_execution_time &gt;= &lt;window start&gt; - IntervalStartSlackSql</c> floor of a read placed by
-    /// <c>interval_start_time_utc</c> (#5523).</summary>
+    /// <c>interval_start_time_utc</c> (#5523). The duration trend's floor is a day lower, for an interval that began before the window (#13035).</summary>
     public static readonly string IntervalStartSlackSql =
         $"interval '{(long)Math.Ceiling(IntervalStartSlack.TotalMinutes)} minutes'";
 

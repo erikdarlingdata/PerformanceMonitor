@@ -29,7 +29,7 @@ public sealed class QueryTrendPoint
 /// <summary>One routed Performance Trends series and what it covers (#3653).</summary>
 /// <param name="Points">The plotted points, oldest first. A NULL-rate row is not among them.</param>
 /// <param name="Tier">The tier <see cref="DurationTrendRouting.ResolveTier"/> picked.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back or that point began before it.</param>
 /// <param name="Truncated">The head is more than <see cref="DurationTrendRouting.TruncationSlack"/> after the requested start.</param>
 /// <param name="BucketMinutes">The raw tier's bucket width (#4234), or 0 when every point is one collection.</param>
 /// <param name="StartOlderThanTier">Truncated and older than the tier keeps (#7416): only then may the chart say it aged out.</param>
@@ -50,7 +50,7 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// </summary>
 /// <param name="Points">The plotted points, oldest first. The first united point (NULL rate, #3541) is not among them.</param>
 /// <param name="Route">The route the read took: raw-only, or rollup below <c>RawStartUtc</c> and raw from it.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back or that point began before it.</param>
 /// <param name="UnservedBeforeUtc">
 /// The rollup's floor when above the requested start (<see cref="QueryStoreTrendRouting.UnservedBefore"/>), else null.
 /// The chart discloses on this, not <c>Truncated</c>, as a late first point can just mean a quiet server.
@@ -163,7 +163,10 @@ public sealed partial class ViewerDataService
                    guard below is what COALESCE(interval_start_time_utc, collection_time) resolves to anyway.
                    Filtering on collection_time here put a point outside the range the caller asked for, and
                    dropped the range's final interval because its closing fetch had not happened yet. */
-                AND   interval_start_time_utc >= $2
+                /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+                   the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+                AND   interval_start_time_utc >= $2 - interval '1 day'
+                AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
                 AND   interval_start_time_utc < $3
                 /* Chunk-exclusion bounds only; see the slicer for why the floor is free and why the ceiling
                    is a month rather than tight. */
@@ -267,10 +270,13 @@ public sealed partial class ViewerDataService
                 collection_time AS snapshot_time
             FROM query_store_interval_wide
             WHERE server_id = $1
-            AND   interval_start_time_utc >= $2
+            /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+               the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+            AND   interval_start_time_utc >= $2 - interval '1 day'
+            AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
             AND   interval_start_time_utc < $3
             AND   interval_start_time_utc IS NOT NULL
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.IntervalStartSlackSql}}
+            AND   first_execution_time >= $2 - interval '1 day' - {{QueryStoreIntervalWide.IntervalStartSlackSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
 
