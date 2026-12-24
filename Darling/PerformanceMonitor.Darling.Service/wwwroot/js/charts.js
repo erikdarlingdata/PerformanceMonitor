@@ -498,7 +498,11 @@ export function renderLineChart(spec) {
 
     root.appendChild(axis);
 
-    const xs = rows.map((p) => scaleX(p.t.getTime()));
+    /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+    const firstInside = rowTimes.findIndex((t) => t >= tMin);
+    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative

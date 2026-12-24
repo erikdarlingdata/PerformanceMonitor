@@ -104,6 +104,19 @@ public sealed class WebChartDataStartBehaviourTests
         Assert.True(r.GetProperty("zoomApplied").GetProperty("exact").GetBoolean());
     }
 
+    /// <summary>#13035: a bucket that starts before the picked window and reaches into it is drawn at the left edge, alone or as the start of the line,
+    /// and its tooltip keeps its own start time. A zoomed chart leaves its neighbour point outside the plot.</summary>
+    [Fact]
+    public void ABucketThatStartsBeforeTheWindow_IsDrawnAtItsLeftEdge_WithItsOwnTime()
+    {
+        var r = Run();
+        var alone = r.GetProperty("reachesIn");
+        Assert.Equal(0.0, Assert.Single(alone.GetProperty("dots").EnumerateArray()).GetDouble(), 6);
+        Assert.Equal(r.GetProperty("reachesInTime").GetString(), alone.GetProperty("time").GetString());
+        Assert.Equal(0.0, r.GetProperty("reachesInLine").GetProperty("line").GetProperty("first").GetDouble(), 6);
+        Assert.True(r.GetProperty("reachesInZoomed").GetProperty("line").GetProperty("first").GetDouble() < 0);
+    }
+
     /// <summary>The twin of ChartAxisStart.XStart: the later of the picked start and the data start less a run-in, never before the
     /// picked start, and no change for a missing start, one at the end, or one that leaves under 30 minutes.</summary>
     [Fact]

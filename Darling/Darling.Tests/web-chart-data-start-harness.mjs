@@ -171,4 +171,21 @@ util.setChartDataStart(END - 3 * HOUR);
 util.setChartDataStart(null);
 out.dropped = draw(specFor(lateRows));
 
+// 9. #13035: a bucket that starts before a 24 minute window and reaches into it is drawn at the left edge, and its tooltip names its own time.
+// With a later point the line starts at that edge. A zoomed chart keeps the neighbour outside the plot.
+const winFrom = END - 24 * MIN;
+const early = { t: iso(END - 29 * MIN), v: 5 };
+const reach = (rows, extra) => {
+  const host = charts.renderLineChart(specFor(rows, { windowStart: winFrom, ...extra }));
+  const dots = find(host, (n) => n.tag === "circle" && n.attrs.class !== "hover-dot").map((n) => (Number(n.attrs.cx) - PLOT_L) / (1000 - PLOT_L - 16));
+  const overlay = find(host, (n) => n.tag === "rect" && n.listeners.mousemove)[0];
+  overlay.listeners.mousemove.forEach((fn) => fn({ clientX: PLOT_L + 5, clientY: 50 }));
+  const time = find(host, (n) => n.className === "t-time")[0];
+  return { dots, line: xs(host, 1000), time: time ? time.textContent : null };
+};
+out.reachesIn = reach([early]);
+out.reachesInLine = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR });
+out.reachesInZoomed = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR, windowExact: true });
+out.reachesInTime = new Date(END - 29 * MIN).toLocaleString();
+
 console.log(JSON.stringify(out));

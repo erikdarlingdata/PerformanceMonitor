@@ -2561,9 +2561,32 @@ function planCustomRange(tool, params, wholeWindow) {
 /* #7945: the reads whose rows are time buckets, each stamped at its bucket's START: the trend reads the charts draw and the heatmap's cells. The
    stamp's name does not say so (get_cpu_utilization stamps its buckets under sample_time, the trends under time or collection_time, system_health
    under event_time, the heatmap under time_bucket), so the read's name decides. A bucket that starts at a range's end lies wholly outside the range
-   and is cut; a row stamped at an instant (an event, a sample, a run) that lands on the end is inside it and kept. */
+   and is cut; a row stamped at an instant (an event, a sample, a run) that lands on the end is inside it and kept.
+   #13035: the Query Store trend and the one-query trend take no chart budget, so they are in neither set and are named here. */
+const OTHER_BUCKET_READS = new Set(["get_query_heatmap", "get_query_store_duration_trend", "get_query_trend"]);
 function stampsBucketStarts(tool) {
-  return TREND_POINT_READS.has(tool) || MEAN_ONLY_READS.has(tool) || tool === "get_query_heatmap";
+  return TREND_POINT_READS.has(tool) || MEAN_ONLY_READS.has(tool) || OTHER_BUCKET_READS.has(tool);
+}
+
+/* #13035: where the bucket that starts at `at` ends, in ms, or NaN when the reply does not say: the row's own `interval_end` (a raw Query Store
+   interval), else the reply's `bucket_minutes`, else one hour for a Query Store rollup point, which lies before `routing.raw_from`. */
+function bucketEndMs(row, at, reply) {
+  const end = parseUtc(row.interval_end);
+  if (end) return end.getTime();
+  const minutes = Number(reply.bucket_minutes);
+  if (minutes > 0) return at + minutes * 60000;
+  const rawFrom = reply.routing ? parseUtc(reply.routing.raw_from) : null;
+  return rawFrom && at < rawFrom.getTime() ? at + 3600000 : NaN;
+}
+
+/* The row lists the trim emptied while a cut row may have reached into the range (its bucket's width is not known). */
+const cutWithoutWidth = new WeakSet();
+
+/** #13035: the sentence for a chart whose rows were all cut by the range although one of them may reach into it, or null for any other rows. */
+export function cutWithoutWidthText(rows) {
+  return Array.isArray(rows) && cutWithoutWidth.has(rows)
+    ? "No point of this chart starts inside the chosen range. An earlier point may cover part of it, but the read does not say how long that point covers."
+    : null;
 }
 
 function finishCustomRange(res, plan, bucketStarts) {
@@ -2573,8 +2596,9 @@ function finishCustomRange(res, plan, bucketStarts) {
   return { ...res, data: trimToRange(res.data, plan.range.startMs, plan.range.asOf ? plan.range.endMs : Infinity, 0, bucketStarts) };
 }
 
-/* `bucketStarts` (#7945, stampsBucketStarts): the rows are bucket starts, so the end is exclusive; otherwise a row at the end is inside the range. */
-function trimToRange(node, startMs, endMs, depth, bucketStarts) {
+/* `bucketStarts` (#7945, stampsBucketStarts): the rows are bucket starts, so the end is exclusive and a bucket that starts before the range is kept
+   when it ends inside or after it (#13035); otherwise a row at either end is inside the range. `reply` is the whole answer, which states the width. */
+function trimToRange(node, startMs, endMs, depth, bucketStarts, reply = node) {
   if (!node || typeof node !== "object" || Array.isArray(node) || depth > 2) return node;
   let out = node;
   for (const [key, value] of Object.entries(node)) {
@@ -2583,14 +2607,22 @@ function trimToRange(node, startMs, endMs, depth, bucketStarts) {
       const first = value.find((r) => r && typeof r === "object");
       const field = first ? INSTANT_FIELDS.find((f) => f in first) : null;
       if (field) {
+        let widthUnknown = false;
         next = value.filter((r) => {
-          const at = r && parseUtc(r[field]);
-          return !at || (at.getTime() >= startMs && (bucketStarts ? at.getTime() < endMs : at.getTime() <= endMs));
+          const stamp = r && parseUtc(r[field]);
+          if (!stamp) return true;
+          const at = stamp.getTime();
+          if (!bucketStarts) return at >= startMs && at <= endMs;
+          if (at >= startMs) return at < endMs;
+          const end = bucketEndMs(r, at, reply);
+          if (Number.isNaN(end)) widthUnknown = true;
+          return end > startMs;
         });
         if (next.length === value.length) next = value;
+        else if (!next.length && widthUnknown) cutWithoutWidth.add(next);
       }
     } else {
-      next = trimToRange(value, startMs, endMs, depth + 1, bucketStarts);
+      next = trimToRange(value, startMs, endMs, depth + 1, bucketStarts, reply);
     }
     if (next !== value) {
       if (out === node) out = { ...node };
