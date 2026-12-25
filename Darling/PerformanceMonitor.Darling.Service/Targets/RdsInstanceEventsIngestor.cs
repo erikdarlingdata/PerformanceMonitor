@@ -95,7 +95,7 @@ public sealed class RdsInstanceEventsIngestor
             await _verifier.EnsureAsync(
                 rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
 
-            var watermark = await store.TimeAsync(() => GetWatermarkAsync(_postgres, serverId, cancellationToken));
+            var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
             var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
             /* The members are what the ownership check already received, so they cost no AWS call (#12056). */
@@ -187,9 +187,9 @@ public sealed class RdsInstanceEventsIngestor
     }
 
     /// <summary>The newest stored event time of this server, or null.</summary>
-    internal static async Task<DateTime?> GetWatermarkAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
             "SELECT MAX(event_time) FROM collect.pg_instance_events WHERE server_id = $1", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;

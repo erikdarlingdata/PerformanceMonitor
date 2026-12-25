@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -59,14 +60,15 @@ internal sealed class AzureActivityLogIngestor
         }
 
         var id = AzureResourceSettings.Normalize(resourceId)!;
-        var sourceId = id[(id.LastIndexOf('/') + 1)..];
+        var sourceId = id[(id.LastIndexOf('/') + 1)..].ToLowerInvariant();
         var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
         var token = await client.GetTokenAsync(cancellationToken);
 
         var store = new RdsStorePhase(null);
-        var watermark = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetWatermarkAsync(_postgres, serverId, cancellationToken));
         var now = UtcNow();
-        var start = RdsEventsReader.StartFor(watermark, now);
+        /* The newest stored event would grow the window to two weeks on a quiet server, and the log is full of entries that are not kept. */
+        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(serverId, cancellationToken));
+        var start = RdsEventsReader.StartFor(lastRun, now);
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
@@ -88,6 +90,16 @@ internal sealed class AzureActivityLogIngestor
             : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
                 PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Azure Activity Log", cancellationToken));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
+    }
+
+    private async Task<DateTime?> GetLastSuccessAsync(int serverId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT MAX(collection_time) FROM collect.collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND status = 'SUCCESS'", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime last ? DateTime.SpecifyKind(last, DateTimeKind.Utc) : null;
     }
 
     /// <summary>The finished administrative actions of one answer. An event without one of the asked fields has no row.
@@ -160,7 +172,8 @@ internal sealed class AzureActivityLogIngestor
     {
         var at = resource.LastIndexOf(ConfigurationsSegment, StringComparison.OrdinalIgnoreCase);
         var name = at < 0 ? string.Empty : resource[(at + ConfigurationsSegment.Length)..];
-        return name.Length == 0 ? null : name.Length <= MaxSettingNameChars ? name : name[..MaxSettingNameChars];
+        /* Azure logs the name as it was asked for, so a refused request can carry any text here. */
+        return name.Length is > 0 and <= MaxSettingNameChars && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.') ? name : null;
     }
 
     private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

@@ -111,33 +111,49 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
                 Event(Provider + "read", "Running", "2026-12-25T07:00:08Z"),
                 Event(Provider + "read", "Succeeded", "2026-12-25T07:00:09Z"),
                 Event(Provider + "write", "Succeeded", "2026-12-25T07:00:10Z", category: "Policy"),
+                Event(Provider + "configurations/write", "Failed", "2026-12-25T07:00:11Z", "/configurations/free text marker"),
                 "{\"category\":{\"value\":\"Administrative\"},\"status\":null}"));
 
-            Assert.Equal(5, (await RunAsync(Ingestor(store, handler, Now), ct)).Rows);
+            Assert.Equal(6, (await RunAsync(Ingestor(store, handler, Now), ct)).Rows);
 
             var stored = await StoredAsync(store, ct);
             Assert.Equal(
                 [("restart", "flexibleServers/restart/action"), ("other", "flexibleServers/write"), ("parameter_change", "flexibleServers/configurations/write"),
-                    ("other", "flexibleServers/firewallRules/write"), ("other", "flexibleServers/restart/action")],
+                    ("other", "flexibleServers/firewallRules/write"), ("other", "flexibleServers/restart/action"), ("other", "flexibleServers/configurations/write")],
                 stored.Select(r => (r.Kind, r.Categories)));
             Assert.All(stored, r => Assert.Equal("flexible-server:orders-db", r.Source));
             Assert.Contains("max_connections", stored[2].Message, StringComparison.Ordinal);
-            Assert.All(stored, r => Assert.DoesNotContain("localized-marker", r.Message, StringComparison.Ordinal));
+            Assert.All(stored, r => Assert.DoesNotContain("marker", r.Message, StringComparison.Ordinal));
             /* Without $select Azure sends the caller's name and address. */
             Assert.Contains("$select=eventTimestamp,category,operationName,status,resourceId", Assert.Single(handler.Urls), StringComparison.Ordinal);
         });
     }
 
     [Fact]
-    public async Task TheSameAnswerTwice_StoresASevenDecimalTimeOnce()
+    public async Task TheSameAnswerTwice_StoresASevenDecimalTimeOnce_AndTheReadStartsADayBeforeTheLastRunThatWorked()
     {
         await WithStoreAsync(async (store, ct) =>
         {
-            var ingestor = Ingestor(store, new Fakes.FakeHandler(_ => Answer(null, Event(Provider + "restart/action", "Succeeded", "2026-12-25T07:38:49.1234567Z"))), Now);
+            var handler = new Fakes.FakeHandler(_ => Answer(null, Event(Provider + "restart/action", "Succeeded", "2026-12-25T07:38:49.1234567Z")));
+            var ingestor = Ingestor(store, handler, Now);
 
             Assert.Equal(1, (await RunAsync(ingestor, ct)).Rows);
             Assert.Equal(0, (await RunAsync(ingestor, ct)).Rows);
             Assert.Single(await StoredAsync(store, ct));
+
+            await using (var log = store.CreateCommand(
+                "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) "
+                + "VALUES (1, $1, 'az-events', 'pg_instance_events', $2, 'SUCCESS', 0), (2, $1, 'az-events', 'pg_instance_events', $3, 'ERROR', 0)"))
+            {
+                log.Parameters.AddWithValue(ServerId);
+                log.Parameters.AddWithValue(DateTime.SpecifyKind(Now.AddDays(-3), DateTimeKind.Unspecified));
+                log.Parameters.AddWithValue(DateTime.SpecifyKind(Now.AddDays(-1), DateTimeKind.Unspecified));
+                await log.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0, (await RunAsync(ingestor, ct)).Rows);
+            Assert.Contains("ge '2026-12-24T08:00:30Z'", Uri.UnescapeDataString(handler.Urls[0]), StringComparison.Ordinal);
+            Assert.Contains("ge '2026-12-21T08:00:30Z'", Uri.UnescapeDataString(handler.Urls[2]), StringComparison.Ordinal);
         });
     }
 
@@ -161,6 +177,14 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
                 : Answer("https://management.azure.com/page2", Event(Provider + "restart/action", "Succeeded", "2026-12-25T07:00:03Z")));
             Assert.Equal(2, (await RunAsync(Ingestor(store, followed, Now), ct)).Rows);
             Assert.Equal(2, followed.Urls.Count);
+
+            /* Out of time on the second page: the first one is stored and the run says that events can be missing. */
+            var late = new Fakes.FakeHandler(url => url.EndsWith("page2", StringComparison.Ordinal)
+                ? throw new TaskCanceledException()
+                : Answer("https://management.azure.com/page2", Event(Provider + "restart/action", "Succeeded", "2026-12-25T07:30:00Z")));
+            var cut = await RunAsync(Ingestor(store, late, Now), ct);
+            Assert.Equal(1, cut.Rows);
+            Assert.NotNull(cut.ReadGapNote);
         });
     }
 

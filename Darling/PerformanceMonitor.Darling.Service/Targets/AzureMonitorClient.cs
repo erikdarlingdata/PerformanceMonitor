@@ -101,7 +101,17 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         var pages = new List<string>();
         while (url is not null && pages.Count < MaxActivityLogPages)
         {
-            var body = await GetAsync(token, url, cancellationToken);
+            string body;
+            try
+            {
+                body = await GetAsync(token, url, cancellationToken);
+            }
+            catch (AzureMonitorTimeoutException) when (pages.Count > 0)
+            {
+                /* The next run would ask for the same window and run out of time again, so what was read counts. */
+                return (pages, "the Azure Activity Log did not send every page in time, so events of this window can be missing");
+            }
+
             pages.Add(body);
             url = NextLinkOf(body);
         }
