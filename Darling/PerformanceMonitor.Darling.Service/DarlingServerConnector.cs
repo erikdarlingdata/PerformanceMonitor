@@ -809,7 +809,7 @@ FROM pg_catalog.pg_control_system() AS s";
             var checksTheWrongPrincipal = runsAsConsoleUser && !config.UsesSqlAuth && !config.UsesEntra;
             var missingGrants = isPostgres || checksTheWrongPrincipal
                 ? null
-                : await ProbeMissingGrantsAsync(runtime.ConnectionString, runtime.Target.IsAzureSqlDb, logger, cancellationToken, isAwsRds: runtime.Target.IsAwsRds, columnStatsDatabases: columnStatsDatabases);
+                : await ProbeMissingGrantsAsync(runtime.ConnectionString, runtime.Target.IsAzureSqlDb, logger, cancellationToken, isAwsRds: runtime.Target.IsAwsRds, columnStatsDatabases: columnStatsDatabases, isCloudSql: runtime.Target.IsCloudSql);
 
             return new ConnectionProbeResult(
                 Success: true,
