@@ -160,6 +160,26 @@ public sealed class StrictConnectionHintTests : IDisposable
         return port;
     }
 
+    private static readonly string ClosedHost = "127.0.0.1," + ClosedLocalPort();
+
+    /* SqlClient retries a failed connect until the product's 15 s connect timeout, so each mode is dialled once for the class. */
+    private static readonly Lazy<Task<ConnectionProbeResult[]>> ClosedPortProbes = new(() => Task.WhenAll(
+        DarlingServerConnector.ProbeAsync(ClosedPortServer("Strict"), null, CancellationToken.None),
+        DarlingServerConnector.ProbeAsync(ClosedPortServer("Mandatory"), null, CancellationToken.None)));
+
+    /// <summary>The real failed probe of the closed port in <paramref name="config"/>'s own mode.</summary>
+    private static async Task<ConnectionProbeResult> ProbeClosedPortAsync(MonitoredServer config)
+    {
+        Assert.Equal(ClosedHost, config.Host);
+        var probes = await ClosedPortProbes.Value;
+        return config.EncryptMode switch
+        {
+            "Strict" => probes[0],
+            "Mandatory" => probes[1],
+            _ => throw new InvalidOperationException($"no probe was made for encrypt_mode {config.EncryptMode}"),
+        };
+    }
+
     private sealed class EmptyDefinitions : Core.IServerDefinitions
     {
         public Task<List<Core.RegisteredTarget>> LoadTargetsAsync(CancellationToken cancellationToken) => Task.FromResult(new List<Core.RegisteredTarget>());
@@ -178,10 +198,10 @@ public sealed class StrictConnectionHintTests : IDisposable
     {
         var body = JsonSerializer.Serialize(new[]
         {
-            new { host = "127.0.0.1," + ClosedLocalPort(), auth = "SQL", username = "monitor", password = "Synth-Strict-Pw-1", encrypt_mode = mode },
+            new { host = ClosedHost, auth = "SQL", username = "monitor", password = "Synth-Strict-Pw-1", encrypt_mode = mode },
         });
         return await Core.AddServersAsync(
-            new EmptyDefinitions(), body, (config, token) => DarlingServerConnector.ProbeAsync(config, null, token),
+            new EmptyDefinitions(), body, (config, _) => ProbeClosedPortAsync(config),
             CancellationToken.None, ring: TestKeyRings.Healthy);
     }
 
@@ -227,7 +247,7 @@ public sealed class StrictConnectionHintTests : IDisposable
 
     private static MonitoredServer ClosedPortServer(string mode) => new()
     {
-        Name = "closed-port", Host = "127.0.0.1," + ClosedLocalPort(), Auth = "sql", Username = "monitor", Password = "Synth-Strict-Pw-1", EncryptMode = mode,
+        Name = "closed-port", Host = ClosedHost, Auth = "sql", Username = "monitor", Password = "Synth-Strict-Pw-1", EncryptMode = mode,
     };
 
     private static async Task<string> TestConnectionVerbAsync(string mode)
@@ -235,7 +255,7 @@ public sealed class StrictConnectionHintTests : IDisposable
         var output = new StringWriter();
         var ok = await DarlingCliCommands.ProbeTargetsAsync(
             new[] { ClosedPortServer(mode) }, output, null,
-            (server, token) => DarlingServerConnector.ProbeAsync(server, null, token),
+            (server, _) => ProbeClosedPortAsync(server),
             windowsHost: false, "console", CancellationToken.None);
         Assert.False(ok);
         Assert.Contains("[FAIL] closed-port", output.ToString(), StringComparison.Ordinal);
@@ -257,7 +277,7 @@ public sealed class StrictConnectionHintTests : IDisposable
     private static async Task<(string Status, string Error)> TestConnectCommandAsync(string mode)
     {
         var server = ClosedPortServer(mode);
-        var probe = await DarlingServerConnector.ProbeAsync(server, null, CancellationToken.None);
+        var probe = await ProbeClosedPortAsync(server);
         var (status, json) = DarlingCommandExecutor.MapProbeResult(probe, server);
         using var document = JsonDocument.Parse(json);
         Assert.False(document.RootElement.GetProperty("success").GetBoolean());
