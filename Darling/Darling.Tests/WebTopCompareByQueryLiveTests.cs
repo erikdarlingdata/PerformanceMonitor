@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #13200: the web Compare grid asks its two reads for <c>by_query</c>, one row per database and query hash. A query's plans, outcomes,
 /// replicas and host objects are summed before the list is ranked and cut, so its figures do not depend on which of them made the cut.
+/// #13236: the grid asks a window once more for the keys its cut list lacks.
 /// Called through the web read dispatch, as the page calls them.
 /// </summary>
 /* #1776 own-store: every test reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres. */
@@ -75,6 +76,70 @@ public sealed class WebTopCompareByQueryLiveTests
             rows.EnumerateArray().ToLookup(
                 r => (r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_hash").GetString() ?? ""),
                 r => r.TryGetProperty("query_text", out var text) ? text.GetString() : null));
+    }
+
+    /// <summary>
+    /// #13236: every second row of the whole list is asked for by its key, over the window end the first reply names. The answer is those rows with
+    /// the whole list's figures. A pair of a database and a name that ran in another database only has no row, and is no error alone.
+    /// </summary>
+    internal static async Task AssertKeyedAsync(ScratchPostgres scratch, string read, string query, string label)
+    {
+        var procedures = read == "get_top_procedures_by_cpu";
+        var duration = read == "get_query_store_top" ? "avg_duration_ms" : "avg_elapsed_ms";
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        async Task<(Row[] Rows, JsonElement Root)> AskAsync(string more)
+        {
+            var json = await TopRankingLiveTests.WebReadAsync(source, read, query + more);
+            var root = JsonDocument.Parse(json).RootElement;
+            Assert.True(root.TryGetProperty(procedures ? "procedures" : "queries", out var rows), label + ": " + json);
+            return (rows.EnumerateArray().Select(r => new Row(
+                r.GetProperty("database_name").GetString() ?? "", r.GetProperty(procedures ? "full_name" : "query_hash").GetString() ?? "",
+                r.GetProperty("execution_count").GetInt64(), r.GetProperty(duration).GetDouble())).OrderBy(r => r.Database + "|" + r.Hash, StringComparer.Ordinal).ToArray(), root);
+        }
+
+        static string Keys(IEnumerable<(string Database, string Hash)> pairs) => "&keys=" + Uri.EscapeDataString(JsonSerializer.Serialize(
+            pairs.GroupBy(p => p.Database).Select(g => new[] { g.Key.Length == 0 ? null : g.Key }.Concat(g.Select(p => p.Hash.Length == 0 ? null : p.Hash)))));
+
+        var (all, first) = await AskAsync("&top=1000&with_window_end=true");
+        var wanted = all.Where((r, i) => i % 2 == 0 || r.Database.Length == 0 || r.Hash.Length == 0).ToArray();
+        Assert.True(wanted.Length < all.Length, label);
+        var ran = all.Select(r => (r.Database, r.Hash)).ToHashSet();
+        var elsewhere = all.Select(r => r.Database).Distinct().SelectMany(d => all.Select(r => (Database: d, r.Hash)).Distinct())
+            .Where(p => !ran.Contains(p)).Take(10).Append(("no such database", all[0].Hash)).ToArray();
+
+        var namesItsEnd = first.TryGetProperty("window_end", out var end);
+        if (namesItsEnd)
+        {
+            query = string.Join("&", query.Split('&').Where(p => !p.StartsWith("as_of=", StringComparison.Ordinal))) + "&as_of=" + Uri.EscapeDataString(end.GetString()!);
+        }
+
+        var (rows, root) = await AskAsync("&top=1000" + Keys(wanted.Select(r => (r.Database, r.Hash)).Concat(elsewhere)));
+        AssertSame(label, wanted, rows);
+        Assert.True(namesItsEnd, label);
+        Assert.False(root.GetProperty("truncated").GetBoolean(), label);
+        Assert.Empty((await AskAsync("&top=1000" + Keys(elsewhere))).Rows);
+    }
+
+    private static string Query(string server, int hours, DateTime end, params (string Name, string Value)[] more) =>
+        $"?server={server}&hours={hours}&by_query=true&as_of={end:yyyy-MM-ddTHH:mm:ssZ}" + string.Concat(more.Select(m => $"&{m.Name}={Uri.EscapeDataString(m.Value)}"));
+
+    /// <summary>#13236: keys that name no pair, or too many, are refused before the store is read, never answered with every row.</summary>
+    [Fact]
+    public async Task KeysThatNameNoRowOrTooMany_AreRefused()
+    {
+        var many = "[[\"d\"," + string.Join(",", Enumerable.Range(0, 101).Select(i => $"\"0x{i}\"")) + "]]";
+        foreach (var read in new[] { "get_query_store_top", "get_top_queries_by_cpu", "get_top_procedures_by_cpu" })
+        {
+            foreach (var keys in new[] { "", "0x01", "[]", "[[\"d\"]]", "[null]", "{\"d\":1}", many })
+            {
+                var context = new DefaultHttpContext();
+                context.Request.QueryString = QueryString.Create("keys", keys);
+                var answer = await DarlingWebEndpoints.BuildReadDispatch()[read](context, null!, null!);
+                Assert.Contains("\"status\":\"invalid\"", answer, StringComparison.Ordinal);
+                Assert.Contains("keys", answer, StringComparison.Ordinal);
+            }
+        }
     }
 
     /// <summary>The whole plain list added up per query.</summary>
@@ -160,11 +225,24 @@ public sealed class WebTopCompareByQueryLiveTests
                 Assert.False(all.Truncated, statement);
                 Assert.Contains(plain.Texts, g => g.Any(string.IsNullOrEmpty) && !g.All(string.IsNullOrEmpty));
                 Assert.All(plain.Texts.Where(g => !g.All(string.IsNullOrEmpty)), g => Assert.Contains(Assert.Single(all.Texts[g.Key]), g.Where(t => !string.IsNullOrEmpty(t))));
+
+                using var keyedScope = ReadScope.Open(null);
+                await AssertKeyedAsync(scratch, "get_query_store_top", Query("srv1", hours, end, more), statement);
+                Assert.Equal(answered, keyedScope.Scope.Source + ": " + keyedScope.Scope.SourceReason);
             }
 
             var end = QueryStoreTopDailyReadLiveTests.End;
             await CheckAsync("whole window", 24, end);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET server_id = 99");
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_store_stats
+                    (collection_id, collection_time, server_id, server_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+                     query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
+                SELECT 900000000 + collection_id, collection_time, server_id, server_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+                       query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id
+                FROM collect.query_store_stats
+                WHERE query_id = 12
+                """);
             await CheckAsync(ReadScope.SourceRaw + ": ", 24, end);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET server_id = 1");
 
@@ -247,6 +325,7 @@ public sealed class WebTopCompareByQueryLiveTests
                     AssertSame(source, AddUp(plain).OrderBy(r => r.Hash, StringComparer.Ordinal), grouped.Rows.OrderBy(r => r.Hash, StringComparer.Ordinal));
                     Assert.Equal("SELECT late_text 1", Assert.Single(grouped.Texts[("dbS", "LATE_TEXT")]));
                     pages.Add(grouped.Json);
+                    await AssertKeyedAsync(scratch, "get_top_queries_by_cpu", Query(server, 12, windowEnd), source);
                 }
 
                 return pages;

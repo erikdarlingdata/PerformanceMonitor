@@ -179,6 +179,51 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Equal(2, Note("bothPart").Split(heldPart).Length);
     }
 
+    /* #13236: a row below the other list's cut is measured there: its figures, or 0 when it did not run. Columns as above. */
+    [Theory]
+    [InlineData("measured", "NEW")]
+    [InlineData("measuredProcedures", "NEW")]
+    [InlineData("measuredStore", "NEW")]
+    [InlineData("measuredInPart", "No full history before")]
+    public void ARowBelowTheOtherListsCut_ShowsItsFiguresInBothWindows(string list, string statusOfOneNotFoundBefore)
+    {
+        Assert.Equal(("", "10|10|+0.0%|300 ms|100 ms|+200.0%"), Short("0xLate"));
+        Assert.Equal(("", "5|10|-50.0%|100 ms|200 ms|-50.0%"), Short("0xEarly"));
+        Assert.Equal(("GONE", "0|30|-100.0%|0 ms|10 ms|-100.0%"), Short("0xOther"));
+        Assert.Equal(statusOfOneNotFoundBefore, Short("0xOnly").Status);
+
+        // One more request for each window, for the keys it lacks, each up to the instant its first read ended at.
+        var drawn = Run().GetProperty("lists").GetProperty(list);
+        Assert.Equal(4, drawn.GetProperty("requests").GetInt32());
+        Assert.Equal(
+            new[]
+            {
+                "2026-10-20T12:00:00.000Z [[\"d\",\"0xLate\",\"0xOnly\"]]",
+                "2026-10-21T12:00:00.1234567Z [[null,\"0xEarly\"],[\"d\",\"0xOther\"]]",
+            },
+            drawn.GetProperty("asked").EnumerateArray().Select(x => x.GetString()!).ToArray());
+
+        (string Status, string Figures) Short(string name) => DrawnRow(list, name) is var row ? (row.Status, string.Join("|", row.Figures[..6])) : default;
+    }
+
+    [Fact]
+    public void AFailedSecondRead_KeepsTheDash_AndAListThatIsNotCutAsksForNone()
+    {
+        var failed = DrawnRow("measureFailed", "0xLate");
+        Assert.Equal("Not in top 3 before", failed.Status);
+        Assert.Equal(new[] { "10", "—", "—" }, failed.Figures[..3]);
+
+        var lists = Run().GetProperty("lists");
+        Assert.Equal(2, lists.GetProperty("nothingCut").GetProperty("requests").GetInt32());
+
+        // Names too long for one request line: those that fit are measured, the rest keep the dash, and the line above the grid allows for both.
+        var many = lists.GetProperty("manyKeys");
+        var statuses = many.GetProperty("rows").EnumerateArray().Select(r => r[0].GetString()!).ToArray();
+        Assert.Contains("NEW", statuses);
+        Assert.Contains("Not in top 1 before", statuses);
+        Assert.Contains("could not be measured", many.GetProperty("note").GetString());
+    }
+
     /* #13200: the same executions in both windows, in two of the read's plain rows, one of them below the earlier list's cut. */
     [Theory]
     [InlineData("splitQueries")]

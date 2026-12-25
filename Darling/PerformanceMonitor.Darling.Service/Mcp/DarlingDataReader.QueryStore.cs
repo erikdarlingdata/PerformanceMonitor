@@ -728,11 +728,12 @@ internal static partial class DarlingDataReader
         GetQueryStoreTopWithReachAsync(postgres, serverId, startUtc, endUtc, top, DatabaseFilter.One(databaseName), executionType, moduleName, cancellationToken);
 
     /// <summary>#5245: the same read over a SET of databases. The list predicate is in the raw, interval-table and daily
-    /// statements and in each <see cref="TopFill"/> refill round.</summary>
+    /// statements and in each <see cref="TopFill"/> refill round. #13236: <paramref name="keys"/> keeps every arm that reads rows to those
+    /// pairs of database and query hash, and takes no part in the choice of the statement.</summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<QueryStoreTopRead> GetQueryStoreTopWithReachAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        string? executionType, string? moduleName, CancellationToken cancellationToken = default, QueryTagFilter? tags = null, bool byQuery = false)
+        string? executionType, string? moduleName, CancellationToken cancellationToken = default, QueryTagFilter? tags = null, bool byQuery = false, TopKeyFilter? keys = null)
     {
     #pragma warning restore CA1068
         /* Review D4R H1: the window check first, before the gate's own round trips even open: a read over every database
@@ -742,7 +743,7 @@ internal static partial class DarlingDataReader
         if (QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {
             var table = await TryGetQueryStoreTopFromTableAsync(
-                postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, byQuery, cancellationToken);
+                postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, byQuery, keys, cancellationToken);
             if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource, clockAhead))
             {
                 /* #9310: the statement that answered, so a slow read names its SQL (the hourly-edges and the whole-window
@@ -776,6 +777,7 @@ internal static partial class DarlingDataReader
                 connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(byQuery ? QueryStoreTopByQuery(QueryStoreTopSql) : QueryStoreTopSql, serverId, tags), cancellationToken);
+            rawSql = TopKeyFilter.Mark(rawSql, keys, TopKeyFilter.Anchor.QueryStoreRows);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
@@ -783,6 +785,7 @@ internal static partial class DarlingDataReader
             AddNullableText(command, executionType);
             AddNullableText(command, moduleName);
             AddInt(command, TopFill.FinalCandidates(top));
+            keys?.Bind(command);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);
         }
@@ -811,7 +814,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        string? executionType, string? moduleName, QueryTagFilter? tags, bool byQuery, CancellationToken cancellationToken)
+        string? executionType, string? moduleName, QueryTagFilter? tags, bool byQuery, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         var gateDecided = false;
         try
@@ -926,6 +929,8 @@ internal static partial class DarlingDataReader
                 topSql = QueryStoreTopModuleParts.Apply(topSql);
             }
 
+            topSql = TopKeyFilter.Mark(topSql, keys, TopKeyFilter.Anchor.QueryStoreRows);
+
             /* #5313: the same candidate limit as the raw read, bound LAST ($8 on the interval table read, $10 on the
                daily read, after its two dates). #5815: one run at TopFill's final limit; each fill round used to
                re-read the server's whole window from the wide table. */
@@ -968,6 +973,8 @@ internal static partial class DarlingDataReader
                         AddTimestamp(command, bound);
                     }
                 }
+
+                keys?.Bind(command);
 
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);

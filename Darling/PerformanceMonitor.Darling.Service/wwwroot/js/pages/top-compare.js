@@ -11,7 +11,7 @@
  * "Compare:" box (ViewerServerTab.QueriesComparison.cs, PerformanceMonitor.Ui/ComparisonItemBase.cs). One pick, shared by
  * the three grids, default Off. A pick turns a grid into a delta grid: the same read is made twice, for the page's window
  * and for the window shifted back (Yesterday -1 day, Last week and Same day last week -7 days, the Viewer's own shifts,
- * named to the read as `as_of`), and the rows are matched here, in the browser. No new read: Top Queries and Query Store ask it for
+ * named to the read as `as_of`), and the rows are matched here, in the browser. Top Queries and Query Store ask it for
  * `by_query`, one row per database and query hash, so the store sums a query's plans, outcomes, replicas and host objects before it ranks
  * and cuts (#13200).
  *
@@ -21,15 +21,18 @@
  * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, then the
  * rows one window has no figures for, GONE last.
  *
- * #13190: each read answers with its window's top rows only, so a row missing from a cut list may still have run. It shows "—" and
- * "Not in top 100 before" (or "now"), never 0 and NEW (or GONE). A row missing from a list that was not cut shows 0: the store
- * holds no execution of it, as far as the reply can tell (`window_truncated` looks at the window's start only, not at a gap inside).
- * The Viewer and Lite measure every ranked key over both windows in SQL, so a 0 there means the store holds no execution.
+ * #13236: each read answers with its window's top rows only, so a row missing from a cut list may still have run. The same read is then made
+ * once more for that window, for the missing keys alone (`keys`), so a grid makes two requests, or up to four. A key that answer holds gets
+ * its figures. One it does not hold shows 0, as a row missing from a list that was not cut does: the store holds no execution of it, as far
+ * as the reply can tell (`window_truncated` looks at the window's start only, not at a gap inside). The Viewer and Lite measure every ranked
+ * key over both windows too.
+ * A row shows "—", never 0 and NEW (or GONE), when that second read failed or could not name it ("Not in top 100 before", or "now"), and
+ * when the store holds only part of the window ("No full history before") (#13190).
  *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
-import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime } from "../util.js";
+import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime, buildQuery, getActiveDatabaseFilter } from "../util.js";
 
 const DAY_MS = 86400000;
 
@@ -46,6 +49,13 @@ export const comparePick = { value: "off" };
 
 /** How many rows each window's read asks for. */
 export const COMPARE_TOP = 100;
+
+/* The most keys one read takes (TopKeyFilter.MaxKeys), and the rows asked for with them: a key can have more than one row. */
+const MAX_KEYS = 100;
+const KEYED_TOP = 1000;
+
+/* The longest query string of a keyed read. The service takes a request line of 8,192 bytes. */
+const MAX_QUERY_LENGTH = 7600;
 
 export const NO_COMPARISON_DATA = "No data for the comparison window";
 
@@ -68,6 +78,9 @@ const KINDS = {
   querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
 };
 
+/* A row's key as text: what the rows of the two windows are matched on. */
+const idOf = (kind, r) => JSON.stringify(KINDS[kind].keyOf(r).map((v) => (v === undefined ? null : v)));
+
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** One row per key: executions summed, each average weighted by executions (a row with no figure adds no weight to it). */
@@ -76,7 +89,7 @@ export function aggregateByKey(kind, rows) {
   const byKey = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {
     if (!r || typeof r !== "object") continue;
-    const id = JSON.stringify(k.keyOf(r).map((v) => (v === undefined ? null : v)));
+    const id = idOf(kind, r);
     const execs = num(r.execution_count) || 0;
     let a = byKey.get(id);
     if (!a) {
@@ -122,8 +135,14 @@ export function missingFrom(data, rows) {
 
 const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
 
-/* The sentences for what the two lists leave out, "" when both are whole. */
-function listNote(kind, noNow, noBefore) {
+/** The keys `rows` lacks and `otherRows` holds, in the order of `otherRows`, without those in the set `measured`. */
+function lackedKeys(kind, rows, otherRows, measured) {
+  const have = new Set(aggregateByKey(kind, rows).keys());
+  return [...aggregateByKey(kind, otherRows).keys()].filter((id) => !have.has(id) && !(measured && measured.has(id)));
+}
+
+/* The sentences for what the two lists leave out, "" when both are whole. `dashes`: a cut list still lacks a row. `measured`: a second read answered. */
+function listNote(kind, noNow, noBefore, dashes, measured) {
   const { noun } = KINDS[kind];
   const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
   const cuts = sides.filter(([, missing]) => missing.cut);
@@ -131,7 +150,9 @@ function listNote(kind, noNow, noBefore) {
   const out = [];
   if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
   else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
-  if (cuts.length) out.push("A " + noun + " with no row in such a list shows — for that window.");
+  if (cuts.length && !measured) out.push("A " + noun + " with no row in such a list shows — for that window.");
+  else if (cuts.length && dashes) out.push("A " + noun + " that could not be measured in a window shows — for it.");
+  else if (cuts.length) out.push("A " + noun + " in only one of the two lists is measured in the other window too.");
   if (parts.length) {
     out.push("The store holds only part of " + (parts.length === 2 ? "each window" : parts[0][0]) +
       ", so its figures cover less time and the changes do not compare equal windows.");
@@ -152,9 +173,11 @@ function band(pct, red, green) {
  * the deltas, and `status` NEW / GONE / "". Sorted NEW first, then duration delta descending (a row with no duration delta
  * last in its group), then the rows one window has no figures for, GONE last; equal rows keep the order the reads gave.
  * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is 0, anything else
- * leaves its figures and every delta null.
+ * leaves its figures and every delta null. `currentMeasured` and `baselineMeasured`: the keys a second read of that window answered for,
+ * so one without a row is 0 there, unless the store holds only part of the window.
  */
-export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null) {
+export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null, currentMeasured = null, baselineMeasured = null) {
+  const lack = (id, missing, measured) => (missing && measured && measured.has(id) ? (missing.part ? { cut: 0, part: true } : null) : missing);
   const cur = aggregateByKey(kind, currentRows);
   const base = aggregateByKey(kind, baselineRows);
   const rows = [];
@@ -162,8 +185,8 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
   for (const id of ids) {
     const c = cur.get(id);
     const b = base.get(id);
-    const noNow = !c && currentMissing;
-    const noBefore = !b && baselineMissing;
+    const noNow = !c && lack(id, currentMissing, currentMeasured);
+    const noBefore = !b && lack(id, baselineMissing, baselineMeasured);
     const unknown = noNow || noBefore;
     const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
     const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
@@ -211,11 +234,10 @@ export function hasExecutions(kind, rows) {
  * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what the lists leave out, "" for two whole lists) when
  * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice }`: the plain grid under a
  * sentence saying why there is no comparison. The earlier window's answer being empty or an error is "no data for the comparison
- * window", never every row NEW.
+ * window", never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer.
  */
-export function planComparison(kind, currentRes, baselineRes) {
-  const k = KINDS[kind];
-  const rowsOf = (res) => (res && res.kind === "data" && res.data && Array.isArray(res.data[k.rowsKey]) ? res.data[k.rowsKey] : []);
+export function planComparison(kind, currentRes, baselineRes, more = {}) {
+  const rowsOf = (res) => rowsIn(kind, res);
   /* #6353: when the page's own window is the empty one (nothing there, or unread) its card already says so, and "no data for the
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
   const currentHasRows = !!currentRes && currentRes.kind === "data" && rowsOf(currentRes).length > 0;
@@ -228,7 +250,54 @@ export function planComparison(kind, currentRes, baselineRes) {
   const before = rowsOf(baselineRes);
   const noNow = missingFrom(currentRes.data, now);
   const noBefore = missingFrom(baselineRes.data, before);
-  return { mode: "delta", rows: compareRows(kind, now, before, noNow, noBefore), note: listNote(kind, noNow, noBefore) };
+  const nowMeasured = more.now ? more.now.ids : null;
+  const beforeMeasured = more.before ? more.before.ids : null;
+  const dashes = (!!noNow && noNow.cut > 0 && lackedKeys(kind, now, before, nowMeasured).length > 0) ||
+    (!!noBefore && noBefore.cut > 0 && lackedKeys(kind, before, now, beforeMeasured).length > 0);
+  return {
+    mode: "delta",
+    rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured),
+    note: listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before)),
+  };
+}
+
+const rowsIn = (kind, res) => {
+  const rows = res && res.kind === "data" && res.data ? res.data[KINDS[kind].rowsKey] : null;
+  return Array.isArray(rows) ? rows : [];
+};
+
+/**
+ * #13236: asks a window whose list was cut for the keys only the other window's list holds, or null when there is nothing to ask or no answer
+ * to trust. `res` and `otherRes` are the two first answers, `params` the first read's, `asOf` the instant its window ended at, so both reads
+ * cover one window. `{ ids, rows }`: the keys the answer speaks for, and their rows. Keys that do not fit the request line are left out.
+ */
+async function measureKeys(kind, params, asOf, res, otherRes, signal) {
+  if (!asOf || !res.data || res.data.truncated !== true) return null;
+  const { with_window_end: _, ...same } = params;
+  const base = { ...same, hours: res.keptHours || params.hours, top: KEYED_TOP, as_of: asOf };
+  const filter = getActiveDatabaseFilter();
+  const sent = filter && Array.isArray(filter.databases) ? { ...base, database_name: filter.databases } : base;
+  const ids = [];
+  const groups = new Map();
+  for (const id of lackedKeys(kind, rowsIn(kind, res), rowsIn(kind, otherRes)).slice(0, MAX_KEYS)) {
+    const [database, name] = JSON.parse(id);
+    if (!groups.has(database)) groups.set(database, [database]);
+    groups.get(database).push(name);
+    if (buildQuery({ ...sent, keys: JSON.stringify([...groups.values()]) }).length > MAX_QUERY_LENGTH) {
+      groups.get(database).pop();
+      if (groups.get(database).length === 1) groups.delete(database);
+      break;
+    }
+    ids.push(id);
+  }
+  if (!ids.length) return null;
+  const answer = await readToolWithinKeptHistory(KINDS[kind].read, { ...base, keys: JSON.stringify([...groups.values()]) }, signal);
+  if (answer.kind !== "data" || !answer.data || !Array.isArray(answer.data[KINDS[kind].rowsKey])) return null;
+  /* A store on an older version answers its whole list: only the rows asked for are taken. */
+  const asked = new Set(ids);
+  const rows = rowsIn(kind, answer).filter((r) => asked.has(idOf(kind, r)));
+  const held = new Set(rows.map((r) => idOf(kind, r)));
+  return { rows, ids: new Set(answer.data.truncated === true ? ids.filter((id) => held.has(id)) : ids) };
 }
 
 /* ─────────── the picker ─────────── */
@@ -304,13 +373,22 @@ export function compareCard(o) {
     /* #6301: a narrowed window names its own end (`endMs`); otherwise the page's window ends where windowEndMs says. */
     const windowEnd = Number.isFinite(o.endMs) ? o.endMs : windowEndMs(o.server);
     const asOf = comparisonAsOf(o.pick, windowEnd);
-    const params = KINDS[o.kind].byQuery ? { ...o.params, by_query: true } : o.params;
+    const params = { ...o.params, with_window_end: true, ...(KINDS[o.kind].byQuery ? { by_query: true } : {}) };
     const [currentRes, baselineRes] = await Promise.all([
       readToolWithinKeptHistory(KINDS[o.kind].read, params, o.signal),
       readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
-    const plan = planComparison(o.kind, currentRes, baselineRes);
+    let plan = planComparison(o.kind, currentRes, baselineRes);
+    if (plan.mode === "delta") {
+      /* The grid waits for these, so it is drawn once and a sort the person sets is not lost. A live window's end is the one the first reply names. */
+      const [now, before] = await Promise.all([
+        measureKeys(o.kind, params, currentRes.data.window_end || o.params.as_of, currentRes, baselineRes, o.signal),
+        measureKeys(o.kind, params, baselineRes.data.window_end || asOf, baselineRes, currentRes, o.signal),
+      ]);
+      if (o.signal && o.signal.aborted) return;
+      if (now || before) plan = planComparison(o.kind, currentRes, baselineRes, { now, before });
+    }
     if (plan.mode === "plain") {
       const card = o.plain();
       /* #6353: the notice sits INSIDE the card, between its heading and its body, not above it. The body is what the card's own read

@@ -80,11 +80,13 @@ public sealed partial class DarlingMcpDataTools
     /// #5245: <see cref="GetTopQueriesRanked(NpgsqlDataSource,string,int,int,string,bool,int,string,string,string,string,CancellationToken)"/>
     /// over a SET of databases. The page is the top N of the chosen databases, on the raw and the hourly tier alike.
     /// <para>#13200: <paramref name="byQuery"/> (the web Compare grid) answers one row per database and query hash on both tiers.</para>
+    /// <para>#13236: <paramref name="keys"/> (the same grid) answers the rows of those keys only, and an empty list when none of them ran.
+    /// <paramref name="withWindowEnd"/> puts the window's end on the reply, so a second read can name the same window.</para>
     /// </summary>
     internal static async Task<string> GetTopQueriesRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, bool parallel_only, int min_dop,
         string group_by, string? as_of, string detail, string? order_by, CancellationToken cancellationToken, string? tag = null, ILogger? logger = null,
-        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null, bool byQuery = false)
+        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -158,10 +160,10 @@ public sealed partial class DarlingMcpDataTools
             /* The ranking is read for top + 1 rows, listed databases first and the fill from the dropped ones after: the extra row is the
                observed signal that the window held more queries than top, and the first top rows are the same rows in the same order. */
             var routed = await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
-                postgres, resolved.ServerId, requestedStart, now, top + 1, rankedDatabases, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery);
+                postgres, resolved.ServerId, requestedStart, now, top + 1, rankedDatabases, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery, keys: keys);
             var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, top + 1, droppedDatabases,
                 async (leftOutFilter, fillTop) => (await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
-                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery)).Rows);
+                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery, keys: keys)).Rows);
             var moreThanTop = fetched.Count > top;
             var rows = moreThanTop ? fetched.Take(top).ToList() : fetched;
             var droppedWithoutRows = DroppedDatabaseMark.WithoutRows(droppedDatabases, rows.Select(r => (string?)r.DatabaseName));
@@ -345,7 +347,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* A floor means raw holds a row at or before the window's end, so nothing of it was purged whole. */
-            if (rows.Count == 0 && !hourly && floor is null)
+            if (rows.Count == 0 && keys is null && !hourly && floor is null)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -358,7 +360,7 @@ public sealed partial class DarlingMcpDataTools
                 }
             }
 
-            if (rows.Count == 0)
+            if (rows.Count == 0 && keys is null)
             {
                 var emptyPage = await EmptyPageAsync();
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
@@ -498,6 +500,11 @@ public sealed partial class DarlingMcpDataTools
             /* `truncated` is true when the window held more queries than top. #8568: under a response budget the page also ends at the last
                whole row that fits it, heaviest first, and says so (budget_truncated, budget_note), and `truncated` is then true for either cut.
                The web viewer's page passes none and keeps its rows exactly. */
+            if (withWindowEnd)
+            {
+                queriesPayload[WindowEndKey] = WindowEndText(now);
+            }
+
             queriesPayload["truncated"] = moreThanTop;
             return responseByteBudget is int budget
                 ? McpResponseBudget.CapArray(
@@ -626,12 +633,13 @@ public sealed partial class DarlingMcpDataTools
 
     /// <summary>
     /// #5245: <see cref="GetTopProceduresRanked(NpgsqlDataSource,string,int,int,string,string,string,string,CancellationToken)"/>
-    /// over a SET of databases, on the raw and the hourly tier alike.
+    /// over a SET of databases, on the raw and the hourly tier alike. #13236: <paramref name="keys"/> and <paramref name="withWindowEnd"/> are
+    /// those of <see cref="GetTopQueriesRanked(NpgsqlDataSource,string,int,int,DatabaseFilter,bool,int,string,string,string,string,CancellationToken,string,ILogger,int,int?,bool,TopKeyFilter,bool)"/>.
     /// </summary>
     internal static async Task<string> GetTopProceduresRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of, string detail,
         string? order_by, CancellationToken cancellationToken, ILogger? logger = null, string? tag = null,
-        int offset = 0, int? responseByteBudget = null)
+        int offset = 0, int? responseByteBudget = null, TopKeyFilter? keys = null, bool withWindowEnd = false)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -681,13 +689,13 @@ public sealed partial class DarlingMcpDataTools
             /* Read for offset + top + 1 rows: the extra row is the observed signal that the window held more procedures than the page reaches,
                and the leading rows are the same rows in the same order. */
             var fetch = offset + top + 1;
-            var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(postgres, resolved.ServerId, requestedStart, now, fetch, databases, ranking, cancellationToken, tagFilter);
+            var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(postgres, resolved.ServerId, requestedStart, now, fetch, databases, ranking, cancellationToken, tagFilter, keys);
             /* #7725: the databases the server still lists rank first; what the limit leaves is filled from the left-out databases, ranked the same
                way and marked database_dropped, so a dropped database's rows never push out a listed row and the grid is not empty while the work is
                on record. databases_left_out below then names only the databases with no row up to the page's end. */
             var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, fetch, leftOut,
                 async (leftOutFilter, fillTop) => (await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
-                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, ranking, cancellationToken, tagFilter)).Rows);
+                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, ranking, cancellationToken, tagFilter, keys)).Rows);
             var moreThanTop = fetched.Count > offset + top;
             var rows = fetched.Skip(offset).Take(top).ToList();
             if (rows.Count == 0 && offset > 0 && fetched.Count > 0)
@@ -701,7 +709,7 @@ public sealed partial class DarlingMcpDataTools
             string? precisionNote = null;
 
             CollectorRunFacts? ranFacts = null;
-            if (rows.Count == 0 && routed.Tier != RetentionTier.Hourly && !routed.RawForced)
+            if (rows.Count == 0 && keys is null && routed.Tier != RetentionTier.Hourly && !routed.RawForced)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -715,7 +723,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* #5984: a tag that matched nothing is an answer, not a collection miss. */
-            if (rows.Count == 0)
+            if (rows.Count == 0 && keys is null)
             {
                 /* #7010: an empty page carries the window floor under hints. The data answer's floor is computed below; this is the same one. */
                 var emptyFloor = routed.Tier == RetentionTier.Hourly
@@ -908,6 +916,11 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* True when the window held more procedures than the page reaches. */
+            if (withWindowEnd)
+            {
+                proceduresPayload[WindowEndKey] = WindowEndText(now);
+            }
+
             proceduresPayload["truncated"] = moreThanTop;
             var reply = proceduresPayload.ToJsonString(McpHelpers.JsonOptions);
             /* #12909: the MCP page is held to the response budget. The web page passes none and keeps every row. */
@@ -920,6 +933,12 @@ public sealed partial class DarlingMcpDataTools
             return McpHelpers.FormatError("get_top_procedures_by_cpu", ex);
         }
     }
+
+    /// <summary>#13236: the reply field with the window's end, for a caller that asked for it.</summary>
+    private const string WindowEndKey = "window_end";
+
+    /// <summary>The window's end to the last digit, in a form <c>as_of</c> takes back unchanged.</summary>
+    private static string WindowEndText(DateTime endUtc) => endUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
 
     /// <summary>The span the cpu_attribution ratio divides by. Raw reads keep the requested window; an hourly read
     /// divides by the span it served (first bucket to the materialization ceiling, on hour edges), and says so.</summary>

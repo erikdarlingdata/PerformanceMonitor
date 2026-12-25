@@ -133,16 +133,23 @@ async function lists(tc, q) {
   const only = q("0xOnly", "d", 20, 40, 5);
   const walk = (n, tag, acc = []) => { if (n.tag === tag) acc.push(n); n.children.forEach((c) => walk(c, tag, acc)); return acc; };
   const answer = globalThis.fetch;
-  const draw = async (kind, current, baseline) => {
+  const draw = async (kind, current, baseline, keyed = null) => {
     const reply = (side, url) => (typeof side === "function" ? side(String(url).includes("by_query=true")) : side);
-    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(reply(String(url).includes("as_of") ? baseline : current, url)) });
+    const urls = [];
+    globalThis.fetch = async (url) => {
+      urls.push(new URL(String(url), "http://page"));
+      const keys = urls.at(-1).searchParams.get("keys");
+      const answer = keyed && keys ? keyed(JSON.parse(keys), urls.at(-1).searchParams.get("as_of")) : reply(String(url).includes("as_of") ? baseline : current, url);
+      return answer ? { status: 200, ok: true, text: async () => JSON.stringify(answer) } : { status: 500, ok: false, text: async () => '{"error":"boom"}' };
+    };
     const body = new FakeNode("div");
     const panel = new FakeNode("div");
     panel.appendChild(body);
     tc.compareCard({ kind, params: { server: "a", hours: 24, top: 100 }, pick: "yesterday", server: "a", endMs: end, title: "t", shell: () => ({ panel, body }), viz: VIZ, plain: () => new FakeNode("div") });
     await turns(25);
     const rows = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)).filter((c) => c.length > 0);
-    return { rows, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
+    const asked = urls.filter((u) => u.searchParams.has("keys")).map((u) => u.searchParams.get("as_of") + " " + u.searchParams.get("keys")).sort();
+    return { rows, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
   };
   const end = Date.parse("2026-10-21T12:00:00Z");
   const whole = (rows) => ({ queries: rows, truncated: false, window_truncated: false });
@@ -171,6 +178,25 @@ async function lists(tc, q) {
     const earlier = (byQuery) => cut(byQuery ? [sum] : [half]);
     r.splitQueries = await draw("queries", now, earlier);
     r.splitStore = await draw("querystore", (byQuery) => store(now(byQuery)), (byQuery) => store(earlier(byQuery)));
+    /* #13236: two cut lists. Each window ran one query the other list shows (0xLate, 0xEarly), and one the other window never ran. */
+    const late = q("0xLate", "d", 10, 300, 10);
+    const early = q("0xEarly", null, 10, 200, 10);
+    const nowEnd = "2026-10-21T12:00:00.1234567Z";
+    const nowList = { ...cut([slower, late, only]), window_end: nowEnd };
+    const beforeList = cut([both, early, other]);
+    const below = (keys, asOf) => {
+      const held = asOf === nowEnd ? [q("0xEarly", null, 5, 100, 10)] : [q("0xLate", "d", 10, 100, 10)];
+      return whole(held.filter((h) => keys.some(([db, ...names]) => db === h.database_name && names.includes(h.query_hash))));
+    };
+    r.measured = await draw("queries", nowList, beforeList, below);
+    r.measuredProcedures = await draw("procedures", procs(nowList), procs(beforeList), (keys, asOf) => procs(below(keys, asOf)));
+    r.measuredStore = await draw("querystore", store(nowList), store(beforeList), (keys, asOf) => store(below(keys, asOf)));
+    r.measuredInPart = await draw("queries", nowList, { ...beforeList, window_truncated: true }, below);
+    r.measureFailed = await draw("queries", nowList, beforeList, () => null);
+    r.nothingCut = await draw("queries", { ...whole([slower, late, only]), window_end: nowEnd }, whole([both, early, other]), below);
+    const long = "n".repeat(120);
+    const many = Array.from({ length: 100 }, (_, i) => q(long + i, "d" + i, 1, 1, 1));
+    r.manyKeys = await draw("procedures", procs({ ...cut(many), window_end: nowEnd }), procs(cut([both])), () => procs(whole([])));
   } finally {
     globalThis.fetch = answer;
   }

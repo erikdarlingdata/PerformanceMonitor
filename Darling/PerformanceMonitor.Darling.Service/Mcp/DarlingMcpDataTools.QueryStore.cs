@@ -97,12 +97,14 @@ public sealed partial class DarlingMcpDataTools
     /// Store precondition stays silent while any database in scope is READ_WRITE.
     /// <para>#13200: <paramref name="byQuery"/> (the web Compare grid) answers one row per database and query hash, with null in the fields
     /// that name one plan, outcome or replica.</para>
+    /// <para>#13236: <paramref name="keys"/> (the same grid) answers the rows of those keys only, and an empty list when none of them ran.
+    /// <paramref name="withWindowEnd"/> puts the window's end on the reply, so a second read can name the same window.</para>
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetQueryStoreTop(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of,
         string? execution_type, string? module_name, bool full_text, int previewLength, CancellationToken cancellationToken = default, string? tag = null,
-        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false)
+        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -135,7 +137,7 @@ public sealed partial class DarlingMcpDataTools
             var requestedStart = now.AddHours(-hours_back);
             /* Read for top + 1 queries: the extra row is the observed signal that the window held more queries than top, and the first top
                are the same rows in the same order. */
-            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, resolved.ServerId, requestedStart, now, top + 1, databases, execution_type, module_name, cancellationToken, tagFilter, byQuery);
+            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, resolved.ServerId, requestedStart, now, top + 1, databases, execution_type, module_name, cancellationToken, tagFilter, byQuery, keys);
             var moreThanTop = read.Rows.Count > top;
             var rows = moreThanTop ? read.Rows.Take(top).ToList() : read.Rows;
             var tablePlan = read.Table;
@@ -280,7 +282,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* #12963: a floor means the tier that answered holds something of the window, so only an answer without one can be a purged window. */
-            if (rows.Count == 0 && coverageFloor is null && read.DailyDaysUsed == 0)
+            if (rows.Count == 0 && keys is null && coverageFloor is null && read.DailyDaysUsed == 0)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -295,7 +297,7 @@ public sealed partial class DarlingMcpDataTools
                 }
             }
 
-            if (rows.Count == 0)
+            if (rows.Count == 0 && keys is null)
             {
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
@@ -403,6 +405,11 @@ public sealed partial class DarlingMcpDataTools
                lightest; budget_truncated and budget_note are that cut alone, and `truncated` is true for either. The window floor
                keeps its own flag, window_truncated, and its own note. The web viewer's mirror passes a null budget and keeps its
                page exactly. */
+            if (withWindowEnd)
+            {
+                storePayload[WindowEndKey] = WindowEndText(now);
+            }
+
             storePayload["truncated"] = moreThanTop;
             if (responseByteBudget is int budget)
             {

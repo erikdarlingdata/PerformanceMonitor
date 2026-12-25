@@ -441,11 +441,12 @@ internal static partial class DarlingDataReader
         GetTopProceduresByCpuRoutedAsync(postgres, serverId, startUtc, endUtc, top, DatabaseFilter.One(databaseName), ranking, cancellationToken);
 
     /// <summary>#5245: <see cref="GetTopProceduresByCpuRoutedAsync(NpgsqlDataSource,int,DateTime,DateTime,int,string,TopRanking,CancellationToken)"/>
-    /// over a SET of databases. The list predicate is in the raw statement and in the hourly one (one pass each).</summary>
+    /// over a SET of databases. The list predicate is in the raw statement and in the hourly one (one pass each). #13236:
+    /// <paramref name="keys"/> keeps the ranking to those pairs of database and full name, and takes no part in the choice of the tier.</summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<TopProceduresReadResult> GetTopProceduresByCpuRoutedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        TopRanking ranking = TopRanking.Cpu, CancellationToken cancellationToken = default, QueryTagFilter? tags = null)
+        TopRanking ranking = TopRanking.Cpu, CancellationToken cancellationToken = default, QueryTagFilter? tags = null, TopKeyFilter? keys = null)
     {
     #pragma warning restore CA1068
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
@@ -489,7 +490,7 @@ internal static partial class DarlingDataReader
         if (tier == RetentionTier.Hourly)
         {
             var ceiling = HourlyEndCeiling(coverage, TopProceduresHourlyRelation(coverage, ioRoute, startUtc), startUtc);
-            var (hourlyRows, firstBucket, dailyMid) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
+            var (hourlyRows, firstBucket, dailyMid) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, keys, cancellationToken);
             return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute) { ServedByDailyMid = dailyMid };
         }
 
@@ -509,7 +510,7 @@ internal static partial class DarlingDataReader
         }
         else
         {
-            (clock, midRows) = await ReadProceduresMidBesideHoleCheckAsync(postgres, serverId, startUtc, endUtc, top, databases, ranking, mid, tags, cancellationToken);
+            (clock, midRows) = await ReadProceduresMidBesideHoleCheckAsync(postgres, serverId, startUtc, endUtc, top, databases, ranking, mid, tags, keys, cancellationToken);
         }
 
         if (midRows is not null && midRows.Select(r => (r.DatabaseName, r.SchemaName, r.ObjectName)).Distinct().Count() == midRows.Count)
@@ -518,8 +519,8 @@ internal static partial class DarlingDataReader
         }
 
         var rows = await ReadTopProcedureRowsAsync(
-            postgres, QueryTagReadJoin.Apply(TopRankings.Apply(TopProceduresSql, ranking, hourly: false), serverId, tags),
-            serverId, startUtc, endUtc, top, databases, mid: null, clock, cancellationToken);
+            postgres, QueryTagReadJoin.Apply(TopKeyFilter.Mark(TopRankings.Apply(TopProceduresSql, ranking, hourly: false), keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags),
+            serverId, startUtc, endUtc, top, databases, mid: null, clock, cancellationToken, keys: keys);
         return new TopProceduresReadResult(rows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice);
     }
 
@@ -530,7 +531,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<(ServerClock Clock, List<TopProcedureRow>? MidRows)> ReadProceduresMidBesideHoleCheckAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases, TopRanking ranking,
-        HourlyMid mid, QueryTagFilter? tags, CancellationToken cancellationToken)
+        HourlyMid mid, QueryTagFilter? tags, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         using var scope = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var midScope = CancellationTokenSource.CreateLinkedTokenSource(scope.Token);
@@ -546,8 +547,8 @@ internal static partial class DarlingDataReader
             var clock = await clockRead;
             var (chosenSql, seekFrom) = await probe;
 
-            var midSql = QueryTagReadJoin.Apply(chosenSql, serverId, tags);
-            midRead = ReadTopProcedureRowsAsync(postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom);
+            var midSql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(chosenSql, keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags);
+            midRead = ReadTopProcedureRowsAsync(postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom, keys);
             if (await holeCheck)
             {
                 return (clock, await midRead);
@@ -678,7 +679,7 @@ internal static partial class DarlingDataReader
     /// two hours bind at $7 and $8, and the seek statement's boundary (#9280) at $9.</summary>
     private static async Task<List<TopProcedureRow>> ReadTopProcedureRowsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        HourlyMid? mid, ServerClock clock, CancellationToken cancellationToken, DateTime? seekFrom = null)
+        HourlyMid? mid, ServerClock clock, CancellationToken cancellationToken, DateTime? seekFrom = null, TopKeyFilter? keys = null)
     {
         var rows = new List<TopProcedureRow>();
         await using var command = postgres.CreateCommand(sql);
@@ -697,6 +698,8 @@ internal static partial class DarlingDataReader
         {
             AddTimestamp(command, seekFrom.Value);
         }
+
+        keys?.Bind(command);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -745,7 +748,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<(List<TopProcedureRow> Rows, DateTime? FirstBucket, bool DailyMid)> GetTopProceduresByCpuHourlyAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc,
-        int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
+        int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.procedure_stats_io_hourly itself (one relation, no successor, no stitch) and
            selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
@@ -770,7 +773,7 @@ internal static partial class DarlingDataReader
             .Replace(TopProceduresHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopProceduresHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
             .Replace(CeilingPlaceholder, ceiling is null ? "" : CeilingClause(7), StringComparison.Ordinal);
-        sql = QueryTagReadJoin.Apply(sql, serverId, tags);
+        sql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(sql, keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
             postgres, relation,
@@ -794,6 +797,8 @@ internal static partial class DarlingDataReader
             AddTimestamp(command, dailyMid.From);
             AddTimestamp(command, dailyMid.To);
         }
+
+        keys?.Bind(command);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
