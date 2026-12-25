@@ -158,4 +158,38 @@ public sealed class PgCapacityForecastTests
         Assert.Equal(AsOf.AddDays(131).Date, autoscaled.DateUtc);
         Assert.Equal(AsOf.AddDays(31).Date, Volume(AsOf.AddDays(-3)).DateUtc);
     }
+
+    [Fact]
+    public void Azure_DatesTheReadOnlyPointOfTheNewestSize_AndKeepsTheHistoryOfADiskThatGrew()
+    {
+        /* Used is 100 GB and grows 1 GB a day to 129. The disk grows from 150 to 200 GB on day 20, and free is missing on the newest day. */
+        List<R.CloudDay> Rows(double size) => Enumerable.Range(0, 30).SelectMany(i => new[]
+        {
+            new R.CloudDay("srv", "storage_used", (100 + i) * Gb, AsOf.AddDays(-(29 - i))),
+            new R.CloudDay("srv", "storage_free", ((i < 20 ? 150 : size) - 100 - i) * Gb, AsOf.AddDays(-(29 - i))),
+        }).Where(r => r.Metric == "storage_used" || r.AtUtc < AsOf).ToList();
+
+        var large = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud: Rows(200)), AsOf).Disk.Volumes.Single();
+        Assert.Equal("Azure storage (srv)", large.Name);
+        Assert.Equal(190 * Gb, large.Limit!.Value, 0);
+        Assert.Equal(129 * Gb, large.Used);
+        Assert.Equal(AsOf.AddDays(61).Date, large.DateUtc);
+
+        /* Under 100 GB the 5 GiB point comes first. */
+        var small = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud:
+            [new R.CloudDay("srv", "storage_used", 20 * Gb, AsOf), new R.CloudDay("srv", "storage_free", 12 * Gb, AsOf)]), AsOf).Disk.Volumes.Single();
+        Assert.Equal(27 * Gb, small.Limit);
+    }
+
+    [Fact]
+    public void Azure_WithNoRowsOrNoSize_SaysWhy()
+    {
+        var none = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.NoData, none.Reason);
+        Assert.Contains("resource id", none.Sentence, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("system_stats", none.Sentence, StringComparison.Ordinal);
+
+        var usedOnly = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud: [new R.CloudDay("srv", "storage_used", 20 * Gb, AsOf)]), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.LimitNotCollected, usedOnly.Reason);
+    }
 }

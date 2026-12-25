@@ -417,8 +417,8 @@ public sealed record PostgresPgBouncerRead(
 }
 
 /// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
-/// autoscaling or no allocated size, and Aurora local storage (#12274).</summary>
-/// <param name="Volume">Mount point, <c>RDS storage</c> or <c>Aurora local storage</c>.</param>
+/// autoscaling or no allocated size, Aurora local storage, and an Azure server with no matching used reading (#12274).</summary>
+/// <param name="Volume">Mount point, <c>RDS storage</c>, <c>Aurora local storage</c> or <c>Azure storage</c>.</param>
 /// <param name="FreeBytes">Free bytes at the newest sample.</param>
 /// <param name="TotalBytes">Volume size, or null when not fixed.</param>
 /// <param name="FreePercent">Percent free of <paramref name="TotalBytes"/>, or null with it.</param>
@@ -436,6 +436,9 @@ public static class PostgresStorageSources
 
     /// <summary>An Aurora instance's <c>FreeLocalStorage</c>: its local temp space, not the cluster volume, which grows by itself.</summary>
     public const string AuroraLocal = "aurora-local";
+
+    /// <summary>An Azure Database for PostgreSQL server's <c>storage_free</c>.</summary>
+    public const string Azure = "azure";
 }
 
 /// <summary>#12274: the storage read. It answers <see cref="PostgresReadStatus.Ok"/> only when at least one volume was read inside the freshness window, so its volumes are never empty.</summary>

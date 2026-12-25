@@ -256,10 +256,14 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: the title of the notice that closes <see cref="StorageLowMetric"/> for a volume.</summary>
     public const string StorageLowClearedTitle = StorageLowMetric + " Cleared";
 
-    /// <summary>#12274: the free-space floor, in GB, of an RDS or Aurora volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
+    /// <summary>#12274: the free-space floor, in GB, of an RDS, Aurora or Azure volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
     /// the free space at which RDS storage autoscaling itself starts to grow a volume, so an instance that sits under it has not been able to grow (storage autoscaling is off, or the instance is at its maximum) and
     /// is close to a read-only database. It is the only bar for an instance with storage autoscaling on and for Aurora's instance-local storage, neither of which has a fixed size to take a percent of.</summary>
     public const int CloudStorageFloorGb = 10;
+
+    /// <summary>The percent free at which an Azure server goes read-only. Its warning bar is never under this, so a lower or zero <c>lowDiskThresholdPercent</c> cannot hide it.
+    /// The other read-only point, 5 GiB free, is under <see cref="CloudStorageFloorGb"/>.</summary>
+    public const int AzureReadOnlyFreePercent = 5;
 
     /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
     public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
@@ -668,7 +672,7 @@ public static class PostgresAlertEvaluator
     /// <summary>
     /// #12274: one finding per volume under the Low Disk bars (<see cref="PostgresStorageBars"/>), after the excluded-volumes list.
     /// Low when free percent or free GB is under its bar. A volume with no percent (RDS autoscaling, Aurora local storage) is
-    /// judged on GB alone. RDS and Aurora use <see cref="CloudStorageFloorGb"/>.
+    /// judged on GB alone. RDS, Aurora and Azure use <see cref="CloudStorageFloorGb"/>, and Azure also <see cref="AzureReadOnlyFreePercent"/>.
     /// </summary>
     public static List<Finding> EvaluateStorage(PostgresStorageRead? read, PostgresStorageBars bars)
     {
@@ -685,15 +689,17 @@ public static class PostgresAlertEvaluator
                 continue;
             }
 
-            var cloud = volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
+            var azure = volume.Source == PostgresStorageSources.Azure;
+            var cloud = azure || volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
             var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
             /* A managed volume's warning bar is the fixed floor, but a critical GB bar set above it must still page: the bar is the larger of the two, and a managed volume at or under the critical
                bars is low whether or not it is under the warning bar, so Critical never needs Warning first (#12314). */
             var gbBar = cloud ? Math.Max(CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
-            var percentBar = bars.WarningPercent;
+            var percentBar = azure ? Math.Max(AzureReadOnlyFreePercent, bars.WarningPercent) : bars.WarningPercent;
             var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
                 || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
-            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical);
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical)
+                || (azure && volume.FreePercent <= AzureReadOnlyFreePercent);
             if (!low)
             {
                 continue;
@@ -711,6 +717,8 @@ public static class PostgresAlertEvaluator
                     "This is the instance's local storage, the temporary space sorts, hash spills and temporary tables use, not the cluster volume, which grows by itself. Running out of it fails the queries that spill, and can restart the instance. ",
                 PostgresStorageSources.Rds =>
                     "An RDS instance that runs out of storage goes read-only. ",
+                PostgresStorageSources.Azure =>
+                    "An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. ",
                 _ => "A PostgreSQL volume that fills stops writes and can crash the server when it is the WAL volume. ",
             };
             findings.Add(new Finding(
