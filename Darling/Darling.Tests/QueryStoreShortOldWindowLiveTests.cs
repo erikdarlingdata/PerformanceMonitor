@@ -356,19 +356,35 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
 
     /* ---- the store ---------------------------------------------------------------------------------------- */
 
+    /// <summary>The hypertables, no aggregates, and the collection log the gate's cadence check reads around the table's oldest interval.</summary>
+    private static readonly PreparedStore HypertablesStore = new(parent: null, async (connection, _, ct) =>
+    {
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await SeedCollectionLogAsync(connection, ct);
+    });
+
+    private static async Task SeedCollectionLogAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+SELECT row_number() OVER (ORDER BY t), @server_id, 'qs-short-old-window', 'query_store', t, 'SUCCESS'
+FROM generate_series(@at - INTERVAL '60 days', @at + INTERVAL '4 days', INTERVAL '5 minutes') AS t", connection);
+        seed.Parameters.AddWithValue("server_id", ServerId);
+        seed.Parameters.AddWithValue("at", S);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
     internal static async Task<Rig> StartAsync(CancellationToken ct, int? cadenceMinutes = null, bool timescale = true)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12998 live tests.");
 
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        var scratch = timescale ? await HypertablesStore.CloneAsync(baseCs!, ct) : await ScratchPostgres.CreateAsync(baseCs!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        if (timescale)
+        if (!timescale)
         {
-            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await SeedCollectionLogAsync(connection, ct);
         }
 
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = NpgsqlDataSource.Create(scratch.ConnectionString), Timescale = timescale };
@@ -379,11 +395,6 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
         await WriteAsync(rig, 2, S.AddHours(2), ct, "Aborted");
         await WriteAsync(rig, 3, S.AddHours(25), ct);
 
-        /* The gate's cadence check reads the collection log around the table's oldest interval. */
-        await ExecAsync(rig, @"
-INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-SELECT row_number() OVER (ORDER BY t), @server_id, 'qs-short-old-window', 'query_store', t, 'SUCCESS'
-FROM generate_series(@at - INTERVAL '60 days', @at + INTERVAL '4 days', INTERVAL '5 minutes') AS t", S, ct);
         await ExecAsync(rig, @"
 INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
 VALUES (@server_id, 'qs-short-old-window', 'qs-short-old-window', TRUE, 16, now(), now())

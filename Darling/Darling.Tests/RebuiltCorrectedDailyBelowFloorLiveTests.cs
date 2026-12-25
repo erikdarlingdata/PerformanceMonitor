@@ -29,7 +29,7 @@ namespace Darling.Tests;
 /// holds came from the refill. The copy's marker is written the way #10227 leaves a whole copy, at an F the test picks.</para>
 ///
 /// <para><b>#1776 own-store</b>: deliberately NOT <c>[Collection("live-postgres")]</c>. Goes through
-/// <see cref="ScratchPostgres.CreateAsync"/> and never touches the shared database's tables.</para>
+/// <see cref="PreparedStore"/> and never touches the shared database's tables.</para>
 /// </summary>
 public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 {
@@ -866,21 +866,12 @@ FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSe
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10343 rebuilt corrected daily tests.");
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default);
+        await using var scratch = await PreparedStore.OneDayAggregates.CloneAsync(baseConnectionString!, default);
         var bodySucceeded = false;
         try
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync();
-            await PgMigrations.MigrateAsync(connection, default);
-
-            var enabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
-            Assert.SkipWhen(!enabled, "The live #10343 rebuilt corrected daily tests need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
-            await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, default);
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
-
             await body(connection);
             bodySucceeded = true;
         }
