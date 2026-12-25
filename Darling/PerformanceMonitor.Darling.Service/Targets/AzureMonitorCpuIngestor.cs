@@ -92,9 +92,23 @@ internal sealed class AzureMonitorCpuIngestor
 
     /// <summary>
     /// One row per minute that has an average of either metric, in (<paramref name="after"/>, <paramref name="until"/>]. A point whose value is not
-    /// finite or is outside 0 to 100 is skipped, so a malformed answer cannot store a percentage that is not one.
+    /// finite or is outside 0 to 100 is skipped, so a malformed answer cannot store a percentage that is not one. An answer that is not a
+    /// metrics list throws without quoting it.
     /// </summary>
     internal static List<PgCpuUtilizationCollector.Row> Parse(string json, DateTime after, DateTime until)
+    {
+        try
+        {
+            return ParseAnswer(json, after, until);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            /* No inner exception: its text can hold a piece of the answer. */
+            throw new InvalidOperationException("Azure Monitor sent an answer that is not a metrics list. The next run retries.");
+        }
+    }
+
+    private static List<PgCpuUtilizationCollector.Row> ParseAnswer(string json, DateTime after, DateTime until)
     {
         var byMinute = new SortedDictionary<DateTime, (double? Cpu, double? Memory)>();
         using var document = JsonDocument.Parse(json);
