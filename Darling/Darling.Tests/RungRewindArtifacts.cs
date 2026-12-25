@@ -1370,6 +1370,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V413 (#13213): the Google resource name of a server entry, no probe sentinel. The rewind drops it, and its CHECK with it.
         new(413, null,
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS google_resource_name;"),
+        // V414 (#13239): the state columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
+        new(414, null,
+            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS state, DROP COLUMN IF EXISTS availability;"),
     ];
 
     /// <summary>

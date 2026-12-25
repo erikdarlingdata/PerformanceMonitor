@@ -40,14 +40,18 @@ public static class DarlingPgInstanceEventsReader
         string Unit,
         DateTime MetricTimeUtc);
 
-    /// <summary>One instance of the cluster in the newest snapshot (#12056). <c>ObservedUtc</c> is when AWS was asked, which can be an hour before the snapshot.</summary>
+    /// <summary>One instance of the cluster in the newest snapshot (#12056). <c>ObservedUtc</c> is when the provider was asked, which on AWS can be an hour before the snapshot.</summary>
     public readonly record struct PgInstanceClusterMemberRow(
         string MemberId,
         string Role,
         string? ParameterGroupStatus,
-        DateTime? ObservedUtc);
+        DateTime? ObservedUtc,
+        string? InstanceClass = null,
+        string? StorageType = null,
+        string? State = null,
+        string? Availability = null);
 
-    /// <summary>One maintenance action AWS has queued, in the newest snapshot (#12056).</summary>
+    /// <summary>One maintenance action the provider has queued, in the newest snapshot (#12056).</summary>
     public readonly record struct PgInstanceMaintenanceRow(
         string ItemId,
         string Action,
@@ -128,7 +132,11 @@ public static class DarlingPgInstanceEventsReader
             c.description,
             c.current_apply_date,
             c.auto_applied_after_date,
-            c.opt_in_status
+            c.opt_in_status,
+            c.instance_class,
+            c.storage_type,
+            c.state,
+            c.availability
         FROM pg_instance_cluster AS c
         WHERE c.server_id = $1
         AND   c.collection_time = (
@@ -181,7 +189,11 @@ public static class DarlingPgInstanceEventsReader
                     MemberId: reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
                     Role: reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
                     ParameterGroupStatus: reader.IsDBNull(4) ? null : reader.GetString(4),
-                    ObservedUtc: Utc(reader, 5)));
+                    ObservedUtc: Utc(reader, 5),
+                    InstanceClass: reader.IsDBNull(11) ? null : reader.GetString(11),
+                    StorageType: reader.IsDBNull(12) ? null : reader.GetString(12),
+                    State: reader.IsDBNull(13) ? null : reader.GetString(13),
+                    Availability: reader.IsDBNull(14) ? null : reader.GetString(14)));
             }
         }
 

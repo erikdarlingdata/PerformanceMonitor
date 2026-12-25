@@ -1763,7 +1763,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Pending Maintenance",
-          subtitle: "queued by AWS, latest snapshot",
+          subtitle: "from AWS or Google Cloud, latest snapshot",
           viz: "table",
           rowsKey: "pending_maintenance",
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,

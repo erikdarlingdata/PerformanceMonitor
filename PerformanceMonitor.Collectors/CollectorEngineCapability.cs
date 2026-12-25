@@ -138,7 +138,7 @@ public static class CollectorEngineCapability
             ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, the restarts and changes the Azure Activity Log holds for an Azure flexible server, and those the operations list of a Cloud SQL or AlloyDB instance holds",
-            ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
+            ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance, and the instances and maintenance Google Cloud lists for a Cloud SQL or AlloyDB instance",
             ["pg_patroni_cluster"] = "the cluster and member state Patroni's REST API reports for a self-hosted server",
             ["pg_patroni_history"] = "the timeline history Patroni's REST API reports for a self-hosted server",
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",

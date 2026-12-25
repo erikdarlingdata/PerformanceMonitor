@@ -21,7 +21,6 @@ public static class GooglePostgresCloudGap
 
         var where = collectorName switch
         {
-            "pg_instance_cluster" => "Its instances and maintenance are in the Google Cloud console",
             "pg_wait_insights" => "Its statement load and waits are in Google Cloud Query Insights",
             _ => null,
         };
