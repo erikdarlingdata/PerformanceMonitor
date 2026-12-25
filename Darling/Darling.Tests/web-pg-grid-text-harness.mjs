@@ -50,6 +50,20 @@ if (input.evictions) {
   console.log(JSON.stringify({ evictionShort: input.evictions.map((e) => g.evictionNoteShort({ evictions: e })) }));
   process.exit(0);
 }
+if (input.contexts) {
+  const { PG_SERVER_CONFIG_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-config.js").href);
+  const { PG_LOG_EVENT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+  const shown = (columns, key, values) => {
+    const at = columns.findIndex((c) => c.key === key);
+    const grid = VIZ.table({ rows: values.map((v) => ({ [key]: v })) }, { rowsKey: "rows", title: key, tools: false, columns });
+    return grid.findAll((n) => n.tag === "tr" && n.parent && n.parent.tag === "tbody").map((tr) => tr.children[at].textContent);
+  };
+  console.log(JSON.stringify({
+    changeNeeds: shown(PG_SERVER_CONFIG_COLUMNS, "context", input.contexts),
+    families: shown(PG_LOG_EVENT_COLUMNS, "family", input.families),
+  }));
+  process.exit(0);
+}
 const out = {
   bloat: input.bloat.map(g.bloatVerdict),
   droppability: input.droppability.map(g.droppabilityVerdict),

@@ -168,7 +168,8 @@ public sealed class PgTargetGrowthLiveTests
                 Assert.Contains("Population: 4 databases seen in the lookback, 1 unsized, 3 with at least 3 samples, 1 over the line.", investigation, StringComparison.Ordinal);
                 var remediation = advice.GetProperty("remediation").GetString()!;
                 Assert.StartsWith("Ask the bloat question first.", remediation, StringComparison.Ordinal);
-                Assert.Contains("Disk free space is NOT collected for a PostgreSQL target", remediation, StringComparison.Ordinal);
+                Assert.Contains("get_pg_capacity_forecast", remediation, StringComparison.Ordinal);
+                Assert.Contains("2.9 GB/day", remediation, StringComparison.Ordinal);
                 Assert.DoesNotContain("CREATE INDEX", remediation, StringComparison.OrdinalIgnoreCase);
                 /* PostgreSQL next_tools, never a SQL Server one. */
                 var tools = finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()!).ToList();

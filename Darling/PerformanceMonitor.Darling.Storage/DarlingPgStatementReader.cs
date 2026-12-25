@@ -839,13 +839,25 @@ public static class DarlingPgStatementReader
         WHERE s.server_id = $1
         """;
 
+    /// <summary>Whether a statement collection run succeeded in the window. $1 server_id, $2/$3 window (naive UTC).</summary>
+    public const string StatementsCollectorRanSql = """
+        SELECT EXISTS (SELECT 1
+                       FROM collection_log
+                       WHERE server_id = $1
+                       AND   collector_name = 'pg_statement_stats'
+                       AND   collection_time > $2
+                       AND   collection_time <= $3
+                       AND   status = 'SUCCESS')
+        """;
+
     /// <summary>What the window's collection runs recorded about pg_stat_statements evictions.</summary>
     /// <param name="Known">True when a run observed the counter. False means unknown, never zero.</param>
     /// <param name="EvictionPasses">Eviction passes in the window, null when <paramref name="Known"/> is false.</param>
     /// <param name="MaxEntries">The latest recorded pg_stat_statements.max, or null.</param>
     /// <param name="AuroraWithoutExtension">#8075: counter unknown, Aurora target, and no database has the extension,
     /// so <c>aurora_stat_statements()</c> is read and only <c>pg_stat_statements_info</c> is missing.</param>
-    public sealed record PgEvictionInfo(bool Known, long? EvictionPasses, long? MaxEntries, bool AuroraWithoutExtension = false);
+    /// <param name="CollectorRan">False when the counter is unknown and no statement collection run succeeded in the window.</param>
+    public sealed record PgEvictionInfo(bool Known, long? EvictionPasses, long? MaxEntries, bool AuroraWithoutExtension = false, bool CollectorRan = true);
 
     /// <summary>#4677: the eviction disclosure inputs for one server and window.</summary>
     public static async Task<PgEvictionInfo> GetEvictionInfoAsync(
@@ -870,8 +882,18 @@ public static class DarlingPgStatementReader
 
         /* #8075: only an unknown counter needs explaining, so the registry and the inventory are read only then. */
         bool auroraWithoutExtension = false;
+        bool collectorRan = true;
         if (!known)
         {
+            await using (var ran = postgres.CreateCommand(StatementsCollectorRanSql))
+            {
+                ran.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+                ran.Parameters.AddWithValue(serverId);
+                ran.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+                ran.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+                collectorRan = await ran.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             await using var command = postgres.CreateCommand(StatementsExtensionStandingSql);
             command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
             command.Parameters.AddWithValue(serverId);
@@ -897,6 +919,6 @@ public static class DarlingPgStatementReader
             }
         }
 
-        return new PgEvictionInfo(known, passes, max, auroraWithoutExtension);
+        return new PgEvictionInfo(known, passes, max, auroraWithoutExtension, collectorRan);
     }
 }

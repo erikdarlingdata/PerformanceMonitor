@@ -1635,7 +1635,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "snapshots",
         PG_DISK_USAGE_COLUMNS,
-        "every 5 minutes, volume free space is not collected",
+        "every 5 minutes",
         "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
       ),
       ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [

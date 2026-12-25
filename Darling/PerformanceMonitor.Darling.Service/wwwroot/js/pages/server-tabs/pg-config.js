@@ -8,6 +8,7 @@
 
 import { configValueCell } from "./config-values.js";
 import { statusToSev } from "../../panels.js";
+import { changeNeedsWord } from "../../pg-grid-text.js";
 import { el, fmtBytes, sevClass } from "../../util.js";
 
 
@@ -17,7 +18,7 @@ export const PG_SERVER_CONFIG_COLUMNS = [
   { key: "unit", label: "Unit", small: true },
   { key: "default_value", label: "Default", small: true },
   { key: "source", label: "Source", small: true },
-  { key: "context", label: "Change needs", small: true },
+  { key: "context", label: "Change needs", small: true, display: (r) => changeNeedsWord(r.context) ?? "—", sortValue: (r) => changeNeedsWord(r.context) },
   { key: "pending_restart", label: "Pending restart", format: "bool", small: true },
   { key: "category", label: "Category", small: true },
 ];

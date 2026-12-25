@@ -2505,6 +2505,20 @@ internal static class PgDisplay
         CaptureTimeUtc = row.CaptureTime,
     };
 
+    /// <summary>What a change of a setting needs, from its pg_settings context. The web's twin is <c>changeNeedsWord</c>.</summary>
+    internal static string? ChangeNeeds(string? context) => context switch
+    {
+        "postmaster" => "restart",
+        "backend" or "superuser-backend" => "reload, new connections",
+        "internal" => "cannot be changed",
+        "sighup" or "superuser" or "user" => "reload",
+        _ => context,
+    };
+
+    /// <summary>A log event family in words: "Lock wait" from <c>lock_wait</c>. The web's twin is <c>logFamilyWord</c>.</summary>
+    internal static string LogFamily(string? family) =>
+        string.IsNullOrEmpty(family) ? "" : char.ToUpperInvariant(family[0]) + family[1..].Replace('_', ' ');
+
     /// <summary>One setting of the Server Config grid. Every row of one read carries the same snapshot time.</summary>
     internal sealed class ServerConfigRow
     {
@@ -2513,7 +2527,7 @@ internal static class PgDisplay
         public string? Unit { get; init; }
         public string? BootValue { get; init; }
         public string? Source { get; init; }
-        public string? Context { get; init; }
+        public string? ChangeNeeds { get; init; }
         public bool PendingRestart { get; init; }
         public string? ShortDescription { get; init; }
         public string CollectionTime { get; init; } = "";
@@ -2528,7 +2542,7 @@ internal static class PgDisplay
         Unit = row.Unit,
         BootValue = row.BootValue,
         Source = row.Source,
-        Context = row.Context,
+        ChangeNeeds = ChangeNeeds(row.Context),
         PendingRestart = row.PendingRestart,
         ShortDescription = row.ShortDescription,
         CollectionTime = SnapshotTime(row.CollectionTimeUtc),
@@ -2551,7 +2565,7 @@ internal static class PgDisplay
         public string Kind { get; init; } = "";
         /// <summary>"resized by the platform" for a serverless target's platform-managed move (#9500), otherwise empty.</summary>
         public string Note { get; init; } = "";
-        public string? Context { get; init; }
+        public string? ChangeNeeds { get; init; }
         public string? Source { get; init; }
         public string? ShortDescription { get; init; }
     }
@@ -2568,7 +2582,7 @@ internal static class PgDisplay
         Scope = ConfigChangeScope(row),
         Kind = row.ChangeKind,
         Note = row.PlatformResized ? "resized by the platform" : "",
-        Context = row.Context,
+        ChangeNeeds = ChangeNeeds(row.Context),
         Source = row.Source,
         ShortDescription = row.ShortDescription,
     };

@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Analysis;
 /// then retention / archival, then partitioning by time.
 /// </summary>
 /// <remarks>
-/// Disk free space is not collected for a PostgreSQL target, so the card never says "the disk fills on Tuesday".
-/// Days-to-double is a straight-line extrapolation of the DATABASE at the lookback's slope, and the card names the
-/// volume's headroom as the figure the operator must bring. A slope is not a forecast: a one-off load reads as the
+/// Only some PostgreSQL targets have a collected free space, so the card never says when the disk fills: it names
+/// get_pg_capacity_forecast, which does, and the per-day figure to hold against the headroom where there is none.
+/// Days-to-double is a straight-line extrapolation of the DATABASE at the lookback's slope. A slope is not a forecast: a one-off load reads as the
 /// same bytes as a steady drift, and the anomaly beside this card tells them apart.
 /// The quoted bars are measured (#4404). The <c>withheld</c> shapes (nothing sized, too few samples) get their own
 /// card, so an unmeasurable fact never reads as "no growth".
@@ -52,9 +52,9 @@ public static partial class PgTargetAdvice
             "Ask the bloat question first: if PG_BLOAT_TREND fired on the same database the growth is dead space and the " +
             "remedy is autovacuum's, not storage. For growth that is data, retention or archival of the oldest rows " +
             "(counter-objective: the rows are gone from the live database) and partitioning by time so old partitions can " +
-            "be detached or dropped in O(1) (counter-objective: a migration of the table and every query's plan). Disk " +
-            "free space is not collected for a PostgreSQL target: bring the volume's headroom to the days-to-double figure " +
-            "yourself before deciding anything.");
+            "be detached or dropped in O(1) (counter-objective: a migration of the table and every query's plan). " +
+            "get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has " +
+            "none, bring the volume's headroom to the days-to-double figure yourself before deciding anything.");
 
     private static AdviceBlock ComposeDatabaseGrowth(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -157,7 +157,7 @@ public static partial class PgTargetAdvice
             rem.Append($"get_pg_table_bloat for {db} shows whether the bytes are live rows or dead ones; growth that is bloat has autovacuum's remedies, and a storage decision made on it buys disk for nothing. ");
         rem.Append($"For growth that is data: retention or archival of the oldest rows in the largest tables (get_pg_table_bloat ranks {db}'s tables by measured heap size) is the lever that shrinks the slope, counter-objective: the rows leave the live database, and a DELETE of that size is its own vacuum and WAL event, so the archive is a batch job, not a statement. ");
         rem.Append("Partitioning the largest time-keyed tables by range lets old partitions be detached or dropped in O(1) instead of deleted row by row, counter-objective: a migration of the table under load and a plan change for every query that reads it. ");
-        rem.Append($"Disk free space is NOT collected for a PostgreSQL target, so this card cannot say when the volume fills: bring the volume's headroom to the {FmtBytes(perDay)}/day figure yourself. ");
+        rem.Append($"get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has none, bring the volume's headroom to the {FmtBytes(perDay)}/day figure yourself. ");
         rem.Append("Whatever the decision, watch the same fact over the next lookback: a slope that flattens after an archive was data; one that does not is a workload that grew.");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());

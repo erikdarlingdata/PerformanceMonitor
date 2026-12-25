@@ -101,10 +101,12 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
 
         Assert.Equal(new[] { "one", "two" }, Each(JsonDocument.Parse(json).RootElement, "pools", "database"));
         Assert.Equal(new[] { "app", "app" }, Each(JsonDocument.Parse(json).RootElement, "pools", "user_name"));
-        Assert.Empty(AlertNotebookTableCatalogTests.TableKeysNotOn("get_pg_bouncer", JsonDocument.Parse(json).RootElement.GetProperty("pools")[0]));
 
         var masked = PerformanceMonitor.Common.McpDataDetailMasker.ForAnswer(PerformanceMonitor.Common.McpDataDetail.MetadataOnly).Answer(json);
         Assert.DoesNotContain("app", Each(JsonDocument.Parse(masked).RootElement, "pools", "user_name"));
+
+        /* Last, because it skips the test on a machine without Node. */
+        Assert.Empty(AlertNotebookTableCatalogTests.TableKeysNotOn("get_pg_bouncer", JsonDocument.Parse(json).RootElement.GetProperty("pools")[0]));
     });
 
     [Fact]

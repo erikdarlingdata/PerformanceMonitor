@@ -93,6 +93,9 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Contains("3 events", Str(r, "stepName"));
         Assert.Equal("2026-12-19T03:30:00.000Z", Str(r, "lastTo"));
         Assert.Equal("23505", Str(r, "rowSqlstate"));
+        Assert.Equal("Error", Str(r, "familyShown"));
+        Assert.Equal("error", Str(r, "familyFilter"));
+        Assert.Contains("Lock wait", Str(r, "familyChip"));
     }
 
     [Fact]

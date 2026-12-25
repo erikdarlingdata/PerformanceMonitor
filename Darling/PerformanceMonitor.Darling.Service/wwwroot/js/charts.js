@@ -431,7 +431,8 @@ export function renderLineChart(spec) {
        (applyChartZoom) so the line reaches the axis edge; this clip cuts that segment off at the edge. */
     const clipId = "plot-clip-" + (++clipSeq);
     const clipDef = svg("clipPath", { id: clipId });
-    clipDef.appendChild(svg("rect", { x: M.l, y: M.t, width: plotW, height: PLOT_H }));
+    /* 2 px more above and below, so a line at the axis edge keeps its full width. */
+    clipDef.appendChild(svg("rect", { x: M.l, y: M.t - 2, width: plotW, height: PLOT_H + 4 }));
     root.appendChild(clipDef);
     const clipAttr = `url(#${clipId})`;
 

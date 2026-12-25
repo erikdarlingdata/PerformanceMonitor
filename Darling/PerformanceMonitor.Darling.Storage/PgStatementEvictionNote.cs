@@ -17,6 +17,12 @@ public static class PgStatementEvictionNote
     {
         if (info is null || !info.Known || info.EvictionPasses is null)
         {
+            /* With no successful run nothing was read, so no cause on the server is known. */
+            if (info is { CollectorRan: false })
+            {
+                return "Eviction count unknown: no statement collection run succeeded in this window.";
+            }
+
             /* #8075: on Aurora the collector reads aurora_stat_statements(), which needs no extension, so the counter's
                view is what a missing extension costs there. The reader sets the flag only when the registry says Aurora
                and the extension inventory shows pg_stat_statements created in no database it saw; everywhere else the

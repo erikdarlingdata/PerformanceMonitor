@@ -578,6 +578,7 @@ public sealed class DarlingMcpPgStatementTools
     /// missing and a re-admitted one counts only from then. The count is eviction PASSES, not entries. Unknown is
     /// <c>known = false</c> with a null count, never 0: 0 means no pass happened. <c>aurora_without_extension</c> (#8075): the
     /// target is Aurora with pg_stat_statements created in no database, so the web can name that cause.
+    /// <c>collector_ran = false</c>: no statement collection run succeeded in the window, so nothing was read.
     /// </summary>
     internal static object BuildEvictions(DarlingPgStatementReader.PgEvictionInfo? info)
     {
@@ -590,6 +591,7 @@ public sealed class DarlingMcpPgStatementTools
                 eviction_passes_in_window = (long?)null,
                 max_entries = info?.MaxEntries,
                 aurora_without_extension = info is { AuroraWithoutExtension: true },
+                collector_ran = info?.CollectorRan ?? true,
                 note,
             };
         }
@@ -602,6 +604,7 @@ public sealed class DarlingMcpPgStatementTools
             eviction_passes_in_window = (long?)passes,
             max_entries = info.MaxEntries,
             aurora_without_extension = false,
+            collector_ran = true,
             note,
         };
     }

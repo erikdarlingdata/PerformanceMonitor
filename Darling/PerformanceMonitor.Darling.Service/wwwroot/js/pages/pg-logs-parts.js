@@ -11,6 +11,7 @@
 
 import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
 import { PG_LOG_FILTERS, NO_CLIENT, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
+import { logFamilyWord } from "../pg-grid-text.js";
 
 const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database", client: "Client" };
 const EVENT_LIMIT = 200;
@@ -23,13 +24,15 @@ const node = (v) => document.createTextNode(String(v));
 const filterLink = (route, changes, label, name) =>
   el("a", { href: pgLogsHref({ ...route, ...changes }), "aria-label": name, title: name }, [String(label)]);
 
+const chipValue = (k, v) => (k === "family" ? logFamilyWord(v) : k === "client" && v === NO_CLIENT ? "not in the log line" : v);
+
 /** The active filters, each with a remove link. The time step shows as one chip. */
 export function buildChips(route) {
   const chips = [];
   const chip = (label, changes) =>
     chips.push(el("a", { class: "chip on", href: pgLogsHref({ ...route, ...changes }), "aria-label": "Remove filter " + label, title: "Remove this filter" }, [label + " ×"]));
   if (route.from || route.to) chip("Time " + when(route.from) + " to " + when(route.to), { from: null, to: null });
-  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + (k === "client" && route[k] === NO_CLIENT ? "not in the log line" : route[k]), { [k]: null });
+  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + chipValue(k, route[k]), { [k]: null });
   return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
 }
 
@@ -47,7 +50,7 @@ export function buildChart(d, route, deps) {
     const start = parseUtc(b.time);
     const n = total(b);
     const counted = families.filter((f) => b.counts && b.counts[f]);
-    const name = localTime(b.time) + ", " + fmtInt(n) + " events" + (counted.length ? ": " + counted.map((f) => f + " " + fmtInt(b.counts[f])).join(", ") : "");
+    const name = localTime(b.time) + ", " + fmtInt(n) + " events" + (counted.length ? ": " + counted.map((f) => logFamilyWord(f) + " " + fmtInt(b.counts[f])).join(", ") : "");
     const stepEnd = start ? start.getTime() + stepMs : null;
     const to = start ? new Date(windowEnd ? Math.min(stepEnd, windowEnd.getTime()) : stepEnd).toISOString() : null;
     return el(
@@ -63,7 +66,7 @@ export function buildChart(d, route, deps) {
     );
   });
   const key = families.map((f, i) =>
-    el("span", { style: "margin-right:1rem" }, [el("span", { style: "display:inline-block;width:0.7rem;height:0.7rem;margin-right:0.3rem;background:" + deps.color(i) }), filterLink(route, { family: f }, f, "Show only " + f + " events")])
+    el("span", { style: "margin-right:1rem" }, [el("span", { style: "display:inline-block;width:0.7rem;height:0.7rem;margin-right:0.3rem;background:" + deps.color(i) }), filterLink(route, { family: f }, logFamilyWord(f), "Show only " + logFamilyWord(f) + " events")])
   );
   return el("section", { class: "card", "data-part": "chart" }, [
     el("h3", { class: "section-title", text: "Events Over Time" }),
@@ -213,7 +216,7 @@ export function buildSummary(res, route, deps) {
 
 const EVENT_COLUMNS = [
   { label: "When", cell: (r) => node(when(r.occurred_at)) },
-  { label: "Family", cell: (r) => node(txt(r.family)) },
+  { label: "Family", cell: (r) => node(txt(logFamilyWord(r.family))) },
   { label: "Severity", cell: (r) => node(txt(r.severity)) },
   { label: "SQLSTATE", cell: (r) => node(txt(r.sqlstate)) },
   { label: "Message", wrap: true, cell: (r) => node(txt(r.message)) },

@@ -14,6 +14,7 @@
 import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
 import { parseUtc, fmtBytes } from "../../util.js";
 import { plainText } from "../../plain-text.js";
+import { logFamilyWord } from "../../pg-grid-text.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
 
@@ -202,7 +203,7 @@ export function buildTimeline(reads, window) {
       marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
     markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
-      marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
+      marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + logFamilyWord(r.family) : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
       marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
     markerRow("events", "Instance events", "#ce93d8", withEventsStatus(reads.events), "instance events",
