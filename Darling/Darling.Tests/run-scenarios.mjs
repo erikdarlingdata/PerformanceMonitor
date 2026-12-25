@@ -2,16 +2,22 @@
 // module registry, so a scenario sees nothing of another, as with a process each, without the cost of starting one.
 // Usage: node run-scenarios.mjs <harness.mjs> <js directory> <scenario>...
 // Prints one JSON object: scenario -> { code, stdout, stderr, timedOut }.
+// Or: node run-scenarios.mjs --serve. Each stdin line is a job { id, harness, jsDir, scenario, stdin }, answered by one line with its id.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 
 const LIMIT_MS = 20000;
 const AT_ONCE = 4;
-const [harness, jsDir, ...scenarios] = process.argv.slice(2);
+const SERVE_LIMIT_MS = 30000;
 
-function run(scenario) {
+function run({ harness, jsDir, scenario, stdin = null }, limit, workerData = null) {
   return new Promise((resolve) => {
-    const worker = new Worker(pathToFileURL(harness), { argv: [jsDir, scenario], stdout: true, stderr: true });
+    const worker = new Worker(pathToFileURL(harness), { argv: [jsDir, scenario], workerData, stdin: stdin !== null, stdout: true, stderr: true });
+    if (stdin !== null) worker.stdin.end(stdin);
     const r = { code: null, stdout: "", stderr: "", timedOut: false };
     const text = (name) => {
       worker[name].setEncoding("utf8");
@@ -19,18 +25,43 @@ function run(scenario) {
       return new Promise((done) => worker[name].on("end", done));
     };
     const ended = [text("stdout"), text("stderr"), new Promise((done) => worker.on("exit", (code) => { r.code = code; done(); }))];
-    const timer = setTimeout(() => { r.timedOut = true; worker.terminate(); }, LIMIT_MS);
+    const timer = setTimeout(() => { r.timedOut = true; worker.terminate(); }, limit);
     worker.on("error", (e) => (r.stderr += String((e && e.stack) || e)));
     Promise.all(ended).then(() => { clearTimeout(timer); resolve(r); });
   });
 }
 
-const results = {};
-const waiting = [...scenarios];
-await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-  while (waiting.length) {
-    const scenario = waiting.shift();
-    results[scenario] = await run(scenario);
+async function runList([harness, jsDir, ...waiting]) {
+  const results = {};
+  await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+    while (waiting.length) {
+      const scenario = waiting.shift();
+      results[scenario] = await run({ harness, jsDir, scenario }, LIMIT_MS);
+    }
+  }));
+  console.log(JSON.stringify(results));
+}
+
+/* One copy of the js folder per harness, made at its first job. A harness that writes a stand-in into it writes the same one each time. */
+const copies = new Map();
+function jsCopy({ harness, jsDir }) {
+  if (!copies.has(harness)) {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), "node-runner-"));
+    copies.set(harness, copy);
+    fs.cpSync(jsDir, copy, { recursive: true });
+    fs.writeFileSync(path.join(copy, "package.json"), '{ "type": "module" }');
   }
-}));
-console.log(JSON.stringify(results));
+  return copies.get(harness);
+}
+
+async function serve() {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const job = JSON.parse(line);
+    run(job, SERVE_LIMIT_MS, { jsCopy: jsCopy(job) }).then((r) => process.stdout.write(JSON.stringify({ id: job.id, ...r }) + "\n"));
+  }
+  for (const copy of copies.values()) fs.rmSync(copy, { recursive: true, force: true });
+  process.exit(0);
+}
+
+const args = process.argv.slice(2);
+await (args[0] === "--serve" ? serve() : runList(args));
