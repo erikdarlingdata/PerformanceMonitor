@@ -1211,6 +1211,8 @@ public sealed class AdminServerEditBehaviourTests
     [Theory]
     [InlineData("save:googletyped", "projects/test-project/instances/pg1")]
     [InlineData("save:googlecleared", null)]
+    [InlineData("save:googlesqltyped", "projects/test-project/instances/sql1")]
+    [InlineData("save:googlesqlcleared", null)]
     public void GoogleResourceNameBox_SendsTheTypedName_OrNullWhenCleared(string scenario, string? expected)
     {
         var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");

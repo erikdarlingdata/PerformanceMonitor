@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
@@ -111,7 +112,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken)
-                    ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, provider, log, cancellationToken);
+                    ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", windowStart, windowEnd, provider, log, cancellationToken);
 
                 /* Asked before the other collectors, so a target with no control plane costs none of their reads (#13135).
                    An Azure or Google server's answer goes on, so it says why each list is empty. */
@@ -211,49 +212,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
                      + "last run succeeded: a role without rds:DescribeEvents answers precondition, not an empty list.",
                 events_status = eventsStatus,
                 events_note = eventsNote,
-                events = rows.Select(r => new
-                {
-                    event_time = McpHelpers.FormatUtcInstant(r.EventTimeUtc),
-                    source_type = r.SourceType,
-                    source_id = r.SourceId,
-                    event_kind = r.EventKind,
-                    categories = r.Categories,
-                    message = r.Message,
-                }),
-                instance_signals = signals.Select(g => new
-                {
-                    source_id = g.SourceId,
-                    metric = g.MetricName,
-                    value = g.Value,
-                    unit = g.Unit,
-                    metric_time = McpHelpers.FormatUtcInstant(g.MetricTimeUtc),
-                    age_minutes = (int)Math.Max(0, (windowEnd - g.MetricTimeUtc).TotalMinutes),
-                }),
+                events = EventRows(rows),
+                instance_signals = SignalRows(signals, windowEnd),
                 signals_note = SignalsNote(signals.Count, signalsReason, isAzure ? "Azure Monitor" : isGoogle ? "Google Cloud Monitoring" : "CloudWatch"),
-                cluster_members = (cluster?.Members ?? []).Select(m => new
-                {
-                    member_id = m.MemberId,
-                    role = m.Role,
-                    parameter_group_status = m.ParameterGroupStatus,
-                    pending_reboot = isGoogle ? (bool?)null : IsPendingReboot(m.ParameterGroupStatus),
-                    instance_class = m.InstanceClass,
-                    storage_type = m.StorageType,
-                    state = m.State,
-                    availability = m.Availability,
-                    observed_time = m.ObservedUtc is { } observed ? McpHelpers.FormatUtcInstant(observed) : null,
-                    observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
-                }),
+                cluster_members = MemberRows(cluster, windowEnd, isGoogle),
                 cluster_status = clusterStatus,
                 cluster_note = ClusterNote(cluster, clusterReason, isGoogle),
-                pending_maintenance = (cluster?.Maintenance ?? []).Select(a => new
-                {
-                    source_id = a.ItemId,
-                    action = a.Action,
-                    description = Truncate(a.Description, MaxMaintenanceDescriptionChars),
-                    current_apply_date = a.CurrentApplyDateUtc is { } apply ? McpHelpers.FormatUtcInstant(apply) : null,
-                    auto_applied_after_date = a.AutoAppliedAfterDateUtc is { } after ? McpHelpers.FormatUtcInstant(after) : null,
-                    opt_in_status = a.OptInStatus,
-                }),
+                pending_maintenance = MaintenanceRows(cluster),
                 pending_note = pendingNote,
                 pending_maintenance_read_at = pendingReadAt is { } readAt ? McpHelpers.FormatUtcInstant(readAt) : null,
             }, McpHelpers.JsonOptions)!.AsObject();
@@ -280,24 +245,77 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
     }
 
+    /// <summary>The <c>events</c> rows, the same for a PostgreSQL and a SQL Server (#13241).</summary>
+    internal static IEnumerable<object> EventRows(IEnumerable<DarlingPgInstanceEventsReader.PgInstanceEventRow> rows) =>
+        rows.Select(r => new
+        {
+            event_time = McpHelpers.FormatUtcInstant(r.EventTimeUtc),
+            source_type = r.SourceType,
+            source_id = r.SourceId,
+            event_kind = r.EventKind,
+            categories = r.Categories,
+            message = r.Message,
+        });
+
+    /// <summary>The <c>instance_signals</c> rows, each with its age against the window end.</summary>
+    internal static IEnumerable<object> SignalRows(IEnumerable<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime windowEnd) =>
+        signals.Select(g => new
+        {
+            source_id = g.SourceId,
+            metric = g.MetricName,
+            value = g.Value,
+            unit = g.Unit,
+            metric_time = McpHelpers.FormatUtcInstant(g.MetricTimeUtc),
+            age_minutes = (int)Math.Max(0, (windowEnd - g.MetricTimeUtc).TotalMinutes),
+        });
+
+    /// <summary>The <c>cluster_members</c> rows.</summary>
+    internal static IEnumerable<object> MemberRows(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, DateTime windowEnd, bool isGoogle) =>
+        (cluster?.Members ?? []).Select(m => new
+        {
+            member_id = m.MemberId,
+            role = m.Role,
+            parameter_group_status = m.ParameterGroupStatus,
+            pending_reboot = isGoogle ? (bool?)null : IsPendingReboot(m.ParameterGroupStatus),
+            instance_class = m.InstanceClass,
+            storage_type = m.StorageType,
+            state = m.State,
+            availability = m.Availability,
+            observed_time = m.ObservedUtc is { } observed ? McpHelpers.FormatUtcInstant(observed) : null,
+            observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
+        });
+
+    /// <summary>The <c>pending_maintenance</c> rows.</summary>
+    internal static IEnumerable<object> MaintenanceRows(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster) =>
+        (cluster?.Maintenance ?? []).Select(a => new
+        {
+            source_id = a.ItemId,
+            action = a.Action,
+            description = Truncate(a.Description, MaxMaintenanceDescriptionChars),
+            current_apply_date = a.CurrentApplyDateUtc is { } apply ? McpHelpers.FormatUtcInstant(apply) : null,
+            auto_applied_after_date = a.AutoAppliedAfterDateUtc is { } after ? McpHelpers.FormatUtcInstant(after) : null,
+            opt_in_status = a.OptInStatus,
+        });
+
     /// <summary>The <c>unavailable</c> answer when the collector never succeeded in the window or its newest run ended in
     /// ERROR (#12056), else null, so a failed run does not read as 'AWS recorded none'. Names the error class, never AWS's
     /// message text. A window with no run is not judged here.</summary>
-    private static async Task<string?> FailedRunStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, string provider, string log, CancellationToken cancellationToken)
+    internal static async Task<string?> FailedRunStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime windowStart, DateTime windowEnd, string provider, string log, CancellationToken cancellationToken)
     {
         try
         {
             await using var command = postgres.CreateCommand(
                 @"SELECT status, error_message, collection_time, bool_or(status = 'SUCCESS') OVER () AS any_success
                   FROM collection_log
-                  WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2 AND collection_time <= $3
+                  WHERE server_id = $1 AND collector_name = $4 AND collection_time >= $2 AND collection_time <= $3
                   ORDER BY collection_time DESC, log_id DESC
                   LIMIT 1");
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, windowStart);
             DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+            command.Parameters.Add(new NpgsqlParameter { Value = collectorName });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
             if (!await reader.ReadAsync(cancellationToken))
@@ -321,7 +339,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             return McpHelpers.Status(
                 "unavailable",
-                $"The newest pg_instance_events run for {serverName} in this window ended as {(string.IsNullOrEmpty(status) ? "an unknown status" : status)} "
+                $"The newest {collectorName} run for {serverName} in this window ended as {(string.IsNullOrEmpty(status) ? "an unknown status" : status)} "
                 + $"at {McpHelpers.FormatUtcInstant(observed)} (error class {errorClass}), "
                 + $"{(anySuccess ? "after an earlier success" : "and no run in the window succeeded")}, so nothing was read from {log}. "
                 + $"An empty list here is NOT '{provider} recorded none'. get_collection_log names the failure.");
@@ -340,7 +358,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// Says why <c>cluster_members</c> is empty, or how old it is (#12056). The cluster shape has its own collector, so its engine answer and
     /// its stored precondition are asked under its own name.
     /// </summary>
-    private static string ClusterNote(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, bool isGoogle)
+    internal static string ClusterNote(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, bool isGoogle)
     {
         if (cluster is not null && isGoogle)
         {
@@ -362,15 +380,15 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// <summary>A maintenance description is AWS's own sentence and short in practice. The cap keeps one odd row from outgrowing the payload.</summary>
     private const int MaxMaintenanceDescriptionChars = 500;
 
-    private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "...";
+    internal static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "...";
 
     /// <summary>
     /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). The members are stored even when the maintenance call fails, so
     /// an empty list counts as 'nothing is queued' only when the run that stored this snapshot succeeded (#13143). <c>ReadAt</c> is the snapshot's time when its run read the list, else null (#13208).
     /// </summary>
-    private static async Task<(string Note, DateTime? ReadAt)> PendingNoteAsync(
+    internal static async Task<(string Note, DateTime? ReadAt)> PendingNoteAsync(
         NpgsqlDataSource postgres, int serverId, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, bool isGoogle, ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool isSqlServer = false)
     {
         if (cluster is null)
         {
@@ -387,7 +405,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         DarlingPgInstanceEventsReader.PgInstanceClusterRun? run;
         try
         {
-            run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(postgres, serverId, cluster.CollectionTimeUtc, cancellationToken: cancellationToken);
+            run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(postgres, serverId, cluster.CollectionTimeUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -432,11 +450,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
     }
 
     /// <summary>Why a range with no row is no quiet answer (not watched, every run failed, rows purged), or null when it was watched and is still held (#13135).</summary>
-    private static async Task<string?> UnwatchedSentenceAsync(
+    internal static async Task<string?> UnwatchedSentenceAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
         (await JudgeAsync(postgres, serverId, collectorName, windowStart, windowEnd, logger, cancellationToken)).Sentence;
 
-    private static Task<WatchVerdict> JudgeAsync(
+    internal static Task<WatchVerdict> JudgeAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
         CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, windowStart, windowEnd,
             onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", collectorName), cancellationToken: cancellationToken);
@@ -449,7 +467,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
-    private static string SignalsNote(int signalCount, string? reason, string source)
+    internal static string SignalsNote(int signalCount, string? reason, string source)
     {
         if (signalCount > 0)
         {
@@ -471,14 +489,14 @@ public sealed class DarlingMcpPgInstanceEventsTools
             await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken)
             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken));
 
-    private static string? StatusWord(string answer)
+    internal static string? StatusWord(string answer)
     {
         using var document = JsonDocument.Parse(answer);
 
         return document.RootElement.TryGetProperty("status", out var status) ? status.GetString() : null;
     }
 
-    private static string? PreconditionMessage(string? precondition)
+    internal static string? PreconditionMessage(string? precondition)
     {
         if (precondition is null)
         {

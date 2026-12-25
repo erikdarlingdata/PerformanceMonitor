@@ -128,6 +128,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
 | `get_pg_instance_events` | `collect.pg_instance_events`<br>`collect.pg_instance_metrics`<br>`collect.pg_instance_cluster` |
+| `get_instance_events` | `collect.instance_cloud_events`<br>`collect.instance_cloud_metrics`<br>`collect.instance_cloud_state` |
 | `get_pg_io_stats` | `collect.pg_io_stats`<br>`collect.pg_io_stats_hourly`<br>`collect.pg_io_stats_hourly_state`<br>`collect.pg_server_config` |
 | `get_pg_io_trend` | `collect.pg_io_stats`<br>`collect.pg_server_config` |
 | `get_pg_kernel_stats` | `collect.pg_kernel_stats` |

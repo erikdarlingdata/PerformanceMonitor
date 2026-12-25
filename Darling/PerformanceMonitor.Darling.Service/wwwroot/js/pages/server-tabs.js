@@ -56,7 +56,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
@@ -974,6 +974,62 @@ export const SERVER_TABS = [
         "",
         "No trace flags changed in this window."
       ),
+      /* #13241: what Google Cloud reports for a Cloud SQL server, one read for four panels. None is drawn on any other SQL Server. */
+      ...fanout("get_instance_events", { server, hours: ctx.hours, limit: 50 }, [
+        {
+          title: "Cloud Instance Events",
+          subtitle: "newest 50, from Google Cloud",
+          viz: "table",
+          rowsKey: "events",
+          columns: PG_INSTANCE_EVENT_COLUMNS,
+          emptyText: "No cloud event to show in this window.",
+          emptyLine: true,
+          statusKey: "events_status",
+          noteKey: "events_note",
+          noteShort: cloudEventsNoteShort,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Instance Metrics",
+          subtitle: "newest reading of each metric, from Google Cloud",
+          viz: "table",
+          rowsKey: "instance_signals",
+          columns: PG_INSTANCE_SIGNAL_COLUMNS,
+          emptyText: "No cloud metric to show in this window.",
+          ownCollector: true,
+          noteKey: "signals_note",
+          noteShort: cloudMetricsNoteShort,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Instances",
+          subtitle: "latest snapshot, from Google Cloud",
+          viz: "table",
+          rowsKey: "cluster_members",
+          columns: PG_INSTANCE_MEMBER_COLUMNS,
+          emptyText: "No instance snapshot to show in this window.",
+          ownCollector: true,
+          noteQuiet: "short",
+          statusKey: "cluster_status",
+          noteKey: "cluster_note",
+          noteShort: cloudInstancesNoteShort,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Maintenance",
+          subtitle: "latest snapshot, from Google Cloud",
+          viz: "table",
+          rowsKey: "pending_maintenance",
+          columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
+          emptyText: "No cloud maintenance to show in this window.",
+          ownCollector: true,
+          noteQuiet: "short",
+          statusKey: "cluster_status",
+          noteKey: "pending_note",
+          noteShort: cloudMaintenanceNoteShort,
+          hideWhenNotCollected: true,
+        },
+      ]),
     ],
   },
 

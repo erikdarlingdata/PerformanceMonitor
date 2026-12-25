@@ -412,6 +412,24 @@ export function pgPendingMaintenanceNoteShort(data) {
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 
+/* #13241: the short notes of the four cloud panels of a SQL Server. cluster_status is "precondition" only when no resource name is set.
+   A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+function cloudEmptyNoteShort(data, note) {
+  if (data.cluster_status === "precondition") return "No Google resource name is set. Set it on the server's settings.";
+  return String(note || "").length > 80 ? "Google Cloud has nothing to show here. More detail says why." : null;
+}
+const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
+  if (!data || !Array.isArray(data[rowsKey])) return null;
+  return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
+};
+export const cloudEventsNoteShort = cloudNoteShort("events", "events_note", null);
+export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
+export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
+export function cloudMaintenanceNoteShort(data) {
+  if (!data) return null;
+  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, data.pending_note);
+}
+
 /* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */
 export function pgAutovacuumRanEarlierText(data) {
   const off = data && data.workers && data.workers.autovacuum === "off";
