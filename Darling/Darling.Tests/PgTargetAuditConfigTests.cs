@@ -264,13 +264,13 @@ public sealed class PgTargetAuditConfigTests
             Assert.Equal("5 min", checkpointTimeout.GetProperty("current_value").GetString());
             Assert.Contains("Not applicable on Aurora PostgreSQL", checkpointTimeout.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
 
-            /* shared_buffers is Aurora's too (#8322): the service sizes it from the instance's capacity, so the row reads
-               not_applicable, still reporting the parameter group's value, with a sentence that says the service sets it
-               and not initdb. */
+            /* shared_buffers (#8322): the parameter group's formula or the Serverless capacity sizes it, so the row reads
+               not_applicable, still reporting the parameter group's value, with a sentence that names
+               the parameter group and not initdb. */
             var sharedBuffers = Row(PgTargetFactKeys.ConfigSharedBuffers);
             Assert.Equal("not_applicable", sharedBuffers.GetProperty("status").GetString());
             Assert.Equal("128 MB", sharedBuffers.GetProperty("current_value").GetString());
-            Assert.Contains("Nothing to change", sharedBuffers.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("unless the parameter group holds a fixed value", sharedBuffers.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
             Assert.DoesNotContain("initdb", sharedBuffers.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
 
             /* Counted apart, and out of the checked count: three knobs the service owns were not checked. */

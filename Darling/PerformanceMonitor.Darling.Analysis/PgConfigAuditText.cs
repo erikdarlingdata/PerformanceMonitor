@@ -57,12 +57,13 @@ internal static class PgConfigAuditText
         return Plain(fact, setting, currentValue);
     }
 
-    /// <summary>The whole text of a row whose setting Aurora's storage or service owns, because its tuning advice cannot be followed there
+    /// <summary>The whole text of a row whose setting Aurora's storage owns or its parameter group sizes, because the general tuning advice does not fit there
     /// (#13183). Null for every other row.</summary>
     public static string? AuroraSentence(string factKey, bool isAurora, bool notApplicable) => factKey switch
     {
         PgTargetFactKeys.ConfigCheckpointTimeout when notApplicable => AuroraCheckpointSentence,
-        PgTargetFactKeys.ConfigSharedBuffers when notApplicable => "Aurora sets this from the instance's memory. Nothing to change.",
+        PgTargetFactKeys.ConfigSharedBuffers when notApplicable =>
+            "Aurora sets this from the instance's memory, unless the parameter group holds a fixed value. Aurora Serverless ignores a fixed value.",
         PgTargetFactKeys.ConfigWalCompression when isAurora =>
             "Aurora's storage layer owns full-page writes, the part of the WAL that this setting compresses. Nothing to change.",
         _ => null,

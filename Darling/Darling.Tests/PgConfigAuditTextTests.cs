@@ -256,12 +256,12 @@ public sealed class PgConfigAuditTextTests
         Assert.Equal(basis is not null, row.Recommendation.Contains("autovacuum", StringComparison.Ordinal));
     }
 
-    /// <summary>#13183: a setting Aurora owns gets no tuning advice, no figure to look up and no max_wal_size. Other servers keep the advice.</summary>
+    /// <summary>#13183: these settings get no tuning advice on Aurora, no figure to look up and no max_wal_size. Other servers keep the advice.</summary>
     [Theory]
     [InlineData(PgTargetFactKeys.ConfigCheckpointTimeout, 300, "Tune it")]
     [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 128, "Raise it")]
     [InlineData(PgTargetFactKeys.ConfigWalCompression, 0, "Consider enabling")]
-    public void ASettingAuroraOwns_GetsNoTuningAdvice_AndOtherServersKeepIt(string key, double value, string tuning)
+    public void OnAurora_TheseSettingsGetNoTuningAdvice_AndOtherServersKeepIt(string key, double value, string tuning)
     {
         var aurora = key == PgTargetFactKeys.ConfigSharedBuffers
             ? Stamped(key, value, ("not_applicable", 1), ("not_applicable_on_aurora", 1))
@@ -272,6 +272,8 @@ public sealed class PgConfigAuditTextTests
         Assert.DoesNotContain(tuning, onAurora, StringComparison.Ordinal);
         Assert.DoesNotContain("max_wal_size", onAurora, StringComparison.Ordinal);
         Assert.DoesNotContain("acu_utilization_percent", onAurora, StringComparison.Ordinal);
+        /* A provisioned instance can hold its own shared_buffers. The other two are not in the parameter group. */
+        Assert.Equal(key == PgTargetFactKeys.ConfigSharedBuffers, onAurora.Contains("holds a fixed value", StringComparison.Ordinal));
 
         var elsewhere = AuditRow(Stamped(key, value), isAurora: false).Recommendation;
         Assert.Contains(tuning, elsewhere, StringComparison.Ordinal);

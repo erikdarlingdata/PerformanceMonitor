@@ -105,7 +105,7 @@ internal static class PgConfigAuditRows
                         : fact.Severity >= 0.5 ? "warning"
                         : fact.Severity > 0 || hasSuggestion ? "review"
                         : "ok",
-                    /* #7447: a severity 0 row with no suggestion states the setting and value only. #13183: a setting Aurora owns says only that. */
+                    /* #7447: a severity 0 row with no suggestion states the setting and value only. #13183: some settings on Aurora have their own sentence. */
                     Recommendation: PgConfigAuditText.AuroraSentence(fact.Key, isAurora, notApplicable)
                         ?? PgConfigAuditText.Compose(fact, settingName, currentValue, advice, notApplicable, hasSuggestion),
                     /* The fact's own stamp: 0 = chosen bar, 1 = measured. Absent is normal for config facts (the bar is

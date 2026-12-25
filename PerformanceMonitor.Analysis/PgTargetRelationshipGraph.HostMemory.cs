@@ -22,7 +22,7 @@ public sealed partial class PgTargetRelationshipGraph
         /* The measured shortage leads to the arithmetic that predicted it. The predicate reads the sum's verdict
            (BaseSeverity > 0: the graded worst case exceeds this host), never a ratio of its own; the bar is
            PgTargetScorer.Memory.cs's with its lineage. When the sum fits the box, the pressure roots alone and its
-           advice says the memory is going to something the configuration did not budget. */
+           advice says the memory is going to something that sum did not budget. */
         AddEdge(PgTargetFactKeys.HostMemoryPressure, PgTargetFactKeys.ConfigMemoryOvercommit, HostMemoryCategory,
             "The worst-case memory exceeds this host: the arithmetic predicted the shortage the OS is reporting",
             facts => facts.TryGetValue(PgTargetFactKeys.ConfigMemoryOvercommit, out var sum) && sum.BaseSeverity > 0);

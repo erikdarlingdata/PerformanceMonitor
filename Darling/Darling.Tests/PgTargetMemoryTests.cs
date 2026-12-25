@@ -638,19 +638,23 @@ public sealed class PgTargetMemoryTests
         Assert.DoesNotContain("fits this host", PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation, StringComparison.Ordinal);
     }
 
-    /// <summary>#13183: on Aurora the service sizes shared_buffers, so the overcommit card does not offer it as a term to shrink.</summary>
-    [Fact]
-    public void TheOvercommitRemediation_OffersASmallerSharedBuffers_OnlyWhereTheOperatorSetsIt()
+    /// <summary>#13183: Aurora Serverless ignores a custom shared_buffers, so only there the overcommit card does not offer it as a term to
+    /// shrink. A provisioned Aurora instance uses the value and keeps the advice.</summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void TheOvercommitRemediation_OffersASmallerSharedBuffers_ExceptOnServerless(bool aurora, bool serverless, bool offered)
     {
-        string Remediation(bool aurora)
-        {
-            var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
-            if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
-            return PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { Sum(1.5), knob }.ToFactLookup())!.Remediation;
-        }
+        var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
+        if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
+        var sum = Sum(1.5);
+        sum.Metadata[PgTargetScorer.MemoryIsServerlessKey] = serverless ? 1 : 0;
 
-        Assert.Contains("A smaller shared_buffers", Remediation(aurora: false), StringComparison.Ordinal);
-        Assert.DoesNotContain("A smaller shared_buffers", Remediation(aurora: true), StringComparison.Ordinal);
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { sum, knob }.ToFactLookup())!.Remediation;
+
+        Assert.Equal(offered, text.Contains("A smaller shared_buffers", StringComparison.Ordinal));
+        Assert.Equal(!offered, text.Contains("ignores a custom value", StringComparison.Ordinal));
     }
 
     /* ───────────────────────── live: the careful test ───────────────────────── */
