@@ -284,6 +284,38 @@ const scenarios = {
     out.planBesideAnotherGrid = await run(procedures, { sql_handle: "0x02" }, "Plan", "Hide plan", plan("0x02"),
       () => pv.planColumn("srv-a").render({ query_hash: "0xAA", database_name: "Orders" }));
   },
+  /* #13126: a metric pick and Show snapshots draw the History table again with new Plan cells. Each step lists the cells held for each plan
+     button on the page, first for a history on the page, then for one whose grid still waits off it. */
+  async replacedPlanCells() {
+    FakeNode.newConnected = false;
+    respond(history());
+    const held = () => Object.values(pv.planViewerViewCounts()).join();
+    const pick = (cell, value) => {
+      const select = cell.all((n) => n.className === "qs-history-metric")[0];
+      select.value = value;
+      select.listeners.change.forEach((fn) => fn());
+    };
+    const cell = body.appendChild(col().render(row));
+    cell.byText("History").click();
+    await flush();
+    out.opened = held();
+    for (const metric of ["avg_rows", "avg_duration_ms", "execution_count"]) pick(cell, metric);
+    out.afterPicks = held();
+    respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [{ collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 }] });
+    cell.byText("Show snapshots").click();
+    await flush();
+    out.afterSnapshots = held();
+    cell.byText("Hide history").click();
+    out.afterClose = held();
+    respond(history());
+    const waiting = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    out.withOneWaiting = held();
+    pick(cell, "avg_rows");
+    out.waitingAfterPick = held();
+    out.waitingTables = tables(waiting).length;
+  },
   /* The last cell for a key goes: the key itself leaves the redraw map, not an empty set left behind. */
   async lastCellGone() {
     respond(history());

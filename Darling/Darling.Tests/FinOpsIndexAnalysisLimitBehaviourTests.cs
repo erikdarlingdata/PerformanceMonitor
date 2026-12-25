@@ -27,7 +27,11 @@ public sealed class FinOpsIndexAnalysisLimitBehaviourTests
 {
     private const string Tail = " Analyzed from each database's newest collected snapshot.";
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "finops-index-analysis-limit-harness.mjs"));

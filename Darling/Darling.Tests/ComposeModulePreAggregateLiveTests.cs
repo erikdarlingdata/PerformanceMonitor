@@ -539,23 +539,18 @@ public sealed class ComposeModulePreAggregateLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #9960 module pre-aggregate live test.");
         var ct = TestContext.Current.CancellationToken;
 
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseCs!, ct);
         NpgsqlConnection? connection = null;
         NpgsqlDataSource? dataSource = null;
         try
         {
             connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-            Assert.SkipWhen(!timescaleEnabled, "The hourly-raw-edges route reads a continuous aggregate: TimescaleDB is required.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             foreach (var name in new[] { ServerA, ServerB, ServerC })
             {
                 await DarlingMcpTestData.RegisterServerAsync(connection, s_serverIds[name], name, ct);
             }
 
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True(await DarlingModuleMap.EnsureTableAsync(connection, null, ct));
 
             dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);

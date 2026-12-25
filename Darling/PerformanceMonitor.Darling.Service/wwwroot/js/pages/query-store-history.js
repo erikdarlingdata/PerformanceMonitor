@@ -19,7 +19,7 @@
  */
 import { el, readTool, replyStrip, fmtMs, fmtInt, fmtRate, localTime, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, windowNoteText } from "../util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
-import { planSourceCell } from "./plan-viewer.js";
+import { planSourceCell, releasePlanCells } from "./plan-viewer.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
 import { historyWindow } from "../time-slicer.js";
 import { gridTable } from "../panels.js";
@@ -383,6 +383,7 @@ export function queryStoreHistoryColumn(server, w) {
         if (snapshotReads.has(key)) loadSnapshots(key, server, row, w, stamp);
       }
       const draw = () => {
+        if (host.firstChild) releasePlanCells(host);
         while (host.firstChild) host.removeChild(host.firstChild);
         const isOpen = openHistories.has(key);
         const button = el("button", {

@@ -25,7 +25,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebStatusTextsTests
 {
-    private static JsonElement Run(string seat = "edit")
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string seat = "edit") => Harness.Get(seat);
+
+    private static JsonElement RunHarness(string seat)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-status-texts-harness.mjs"));

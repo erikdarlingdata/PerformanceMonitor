@@ -31,9 +31,10 @@ namespace Darling.Tests;
 /// #10536 PR B: the applied-change record (V346, <c>record_perfcast_applied_change</c>), the hourly pass that chooses each record's control
 /// set once and measures it (<see cref="PerfCastAppliedChangePass"/>), and the applied keys of <c>get_change_watches</c>. The pass's CPU
 /// hours come from a test read, so each test states the cores every server used; the record, the control set, the drops and the reply
-/// run on the store. #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.
+/// run on the store. #1776 own-store: the tests share one scratch database of this class, emptied before each
+/// (<see cref="SharedScratchStore"/>); a test with a probe role mints its own.
 /// </summary>
-public sealed class PerfCastAppliedChangesLiveTests
+public sealed class PerfCastAppliedChangesLiveTests(SharedScratchStore shared) : IClassFixture<SharedScratchStore>
 {
     private const int Changed = 1000;
     private const string ChangedName = "applied-changed";
@@ -45,15 +46,31 @@ public sealed class PerfCastAppliedChangesLiveTests
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body) =>
-        WithStoreAsync(serverIds, (postgres, connection, _, ct) => body(postgres, connection, ct), roleToDrop: null);
+    private const string SkipReason = "Set DARLING_TEST_PG to run the PerfCast applied changes live tests (they mint their own scratch database).";
 
-    /// <summary>The store, with the scratch connection string for a test that logs in as a probe role, which the cleanup drops.</summary>
+    /// <summary>The class's store, emptied, with <paramref name="serverIds"/> registered.</summary>
+    private async Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var store = await shared.ResetAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(store);
+        await connection.OpenAsync(ct);
+        foreach (int id in serverIds)
+        {
+            await AddServerAsync(connection, id, ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(store);
+        await body(postgres, connection, ct);
+    }
+
+    /// <summary>A store of the test's own, with its connection string for a test that logs in as a probe role, which the cleanup drops.</summary>
     private static async Task WithStoreAsync(
-        IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, string, CancellationToken, Task> body, string? roleToDrop)
+        IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, string, CancellationToken, Task> body, string roleToDrop)
     {
         var cs = ConnectionString;
-        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast applied changes live tests (they mint their own scratch database).");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -75,11 +92,8 @@ public sealed class PerfCastAppliedChangesLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (owner, token) =>
             {
-                if (roleToDrop is not null)
-                {
-                    await using var drop = new NpgsqlCommand($"DROP OWNED BY {roleToDrop}; DROP ROLE IF EXISTS {roleToDrop}", owner);
-                    await drop.ExecuteNonQueryAsync(token);
-                }
+                await using var drop = new NpgsqlCommand($"DROP OWNED BY {roleToDrop}; DROP ROLE IF EXISTS {roleToDrop}", owner);
+                await drop.ExecuteNonQueryAsync(token);
             });
         }
     }

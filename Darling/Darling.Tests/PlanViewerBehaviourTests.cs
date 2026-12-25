@@ -316,16 +316,13 @@ public sealed class PlanViewerBehaviourTests
     public void RebuildingAPlanGridWithoutAClick_KeepsTheRedrawSetBounded()
     {
         var r = Run("rebuildsBounded");
-        foreach (var phase in new[] { "sameRows", "newRows" })
-        {
-            var p = r.GetProperty(phase);
-            var after = p.GetProperty("after").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            Assert.All(after, n => Assert.InRange(n, 3, 6));
-            Assert.Equal(6, after[^1]);
-            // The cells of the build in progress are not on the page yet, and a later cell of that build must not drop them.
-            Assert.Equal(6, p.GetProperty("during").EnumerateArray().Last().GetInt32());
-        }
-        Assert.Equal(6, r.GetProperty("keys").GetInt32());
+        // The cells of the build in progress are not on the page yet, and a later cell of that build must not drop them.
+        const string bounded = "{\"during\":[3,6,6,6,6,6],\"after\":[3,6,6,6,6,6]}";
+        const string boundedNewRows = "{\"during\":[6,6,6,6,6,6],\"after\":[6,6,6,6,6,6]}";
+        Assert.All(new[] { "active", "queryStore", "procedure", "blocking", "deadlock", "queryHash" }, name =>
+            Assert.Equal(
+                name + ": {\"sameRows\":" + bounded + ",\"newRows\":" + boundedNewRows + ",\"keys\":6}",
+                name + ": " + r.GetProperty(name).GetRawText()));
     }
 
     [Fact]
