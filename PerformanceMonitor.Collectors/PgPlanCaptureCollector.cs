@@ -378,11 +378,11 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     public override string TargetTable => "pg_plan_capture";
 
     /// <summary>
-    /// Every PostgreSQL target except Azure and Google. Aurora and RDS are not gated: they capture via the RDS log API
-    /// (<c>RdsPlanIngestor</c>, #2538), and gating would report a false permanent gap. Missing preconditions are non-fatal skips.
-    /// <para>Azure and Google are excluded (#12297, #13195): their server log is not reachable from SQL and no grant changes that.</para>
+    /// Every PostgreSQL target except Azure. Aurora and RDS are not gated: they capture via the RDS log API
+    /// (<c>RdsPlanIngestor</c>, #2538), Cloud SQL and AlloyDB via Google Cloud Logging (#13228), and gating would report a false permanent gap. Missing preconditions are non-fatal skips.
+    /// <para>Azure is excluded (#12297): its server log is not reachable from SQL and no grant changes that.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres && !target.IsGooglePostgres;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's plans.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
