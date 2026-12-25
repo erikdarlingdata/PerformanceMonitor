@@ -76,7 +76,13 @@ internal static partial class DarlingDataReader
     /// WAITFOR shells (#5309, #5313). $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database (NULL = all),
     /// $6 max_dop floor (0 = none), $7 pass 1 candidate limit, $8 databases to leave out (#7725).
     /// </summary>
-    public static readonly string TopQueriesSql = $"""
+    public static readonly string TopQueriesSql = BuildTopQueriesSql(byQuery: false);
+
+    /// <summary>#13200: <see cref="TopQueriesSql"/> with one row per database and query hash, the statements of every host object summed before
+    /// the ranking and the cut, as <see cref="TopQueriesHourlySql"/> groups. <c>host_object_name</c> is the highest name of the group.</summary>
+    public static readonly string TopQueriesByQuerySql = BuildTopQueriesSql(byQuery: true);
+
+    private static string BuildTopQueriesSql(bool byQuery) => $"""
         WITH winners AS MATERIALIZED (
             /* #5226 pass 1 of 2: rank every group of the window on NARROW columns. The wide row (forty
                aggregates and the distinct-text count) forces a sort of wide rows when it shares the
@@ -90,7 +96,7 @@ internal static partial class DarlingDataReader
             SELECT
                 database_name AS win_database_name,
                 query_hash AS win_query_hash,
-                host_object_name AS win_host_object_name,
+                {(byQuery ? "" : "host_object_name AS win_host_object_name,")}
                 $RANK$ AS rank_metric,
                 SUM(delta_worker_time) AS rank_cpu
             FROM query_stats
@@ -110,7 +116,7 @@ internal static partial class DarlingDataReader
             /* #2012 stage 2: host_object_name splits INSERT...EXEC callers that share a query_hash
                (each proc-hosted statement groups under its own host object), while ad-hoc rows carry
                NULL and keep collapsing into one group per hash exactly as before. */
-            GROUP BY database_name, query_hash, host_object_name
+            GROUP BY database_name, query_hash{(byQuery ? "" : ", host_object_name")}
             HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)
             /* #3541 A13: the parallelism filter is part of the QUERY, applied to the grouped population
                BEFORE the CPU ranking and the cap. It used to run in C# over the returned top-N page, so
@@ -121,7 +127,7 @@ internal static partial class DarlingDataReader
                COALESCE keeps a group whose max_dop was never captured (NULL) out of a filtered page, which is
                what the C# arm did too (null read as 0, and 0 > 1 is false). */
             AND COALESCE(MAX(max_dop), 0) >= $6
-            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_query_hash, win_host_object_name
+            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_query_hash{(byQuery ? "" : ", win_host_object_name")}
             /* #5313: $7 is the candidate limit, not a fixed over-fetch of five. The caller starts at top plus five and, when the
                WAITFOR trim below leaves fewer than top rows while more candidates exist, asks again with a larger
                $7 (TopFill, at most three rounds). The final LIMIT stays $4. */
@@ -142,7 +148,7 @@ internal static partial class DarlingDataReader
             SELECT
                 database_name,
                 query_hash,
-                host_object_name,
+                {(byQuery ? "MAX(host_object_name) AS host_object_name" : "host_object_name")},
                 CAST(SUM(delta_execution_count) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_executions,
                 CAST(SUM(delta_worker_time) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_cpu_us,
                 CAST(SUM(delta_elapsed_time) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_elapsed_us,
@@ -231,8 +237,8 @@ internal static partial class DarlingDataReader
                 ON  COALESCE(query_hash, '') = COALESCE(w.win_query_hash, '')
                 AND database_name IS NOT DISTINCT FROM w.win_database_name
                 AND query_hash IS NOT DISTINCT FROM w.win_query_hash
-                AND host_object_name IS NOT DISTINCT FROM w.win_host_object_name
-            GROUP BY database_name, query_hash, host_object_name
+                {(byQuery ? "" : "AND host_object_name IS NOT DISTINCT FROM w.win_host_object_name")}
+            GROUP BY database_name, query_hash{(byQuery ? "" : ", host_object_name")}
         ),
         latest_text AS MATERIALIZED (
             /* #5309, #8136: the representative text of EVERY ranked group, resolved for the capped rows only. Pass 2

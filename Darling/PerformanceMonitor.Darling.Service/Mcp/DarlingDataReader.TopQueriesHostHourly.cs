@@ -38,10 +38,13 @@ internal static partial class DarlingDataReader
     /// <summary>#9164: <see cref="TopQueriesSql"/>, ranked and widened from the host-hourly rollup plus the raw edges. A property, not a field: the two raw statements live in the other file of this class, and the order static fields of a partial class run in across files is not defined. Binds $1 to $8 as the raw statement does, then $9 <c>MidStart</c> and $10 <c>MidEnd</c>.</summary>
     public static string TopQueriesHostHourlySql => BuildHostHourlySql(TopQueriesSql, byHostObject: false);
 
+    /// <summary>#13200: <see cref="TopQueriesByQuerySql"/>'s host-hourly twin; same parameters as <see cref="TopQueriesHostHourlySql"/>.</summary>
+    public static string TopQueriesByQueryHostHourlySql => BuildHostHourlySql(TopQueriesByQuerySql, byHostObject: false, byQuery: true);
+
     /// <summary>#9164: <see cref="TopQueriesByHostObjectSql"/>'s host-hourly twin; same parameters as <see cref="TopQueriesHostHourlySql"/>.</summary>
     public static string TopQueriesByHostObjectHostHourlySql => BuildHostHourlySql(TopQueriesByHostObjectSql, byHostObject: true);
 
-    private static string BuildHostHourlySql(string raw, bool byHostObject)
+    private static string BuildHostHourlySql(string raw, bool byHostObject, bool byQuery = false)
     {
         var tailAt = raw.IndexOf(HostHourlyTailMarker, StringComparison.Ordinal);
         if (tailAt < 0 || tailAt != raw.LastIndexOf(HostHourlyTailMarker, StringComparison.Ordinal))
@@ -59,13 +62,13 @@ internal static partial class DarlingDataReader
         /* The key the raw statement groups by, and the winners' key columns it ranks on. */
         var groupBy = byHostObject
             ? "database_name, host_object_name, CASE WHEN host_object_name IS NULL THEN query_hash END"
-            : "database_name, query_hash, host_object_name";
+            : byQuery ? "database_name, query_hash" : "database_name, query_hash, host_object_name";
         var winSelect = byHostObject
             ? "database_name AS win_database_name, host_object_name AS win_host_object_name, CASE WHEN host_object_name IS NULL THEN query_hash END AS win_group_hash"
-            : "database_name AS win_database_name, query_hash AS win_query_hash, host_object_name AS win_host_object_name";
+            : "database_name AS win_database_name, query_hash AS win_query_hash" + (byQuery ? "" : ", host_object_name AS win_host_object_name");
         var winOrder = byHostObject
             ? "win_database_name, win_host_object_name, win_group_hash"
-            : "win_database_name, win_query_hash, win_host_object_name";
+            : "win_database_name, win_query_hash" + (byQuery ? "" : ", win_host_object_name");
         var matchWinner = byHostObject
             ? @"COALESCE(u.host_object_name, '') = COALESCE(w.win_host_object_name, '')
                 AND COALESCE(CASE WHEN u.host_object_name IS NULL THEN u.query_hash END, '') = COALESCE(w.win_group_hash, '')
@@ -74,8 +77,8 @@ internal static partial class DarlingDataReader
                 AND CASE WHEN u.host_object_name IS NULL THEN u.query_hash END IS NOT DISTINCT FROM w.win_group_hash"
             : @"COALESCE(u.query_hash, '') = COALESCE(w.win_query_hash, '')
                 AND u.database_name IS NOT DISTINCT FROM w.win_database_name
-                AND u.query_hash IS NOT DISTINCT FROM w.win_query_hash
-                AND u.host_object_name IS NOT DISTINCT FROM w.win_host_object_name";
+                AND u.query_hash IS NOT DISTINCT FROM w.win_query_hash"
+                + (byQuery ? "" : "\n                AND u.host_object_name IS NOT DISTINCT FROM w.win_host_object_name");
         var restartPick = byHostObject
             ? "host_object_name IN (SELECT win_host_object_name FROM winners) OR query_hash IN (SELECT win_group_hash FROM winners) OR (query_hash IS NULL AND EXISTS (SELECT 1 FROM winners WHERE win_group_hash IS NULL AND win_host_object_name IS NULL))"
             : "query_hash IN (SELECT win_query_hash FROM winners) OR (query_hash IS NULL AND EXISTS (SELECT 1 FROM winners WHERE win_query_hash IS NULL))";
@@ -84,8 +87,8 @@ internal static partial class DarlingDataReader
                 AND g.host_object_name IS NOT DISTINCT FROM t.host_object_name
                 AND g.group_hash IS NOT DISTINCT FROM t.group_hash"
             : @"g.database_name IS NOT DISTINCT FROM t.database_name
-                AND g.query_hash IS NOT DISTINCT FROM t.query_hash
-                AND g.host_object_name IS NOT DISTINCT FROM t.host_object_name";
+                AND g.query_hash IS NOT DISTINCT FROM t.query_hash"
+                + (byQuery ? "" : "\n                AND g.host_object_name IS NOT DISTINCT FROM t.host_object_name");
 
         /* One unit per (database, hash, host object) and hour, in the rollup's own shape: from the rollup for the whole hours, and
            from raw for the edges, aggregated by the very expressions the tick builds an hour with. So the statement below only has to
@@ -193,12 +196,12 @@ internal static partial class DarlingDataReader
         ),
         wide_texts AS (
             /* The distinct text count is the count of distinct digests across the hours' digest arrays and the edge rows' digests. */
-            SELECT u.database_name, u.host_object_name,
+            SELECT u.database_name, {(byQuery ? "" : "u.host_object_name,")}
                    {(byHostObject ? "CASE WHEN u.host_object_name IS NULL THEN u.query_hash END AS group_hash" : "u.query_hash AS query_hash")},
                    COUNT(DISTINCT d.digest) AS distinct_texts
             FROM wide_units AS u
             CROSS JOIN LATERAL unnest(u.digests) AS d(digest)
-            GROUP BY u.database_name, u.host_object_name, {(byHostObject ? "CASE WHEN u.host_object_name IS NULL THEN u.query_hash END" : "u.query_hash")}
+            GROUP BY u.database_name, {(byQuery ? "" : "u.host_object_name, ")}{(byHostObject ? "CASE WHEN u.host_object_name IS NULL THEN u.query_hash END" : "u.query_hash")}
         ),
         ranked AS (
             /* Pass 2 of the raw statement over the winners' units. */
@@ -207,7 +210,7 @@ internal static partial class DarlingDataReader
                 SELECT
                     u.database_name,
                     {(byHostObject ? "MAX(u.query_hash) FILTER (WHERE u.raw_rows > 0) AS query_hash" : "u.query_hash")},
-                    u.host_object_name,
+                    {(byQuery ? "MAX(u.host_object_name) AS host_object_name" : "u.host_object_name")},
                     {(byHostObject ? "CASE WHEN u.host_object_name IS NULL THEN u.query_hash END AS group_hash," : "")}
                     CAST(SUM(u.total_executions) AS bigint) AS total_executions,
                     CAST(SUM(u.total_cpu_us) AS bigint) AS total_cpu_us,
@@ -252,7 +255,7 @@ internal static partial class DarlingDataReader
                     MAX(u.rank_metric) AS rank_metric,
                     MAX(u.rank_cpu) AS rank_cpu
                 FROM wide_units AS u
-                GROUP BY {(byHostObject ? "u.database_name, u.host_object_name, CASE WHEN u.host_object_name IS NULL THEN u.query_hash END" : "u.database_name, u.query_hash, u.host_object_name")}
+                GROUP BY {(byHostObject ? "u.database_name, u.host_object_name, CASE WHEN u.host_object_name IS NULL THEN u.query_hash END" : byQuery ? "u.database_name, u.query_hash" : "u.database_name, u.query_hash, u.host_object_name")}
             ) AS g
             LEFT JOIN wide_texts AS t
                 ON {matchText}

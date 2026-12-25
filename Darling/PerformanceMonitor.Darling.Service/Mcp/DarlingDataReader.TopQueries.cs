@@ -141,12 +141,13 @@ internal static partial class DarlingDataReader
     /// #5245: <see cref="GetTopQueriesByCpuRoutedAsync(NpgsqlDataSource,int,DateTime,DateTime,int,string,bool,int,TopRanking,CancellationToken)"/>
     /// over a set of databases. The list predicate (as in <see cref="DatabaseFilter.Clause"/>) is in every statement of every tier,
     /// including each <see cref="TopFill"/> refill round, so a refill never pulls a row from an unchosen database.
+    /// <para>#13200: <paramref name="byQuery"/> gives one row per database and query hash on the raw tier, the grain the hourly tier has.</para>
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<TopQueriesReadResult> GetTopQueriesByCpuRoutedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
         bool rollUpByHostObject = false, int minMaxDop = 0, TopRanking ranking = TopRanking.Cpu, CancellationToken cancellationToken = default,
-        QueryTagFilter? tags = null, DateTime? nowUtc = null)
+        QueryTagFilter? tags = null, DateTime? nowUtc = null, bool byQuery = false)
     {
     #pragma warning restore CA1068
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
@@ -212,14 +213,14 @@ internal static partial class DarlingDataReader
         /* #2235: same parameters, same columns, different GROUP BY — see TopQueriesByHostObjectSql. */
         /* #5984: the query tag filter sits in the ranking pass (and, rolled up, in the wide pass), ahead of the cap. */
         var rawSql = QueryTagReadJoin.Apply(
-            TopRankings.Apply(rollUpByHostObject ? TopQueriesByHostObjectSql : TopQueriesSql, ranking, hourly: false), serverId, tags);
+            TopRankings.Apply(rollUpByHostObject ? TopQueriesByHostObjectSql : byQuery ? TopQueriesByQuerySql : TopQueriesSql, ranking, hourly: false), serverId, tags);
         /* #9164: a window with whole hours the hourly host rollup holds ranks them from the rollup and reads raw only for the edges.
            The answer is the raw answer, row for row; a hole in the rollup (or a store below V287) reads the raw statement below. */
         var hostMid = PlanTopQueriesHostHourlyMid(startUtc, endUtc, nowUtc ?? DateTime.UtcNow);
         if (hostMid is not null)
         {
             var hostHourlySql = QueryTagReadJoin.Apply(
-                TopRankings.ApplyHostHourly(rollUpByHostObject ? TopQueriesByHostObjectHostHourlySql : TopQueriesHostHourlySql, ranking), serverId, tags);
+                TopRankings.ApplyHostHourly(rollUpByHostObject ? TopQueriesByHostObjectHostHourlySql : byQuery ? TopQueriesByQueryHostHourlySql : TopQueriesHostHourlySql, ranking), serverId, tags);
             var routedRows = await TryReadTopQueriesHostHourlyAsync(
                 postgres, hostMid, hostHourlySql, serverId, startUtc, endUtc, top, databases, minMaxDop, clock, cancellationToken);
             if (routedRows is not null)
