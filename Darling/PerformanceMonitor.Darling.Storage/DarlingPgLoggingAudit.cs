@@ -186,19 +186,18 @@ public static class DarlingPgLoggingAudit
             Disconnections(byName, hosting),
         };
 
-        /* #13195: Azure and Google let no SQL read the server log, so the lines are for the provider's own log view. */
-        var logView = hosting switch
+        /* #13195: Azure lets no SQL read the server log. #13228: Google's is read from Cloud Logging, by the server's resource
+           name, which this snapshot does not carry. */
+        facets = hosting switch
         {
-            Hosting.Google => "Google Cloud Logging",
-            Hosting.Azure => "the Azure server logs",
-            _ => null,
+            Hosting.Azure => facets
+                .Select(f => f with { Consumer = "NOT READ - Darling cannot read this server's log. The lines go to the Azure server logs, where you can read them." })
+                .ToList(),
+            Hosting.Google => facets
+                .Select(f => f with { Consumer = f.Consumer.TrimEnd() + " Darling reads this server's lines from Google Cloud Logging when its Google resource name is set." })
+                .ToList(),
+            _ => facets,
         };
-        if (logView is not null)
-        {
-            facets = facets
-                .Select(f => f with { Consumer = $"NOT READ - Darling cannot read this server's log. The lines go to {logView}, where you can read them." })
-                .ToList();
-        }
 
         var readiness = ReadinessSettings
             .Select(s => byName.TryGetValue(s.Setting, out var row)

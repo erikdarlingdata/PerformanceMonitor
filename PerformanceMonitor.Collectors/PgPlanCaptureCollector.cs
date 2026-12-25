@@ -378,11 +378,11 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     public override string TargetTable => "pg_plan_capture";
 
     /// <summary>
-    /// Every PostgreSQL target except Azure and Google. Aurora and RDS are not gated: they capture via the RDS log API
-    /// (<c>RdsPlanIngestor</c>, #2538), and gating would report a false permanent gap. Missing preconditions are non-fatal skips.
-    /// <para>Azure and Google are excluded (#12297, #13195): their server log is not reachable from SQL and no grant changes that.</para>
+    /// Every PostgreSQL target except Azure. Aurora and RDS are not gated: they capture via the RDS log API
+    /// (<c>RdsPlanIngestor</c>, #2538), Cloud SQL and AlloyDB via Google Cloud Logging (#13228), and gating would report a false permanent gap. Missing preconditions are non-fatal skips.
+    /// <para>Azure is excluded (#12297): its server log is not reachable from SQL and no grant changes that.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres && !target.IsGooglePostgres;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's plans.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
@@ -588,9 +588,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     }
 
     /// <summary>
-    /// Classifies csvlog entries into plan rows, shared with the RDS/Aurora ingestor (#4053).
-    /// <para><b>Csv-parser entries only:</b> only <see cref="PgServerLogCsvParser"/> fills <see cref="PgLogEntry.QueryIdText"/>,
-    /// so others would read as unattributable captures.</para>
+    /// Classifies parsed log entries into plan rows, shared with the RDS/Aurora (#4053) and Google Cloud (#13228) ingestors.
+    /// <para><b>The query id</b> is <see cref="PgLogEntry.QueryIdText"/>, which only <see cref="PgServerLogCsvParser"/> fills.
+    /// An entry without it takes the id from the plan (<see cref="PgPlanLogParser.QueryIdOf"/>), else 0, no attribution.</para>
     /// <para>No foreign-zone filter: rows are stamped with collection time.</para>
     /// </summary>
     /// <param name="forgedCaptures">Added to <see cref="ForgedCaptureMeasurement"/>: a query id or duration that failed the
@@ -665,8 +665,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
             if (entry.QueryIdText is null)
             {
                 /* #4709: a PostgreSQL 13 record has 24 fields and no query_id column at all, so the id is ABSENT, not
-                   forged. 0 is this collector's own "no attribution" value (see Row.QueryId): the capture is real and
-                   only unattributable, stored as an orphan the way a target that never configured %Q is. */
+                   forged. The plan's own id is taken below when it has one. 0 is this collector's own "no attribution" value
+                   (see Row.QueryId): the capture is real and only unattributable. */
                 queryId = 0;
             }
             else if (!long.TryParse(
@@ -692,7 +692,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
             if (parsed is not null)
             {
                 rows.Add(new Row(
-                    QueryId: parsed.Value.QueryId,
+                    QueryId: entry.QueryIdText is null ? PgPlanLogParser.QueryIdOf(parsed.Value.PlanJson) ?? 0 : parsed.Value.QueryId,
                     PlanHash: parsed.Value.PlanHash,
                     DurationMs: parsed.Value.DurationMs,
                     NodeCount: parsed.Value.NodeCount,

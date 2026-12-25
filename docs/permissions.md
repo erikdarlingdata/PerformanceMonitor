@@ -393,7 +393,7 @@ Some managed services need a cloud permission as well, for the identity that Dar
 
 - Amazon RDS and Aurora: the IAM actions in the [first-target runbook](postgres-first-target-runbook.md#iam-for-the-collectors-that-call-aws-server-log-cpu-and-host-memory). Instance events need `rds:DescribeEvents`, and CloudWatch signals need `cloudwatch:GetMetricData`.
 - Azure Database for PostgreSQL flexible server: the **Monitoring Reader** role, for CPU and memory from Azure Monitor. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
-- Google Cloud SQL and AlloyDB for PostgreSQL: `roles/monitoring.viewer` on the project, and `roles/cloudsql.viewer` or `roles/alloydb.viewer` for the events, instances and maintenance. See [googleCloud](darling/configuration.md#googlecloud-object-optional).
+- Google Cloud SQL and AlloyDB for PostgreSQL: `roles/monitoring.viewer` on the project, and `roles/cloudsql.viewer` or `roles/alloydb.viewer` for the events, instances and maintenance. The server log needs `roles/logging.viewer`, with the access scope `https://www.googleapis.com/auth/logging.read`. See [googleCloud](darling/configuration.md#googlecloud-object-optional).
 - Azure HorizonDB: the **Monitoring Reader** role on the resource group, because the restart events are read from the group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).
 
 ### Optional Darling logins

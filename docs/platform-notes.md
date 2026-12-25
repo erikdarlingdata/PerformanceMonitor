@@ -60,7 +60,7 @@ A flexible server can also report CPU and memory from Azure Monitor. Set `azureR
 
 ### Google Cloud SQL and AlloyDB for PostgreSQL (Darling)
 
-A server can also report CPU, memory, storage and events from Google Cloud. Set `googleResourceName` on its server entry, and list its project in the `googleCloud` block of `darling.json`. Both are in the [configuration reference](darling/configuration.md#googlecloud-object-optional).
+A server can also report CPU, memory, storage, events and its server log from Google Cloud. Set `googleResourceName` on its server entry, and list its project in the `googleCloud` block of `darling.json`. Both are in the [configuration reference](darling/configuration.md#googlecloud-object-optional).
 
 ### Azure HorizonDB (Darling)
 
