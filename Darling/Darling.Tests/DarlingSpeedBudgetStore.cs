@@ -452,6 +452,7 @@ internal static partial class DarlingSpeedBudgetStore
                 upsert.Parameters.AddWithValue(postgres ? DBNull.Value : false);
                 upsert.Parameters.AddWithValue(postgres ? DBNull.Value : false);
                 upsert.Parameters.AddWithValue(postgres ? false : DBNull.Value);
+                upsert.Parameters.AddWithValue(postgres ? DBNull.Value : false);
                 await upsert.ExecuteNonQueryAsync(ct);
             }
 

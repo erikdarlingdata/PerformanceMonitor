@@ -257,7 +257,8 @@ public static class DarlingServiceConnectionTest
                 MachineIdentity: TryString(root, "machineIdentity"),
                 QueryStoreReplica: TryString(root, "queryStoreReplica"),
                 QueryStoreReplicaError: TryString(root, "queryStoreReplicaError"),
-                MissingGrantsNote: TryString(root, "missingGrantsNote"));
+                MissingGrantsNote: TryString(root, "missingGrantsNote"),
+                IsCloudSql: TryBool(root, "isCloudSql"));
         }
         catch (JsonException)
         {

@@ -844,7 +844,7 @@ SELECT @threshold;", connection);
             thresholdCmd.CommandTimeout = 60;
             var result = await thresholdCmd.ExecuteScalarAsync(cancellationToken);
             return result as int? ?? 0;
-        }, ErrorNumbersOf);
+        }, ErrorNumbersOf, server.Target.IsCloudSql);
 
         if (bootstrap.Outcome == BlockedProcessThresholdOutcome.Configured)
         {
@@ -958,7 +958,7 @@ WHERE ses.name = @session_name;", connection))
             },
             create: async () =>
             {
-                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(sessionName), connection);
+                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(sessionName, server.Target.IsCloudSql), connection);
                 createCmd.CommandTimeout = 60;
                 await createCmd.ExecuteNonQueryAsync(cancellationToken);
                 logger?.LogInformation("[{Server}] Created and started attention XE session", server.Config.DisplayName);

@@ -1361,6 +1361,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V410 (#12844): the three PgBouncer tables, no probe sentinel. The rewind drops them.
         new(410, null,
             "DROP TABLE IF EXISTS collect.pg_pgbouncer_pools, collect.pg_pgbouncer_stats, collect.pg_pgbouncer_clients;"),
+        // V411 (#13192): the Google Cloud SQL flag of a server, no probe sentinel. The rewind drops it.
+        new(411, null,
+            "ALTER TABLE IF EXISTS collect.servers DROP COLUMN IF EXISTS is_cloud_sql;"),
     ];
 
     /// <summary>

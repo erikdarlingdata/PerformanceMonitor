@@ -1006,6 +1006,7 @@ WHERE status = 'in_progress'
                 isAzureSqlDb = probe.IsAzureSqlDb,
                 isAzureManagedInstance = probe.IsAzureManagedInstance,
                 isAwsRds = probe.IsAwsRds,
+                isCloudSql = probe.IsCloudSql,
                 hasMsdbAccess = probe.HasMsdbAccess,
                 engine = probe.Engine.ToString(),
                 postgresMajorVersion = probe.PostgresMajorVersion,

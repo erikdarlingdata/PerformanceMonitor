@@ -97,7 +97,8 @@ public static class DarlingServerConnector
        depend on it (#1535). sqlserver_start_time - the one column that needs the DMV - is not read
        here (the service never surfaces a start time), so unlike Lite/Dashboard no best-effort
        start-time read is needed. Columns: 0 sql_version, 1 major_version, 2 utc_offset,
-       3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 connected_database (#2228), 7 server_name (#6285), 8 edition_name (#6893).
+       3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 connected_database (#2228), 7 server_name (#6285), 8 edition_name (#6893),
+       9 is_cloud_sql (#13192).
 
        #2228 — connected_database is DB_NAME(): the database this connection ACTUALLY reached, which is not
        necessarily the one the registration names. An Initial Catalog that is absent, misspelled or overridden
@@ -121,7 +122,9 @@ SELECT /* PerformanceMonitorLite */
     /* #6285: the machine and instance the server calls itself, appended like the column above. */
     CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS server_name,
     /* #6893: Web and Standard share EngineEdition 2, so RDS Web and Express is told apart by the edition name. */
-    CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name";
+    CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
+    /* #13192: Google Cloud SQL for SQL Server. */
+    CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
     /// <summary>
     /// The message to raise when a registration is connected to a database it does not name, or null (#2228). Silent unless
@@ -511,7 +514,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         int majorVersion = 0, engineEdition = 0;
-        bool isAwsRds = false, hasMsdbAccess = true;
+        bool isAwsRds = false, isCloudSql = false, hasMsdbAccess = true;
         string? connectedDatabase = null, machineIdentity = null, editionName = null;
         if (await reader.ReadAsync(cancellationToken))
         {
@@ -526,6 +529,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                machine of its own to name, so it reports none. */
             machineIdentity = reader.IsDBNull(7) || engineEdition == 5 ? null : reader.GetString(7);
             editionName = reader.IsDBNull(8) ? null : reader.GetString(8);   /* #6893 */
+            isCloudSql = !reader.IsDBNull(9) && reader.GetInt32(9) == 1;
         }
 
         /* #6893: Amazon RDS refuses every Extended Events session create on the Web and Express editions. */
@@ -542,6 +546,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 IsAzureManagedInstance = engineEdition == 8,
                 IsAwsRds = isAwsRds,
                 IsAwsRdsWebOrExpress = isAwsRdsWebOrExpress,
+                IsCloudSql = isCloudSql,
                 SqlMajorVersion = majorVersion,
                 /* Already probed above via HAS_DBACCESS(N'msdb'); wiring it into the gate is the fix —
                    before this it rode only on ServerRuntime and never reached the collectors' AppliesTo,
@@ -833,7 +838,8 @@ FROM pg_catalog.pg_control_system() AS s";
                 QueryStoreReplicaErrorKind: replicaErrorKind,
                 QueryStoreReplicaIgnoredOnAzureSqlDb: replicaIgnored,
                 MissingGrantsNote: missingGrants,
-                GateTarget: runtime.Target);
+                GateTarget: runtime.Target,
+                IsCloudSql: runtime.Target.IsCloudSql);
         }
         catch (OperationCanceledException)
         {
@@ -1262,7 +1268,9 @@ public sealed record ConnectionProbeResult(
     bool IsAzurePostgres = false,
     /* The target the connect built. It holds the settings some collectors need besides the engine (an Azure resource id, PgBouncer and Patroni
        addresses, an RDS endpoint). Null for a failure and for a result built without one. Never write it to an answer: it names addresses. */
-    CollectorTargetInfo? GateTarget = null)
+    CollectorTargetInfo? GateTarget = null,
+    /* #13192: Google Cloud SQL for SQL Server, probed at connect. */
+    bool IsCloudSql = false)
 {
     /// <summary>
     /// The gate's view of this target, so a count derived from <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
@@ -1274,6 +1282,7 @@ public sealed record ConnectionProbeResult(
         IsAzureSqlDb = IsAzureSqlDb,
         IsAzureManagedInstance = IsAzureManagedInstance,
         IsAwsRds = IsAwsRds,
+        IsCloudSql = IsCloudSql,
         SqlMajorVersion = MajorVersion,
         HasMsdbAccess = HasMsdbAccess,
         PostgresMajorVersion = PostgresMajorVersion,

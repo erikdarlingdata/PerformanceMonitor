@@ -56,10 +56,12 @@ public static class DarlingObservability
        is_in_recovery (V366, #12021) is written on BOTH arms: the probed PostgreSQL role (pg_is_in_recovery()), a fact about the target that a failover changes, so each connect
        states it again. NULL off a SQL Server target and when the probe read no PostgreSQL version (the role is read in the same probe), and then the stored value of
        the same registration and engine stays, as machine_identity does: a failed probe must not blank a good value. NULL means no connect has reported it, and the
-       readiness read keeps the four writer-only collectors due until one has. */
+       readiness read keeps the four writer-only collectors due until one has.
+
+       is_cloud_sql (V411, #13192) is written on BOTH arms: a probed fact, NULL on a PostgreSQL target. */
     internal const string UpsertServerSql = @"
-INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery)
-VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery, is_cloud_sql)
+VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (server_id) DO UPDATE SET
     server_name = EXCLUDED.server_name,
     display_name = EXCLUDED.display_name,
@@ -73,6 +75,7 @@ ON CONFLICT (server_id) DO UPDATE SET
                             THEN servers.machine_identity ELSE EXCLUDED.machine_identity END,
     is_aws_rds = EXCLUDED.is_aws_rds,
     is_aws_rds_web_or_express = EXCLUDED.is_aws_rds_web_or_express,
+    is_cloud_sql = EXCLUDED.is_cloud_sql,
     is_in_recovery = CASE WHEN EXCLUDED.is_in_recovery IS NULL AND servers.engine_kind = EXCLUDED.engine_kind
                           THEN servers.is_in_recovery ELSE EXCLUDED.is_in_recovery END,
     connect_down_since = NULL,
@@ -303,6 +306,8 @@ ON CONFLICT (server_id) DO UPDATE SET
                 server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0
                     ? server.Target.IsInRecovery
                     : (object)DBNull.Value);
+            command.Parameters.AddWithValue(
+                server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsCloudSql : (object)DBNull.Value);
             await command.ExecuteNonQueryAsync(cancellationToken);
 
             /* #6351: a connect that reads an identity stores exactly that value (the upsert keeps the old one only when none was read),
