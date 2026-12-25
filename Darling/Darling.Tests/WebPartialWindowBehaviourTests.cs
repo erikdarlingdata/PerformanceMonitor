@@ -25,7 +25,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebPartialWindowBehaviourTests
 {
-    private static JsonElement Run(string? auditBody = null)
+    private static readonly Lazy<JsonElement> Harness = new(() => RunHarness(null));
+
+    private static JsonElement Run(string? auditBody = null) => auditBody is null ? Harness.Value : RunHarness(auditBody);
+
+    private static JsonElement RunHarness(string? auditBody)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-partial-window-harness.mjs"));

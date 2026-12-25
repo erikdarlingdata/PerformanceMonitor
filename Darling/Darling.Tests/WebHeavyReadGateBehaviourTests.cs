@@ -29,7 +29,11 @@ public sealed class WebHeavyReadGateBehaviourTests
 {
     private static readonly string[] Heavy = ["get_query_store_clutter", "get_query_store_regressions", "get_query_heatmap", "get_plan_corrections"];
 
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-heavy-read-gate-harness.mjs"));
