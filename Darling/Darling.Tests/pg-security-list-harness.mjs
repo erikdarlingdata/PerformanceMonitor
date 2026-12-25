@@ -41,6 +41,9 @@ const cellOf = (columns, row, key) => {
 const long = "CIPHER-A:".repeat(70).slice(0, 600);
 const setting = { name: "ssl_ciphers", setting: long, default_value: long };
 const changed = { name: "ssl_ciphers", old_value: long, new_value: long + "B" };
+/* Longer than the narrow cap at 1440 px, shorter than the length a cell opens from elsewhere. */
+const middle = "pg_stat_statements,auto_explain,pg_cron";
+const middleRow = { name: "shared_preload_libraries", setting: middle, default_value: middle, old_value: middle, new_value: middle };
 const finding = (state) => ({ check_name: "superuser_logins", state, item_count: 2, items: [{ role: "a" }, { role: "b" }], what_it_means: "It means this.", how_to_fix: state === "ok" ? null : "Do that." });
 const roles = ["a", "b", "c", "d"].map((role) => ({ role }));
 
@@ -59,6 +62,7 @@ console.log(JSON.stringify({
   allRead: mod.pgSecurityNotReadShort({ databases_not_read: [] }),
   long,
   longCells: [cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "setting"), cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "default_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "old_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "new_value")],
+  middleCells: [cellOf(mod.PG_SERVER_CONFIG_COLUMNS, middleRow, "setting"), cellOf(mod.PG_SERVER_CONFIG_COLUMNS, middleRow, "default_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, middleRow, "old_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, middleRow, "new_value")],
   warningCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("warning"), "details"),
   okCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("ok"), "details"),
   ok: mod.pgSecurityDetails({ check_name: "hba_md5", state: "ok", items: [] }),

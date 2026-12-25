@@ -5009,6 +5009,7 @@
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
                 <DataGrid Grid.Row="10" x:Name="PgSecurityChecksGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
+                          VirtualizingPanel.ScrollUnit="Pixel"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Check" Binding="{Binding Check}" Width="200"/>

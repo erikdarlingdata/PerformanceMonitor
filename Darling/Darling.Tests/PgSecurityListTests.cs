@@ -132,6 +132,8 @@ public sealed class PgSecurityListTests
             Assert.True(cell.GetProperty("opens").GetBoolean());
             Assert.StartsWith(longText!, cell.GetProperty("copied").GetString(), StringComparison.Ordinal);
         });
+        Assert.Equal(4, r.GetProperty("middleCells").GetArrayLength());
+        Assert.All(r.GetProperty("middleCells").EnumerateArray(), cell => Assert.True(cell.GetProperty("opens").GetBoolean()));
         foreach (var part in new[] { "text", "copied" })
         {
             Assert.Matches("^It means this\\..*a, b.*Do that\\.$", r.GetProperty("warningCell").GetProperty(part).GetString());
