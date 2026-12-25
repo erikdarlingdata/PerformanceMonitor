@@ -68,17 +68,19 @@ internal sealed class GoogleMonitorCpuIngestor
         var client = new GoogleCloudClient(_http, _credential, GoogleCloudClient.RequestTimeout);
         var token = await client.GetTokenAsync(cancellationToken);
 
-        async Task<Dictionary<DateTime, double>> PercentsAsync(string metric)
+        async Task<Dictionary<DateTime, double>> ValuesAsync(string metric, Func<double, double> valueOf)
         {
             var series = await client.GetSeriesAsync(token, name.Project, GoogleCloudClient.FilterOf(name, metric), from, now, cancellationToken);
-            var percents = new Dictionary<DateTime, double>();
+            var values = new Dictionary<DateTime, double>();
             foreach (var point in series.SelectMany(points => points).Where(p => p.Time > from && p.Value >= 0))
             {
-                percents[point.Time] = GoogleMonitorMetricsIngestor.Percent(point.Value);
+                values[point.Time] = valueOf(point.Value);
             }
 
-            return percents;
+            return values;
         }
+
+        Task<Dictionary<DateTime, double>> PercentsAsync(string metric) => ValuesAsync(metric, GoogleMonitorMetricsIngestor.Percent);
 
         List<PgCpuUtilizationCollector.Row> rows;
         if (isAlloyDb)
@@ -88,7 +90,10 @@ internal sealed class GoogleMonitorCpuIngestor
         else
         {
             var cpu = await PercentsAsync("cloudsql.googleapis.com/database/cpu/utilization");
-            rows = Rows(cpu, await PercentsAsync("cloudsql.googleapis.com/database/memory/utilization"), now);
+            var memory = await PercentsAsync("cloudsql.googleapis.com/database/memory/utilization");
+            var size = await ValuesAsync("cloudsql.googleapis.com/database/memory/quota", static bytes => bytes);
+            rows = [.. Rows(cpu, memory, now).Select(row => size.TryGetValue(row.SampleTime, out var bytes) && bytes is > 0 and < long.MaxValue
+                ? row with { MemoryTotalBytes = (long)bytes } : row)];
         }
 
         if (rows.Count == 0)

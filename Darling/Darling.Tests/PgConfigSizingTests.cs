@@ -86,6 +86,34 @@ public sealed class PgConfigSizingTests
         Assert.Contains("server parameter", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /* Google documents at most 70 percent for this flag, and starts a server at about 40 percent. */
+    [Theory]
+    [InlineData(1.7, 0.45, false)]
+    [InlineData(1.7, 0.10, true)]
+    [InlineData(3.75, 0.40, false)]
+    [InlineData(3.75, 0.80, true)]
+    [InlineData(26, 0.10, true)]
+    public void OnCloudSql_TheCacheSizeStaysInGooglesRange(double hostGb, double currentShare, bool suggests)
+    {
+        var got = Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, hostGb * 1024 * currentShare), Memory(hostGb),
+            F(PgTargetFactKeys.ServerMajorVersion, 17, (PgTargetScorer.IsGoogleKey, 1)))!;
+        Assert.Equal(suggests, got.OutOfRange);
+        if (suggests) Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.50, hostGb * 1024 * 0.70);
+    }
+
+    /* A size rounded to a whole gigabyte on a small host lands outside the rule's own range: 75 percent of 2 GB would read as 2 GB. */
+    [Theory]
+    [InlineData(1.7)]
+    [InlineData(2.0)]
+    [InlineData(2.2)]
+    [InlineData(3.75)]
+    [InlineData(7.5)]
+    public void OnASmallHost_TheSuggestedCacheSizeIsInTheRulesOwnRange(double hostGb)
+    {
+        var got = Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, 128), Memory(hostGb))!;
+        Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.70, hostGb * 1024 * 0.80);
+    }
+
     [Fact]
     public void TheSmallestTotalInTheWindowSizesTheValue()
     {

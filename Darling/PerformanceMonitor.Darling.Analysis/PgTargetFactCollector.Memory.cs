@@ -130,14 +130,20 @@ ORDER BY w.collection_time";
 
         foreach (var s in samples)
         {
-            if (s.TotalBytes is not { } total || total <= 0)
+            if (s.TotalBytes is not { } total || total <= 0 || (s.MemoryPercent is not null && s.FreeBytes is null && s.CachedBytes is null))
             {
-                /* #12299: an Azure Monitor or Google Cloud Monitoring row carries memory_percent (percent in use) and no bytes. Its reclaimable share is the rest of the
-                   percent, read minute by minute like the byte shares. No byte total is derived from it. */
-                if (s.MemoryPercent is { } percentUsed && s.TotalBytes is null)
+                /* #12299: an Azure Monitor or Google Cloud Monitoring row carries memory_percent (percent in use) and no free or cached bytes. Its reclaimable share is
+                   the rest of the percent, read minute by minute like the byte shares. A Cloud SQL row has the instance's size beside it. No total is derived from the percent. */
+                if (s.MemoryPercent is { } percentUsed && s.TotalBytes is null or > 0)
                 {
                     withMemory++;
                     withPercent++;
+                    if (s.TotalBytes is { } size)
+                    {
+                        totalMin = Math.Min(totalMin ?? size, size);
+                        totalMax = Math.Max(totalMax ?? size, size);
+                    }
+
                     var share = Math.Clamp(1.0 - percentUsed / 100.0, 0.0, 1.0);
                     shareSum += share;
                     minShare = minShare is { } pm ? Math.Min(pm, share) : share;
@@ -493,13 +499,14 @@ ORDER BY w.collection_time";
         pressure.Metadata[PgTargetScorer.HostMemoryMinReclaimableShareKey] = host.MinReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemoryMeanReclaimableShareKey] = host.MeanReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemorySustainSamplesKey] = PgTargetScorer.HostMemoryPressureSustainSamples;
-        /* #12299: a percent-only window (Azure Monitor or Google Cloud Monitoring) has no byte total, and none is made from the percent. */
+        /* #12299: a window from Azure Monitor has a percent and no byte total, and none is made from the percent. */
         if (host.TotalMinBytes is { } totalMinBytes)
         {
             pressure.Metadata[PgTargetScorer.MemoryTotalMinBytesKey] = totalMinBytes;
             pressure.Metadata[PgTargetScorer.MemoryTotalMaxBytesKey] = host.TotalMaxBytes ?? totalMinBytes;
         }
-        else
+
+        if (host.SamplesWithPercent > 0)
         {
             pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey] = 1;
             if (isGoogle) pressure.Metadata[PgTargetScorer.IsGoogleKey] = 1;

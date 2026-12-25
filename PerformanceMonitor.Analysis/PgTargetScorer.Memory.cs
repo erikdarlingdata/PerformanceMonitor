@@ -117,8 +117,8 @@ public static partial class PgTargetScorer
 
     /// <summary>1 on an AlloyDB server with a resource name stored: Google gives no memory percentage for it (#13213).</summary>
     public const string HostMemoryReasonAlloyDbKey = "reason_alloydb_no_memory_percent";
-    /// <summary>1 on a pressure fact whose shares come from the <c>memory_percent</c> (percent in use) of Azure Monitor, or of Google Cloud Monitoring when <see cref="IsGoogleKey"/> is set, so it carries no memory byte
-    /// figure and no composition fact follows it (#12299). The reclaimable share is <c>1 - memory_percent / 100</c>; no byte total is derived.</summary>
+    /// <summary>1 on a pressure fact whose shares come from the <c>memory_percent</c> (percent in use) of Azure Monitor, or of Google Cloud Monitoring when <see cref="IsGoogleKey"/> is set, so it carries no free or cached
+    /// bytes (#12299). The reclaimable share is <c>1 - memory_percent / 100</c>. Only Cloud SQL gives a byte total beside it, and only then does a composition fact follow.</summary>
     public const string HostMemoryPercentSourceKey = "memory_percent_source";
 
     /* ── bars ── */
