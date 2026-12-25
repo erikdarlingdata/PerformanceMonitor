@@ -171,6 +171,11 @@ public sealed class PgCompareWebBehaviourTests
 
         Assert.Equal("+300%", Row("activity", "whole", "Transactions")[3]);
         Assert.Equal("", Notes("activity", "whole"));
+
+        string?[] Only(string state, string label) => r.GetProperty(state).GetProperty("rows").EnumerateArray().Select(Strings).Single(x => x[0] == label);
+        Assert.Equal("about the same", Only("stopped", "WAL written")[3]);
+        Assert.Equal(new[] { "Transactions", "600", "600", "same" }, Only("sameHours", "Transactions"));
+        Assert.Equal(new[] { "Deadlocks", "0", "2", "\u2014" }, Only("sameHours", "Deadlocks"));
     }
 
     /// <summary>#13250: the held part of a period cannot tell whether a row it lacks ran in the rest of it.</summary>

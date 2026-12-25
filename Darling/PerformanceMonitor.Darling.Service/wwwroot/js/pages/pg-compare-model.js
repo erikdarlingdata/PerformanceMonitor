@@ -80,7 +80,13 @@ function asEmpty(res) {
 function heldOf(res, period) {
   const asked = period ? (period.endMs - period.startMs) / HOUR : null;
   const d = res.data;
-  if (d.window_truncated !== true) return res.keptHours ? { partial: true, from: null, hours: null } : { partial: false, from: null, hours: asked };
+  if (d.window_truncated !== true) {
+    if (res.keptHours) return { partial: true, from: null, hours: null };
+    const first = parseUtc(d.window_start);
+    const last = parseUtc(d.window_end);
+    const sampled = first && last ? (last.getTime() - first.getTime()) / HOUR : 0;
+    return { partial: false, from: null, hours: sampled > 0 ? sampled : asked };
+  }
   const start = parseUtc(d.effective_start);
   const end = parseUtc(d.effective_end || d.window_end || d.window_end_utc);
   const endMs = end ? end.getTime() : period ? period.endMs : null;
@@ -150,11 +156,11 @@ function perHour(p, held) {
   return { from: rate(p.from, held.earlier), to: rate(p.to, held.later) };
 }
 
-/* The change of a total. Equal rates are only "about the same", because the totals beside them differ. */
+/* The change of a total. Equal rates are only "about the same" when the totals beside them differ. */
 function totalChange(p, held, sayNew) {
   const r = perHour(p, held);
   const word = changeWord(r.from, r.to, sayNew);
-  return held && word === "same" ? "about the same" : word;
+  return word === "same" && p.from !== p.to ? "about the same" : word;
 }
 
 const emptyPair = (p) => !p.from && !p.to;
@@ -564,7 +570,7 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
       if (!side.ok && side.whole && typeof def.quiet === "string") notes.push({ text: name + " period: " + def.quiet + ".", detail: side.why, quiet: true });
       else if (!side.ok) notes.push(whyNote(name + " period: ", def, side));
     }
-    const part = partNote(earlier, later, def.totals !== false && !!rows && rows.length > 0);
+    const part = partNote(earlier, later, rows, def.totals !== false && !!rows && rows.length > 0);
     if (part) notes.push(part);
   }
   if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
@@ -574,15 +580,16 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
 /* #13244: for two replies that hold no figure to show, where nothing proves that both periods were watched. It speaks of the figures only. */
 const NO_FIGURES = "Every figure is 0 or missing in both periods.";
 
-/* #13250: the sentence for a period held in part, or null. `compares`: the section shows the change of a total. The words are those of the SQL Server
+/* #13250: the sentence for a period held in part, or null. `compares`: the section shows the change of a total in `rows`. The words are those of the SQL Server
    Compare grids (top-compare.js). */
-function partNote(earlier, later, compares) {
+function partNote(earlier, later, rows, compares) {
   const parts = [["the earlier period", earlier], ["the later period", later]].filter(([, side]) => side.ok && side.partial);
   if (!parts.length) return null;
   const two = parts.length === 2;
   const starts = parts.map(([name, side]) => (two ? "the data of " + name : "its data") + " starts at " + (side.from ? localTime(side.from) : "a time the reply does not name"));
+  const fromZero = earlier.partial && (rows || []).some((r) => r.length === 4 && r[3] === dash && r[1] !== dash && r[2] !== dash);
   const change = !compares ? "" : ", and the change of a total " +
-    (heldHoursKnown(earlier, later) ? "compares hourly rates" : "shows " + dash + ", because the held hours are not known");
+    (heldHoursKnown(earlier, later) ? "compares hourly rates" + (fromZero ? " (" + dash + " from 0, which may not be new)" : "") : "shows " + dash + ", because the held hours are not known");
   return "The store holds only part of " + (two ? "each period" : parts[0][0]) + ": " + starts.join(" and ") +
     ", so " + (two ? "each period's figures cover only the part after its start" : "its figures cover only the part after it") + change + ".";
 }
@@ -628,7 +635,7 @@ export function configReads(p) {
 }
 
 /* `parts` holds {name, side} per read of configReads, in its order. An empty side is no finding unless its span was watched. */
-export function buildConfigSection(parts, localTime) {
+export function buildConfigSection(parts, timeText) {
   const notes = [];
   const say = (name, text) => notes.push(name ? name + ": " + text : text[0].toUpperCase() + text.slice(1));
   const missing = parts.filter(({ side }) => !side.ok && !side.watched);
@@ -646,7 +653,7 @@ export function buildConfigSection(parts, localTime) {
     for (const c of list) changes.set(JSON.stringify(c), c);
   }
   const rows = [...changes.values()].map((c) => [
-    localTime(c.changed_at),
+    timeText(c.changed_at),
     [c.database_name, c.role_name, c.name].filter(Boolean).join(" "),
     c.old_value ?? dash,
     c.new_value ?? dash,
@@ -675,8 +682,8 @@ function finish(def, notes, rows, quiet, emptyText = "No rows.") {
   return { id: def.id, title: def.title, headers, textColumns, notes, rows: shown };
 }
 
-export function periodText(p, localTime, zone) {
-  return localTime(new Date(p.startMs).toISOString()) + " to " + localTime(new Date(p.endMs).toISOString()) + " (" + zone + ")";
+export function periodText(p, timeText, zone) {
+  return timeText(new Date(p.startMs).toISOString()) + " to " + timeText(new Date(p.endMs).toISOString()) + " (" + zone + ")";
 }
 
 /* The line under a later value: "was 60,000 (+8%)". */

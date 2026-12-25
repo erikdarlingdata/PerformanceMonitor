@@ -66,6 +66,9 @@ if (scenario === "periods") {
   const both = (id, before, after) => ({ part: show(id, { ...before, ...cut }, after), noStart: show(id, { ...before, window_truncated: true, effective_start: null }, after), whole: show(id, before, after) });
   out.activity = both("activity", activity(6, 50), activity(24, 75));
   out.writes = both("writes", writes(6), writes(24));
+  const at = (hour) => new Date(p.later.startMs + hour * 3600000).toISOString();
+  out.stopped = show("writes", { ...writes(6), ...cut }, { ...writes(12), window_start: at(0), window_end: at(12) }); // the samples end halfway
+  out.sameHours = show("activity", { ...activity(6, 50), ...cut, total_deadlocks: 0 }, { ...activity(6, 50), window_truncated: true, effective_start: at(18), total_deadlocks: 2 });
   out.vacuum = both("vacuum", vacuum(2, "seen"), vacuum(3, "seen", "late"));
   out.queries = both("queries", top(6, query("2", 6, 60), query("4", 6, 6)), top(24, query("2", 48, 480), query("3", 1, 1)));
   out.laterPart = show("queries", top(24, query("2", 5, 5)), { ...top(6), window_truncated: true, effective_start: new Date(end - 6 * 3600000).toISOString() });
