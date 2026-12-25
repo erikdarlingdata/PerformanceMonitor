@@ -100,6 +100,26 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
     private async Task<JsonElement> GetReportsAsync(string asOf = AsOf) =>
         Root(await McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: asOf));
 
+    /// <summary>#13192: Google Cloud SQL lets nobody set the threshold or grant msdb rights, so neither answer asks for it.</summary>
+    [Fact]
+    public async Task OnCloudSql_TheAnswersAskForNothingGoogleRefuses()
+    {
+        const string refusal = "The SELECT permission was denied on the object 'syssessions'.";
+        await SeedRunAsync(ReportCollector, Anchor.AddMinutes(-2), "SUCCESS", OffNote);
+        await SeedRunAsync(SnapshotCollector, Anchor.AddMinutes(-1), "SUCCESS", null);
+        await SeedRunAsync("running_jobs", Anchor.AddMinutes(-1), "PERMISSIONS", refusal);
+        _serverManager.GetConnectionStatus(_serverManager.GetAllServers()[0].Id).IsCloudSql = true;
+
+        var hint = (await GetReportsAsync()).GetProperty("hints").GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString();
+        Assert.Contains("Google Cloud SQL", hint, StringComparison.Ordinal);
+        Assert.DoesNotContain("sp_configure", hint, StringComparison.Ordinal);
+
+        var jobs = Root(await McpJobTools.GetRunningJobs(Service(), _serverManager, ServerName)).GetProperty("message").GetString();
+        Assert.Contains(refusal, jobs, StringComparison.Ordinal);
+        Assert.Contains("Google Cloud SQL", jobs, StringComparison.Ordinal);
+        Assert.DoesNotContain("msdb.dbo.", jobs, StringComparison.Ordinal);
+    }
+
     private static bool HasThresholdNote(JsonElement root) =>
         root.TryGetProperty("hints", out var hints)
         && hints.ValueKind == JsonValueKind.Object

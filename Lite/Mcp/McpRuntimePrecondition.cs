@@ -32,7 +32,8 @@ internal static class McpRuntimePrecondition
         LocalDataService dataService,
         int serverId,
         string serverName,
-        string collectorName)
+        string collectorName,
+        bool isCloudSql = false)
     {
         string? status;
         string? errorMessage;
@@ -49,7 +50,7 @@ internal static class McpRuntimePrecondition
         }
 
         var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
-            serverName, collectorName, status, errorMessage, observedUtc);
+            serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
 
         return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status));
     }

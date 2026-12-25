@@ -49,7 +49,7 @@ public sealed class McpJobTools
                        job tables — the collector runs, is denied, and records that denial with the GRANT to
                        issue. Reporting it here is the difference between "nothing is running" and "we cannot
                        see what is running". */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "running_jobs")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "running_jobs", McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))
                     /* #2559, and it must land on BOTH SKUs: the gate this reports on
                        (!IsAzureSqlDb && !IsAwsRds) lives in the shared collector definition, so both SKUs
                        report it identically. The dispatch half of #2559 removed HasMsdbAccess from that gate,

@@ -358,6 +358,42 @@ GROUP BY s.server_id";
         }
     }
 
+    /// <summary>Fills <see cref="DarlingServer.IsCloudSql"/> on the listed servers (#13192). A store without the column and a failed read leave it false.</summary>
+    private async Task AttachCloudSqlAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (servers.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+            if (version is not int known || known < CloudSqlServerColumn.Version)
+            {
+                return;
+            }
+
+            var cloudSql = new HashSet<int>();
+            await using var command = _dataSource.CreateCommand("SELECT server_id FROM servers WHERE is_cloud_sql");
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                cloudSql.Add(reader.GetInt32(0));
+            }
+
+            foreach (var server in servers)
+            {
+                server.IsCloudSql = cloudSql.Contains(server.ServerId);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Cloud SQL flag read failed: {ex.Message}");
+        }
+    }
+
     /// <summary>
     /// The managed server set for the sidebar. Config-authoritative once the service has seeded the store, and the observed
     /// <see cref="GetServersAsync"/> read before that.
@@ -414,6 +450,7 @@ GROUP BY s.server_id";
 
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
+        await AttachCloudSqlAsync(servers, cancellationToken);
         await AttachAzureResourceIdAsync(servers, cancellationToken);
         return servers;
     }
