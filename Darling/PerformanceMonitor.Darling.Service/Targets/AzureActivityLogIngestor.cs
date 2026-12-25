@@ -80,7 +80,7 @@ internal sealed class AzureActivityLogIngestor
         var rows = new List<PgInstanceEventsCollector.Row>();
         foreach (var page in pages)
         {
-            rows.AddRange(Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id) ? id : null));
+            rows.AddRange(Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id)));
         }
 
         if (rows.Count > 0)
@@ -108,9 +108,7 @@ internal sealed class AzureActivityLogIngestor
 
     /// <summary>The finished administrative actions of one answer. An event without one of the asked fields has no row.
     /// A malformed answer throws without quoting it.</summary>
-    /// <param name="clusterId">A HorizonDB cluster's id, whose answer holds its whole resource group: only events of the cluster and its
-    /// children have a row. Null for a flexible server.</param>
-    internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, string? clusterId = null)
+    internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, bool isHorizonDb = false)
     {
         var rows = new List<PgInstanceEventsCollector.Row>();
         try
@@ -133,15 +131,10 @@ internal sealed class AzureActivityLogIngestor
                     continue;
                 }
 
-                if (clusterId is not null && !Same(resource, clusterId) && !resource.StartsWith(clusterId + "/", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var action = WithoutPrefix(operation, clusterId is null ? ProviderPrefix : HorizonDbProviderPrefix);
-                var (kind, message) = clusterId is null ? Describe(action, failed, resource) : DescribeHorizonDb(action, failed);
+                var action = WithoutPrefix(operation, isHorizonDb ? HorizonDbProviderPrefix : ProviderPrefix);
+                var (kind, message) = isHorizonDb ? DescribeHorizonDb(action, failed) : Describe(action, failed, resource);
                 rows.Add(new PgInstanceEventsCollector.Row(
-                    ToMicroseconds(at), clusterId is null ? SourceType : HorizonDbSourceType, sourceId, kind, action, message));
+                    ToMicroseconds(at), isHorizonDb ? HorizonDbSourceType : SourceType, sourceId, kind, action, message));
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)

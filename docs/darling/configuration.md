@@ -223,7 +223,7 @@ How the service signs in to Azure for the servers that carry an `azureResourceId
 
 The identity the credential signs in as needs the **Monitoring Reader** role on the flexible server (or on its resource group or subscription). Nothing else in Azure is required.
 
-For an Azure HorizonDB cluster, give the identity **Monitoring Reader** on the **resource group**. The restart events belong to a child of the cluster, and Darling reads them from the group. A role on the cluster alone does not cover them. CPU and memory are those of the read-write node. Azure reports no storage limit for a cluster, so Darling gives no disk-full date.
+For an Azure HorizonDB cluster, give the identity **Monitoring Reader** on the cluster's resource group. CPU and memory are those of the read-write node. Azure reports no storage limit for a cluster, so Darling gives no disk-full date.
 
 ```json
 "azureMonitor": {

@@ -136,7 +136,7 @@ For Azure Database for PostgreSQL, set the server's Azure resource id to read CP
 A HorizonDB cluster is a PostgreSQL target whose host ends in `.horizondb.azure.com`.
 
 - **Resource id:** `/subscriptions/{id}/resourceGroups/{group}/providers/Microsoft.HorizonDb/clusters/{cluster}`.
-- **Role:** give the credential **Monitoring Reader** on the resource group, not on the cluster alone. Restart events belong to a child of the cluster and are read from the group.
+- **Role:** give the credential **Monitoring Reader** on the cluster's resource group.
 - **CPU and memory:** the figures are those of the read-write node.
 - **Storage:** Azure reports the storage in use and no limit, so there is no disk-full date.
 - **Statements:** the default parameter group records none. Attach a parameter group to the cluster that has `pg_stat_statements` in `azure.extensions` and in `shared_preload_libraries`, and has `pg_stat_statements.track = all`. Then run `CREATE EXTENSION pg_stat_statements`.
