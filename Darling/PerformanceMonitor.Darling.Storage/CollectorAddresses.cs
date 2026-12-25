@@ -100,6 +100,8 @@ public sealed record CollectorAddresses(
     /// <summary>The permanent half of <see cref="MissingMessage"/>: a SQL Server on no cloud these collectors read, so no setting would start them.</summary>
     public static string? NotOnCloudMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
         addresses is { IsCloudSql: not true, IsAwsRds: not true } && !MonitoredEngineKind.IsPostgres(engineKind) && s_cloud.Contains(collectorName, StringComparer.Ordinal)
-            ? $"{serverName} is not on Google Cloud SQL or Amazon RDS, so the {collectorName} collector does not run there."
+            ? addresses is { IsCloudSql: null, IsAwsRds: null }
+                ? $"No connection to {serverName} has worked yet, so it is not known whether it is on Google Cloud SQL or Amazon RDS. The {collectorName} collector runs only there."
+                : $"{serverName} is not on Google Cloud SQL or Amazon RDS, so the {collectorName} collector does not run there."
             : null;
 }

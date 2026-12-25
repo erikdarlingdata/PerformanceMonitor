@@ -423,12 +423,14 @@ const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
   if (!data || !Array.isArray(data[rowsKey])) return null;
   return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
 };
-export const cloudEventsNoteShort = cloudNoteShort("events", "events_note", null);
+/* Over rows, the events note is there only when the collector no longer asks AWS, so the page shows it there too. */
+export const cloudEventsNoteShort = (data) =>
+  data && Array.isArray(data.events) && (data.events.length === 0 || data.events_note) ? cloudEmptyNoteShort(data, data.events_note) : null;
 export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
 export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
 export function cloudMaintenanceNoteShort(data) {
   if (!data) return null;
-  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, data.pending_note);
+  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, String(data.pending_note || "").replace(/^pending_maintenance is NOT read\. /, ""));
 }
 
 /* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */

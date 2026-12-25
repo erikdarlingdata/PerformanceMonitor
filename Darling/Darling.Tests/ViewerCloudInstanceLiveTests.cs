@@ -124,7 +124,7 @@ public sealed class ViewerCloudInstanceLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_metrics");
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
-VALUES (1, $1, $2, 'instance_cloud_metrics', $3, 1, 'SUCCESS', 0, $4)",
+VALUES (1, $1, $2, 'instance_cloud_metrics', $3, 1, 'SUCCESS', 0, $4), (2, $1, $2, 'instance_cloud_events', $3, 1, 'SUCCESS', 0, $4)",
             ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-2)), "No AWS credentials were found - " + CollectorHealthClassifier.DidNotLookNoteWords);
 
         var server = Assert.Single(await viewer.GetServersAsync(ct), s => s.ServerId == ServerId);
@@ -140,6 +140,7 @@ VALUES (1, $1, $2, 'instance_cloud_metrics', $3, 1, 'SUCCESS', 0, $4)",
                 Assert.Equal(Visibility.Visible, ((TabItem)tab.FindName("CloudInstanceTab")).Visibility);
                 Assert.Equal(["solo"], Items<PgDisplay.InstanceEventRow>(tab, "CloudEventsGrid").Select(r => r.SourceId));
                 Assert.StartsWith("No AWS credentials were found", ((TextBlock)tab.FindName("CloudSignalsNote")).Text, StringComparison.Ordinal);
+                Assert.Contains("No AWS credentials were found", ((TextBlock)tab.FindName("CloudEventsNote")).Text, StringComparison.Ordinal);
             }
             finally
             {

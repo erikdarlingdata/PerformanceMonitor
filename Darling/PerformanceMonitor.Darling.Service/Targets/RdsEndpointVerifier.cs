@@ -161,11 +161,11 @@ public sealed class RdsEndpointVerifier
     internal static string MismatchMessage(string host, RdsEndpoint.Parsed parsed)
         => $"The host '{host}' does not match the endpoint AWS reports for RDS "
             + $"{(parsed.Kind == RdsEndpointKind.Instance ? "instance" : "cluster")} '{parsed.Identifier}', "
-            + "so Darling reads no RDS logs or Performance Insights data for this server.";
+            + "so Darling does not ask AWS about this server.";
 
     internal static string LoginMessage(string host, string detail)
         => $"The login to '{host}' could not be confirmed with a fresh connection ({detail}), "
-            + "so Darling reads no RDS logs or Performance Insights data for this server.";
+            + "so Darling does not ask AWS about this server.";
 
     internal int CachedVerdictCount => _verdicts.Count;
 
@@ -285,6 +285,11 @@ public sealed class RdsEndpointVerifier
         if (shape is not null && Matches(host, reported))
         {
             Store(_shapes, (serverId, Normalize(host), parsed.Identifier.ToLowerInvariant(), credentialScope), shape, entry => entry.ObservedUtc);
+        }
+        else
+        {
+            /* The instance is gone or has another endpoint, so its last state is not stored again. */
+            _shapes.TryRemove((serverId, Normalize(host), parsed.Identifier.ToLowerInvariant(), credentialScope), out _);
         }
     }
 

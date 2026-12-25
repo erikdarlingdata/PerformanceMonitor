@@ -45,6 +45,7 @@ internal static class DailyHealthReportRenderer
         "failover" => "Failover",
         "restart" => "Restart",
         "parameter_change" => "Parameter change",
+        "configuration_change" => "Configuration change",
         "maintenance" => "Maintenance",
         "low_storage" => "Low storage",
         _ => kind,

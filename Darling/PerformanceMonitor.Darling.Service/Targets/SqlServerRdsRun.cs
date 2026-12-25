@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// Runs an RDS reader for a SQL Server (#13242). The cloud figures of a SQL Server are optional: without an AWS role, a server that
 /// AWS cannot be asked about ends as a run that did not look, with a note that says what to set. With a role, a failure
 /// travels to the worker as it does for a PostgreSQL server.
+/// <para>These runs share one pass with the server's SQL collectors, so a run has one time limit, <see cref="AwsHostCredentials.RunLimit"/>.</para>
 /// </summary>
 internal static class SqlServerRdsRun
 {
@@ -46,7 +48,8 @@ internal static class SqlServerRdsRun
     }
 
     public static async Task<(RdsIngestOutcome Outcome, string? Note)> RunAsync(
-        ServerRuntime server, AwsHostCredentials hostCredentials, Func<string, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+        ServerRuntime server, AwsHostCredentials hostCredentials, bool readsCloudWatch, Func<string, CancellationToken, Task<RdsIngestOutcome>> ingest,
+        CancellationToken cancellationToken)
     {
         var host = HostOf(server.ConnectionString);
 
@@ -59,7 +62,12 @@ internal static class SqlServerRdsRun
 
         if (server.Config.AwsRoleKey is not null)
         {
-            return (await ingest(host), null);
+            return (await LimitedAsync(host, hostCredentials.RunLimit, ingest, cancellationToken), null);
+        }
+
+        if (hostCredentials.HeldFailure(endpoint.Region, readsCloudWatch) is { } held)
+        {
+            return (RdsIngestOutcome.NotReached, NotReachableNote(endpoint.Region, held));
         }
 
         if (!await hostCredentials.ExistAsync(endpoint.Region, cancellationToken))
@@ -69,7 +77,7 @@ internal static class SqlServerRdsRun
 
         try
         {
-            return (await ingest(host), null);
+            return (await LimitedAsync(host, hostCredentials.RunLimit, ingest, cancellationToken), null);
         }
         catch (RdsTargetLoginException ex)
         {
@@ -87,6 +95,56 @@ internal static class SqlServerRdsRun
                 $"AWS refused the service's own credentials: they have expired, or they lack {string.Join(", ", ex.RequiredActions)}. "
                 + "Grant that to the service's AWS identity, or set an AWS role on the server" + NotLooked);
         }
+        catch (Exception ex) when (ex is RdsRunTimeoutException or RdsControlPlaneUnavailableException && !WasAnswered(ex))
+        {
+            var failure = ex is RdsRunTimeoutException ? "timeout" : ex.InnerException?.GetType().Name ?? ex.GetType().Name;
+            hostCredentials.Unreachable(endpoint.Region, readsCloudWatch, failure);
+
+            return (RdsIngestOutcome.NotReached with { Rows = (ex as RdsControlPlaneUnavailableException)?.RowsStored ?? 0 }, NotReachableNote(endpoint.Region, failure));
+        }
+    }
+
+    private static string NotReachableNote(string region, string failure) =>
+        $"AWS gave no answer in {region} ({failure}): the monitoring host has no route to the RDS or CloudWatch endpoint, or the service's AWS credentials are gone. "
+        + "Open the route or renew the credentials. It is tried again within "
+        + $"{AwsHostCredentials.UnreachableLifetime.TotalMinutes:0} minutes" + NotLooked;
+
+    /// <summary>
+    /// The read under its time limit. A cancellation that is not the caller's becomes <see cref="RdsRunTimeoutException"/>, wherever it
+    /// came from in the AWS SDK: an <see cref="OperationCanceledException"/> would end the server's whole pass.
+    /// </summary>
+    private static async Task<RdsIngestOutcome> LimitedAsync(
+        string host, TimeSpan limit, Func<string, CancellationToken, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limited.CancelAfter(limit);
+
+        try
+        {
+            return await ingest(host, limited.Token);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+            && (ex is OperationCanceledException || (limited.IsCancellationRequested && ex is RdsControlPlaneUnavailableException && !WasAnswered(ex))))
+        {
+            throw new RdsRunTimeoutException($"The AWS read did not finish within {limit.TotalSeconds:0} seconds. The next run retries.", ex);
+        }
+    }
+
+    /// <summary>
+    /// True when AWS or the monitoring store answered with an error, so the failure is not a missing route or missing credentials. The SDK also
+    /// raises an <see cref="AmazonServiceException"/> of its own, without a status and a code, when it finds no credentials.
+    /// </summary>
+    private static bool WasAnswered(Exception ex)
+    {
+        for (Exception? current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is DbException || (current is AmazonServiceException service && (service.StatusCode != 0 || !string.IsNullOrEmpty(service.ErrorCode))))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>AWS does not accept the credentials themselves. Some services answer this with HTTP 400, so it is read from the code.</summary>
@@ -105,3 +163,6 @@ internal static class SqlServerRdsRun
         return false;
     }
 }
+
+/// <summary>The AWS read of a SQL Server on RDS ran out of time (#13242). The worker tries such a collector less often.</summary>
+internal sealed class RdsRunTimeoutException(string message, Exception innerException) : Exception(message, innerException);

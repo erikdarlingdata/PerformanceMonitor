@@ -16,11 +16,11 @@ public static class CollectorWatchRules
 {
     /// <summary>
     /// A run that looked: SUCCESS, and neither one that gave up at its time budget nor a blocked process report run on a server whose
-    /// threshold is 0, which raises no report to read. Reads <c>status</c>, <c>rows_collected</c> and <c>error_message</c>.
+    /// threshold is 0, which raises no report to read, nor one whose note says that it did not ask its source and that stored nothing (#13242). Reads <c>status</c>, <c>rows_collected</c> and <c>error_message</c>.
     /// </summary>
     public const string GoodRunPredicateSql =
         "(status = 'SUCCESS' AND NOT COALESCE(" + EnumeratedCollectorDriver.AbandonedByNotePredicateSql + ", false)"
-        + " AND NOT " + ThresholdOffPredicateSql + ")";
+        + " AND NOT " + ThresholdOffPredicateSql + " AND NOT " + DidNotLookPredicateSql + ")";
 
     /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.</summary>
     public const string SessionEnsureFailed = "Failed to ensure ";
@@ -51,6 +51,10 @@ public static class CollectorWatchRules
         + " OR COALESCE(error_message, '') LIKE '" + SessionReadFailed + "%" + SessionFailedSubject + "XE session [%] is not running%'"
         + " OR COALESCE(error_message, '') LIKE '%XE session%could not be created%because the monitoring login lacks%'))";
 
+    /// <summary>A run that stored rows did look, even when a part of it was refused.</summary>
+    private const string DidNotLookPredicateSql =
+        "(COALESCE(rows_collected, 0) = 0 AND COALESCE(error_message, '') LIKE '%" + CollectorHealthClassifier.DidNotLookNoteWords + "%')";
+
     private const string ThresholdOffPredicateSql =
         "(COALESCE(error_message, '') LIKE '%" + BlockedProcessReportCollector.ThresholdOffMeasurement + "=1%')";
 
@@ -58,7 +62,10 @@ public static class CollectorWatchRules
     public static bool CatchesUp(string collectorName) =>
         CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null };
 
-    /// <summary>How far back that run reads at most, or null for no limit. query_store alone clamps its watermark.</summary>
+    /// <summary>How far back that run reads at most, or null for no limit. query_store clamps its watermark, and AWS keeps
+    /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242).</summary>
     public static TimeSpan? MaxCatchup(string collectorName) =>
-        string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? WatermarkPolicy.MaxCatchup : null;
+        string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? WatermarkPolicy.MaxCatchup
+        : string.Equals(collectorName, InstanceCloudEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromDays(14) - TimeSpan.FromHours(1)
+        : null;
 }

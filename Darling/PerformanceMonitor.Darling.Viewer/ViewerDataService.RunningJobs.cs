@@ -240,6 +240,11 @@ public sealed partial class ViewerDataService
         return CollectorRuntimePrecondition.CollectorLastRunFrom(reader);
     }
 
+    /// <summary>Why a collector did not ask its source at the end of a range, or null when it did (#13242).</summary>
+    public Task<string?> GetDidNotLookReasonAsync(int serverId, string collectorName, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        CollectorOutcomeStatements.DidNotLookReasonAsync(
+            _dataSource, serverId, collectorName, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
     /// <summary>
     /// The latest run's status, explanation and time for one collector and server, or all null when it has no run (#6861), from
     /// <see cref="CollectorOutcomeStatements.LatestCollectorOutcomeSql"/>, the statement the service's get_* tools read for their <c>precondition</c> answer.

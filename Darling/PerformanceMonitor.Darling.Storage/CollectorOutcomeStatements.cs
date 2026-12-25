@@ -6,6 +6,13 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+using PerformanceMonitor.Common;
+
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
@@ -27,6 +34,46 @@ WHERE server_id = $1
 AND   collector_name = $2
 ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
+
+    /// <summary>The same read up to the end of a window (#13242). $3 is the window's end.</summary>
+    public const string CollectorOutcomeAsOfSql = @"
+SELECT status, error_message, collection_time
+FROM collection_log
+WHERE server_id = $1
+AND   collector_name = $2
+AND   collection_time <= $3
+ORDER BY collection_time DESC, log_id DESC
+LIMIT 1";
+
+    /// <summary>
+    /// Why a collector that does not ask its source did not ask it at the end of a window, or null when it did, or when its newest run asks again (#13242).
+    /// The window's own run decides for a past window, so today's reason is not given for a time when the source was read.
+    /// </summary>
+    public static async Task<string?> DidNotLookReasonAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var end = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified);
+        var (reason, at) = await ReadAsync(LatestCollectorOutcomeSql, false);
+        return reason is null || at <= end ? reason : (await ReadAsync(CollectorOutcomeAsOfSql, true)).Reason;
+
+        async Task<(string? Reason, DateTime At)> ReadAsync(string sql, bool bounded)
+        {
+            await using var command = postgres.CreateCommand(sql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
+            if (bounded)
+            {
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end, NpgsqlDbType = NpgsqlDbType.Timestamp });
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken)
+                ? (CollectorHealthClassifier.DidNotLookReason(reader.IsDBNull(1) ? null : reader.GetString(1)), reader.GetDateTime(2))
+                : default;
+        }
+    }
 
     /// <summary>
     /// #12137, #12277: the newest clean run of one collector for one server inside a window, one definition for the service and the viewer (the index candidates read both). A clean run is

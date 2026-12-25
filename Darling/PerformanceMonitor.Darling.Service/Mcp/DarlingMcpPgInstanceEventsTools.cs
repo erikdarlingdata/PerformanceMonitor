@@ -472,12 +472,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
             ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
-    internal static string SignalsNote(int signalCount, string? reason, string source)
+    internal static string SignalsNote(int signalCount, string? reason, string source, string? valueNote = null)
     {
         if (signalCount > 0)
         {
             return $"instance_signals holds the newest {source} datapoint per metric in the window, with its own metric_time and age_minutes. "
-                + "A metric the engine does not publish has no entry. A value is the average over its period, in the unit shown.";
+                + "A metric the engine does not publish has no entry. " + (valueNote ?? "A value is the average over its period, in the unit shown.");
         }
 
         return reason

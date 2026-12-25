@@ -72,14 +72,14 @@ public static class RdsEventsReader
     public static IReadOnlyList<string> RequiredActions => s_requiredActions;
 
     /// <summary>
-    /// Where a read starts (#12056). Nothing stored: the first read's one day. Otherwise the stored watermark less the overlap, so a service
+    /// Where a read starts (#12056). Nothing stored: <paramref name="firstLookback"/>, or one day when it is null. Otherwise the stored watermark less the overlap, so a service
     /// that was down for three days asks for those three days (AWS keeps 14), never only the last one. The floor is the retention less a margin.
     /// </summary>
-    public static DateTime StartFor(DateTime? sinceUtc, DateTime nowUtc)
+    public static DateTime StartFor(DateTime? sinceUtc, DateTime nowUtc, TimeSpan? firstLookback = null)
     {
         if (!sinceUtc.HasValue)
         {
-            return nowUtc - MaxLookback;
+            return nowUtc - (firstLookback ?? MaxLookback);
         }
 
         var floor = nowUtc - (Retention - RetentionMargin);
@@ -95,16 +95,17 @@ public static class RdsEventsReader
     /// <param name="nowUtc">The window's end.</param>
     /// <param name="memberInstanceIds">Aurora cluster instances (#12056): AWS reports restart, low storage and patch events against
     /// the instance, so each member is asked by its own id.</param>
+    /// <param name="firstLookback">How far back a first read asks, when it is not a day.</param>
     /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is
     /// stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
         IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken,
-        IReadOnlyList<string>? memberInstanceIds = null)
+        IReadOnlyList<string>? memberInstanceIds = null, TimeSpan? firstLookback = null)
     {
         ArgumentNullException.ThrowIfNull(rds);
         ArgumentException.ThrowIfNullOrEmpty(sourceId);
 
-        var start = StartFor(sinceUtc, nowUtc);
+        var start = StartFor(sinceUtc, nowUtc, firstLookback);
         var found = new List<RdsInstanceEvent>();
 
         var sources = new List<(string Id, bool Cluster)> { (sourceId, isCluster) };

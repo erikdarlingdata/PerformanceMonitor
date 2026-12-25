@@ -296,12 +296,25 @@ public static class RdsCloudWatchReader
     }
 
     /// <summary>
+    /// Where a SQL Server's read starts (#13242): the usual window, or after a stop one window before the newest stored point, because some
+    /// metrics arrive later than others. Never more than <see cref="BackfillLimit"/> back, which is also the first read's start.
+    /// </summary>
+    internal static DateTime SqlServerStart(IReadOnlyDictionary<(string SourceId, string MetricName), DateTime> stored, DateTime nowUtc)
+    {
+        var limit = nowUtc - BackfillLimit;
+        var newest = stored.Where(s => SqlServerSignals.Any(signal => signal.Name == s.Key.MetricName)).Select(s => s.Value).DefaultIfEmpty(limit).Max();
+        var start = newest < nowUtc - Window ? newest - Window : nowUtc - Window;
+
+        return start > limit ? start : limit;
+    }
+
+    /// <summary>
     /// Every complete period of each <see cref="SqlServerSignals"/> metric in the window, oldest first (#13242). The caller skips what it
-    /// stored, so a late run or a passed limit between two runs is not lost. The start is on a period boundary, which keeps
+    /// stored, so a passed limit between two runs is not lost, nor one from a stop of up to <see cref="BackfillLimit"/> (<see cref="SqlServerStart"/>). The start is on a period boundary, which keeps
     /// the periods of two runs the same. A metric that the instance does not send returns nothing.
     /// </summary>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadSqlServerAsync(
-        IAmazonCloudWatch cloudWatch, string identifier, DateTime nowUtc, CancellationToken cancellationToken)
+        IAmazonCloudWatch cloudWatch, string identifier, DateTime nowUtc, CancellationToken cancellationToken, DateTime? fromUtc = null)
     {
         ArgumentNullException.ThrowIfNull(cloudWatch);
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -324,7 +337,7 @@ public static class RdsCloudWatchReader
             },
         }).ToList();
 
-        var start = nowUtc - Window;
+        var start = fromUtc ?? nowUtc - Window;
         start = start.AddTicks(-(start.Ticks % TimeSpan.FromSeconds(PeriodSeconds).Ticks));
         var points = new List<RdsMetricPoint>();
 

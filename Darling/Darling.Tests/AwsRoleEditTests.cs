@@ -163,6 +163,20 @@ public sealed class AwsRoleEditTests
     }
 
     [Fact]
+    public void AStoredRole_IsRefusedOnAMoveToAzure_AndTakenOnAnRdsEndpoint_WhateverTheOldHostWas()
+    {
+        var list = AwsRoleAllowlist.From([RoleA]);
+        var (moved, refusal) = Plan(SqlServerRow() with { AwsRoleArn = RoleA, IsAwsRds = true }, "{\"host\":\"example.database.windows.net\"}", list);
+        Assert.Null(moved);
+        Assert.Equal(AwsRoleSettings.RoleNeedsRdsMessage, refusal);
+
+        var onRds = SqlServerRow() with { Host = "solo.abc123.us-east-1.rds.amazonaws.com", IsAwsRds = false };
+        var (taken, none) = Plan(onRds, $"{{\"aws_role_arn\":\"{RoleA}\"}}", list);
+        Assert.Null(none);
+        Assert.Equal(RoleA, taken!.NewAwsRoleArn);
+    }
+
+    [Fact]
     public void AMalformedRoleOrExternalId_IsRefusedByTheParse_WithTheSharedSentence()
     {
         var (_, roleError) = Edit.ParseEditChanges("{\"aws_role_arn\":\"not-an-arn\"}");

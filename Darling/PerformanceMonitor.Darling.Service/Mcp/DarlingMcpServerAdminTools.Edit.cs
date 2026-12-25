@@ -1502,7 +1502,7 @@ LIMIT 1";
            list; the same role as stored is no change and is not checked. */
         var newRole = c.HasAwsRole ? c.AwsRoleArn : row.AwsRoleArn;
         var hostChanges = c.Host is not null && !string.Equals(c.Host, row.Host, StringComparison.OrdinalIgnoreCase);
-        if ((c.AwsRoleArn is not null || c.AwsExternalId is not null)
+        if ((c.AwsRoleArn is not null || c.AwsExternalId is not null || (hostChanges && newRole is not null))
             && AwsRoleSettings.ValidateTarget(isPostgres, c.Host ?? row.Host, hostChanges ? null : row.IsAwsRds) is { } targetRefusal)
         {
             return (null, targetRefusal);

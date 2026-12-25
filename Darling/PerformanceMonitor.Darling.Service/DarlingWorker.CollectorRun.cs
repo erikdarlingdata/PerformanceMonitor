@@ -117,11 +117,11 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Whether a fault reaching <see cref="RunOneAsync"/>'s general catch counts as a timeout for the backoff (#8891): a SQL Server
-    /// command timeout (number -2) on a connection that stays, or an Azure Monitor or Google Cloud read that ran out of time, which holds a sweep slot
+    /// command timeout (number -2) on a connection that stays, or an Azure Monitor, Google Cloud or AWS read that ran out of time, which holds a sweep slot
     /// the other servers need. A timeout that dropped the connection is not this collector's statement.
     /// </summary>
     internal static bool IsBackoffTimeout(Exception ex, bool dropped) =>
-        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException || (!dropped && ex is SqlException { Number: -2 });
+        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException or RdsRunTimeoutException || (!dropped && ex is SqlException { Number: -2 });
 
     /// <summary>
     /// #6186: feeds one run's status to the repeat-failure backoff. A PERMISSIONS run with the same answer as the last, or a

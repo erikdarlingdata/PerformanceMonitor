@@ -153,8 +153,15 @@ public sealed class RdsInstanceMetricsIngestor
 
             var now = (UtcNow ?? (() => DateTime.UtcNow))();
 
+            if (isSqlServer)
+            {
+                /* An hour more than the read reaches back, so every point it returns meets its stored twin. */
+                stored = await store.TimeAsync(() => GetNewestStoredAsync(
+                    _postgres, into, serverId, cancellationToken, now - RdsCloudWatchReader.BackfillLimit - TimeSpan.FromHours(1)));
+            }
+
             points = isSqlServer
-                ? await RdsCloudWatchReader.ReadSqlServerAsync(cloudWatch, parsed.Identifier, now, cancellationToken)
+                ? await RdsCloudWatchReader.ReadSqlServerAsync(cloudWatch, parsed.Identifier, now, cancellationToken, RdsCloudWatchReader.SqlServerStart(stored!, now))
                 : await RdsCloudWatchReader.ReadNewestAsync(
                     cloudWatch, isCluster, parsed.Identifier, now, cancellationToken, members, readers, volumeStoredUntil);
         }
@@ -241,17 +248,23 @@ public sealed class RdsInstanceMetricsIngestor
         }
     }
 
-    /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).</summary>
+    /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).
+    /// With <paramref name="sinceUtc"/> older points are not read (#13242).</summary>
     internal static async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(
-        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken, DateTime? sinceUtc = null)
     {
         var newest = new Dictionary<(string, string), DateTime>();
 
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT source_id, metric_name, MAX(metric_time) FROM collect.{collector.TargetTable} WHERE server_id = $1 GROUP BY source_id, metric_name", connection);
+            $"SELECT source_id, metric_name, MAX(metric_time) FROM collect.{collector.TargetTable} WHERE server_id = $1"
+            + (sinceUtc is null ? "" : " AND metric_time >= $2 AND collection_time >= $2") + " GROUP BY source_id, metric_name", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
+        if (sinceUtc is { } since)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(since, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

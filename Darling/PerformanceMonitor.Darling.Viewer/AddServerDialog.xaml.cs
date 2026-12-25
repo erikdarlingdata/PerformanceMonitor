@@ -746,7 +746,9 @@ public partial class AddServerDialog : Window
         /* #5452, #13242: the AWS role of a target on Amazon RDS or Aurora, of either engine. */
         var (awsRole, awsExternalId, awsExternalIdSent, awsError) = ResolveAwsRole(
             AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
-        awsError ??= awsRole is null ? null : AwsRoleSettings.ValidateTarget(isPostgres, host, null);
+        awsError ??= awsRole is null ? null : AwsRoleSettings.ValidateTarget(isPostgres, host,
+            /* What the last connect found holds for the same host only, and a stored role does not block another edit. */
+            string.Equals(host, _existing?.Host, StringComparison.OrdinalIgnoreCase) && awsRole != _existing?.AwsRoleArn ? _existing?.IsAwsRds : null);
         if (awsError is not null)
         {
             error = awsError;

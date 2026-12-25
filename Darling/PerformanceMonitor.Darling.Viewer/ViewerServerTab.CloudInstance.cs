@@ -59,7 +59,10 @@ public partial class ViewerServerTab
             _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit, isSqlServer: true));
         ClientStep(timer, "Cloud instance events grid build", () => CloudEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
-        ShowNote(CloudEventsNote, page.Rows.Count > 0
+        var stopped = page.Rows.Count > 0 ? await CloudNotLookedAsync("instance_cloud_events", endUtc) : null;
+        ShowNote(CloudEventsNote, stopped is not null
+            ? new PanelNoteText($"Events after the last read are missing: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+            : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
                 IsSqlServerOnRds
                     ? "When is the time AWS stamped on the event. One restart sends two events, one before it and one after."
@@ -116,13 +119,14 @@ public partial class ViewerServerTab
             null));
     }
 
-    /// <summary>An empty part's note: what AWS needs when the newest run on RDS could not ask it, then why the range was not watched when it was not,
+    /// <summary>An empty part's note: what AWS needs when the run at the end of the range could not ask it, then why the range was not watched when it was not,
     /// else the panel's own sentence. The hover names the role either way.</summary>
     private async Task<PanelNoteText> CloudEmptyNoteAsync(string collectorName, string ownText, string detail, DateTime startUtc, DateTime endUtc)
     {
-        var notLooked = IsSqlServerOnRds
-            ? CollectorHealthClassifier.DidNotLookReason((await _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, collectorName)).ErrorMessage)
-            : null;
-        return new(notLooked ?? await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
+        return new(await CloudNotLookedAsync(collectorName, endUtc) ?? await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
     }
+
+    /// <summary>Why AWS was not asked at the end of the range, or null when it was. Always null off RDS.</summary>
+    private async Task<string?> CloudNotLookedAsync(string collectorName, DateTime endUtc) =>
+        IsSqlServerOnRds ? await _dataService.GetDidNotLookReasonAsync(_server.ServerId, collectorName, endUtc) : null;
 }

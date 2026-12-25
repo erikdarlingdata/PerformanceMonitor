@@ -54,6 +54,16 @@ public sealed class WebPgPolishTests
     }
 
     [Fact]
+    public void ACloudPanelOnRds_GivesTheReasonAwsWasNotAsked_OverRowsToo()
+    {
+        var r = Run();
+
+        Assert.Equal("Events after the last read are missing: AWS refused.", r.GetProperty("cloudStopped").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("cloudReading").ValueKind);
+        Assert.Equal("AWS refused.", r.GetProperty("cloudMaintenance").GetString());
+    }
+
+    [Fact]
     public void AReadThatFoundNothing_ShowsAShortLineWithItsTextOnHover_AndAReadThatCouldNotLookStillSaysSo()
     {
         var r = Run();

@@ -153,11 +153,12 @@ public static class AwsRoleSettings
 
     /// <summary>
     /// The refusal of a role on a SQL Server that is known not to be on RDS (#13242): a connect found that it is not, or its host is an Azure
-    /// one. Null for a server nobody has connected to yet, which can be on RDS under any name.
+    /// one. Null for a server nobody has connected to yet, which can be on RDS under any name, and for a host that is an RDS endpoint: what the last
+    /// connect found can be about an older host.
     /// </summary>
     /// <param name="isAwsRds">What the last connect to this host found, or null when that is not known.</param>
     public static string? ValidateTarget(bool isPostgres, string? host, bool? isAwsRds) =>
-        !isPostgres && (isAwsRds == false || (host ?? string.Empty).Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase))
+        !isPostgres && ((isAwsRds == false && !(host ?? string.Empty).Contains(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)) || (host ?? string.Empty).Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase))
             ? RoleNeedsRdsMessage
             : null;
 

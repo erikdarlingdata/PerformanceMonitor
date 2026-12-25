@@ -108,11 +108,14 @@ public sealed class RdsInstanceEventsIngestor
 
             var now = (UtcNow ?? (() => DateTime.UtcNow))();
 
-            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members);
+            /* A SQL Server's runs can go without AWS for days, so its first read takes all that AWS keeps and the days before it are not lost (#13242). */
+            var firstLookback = into.TargetEngine == CollectorTargetEngine.SqlServer ? CollectorWatchRules.MaxCatchup(into.Name) : null;
+
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback);
 
             if (events.Count > 0)
             {
-                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, into, serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
+                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, into, serverId, RdsEventsReader.StartFor(watermark, now, firstLookback), cancellationToken));
                 events = events.Where(e => !stored.Contains((e.EventTimeUtc, e.SourceId, e.Message))).ToList();
             }
         }

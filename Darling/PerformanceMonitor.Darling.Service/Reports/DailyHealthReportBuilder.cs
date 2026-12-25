@@ -394,7 +394,8 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
     /// The period's Aurora, RDS and Azure control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
     /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree. Each list is oldest first, and a server with no
     /// event has no entry. Events of kind <c>other</c> are left out, since RDS emits routine ones daily (the automated backup) and
-    /// would make every RDS server with backups non-quiet. The tool keeps them, labelled.
+    /// would make every RDS server with backups non-quiet. The tool keeps them, labelled. An <c>other</c> event that this read returns is a
+    /// configuration change that names no parameter (#13242).
     /// </summary>
     internal async Task<Dictionary<int, (IReadOnlyList<DailyHealthInstanceEvent> Events, int Total)>> ReadInstanceEventsAsync(
         IReadOnlyList<int> postgresServerIds, DateTime start, DateTime end, CancellationToken ct)
@@ -412,7 +413,7 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
             result[serverId] = (
                 page.Rows
                     .OrderBy(r => r.EventTimeUtc).ThenBy(r => r.SourceId, StringComparer.Ordinal)
-                    .Select(r => new DailyHealthInstanceEvent(r.EventTimeUtc, r.EventKind, r.SourceId, r.Message))
+                    .Select(r => new DailyHealthInstanceEvent(r.EventTimeUtc, r.EventKind == "other" ? "configuration_change" : r.EventKind, r.SourceId, r.Message))
                     .ToList(),
                 page.WindowTotal);
         }
