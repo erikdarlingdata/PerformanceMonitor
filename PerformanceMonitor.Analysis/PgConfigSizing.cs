@@ -120,7 +120,7 @@ public static class PgConfigSizing
         if (current >= memory * 0.15 && current <= memory * 0.40) return Fine();
 
         var target = Round(memory * 0.25);
-        var why = $"Set shared_buffers to {Size(target)}, 25 percent of the host's {Size(Round(memory))} of memory.";
+        var why = $"Set shared_buffers to {Size(target)}, 25 percent of the host's {HostSize(memory)} of memory.";
         if (target > current)
         {
             /* The overcommit check's own arithmetic: each byte added here adds a byte to its worst case. */
@@ -131,8 +131,8 @@ public static class PgConfigSizing
             {
                 target = RoundDown(limit - 1);
                 if (target <= current)
-                    return new(null, null, $"shared_buffers is low for {Size(Round(memory))} of memory, but raising it would let the worst-case memory pass the host's total. {LowerFirst(host)}", true);
-                why = $"Set shared_buffers to {Size(target)}. 25 percent of the host's {Size(Round(memory))} would let the worst-case memory pass the total, so this is the most that fits.";
+                    return new(null, null, $"shared_buffers is low for {HostSize(memory)} of memory, but raising it would let the worst-case memory pass the host's total. {LowerFirst(host)}", true);
+                why = $"Set shared_buffers to {Size(target)}. 25 percent of the host's {HostSize(memory)} would let the worst-case memory pass the total, so this is the most that fits.";
             }
         }
 
@@ -144,7 +144,7 @@ public static class PgConfigSizing
         if (host.MemoryMb is not { } memory) return NoMemory(host);
         if (fact.Value >= memory * 0.50 && fact.Value <= memory * 0.90) return Fine();
         var target = Round(memory * 0.75);
-        return Memory(target, $"Set effective_cache_size to {Size(target)}, 75 percent of the host's {Size(Round(memory))} of memory.", host);
+        return Memory(target, $"Set effective_cache_size to {Size(target)}, 75 percent of the host's {HostSize(memory)} of memory.", host);
     }
 
     private static PgSizingSuggestion MaintenanceWorkMem(Fact fact, Host host)
@@ -158,7 +158,7 @@ public static class PgConfigSizing
         var target = Math.Min(share, held ? 1024 : 2048);
         if (fact.Value >= target / 4) return Fine();
 
-        var why = $"Set maintenance_work_mem to {Size(target)}, sized from the host's {Size(Round(memory))} of memory" +
+        var why = $"Set maintenance_work_mem to {Size(target)}, sized from the host's {HostSize(memory)} of memory" +
             (held ? $" and held at 1 GB because {N(workers)} autovacuum workers can each take it." : ".");
         if (workersTakeIt)
         {
@@ -170,8 +170,8 @@ public static class PgConfigSizing
             {
                 target = RoundDown(limit - 1);
                 if (target <= fact.Value)
-                    return new(null, null, $"Raising maintenance_work_mem would let the worst-case memory pass the host's {Size(Round(memory))}, because {N(workers)} autovacuum workers can each take it. {LowerFirst(host)}", true);
-                why = $"Set maintenance_work_mem to {Size(target)}. {N(workers)} autovacuum workers can each take it, so this is the most that fits in the host's {Size(Round(memory))} of memory.";
+                    return new(null, null, $"Raising maintenance_work_mem would let the worst-case memory pass the host's {HostSize(memory)}, because {N(workers)} autovacuum workers can each take it. {LowerFirst(host)}", true);
+                why = $"Set maintenance_work_mem to {Size(target)}. {N(workers)} autovacuum workers can each take it, so this is the most that fits in the host's {HostSize(memory)} of memory.";
             }
         }
 
@@ -240,14 +240,17 @@ public static class PgConfigSizing
         if (target >= 1024) target = RoundDown(target);
         if (target <= fact.Value)
             return new(null, null, $"Sorts spill to disk, but {N(peak)} connections leave no memory to raise work_mem. Raise it only for the query that spills.", false);
-        return Memory(target, $"Set work_mem to {Size(target)}: sorts spilled to disk, and {N(peak)} connections at their peak still fit in {Size(Round(memory))} of memory.", host);
+        return Memory(target, $"Set work_mem to {Size(target)}: sorts spilled to disk, and {N(peak)} connections at their peak still fit in {HostSize(memory)} of memory.", host);
     }
 
     private static double Round(double mb) =>
-        mb >= 1024 ? Math.Round(mb / 1024) * 1024 : Math.Max(1, Math.Round(mb / 64)) * 64;
+        mb >= 8192 ? Math.Round(mb / 1024) * 1024 : mb >= 1024 ? Math.Round(mb / 256) * 256 : Math.Max(1, Math.Round(mb / 64)) * 64;
+
+    private static string HostSize(double mb) =>
+        mb >= 1024 ? (mb / 1024).ToString("0.#", CultureInfo.InvariantCulture) + " GB" : $"{N(mb)} MB";
 
     private static double RoundDown(double mb) =>
-        mb >= 1024 ? Math.Floor(mb / 1024) * 1024 : Math.Floor(mb / 64) * 64;
+        mb >= 8192 ? Math.Floor(mb / 1024) * 1024 : mb >= 1024 ? Math.Floor(mb / 256) * 256 : Math.Floor(mb / 64) * 64;
 
     private static string Size(double mb) =>
         mb >= 1024 && mb % 1024 == 0 ? $"{N(mb / 1024)} GB" : $"{N(mb)} MB";

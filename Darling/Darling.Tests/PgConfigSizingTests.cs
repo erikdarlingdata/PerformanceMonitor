@@ -86,6 +86,19 @@ public sealed class PgConfigSizingTests
         Assert.Contains("server parameter", advice.Remediation, StringComparison.Ordinal);
     }
 
+    /* A size rounded to a whole gigabyte on a small host lands outside the rule's own range: 75 percent of 2 GB would read as 2 GB. */
+    [Theory]
+    [InlineData(1.7)]
+    [InlineData(2.0)]
+    [InlineData(2.2)]
+    [InlineData(3.75)]
+    [InlineData(7.5)]
+    public void OnASmallHost_TheSuggestedCacheSizeIsInTheRulesOwnRange(double hostGb)
+    {
+        var got = Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, 128), Memory(hostGb))!;
+        Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.70, hostGb * 1024 * 0.80);
+    }
+
     [Fact]
     public void TheSmallestTotalInTheWindowSizesTheValue()
     {
