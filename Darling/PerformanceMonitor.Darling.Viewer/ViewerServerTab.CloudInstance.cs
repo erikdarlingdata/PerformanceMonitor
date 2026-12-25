@@ -59,9 +59,9 @@ public partial class ViewerServerTab
             _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit, isSqlServer: true));
         ClientStep(timer, "Cloud instance events grid build", () => CloudEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
-        var stopped = page.Rows.Count > 0 ? await _dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc) : null;
+        var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
         ShowNote(CloudEventsNote, stopped is not null
-            ? new PanelNoteText($"Events after the last read are missing: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
             : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
                 IsSqlServerOnRds
@@ -143,5 +143,19 @@ public partial class ViewerServerTab
 
     /// <summary>Why AWS was not asked at the end of the range, or null when it was. Always null off RDS.</summary>
     private async Task<string?> CloudNotLookedAsync(string collectorName, DateTime endUtc) =>
-        IsSqlServerOnRds ? await _dataService.GetDidNotLookReasonAsync(_server.ServerId, collectorName, endUtc) : null;
+        IsSqlServerOnRds ? await CloudNoteOrNullAsync(_dataService.GetDidNotLookReasonAsync(_server.ServerId, collectorName, endUtc), collectorName) : null;
+
+    /// <summary>A note from the collection log, or null when its read failed: the rows stay and the log has the failure.</summary>
+    private static async Task<string?> CloudNoteOrNullAsync(Task<string?> read, string collectorName)
+    {
+        try
+        {
+            return await read;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Cloud Instance", $"{collectorName} last run read failed: {ex.Message}");
+            return null;
+        }
+    }
 }

@@ -240,6 +240,17 @@ public class RdsEventsReaderTests
         var sentence = RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions);
         Assert.Contains("rds:DescribeEvents", sentence);
         Assert.Contains("NOT 'no events happened'", sentence);
+
+        /* The page shows the first sentence: who lacks what, and not AWS's own text. */
+        foreach (var hasRole in new[] { false, true })
+        {
+            var first = RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions, hasRole).Split(". ")[0];
+            Assert.StartsWith(RdsControlPlaneUnavailableException.RefusedIdentity(hasRole), first, StringComparison.Ordinal);
+            Assert.Contains("rds:DescribeEvents", first, StringComparison.Ordinal);
+            Assert.DoesNotContain(ex.Message, first, StringComparison.Ordinal);
+        }
+
+        Assert.NotEqual(RdsControlPlaneUnavailableException.RefusedIdentity(false), RdsControlPlaneUnavailableException.RefusedIdentity(true));
     }
 
     [Fact]

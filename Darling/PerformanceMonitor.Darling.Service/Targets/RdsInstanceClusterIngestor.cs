@@ -61,6 +61,7 @@ public sealed class RdsInstanceClusterIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         CollectorDefinitionBase<PgInstanceClusterCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
         into ??= PgInstanceClusterCollector.Instance;
@@ -83,7 +84,7 @@ public sealed class RdsInstanceClusterIngestor
                 + "specific instance so the cluster shape belongs to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         var scope = AwsRoleKey.ScopeOf(role);
         IReadOnlyList<RdsPendingMaintenance> maintenance = [];
         RdsControlPlaneUnavailableException? maintenanceFailure = null;

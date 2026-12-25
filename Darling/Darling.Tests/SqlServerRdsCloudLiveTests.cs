@@ -129,6 +129,7 @@ public sealed class SqlServerRdsCloudLiveTests
         (status, message) = await LastRunAsync(connection, s_collectors[0], ct);
         Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
         Assert.Contains(RdsEventsReader.DescribeEventsAction, message, StringComparison.Ordinal);
+        Assert.StartsWith(RdsControlPlaneUnavailableException.RefusedIdentity(serverHasRole: true), message, StringComparison.Ordinal);
     });
 
     [Theory]
@@ -156,6 +157,76 @@ public sealed class SqlServerRdsCloudLiveTests
 
         Assert.True(state.RefusedBackoff.IsBackedOff(s_collectors[0], DateTime.UtcNow, TimeSpan.FromMinutes(15)));
     });
+
+    [Fact]
+    public Task ARoleThatStsGivesNoAnswerFor_EndsInsideTheLimit_AndIsTriedLessOften_ButARefusalStaysASetupStep() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        var never = new TaskCompletionSource<AWSCredentials>();
+        var credentials = new AwsHostCredentials(_ => Task.CompletedTask) { RunLimit = TimeSpan.Zero };
+        var state = new DarlingWorker.ServerLoopState { Config = new MonitoredServer { Name = ServerName, Host = Host } };
+        var run = Runs(store, aws, credentials, state, new AwsRoleCredentialCache(AwsRoleAllowlist.From([Role]), source: _ => never.Task));
+
+        for (var i = 0; i <= RefusedCollectorBackoff.FreeRefusals; i++)
+        {
+            await run(s_collectors[0], Host, Role, ct);
+            var (status, message) = await LastRunAsync(connection, s_collectors[0], ct);
+            Assert.Equal("ERROR", status);
+            Assert.Contains(Role, message, StringComparison.Ordinal);
+        }
+
+        Assert.True(state.RefusedBackoff.IsBackedOff(s_collectors[0], DateTime.UtcNow, TimeSpan.FromMinutes(15)));
+        Assert.Equal(0, aws.Rds.Calls);
+
+        var refusing = new FakeSts((_, _) => throw FakeSts.Error("AccessDenied", "denied"));
+        run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), roles: new AwsRoleCredentialCache(AwsRoleAllowlist.From([Role]), stsFactory: refusing.Factory, source: FakeSts.Source));
+        await run(s_collectors[0], Host, Role, ct);
+        Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, (await LastRunAsync(connection, s_collectors[0], ct)).Status);
+        never.SetException(new AmazonClientException("the test is over"));
+    });
+
+    [Fact]
+    public async Task AStoreThatTakesTheTime_IsNotTakenForAnAwsWithoutAnAnswer()
+    {
+        var credentials = new AwsHostCredentials(_ => Task.CompletedTask) { RunLimit = TimeSpan.Zero };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = Host },
+            ConnectionString = $"Data Source={Host}",
+            Target = new CollectorTargetInfo { IsAwsRds = true },
+            StorageName = ServerName,
+            ServerId = ServerId,
+        };
+
+        var slow = await Assert.ThrowsAsync<RdsRunTimeoutException>(() => SqlServerRdsRun.RunAsync(
+            server, credentials, new AwsRoleCredentialCache(), readsCloudWatch: true,
+            async (_, store, ct) =>
+            {
+                await store.TimeAsync(() => Task.Delay(Timeout.Infinite, ct));
+                return RdsIngestOutcome.Read(0);
+            }, TestContext.Current.CancellationToken));
+
+        Assert.True(slow.StoreWasSlow);
+        Assert.Null(credentials.HeldFailure("us-east-1", readsCloudWatch: true));
+    }
+
+    [Fact]
+    public async Task CredentialsThatWereFoundOnce_AreSearchedForAgainAfterMinutes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = new DateTime(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+        var gone = false;
+        var credentials = new AwsHostCredentials(_ => gone ? Task.FromException(new AmazonClientException("no answer")) : Task.CompletedTask, () => now);
+
+        Assert.True(await credentials.ExistAsync("us-east-1", ct));
+        credentials.Unreachable("us-east-1", false, "timeout");
+        gone = true;
+        Assert.False(await credentials.ExistAsync("us-east-1", ct));
+        gone = false;
+        Assert.False(await credentials.ExistAsync("us-east-1", ct));
+        now += AwsHostCredentials.UnreachableLifetime;
+        Assert.True(await credentials.ExistAsync("us-east-1", ct));
+    }
 
     [Fact]
     public Task WithoutARole_AFailureAwsNeverAnswered_IsQuietAndHeldForTheRegion_AndAThrottleIsAnError() => WithStoreAsync(async (connection, store, ct) =>
@@ -192,6 +263,15 @@ public sealed class SqlServerRdsCloudLiveTests
         await run("instance_cloud_events", Host, null, ct);
         Assert.Equal("ERROR", (await LastRunAsync(connection, "instance_cloud_events", ct)).Status);
         Assert.Equal(before + 1, searches);
+
+        /* The metrics run is the first to find that RDS has no route: the other two do not ask it again. */
+        aws = new FakeAws();
+        aws.Rds.Describe = _ => throw new HttpRequestException("no route");
+        run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask, () => now));
+        await QuietAsync("instance_cloud_metrics");
+        calls = aws.Rds.Calls;
+        await QuietAsync("instance_cloud_events");
+        Assert.Equal(calls, aws.Rds.Calls);
     });
 
     [Fact]
@@ -217,6 +297,12 @@ public sealed class SqlServerRdsCloudLiveTests
         await run("instance_cloud_events", Host, null, ct);
         var found = await ToolAsync(store, ct, hoursBack: 168);
         Assert.Equal("failover", Assert.Single(found.GetProperty("events").EnumerateArray()).GetProperty("event_kind").GetString());
+
+        /* A run that stored rows before it stopped looking counts as a watched one. */
+        const string Good = "SELECT count(*)::text FROM collect.collection_log WHERE log_id = 100 AND " + CollectorWatchRules.GoodRunPredicateSql;
+        Assert.Equal(["0"], await RowsAsync(connection, Good, ct));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET rows_collected = 1 WHERE log_id = 100");
+        Assert.Equal(["1"], await RowsAsync(connection, Good, ct));
     });
 
     [Theory]
@@ -362,11 +448,14 @@ public sealed class SqlServerRdsCloudLiveTests
 
     /// <summary>A run of one collector through the worker, with the worker's own dispatch.</summary>
     private static Func<string, string, string?, CancellationToken, Task> Runs(
-        NpgsqlDataSource store, FakeAws aws, AwsHostCredentials credentials, DarlingWorker.ServerLoopState? state = null)
+        NpgsqlDataSource store, FakeAws aws, AwsHostCredentials credentials, DarlingWorker.ServerLoopState? state = null, AwsRoleCredentialCache? roles = null)
     {
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(),
-            separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+            separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d")
+        {
+            AwsRolesForTests = roles ?? new AwsRoleCredentialCache(AwsRoleAllowlist.From([Role]), stsFactory: new FakeSts().Factory, source: FakeSts.Source),
+        };
         var verifier = RdsEndpointVerifier.ForTests(loginProbe: (_, _) => Task.FromResult<string?>(null));
         runner.UseRdsEventsIngestorForTests(new RdsInstanceEventsIngestor(store, verifier: verifier, roleRdsClientFactory: (_, _) => aws.Rds));
         runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(store, _ => aws.CloudWatch, _ => aws.Rds, verifier: verifier));

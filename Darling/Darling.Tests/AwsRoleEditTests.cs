@@ -174,6 +174,7 @@ public sealed class AwsRoleEditTests
         var (taken, none) = Plan(onRds, $"{{\"aws_role_arn\":\"{RoleA}\"}}", list);
         Assert.Null(none);
         Assert.Equal(RoleA, taken!.NewAwsRoleArn);
+        Assert.Null(AwsRoleSettings.ValidateTarget(isPostgres: false, "solo.abc123.rds.cn-north-1.amazonaws.com.cn", isAwsRds: false));
     }
 
     [Fact]

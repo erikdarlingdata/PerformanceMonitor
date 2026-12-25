@@ -10,7 +10,7 @@
     "allowedAzureSubscriptions": []
   },
   "googleCloud": {
-    "// googleCloud": "Cloud SQL and AlloyDB for PostgreSQL only (#13213). allowedProjects lists the project ids a server's googleResourceName may name from the web or MCP. Set credentialFile to the full path of a Google credential file, unless the service runs on a Google virtual machine and uses its service account. The account needs roles/monitoring.viewer on the project, and roles/cloudsql.viewer or roles/alloydb.viewer for the events.",
+    "// googleCloud": "Cloud SQL for PostgreSQL and SQL Server, and AlloyDB (#13213, #13241). allowedProjects lists the project ids a server's googleResourceName may name from the web or MCP. Set credentialFile to the full path of a Google credential file, unless the service runs on a Google virtual machine and uses its service account. The account needs roles/monitoring.viewer on the project, and roles/cloudsql.viewer or roles/alloydb.viewer for the events.",
     "allowedProjects": []
   },
   "servers": [

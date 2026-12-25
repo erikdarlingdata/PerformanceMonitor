@@ -437,7 +437,11 @@ export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals
 export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
 export function cloudMaintenanceNoteShort(data) {
   if (!data) return null;
-  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, String(data.pending_note || "").replace(/^pending_maintenance is NOT read\. /, ""));
+  /* A run that did not look or was refused has its reason after the first sentence. A failed run has only the first one. */
+  const note = String(data.pending_note || "")
+    .replace(/^pending_maintenance is NOT read(: the run that stored this snapshot ended as PERMISSIONS at \S+)?\. /, "")
+    .replace(/^pending_maintenance /, "The queued maintenance ");
+  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, note);
 }
 
 /* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */

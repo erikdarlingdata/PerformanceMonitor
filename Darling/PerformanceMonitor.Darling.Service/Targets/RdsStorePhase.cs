@@ -19,11 +19,13 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// less it, so no term is measured twice. One instance serves one ingest call, and the timed calls run sequentially, so it
 /// needs no lock.
 /// </summary>
-internal sealed class RdsStorePhase
+public sealed class RdsStorePhase
 {
     private readonly Func<long> _timestamp;
 
     private long _ticks;
+
+    private bool _cut;
 
     /// <param name="timestamp">The tick source, in <see cref="Stopwatch.Frequency"/> ticks a second. Null is
     /// <see cref="Stopwatch.GetTimestamp"/>. A test passes its own so a duration is a stated number.</param>
@@ -35,6 +37,12 @@ internal sealed class RdsStorePhase
     /// <summary>Milliseconds spent inside the timed store calls so far.</summary>
     public long ElapsedMs => (long)(_ticks * 1000.0 / Stopwatch.Frequency);
 
+    /// <summary>True once the metrics read has gone on from RDS to CloudWatch (#13242).</summary>
+    public bool AskedCloudWatch { get; set; }
+
+    /// <summary>True when the store is why a run ran out of time (#13242): a store call was cut off, or the store calls took more than half of the run.</summary>
+    public bool HeldTheRun(TimeSpan run) => _cut || ElapsedMs * 2 > run.TotalMilliseconds;
+
     /// <summary>Runs one store call and adds its duration, whether it returns or throws.</summary>
     public async Task TimeAsync(Func<Task> storeCall)
     {
@@ -45,6 +53,11 @@ internal sealed class RdsStorePhase
         try
         {
             await storeCall();
+        }
+        catch (OperationCanceledException)
+        {
+            _cut = true;
+            throw;
         }
         finally
         {
@@ -62,6 +75,11 @@ internal sealed class RdsStorePhase
         try
         {
             return await storeCall();
+        }
+        catch (OperationCanceledException)
+        {
+            _cut = true;
+            throw;
         }
         finally
         {

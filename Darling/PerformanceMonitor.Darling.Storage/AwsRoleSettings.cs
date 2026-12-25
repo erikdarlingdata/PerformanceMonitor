@@ -158,7 +158,8 @@ public static class AwsRoleSettings
     /// </summary>
     /// <param name="isAwsRds">What the last connect to this host found, or null when that is not known.</param>
     public static string? ValidateTarget(bool isPostgres, string? host, bool? isAwsRds) =>
-        !isPostgres && ((isAwsRds == false && !(host ?? string.Empty).Contains(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)) || (host ?? string.Empty).Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase))
+        !isPostgres && ((isAwsRds == false && !(host ?? string.Empty).Contains(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)
+            && !(host ?? string.Empty).Contains(".rds.cn-", StringComparison.OrdinalIgnoreCase)) || (host ?? string.Empty).Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase))
             ? RoleNeedsRdsMessage
             : null;
 

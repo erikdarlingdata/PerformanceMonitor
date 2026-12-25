@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// Whether the service has AWS credentials of its own (#13242), for the SQL Servers on RDS that name no role. Off AWS the default chain
 /// ends in a metadata call that waits for its timeout, so one search answers for every such server, and "none" is kept for
-/// <see cref="NoneLifetime"/>. Credentials once found are not searched for again until a read under them gets no answer from AWS.
+/// <see cref="NoneLifetime"/>, or for <see cref="UnreachableLifetime"/> on a host that has had some.
+/// Credentials once found are not searched for again until a read under them gets no answer from AWS.
 /// <para>That failure is kept for <see cref="UnreachableLifetime"/>, for all such servers of the region, so they do not each wait for the time limit.</para>
 /// </summary>
 [SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
@@ -42,6 +43,7 @@ internal sealed class AwsHostCredentials(Func<string, Task>? resolve = null, Fun
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _found;
+    private bool _foundBefore;
     private DateTime? _noneAtUtc;
 
     /// <summary>True when the default chain gives credentials. <paramref name="region"/> only configures the search.</summary>
@@ -56,7 +58,7 @@ internal sealed class AwsHostCredentials(Func<string, Task>? resolve = null, Fun
 
         try
         {
-            if (_found || (_noneAtUtc is { } at && _clock() - at < NoneLifetime))
+            if (_found || (_noneAtUtc is { } at && _clock() - at < (_foundBefore ? UnreachableLifetime : NoneLifetime)))
             {
                 return _found;
             }
@@ -64,7 +66,7 @@ internal sealed class AwsHostCredentials(Func<string, Task>? resolve = null, Fun
             try
             {
                 await _resolve(region).WaitAsync(SearchLimit, cancellationToken);
-                _found = true;
+                _found = _foundBefore = true;
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {

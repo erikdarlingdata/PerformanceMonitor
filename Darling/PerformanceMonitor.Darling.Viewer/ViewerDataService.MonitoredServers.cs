@@ -1319,7 +1319,7 @@ public sealed class MonitoredServerRow
 
     public bool IsEnabled { get; set; } = true;
 
-    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora PostgreSQL target (#5452), or null
+    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora target (#5452), or null
     /// to use the service's own credentials. Stored in <c>aws_role_arn</c>; the service uses it only if it is
     /// allowed (<c>allowedAwsRoles</c> or a darling.json server).</summary>
     public string? AwsRoleArn { get; set; }

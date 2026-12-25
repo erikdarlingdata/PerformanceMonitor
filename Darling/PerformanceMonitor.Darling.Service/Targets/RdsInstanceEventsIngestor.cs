@@ -67,6 +67,7 @@ public sealed class RdsInstanceEventsIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         CollectorDefinitionBase<PgInstanceEventsCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
         into ??= PgInstanceEventsCollector.Instance;
@@ -88,7 +89,7 @@ public sealed class RdsInstanceEventsIngestor
                 + "specific instance so events belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         IReadOnlyList<RdsInstanceEvent> events;
 
         try

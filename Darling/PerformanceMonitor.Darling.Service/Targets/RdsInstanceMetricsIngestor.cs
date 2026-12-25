@@ -74,6 +74,7 @@ public sealed class RdsInstanceMetricsIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         CollectorDefinitionBase<PgInstanceMetricsCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
         into ??= PgInstanceMetricsCollector.Instance;
@@ -96,7 +97,7 @@ public sealed class RdsInstanceMetricsIngestor
                 + "specific instance so signals belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
 
         try
         {
@@ -127,10 +128,18 @@ public sealed class RdsInstanceMetricsIngestor
             throw;
         }
 
-        /* A cluster's volume window starts at the newest stored point, so it is read before CloudWatch; an instance needs it only after. */
-        var stored = parsed.Kind == RdsEndpointKind.ClusterWriter
+        var now = (UtcNow ?? (() => DateTime.UtcNow))();
+
+        /* The volume window of a cluster and the window of a SQL Server start at the newest stored point, so it is read before CloudWatch. Any other
+           instance needs it only after. A SQL Server's read goes an hour further back than CloudWatch's, so every point meets its stored twin. */
+        var stored = isSqlServer
+            ? await store.TimeAsync(() => GetNewestStoredAsync(
+                _postgres, into, serverId, cancellationToken, now - RdsCloudWatchReader.BackfillLimit - TimeSpan.FromHours(1)))
+            : parsed.Kind == RdsEndpointKind.ClusterWriter
             ? await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken))
             : null;
+
+        store.AskedCloudWatch = true;
 
         IReadOnlyList<RdsMetricPoint> points;
 
@@ -151,15 +160,6 @@ public sealed class RdsInstanceMetricsIngestor
             var volumeStoredUntil = RdsCloudWatchReader.BackfilledMetrics
                 .Select(name => stored?.TryGetValue((parsed.Identifier, name), out var at) == true ? at : (DateTime?)null)
                 .Aggregate((a, b) => a is null || b is null ? null : a < b ? a : b);
-
-            var now = (UtcNow ?? (() => DateTime.UtcNow))();
-
-            if (isSqlServer)
-            {
-                /* An hour more than the read reaches back, so every point it returns meets its stored twin. */
-                stored = await store.TimeAsync(() => GetNewestStoredAsync(
-                    _postgres, into, serverId, cancellationToken, now - RdsCloudWatchReader.BackfillLimit - TimeSpan.FromHours(1)));
-            }
 
             points = isSqlServer
                 ? await RdsCloudWatchReader.ReadSqlServerAsync(cloudWatch, parsed.Identifier, now, cancellationToken, RdsCloudWatchReader.SqlServerStart(stored!, now))

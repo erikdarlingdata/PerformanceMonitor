@@ -3054,7 +3054,7 @@ public sealed class MonitoredServer
 
     /// <summary>
     /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), a role ARN such as
-    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL targets only.
+    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL and SQL Server targets (#13242).
     /// darling.json seeds only a new row (<c>ON CONFLICT DO NOTHING</c> in <c>StoreConfigProvider</c>), so edit a stored server from the web, MCP or viewer.
     /// </summary>
     [JsonPropertyName("awsRoleArn")]

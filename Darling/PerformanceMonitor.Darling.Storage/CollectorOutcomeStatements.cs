@@ -70,7 +70,8 @@ LIMIT 1";
             {
                 "PERMISSIONS" when !string.IsNullOrWhiteSpace(note) => note,
                 /* The text of an error is the provider's or a driver's, so it stays in the log. */
-                "PERMISSIONS" or "ERROR" => $"The last {collectorName} run ended as {status}. The collection log names the failure.",
+                "PERMISSIONS" => $"The last {collectorName} run ended as {status}. The collection log names the failure.",
+                "ERROR" => $"The last {collectorName} run ended as {status}. The next run tries again. The collection log names the failure.",
                 _ => null,
             }, missingSetting, cancellationToken);
     }

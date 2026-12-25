@@ -121,8 +121,10 @@ console.log(JSON.stringify({
   noCounters: note([{ ...none, tup_returned: 5 }]),
   someFigures: note([{ ...none, tup_returned: 5 }, { ...none, sessions: 0, tup_returned: 5 }]),
   noRows: note([]),
-  cloudStopped: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: "Events after the last read are missing: AWS refused. Grant it." }),
-  cloudStoppedOnAzure: activity.cloudEventsNoteShort({ provider: "Azure", events: [{}], events_note: "Events after the last read are missing: Azure refused. Grant it." }),
+  cloudStopped: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: "Events after the last read are not here yet: AWS refused. Grant it." }),
+  cloudStoppedOnAzure: activity.cloudEventsNoteShort({ provider: "Azure", events: [{}], events_note: "Events after the last read are not here yet: Azure refused. Grant it." }),
   cloudReading: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: null }),
   cloudMaintenance: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read. AWS refused. Grant it." }),
+  cloudMaintenanceRefused: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read: the run that stored this snapshot ended as PERMISSIONS at 2026-12-25T10:00:00Z. The role lacks it. AWS said: no." }),
+  cloudMaintenanceFailed: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read: the run that stored this snapshot ended as ERROR at 2026-12-25T10:00:00Z (error class Throttling). An empty list here is not 'nothing is queued'." }),
 }));
