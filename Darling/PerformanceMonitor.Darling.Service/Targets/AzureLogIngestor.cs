@@ -246,8 +246,8 @@ internal sealed class AzureLogIngestor
     {
         var entries = new List<PgLogEntry>();
         var azureSessions = new HashSet<string>(StringComparer.Ordinal);
-        var received = new Dictionary<string, PgLogEntry>(StringComparer.Ordinal);
-        var azureReceived = new HashSet<PgLogEntry>(ReferenceEqualityComparer.Instance);
+        var received = new Dictionary<string, int>(StringComparer.Ordinal);
+        var azureReceived = new HashSet<int>();
         var unreadable = 0;
         var foreignZone = 0;
         var otherFormat = false;
@@ -280,17 +280,17 @@ internal sealed class AzureLogIngestor
 
                 if (!azures && wanted(entry))
                 {
-                    entries.Add(entry);
                     if (IsServersOwn(entry) && s_received.IsMatch(entry.Message))
                     {
-                        received[session] = entry;
+                        received[session] = entries.Count;
                     }
+
+                    entries.Add(entry);
                 }
             }
         }
 
-        entries.RemoveAll(azureReceived.Contains);
-        return (entries, unreadable, foreignZone, otherFormat);
+        return (azureReceived.Count == 0 ? entries : entries.Where((_, index) => !azureReceived.Contains(index)).ToList(), unreadable, foreignZone, otherFormat);
     }
 
     /// <summary>Whether Azure's own login or its Query Store worker wrote the record.</summary>
