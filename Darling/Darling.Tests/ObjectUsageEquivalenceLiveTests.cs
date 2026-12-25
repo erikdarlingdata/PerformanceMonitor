@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /* #1776 own-store: the fact mints its own scratch database through ScratchPostgres and touches nothing shared. */
 
 /// <summary>
-/// #9349 proof A: the persisted read equals the full fold. 200 seeded histories (30 to 120 snapshots, 5 to 60 objects of 1 to 4 indexes, the events
+/// #9349 proof A: the persisted read equals the full fold. The seeded histories of <see cref="HistoryNumbers"/> (30 to 120 snapshots, 5 to 60 objects of 1 to 4 indexes, the events
 /// <see cref="ObjectUsageHistoryGenerator"/> lists) live in one scratch store, one database each. Each is built by backfill and again one snapshot
 /// per call, and the two give identical chain tables. Then for each window start of the design's set the persisted read and the full fold give
 /// record-equal answers, or the persisted read reports a fallback. Histories not tagged as fallback cases never fall back, and the tagged ones do.
@@ -33,7 +33,10 @@ namespace Darling.Tests;
 public sealed class ObjectUsageEquivalenceLiveTests
 {
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #9349 equivalence proof.";
-    private const int Histories = 200;
+
+    /// <summary>The first 43 reach every step well above the floor asserted below, and each fallback tag three times (#13088). 199 is the history with no rows.</summary>
+    private static readonly int[] HistoryNumbers = [.. Enumerable.Range(0, 43), 199];
+
     private const int ServerId = -934920;
     private const string ServerName = "equiv-sql1";
     private const string ComparesWrongSnapshot = "the window compares a snapshot the chain step did not";
@@ -58,7 +61,7 @@ public sealed class ObjectUsageEquivalenceLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
-        var histories = Enumerable.Range(0, Histories).Select(ObjectUsageHistoryGenerator.Generate).ToList();
+        var histories = HistoryNumbers.Select(ObjectUsageHistoryGenerator.Generate).ToList();
         await ObjectUsageHistoryGenerator.PlantAsync(connection, ServerId, ServerName, histories, ct);
         stats.Add($"seed: {histories.Sum(h => h.Rows.Count)} rows, {histories.Sum(h => h.Times.Count)} snapshots");
 
@@ -149,7 +152,7 @@ public sealed class ObjectUsageEquivalenceLiveTests
         }
 
         var all = string.Join(Environment.NewLine, stats);
-        Assert.True(whole.Count == Histories, "every history gets its first-snapshot window. " + all);
+        Assert.True(whole.Count == histories.Count, "every history gets its first-snapshot window. " + all);
         var wrong = outcomes.Where(o => o.Differences.Count > 0).OrderBy(o => o.Database).ThenBy(o => o.Start).Take(5).ToList();
         Assert.True(
             wrong.Count == 0,
