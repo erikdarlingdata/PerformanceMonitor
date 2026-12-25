@@ -897,7 +897,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
     /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
-    /// So is one that another standby of its instance replaced (#13234): each join replaces one leave, from 15 minutes before that leave on.
+    /// So is one that another standby of its instance replaced (#13234): each join replaces one leave, from 15 minutes before that leave on,
+    /// newest leave first. A leave that no join can take is a new low in <c>spare</c>, so it does not count against the older ones.
     /// An AlloyDB node name is the instance name plus a random ending, so the ending is cut off to find the instance.
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
@@ -941,13 +942,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             FROM known AS k
             WHERE NOT k.gone OR k.last_seen - k.first_seen >= INTERVAL '15 minutes'
         ),
-        judged AS (
+        slack AS (
             SELECT l.*,
-                   l.leaves > (SELECT count(*)
-                               FROM lasting AS o
-                               WHERE o.instance = l.instance
-                               AND   o.first_seen > l.last_seen - INTERVAL '15 minutes') AS unreplaced
+                   (SELECT count(*)
+                    FROM lasting AS o
+                    WHERE o.instance = l.instance
+                    AND   o.first_seen > l.last_seen - INTERVAL '15 minutes') - l.leaves AS spare
             FROM lasting AS l
+        ),
+        judged AS (
+            SELECT s.*,
+                   s.spare < least(0, min(s.spare) OVER (PARTITION BY s.instance, s.gone ORDER BY s.leaves
+                                                         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)) AS unreplaced
+            FROM slack AS s
         )
         SELECT
             c.newest,

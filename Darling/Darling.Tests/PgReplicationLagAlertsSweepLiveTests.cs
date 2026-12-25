@@ -324,6 +324,8 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
     [InlineData("c-pool-b5c974b0-v7v4 -60 -40, c-pool-5f7e3a97-7bcp -42 0, c-pool-b5c974b0-x2k9 -60 -26, c-pool-5f7e3a97-m4qd -28 0", 0)]
     [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-pool-b5c974b0-x2k9 -60 -12, c-pool-5f7e3a97-7bcp -14 0", 1)]
     [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-other-5f7e3a97-7bcp -14 0", 1)]
+    [InlineData("replica1 -60 -40, replica1 -39 -12", 1)]
+    [InlineData("c-pool-b5c974b0-v7v4 -200 -120, c-pool-5f7e3a97-7bcp -122 -60, c-pool-0a1b2c3d-m4qd -62 -12, c-pool-b5c974b0-x2k9 -90 -40", 2)]
     [InlineData("c-one-650fcd99-zhcb-rep -20 -18, c-one-eef6cd11-20jf-rep -13 -12", 0)]
     [InlineData("c-pool-b5c974b0-v7v4 -60 -14, c-pool-5f7e3a97-7bcp -13 -12", 1)]
     public async Task Lag_AGoneStandby_IsMissedOnlyWithoutAReplacementOfItsInstance(string standbys, int alerts)
