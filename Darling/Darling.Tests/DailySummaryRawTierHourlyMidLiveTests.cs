@@ -807,12 +807,21 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
                 "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live Daily Summary raw tier tests.");
 
-            var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
+            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             var created = false;
             try
             {
                 await connection.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(connection, ct);
+                Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct),
+                    "The io hourly and the wait hourly are TimescaleDB continuous aggregates.");
+                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+
+                await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+                {
+                    await stop.ExecuteNonQueryAsync(ct);
+                }
 
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
@@ -896,6 +905,7 @@ public sealed class DailySummaryRawTierHourlyMidLiveTests
                     await store.StatementsRowsAsync(first, count, 20, "0xA1", 1_000, 300, ct, OtherServerId, OtherServerName);
                 }
 
+                await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
                 foreach (var (view, ceilingHours) in new[] { (TimescaleSupport.QueryStatsIoHourlyView, -2), (TimescaleSupport.WaitStatsHourlyView, -3) })
                 {
                     var viewFrom = view == TimescaleSupport.WaitStatsHourlyView
