@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
@@ -78,31 +79,38 @@ process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.
 /* The modules, unchanged. charts.js is the shipped renderer (copied as charts-real.js) behind a wrapper that records,
    for each chart, the lines and the unit it was asked to draw, the chart node itself, and the labels it printed
    while drawing: the value axis's tick labels, which are the only values it formats before a pointer arrives. */
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pressure-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "pressure-"));
 let modules;
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert; every stand-in below is
      written AFTER the copy, so it still replaces the real file. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
-  fs.writeFileSync(
-    path.join(scratch, "charts.js"),
-    'import { renderLineChart as drawLineChart } from "./charts-real.js";\n' +
-      'export * from "./charts-real.js";\n' +
-      "export const chartCalls = [];\n" +
-      "export function renderLineChart(opts) {\n" +
-      "  const axis = [];\n" +
-      "  let drawing = true;\n" +
-      "  const format = opts.formatValue || ((v) => String(v));\n" +
-      "  const node = drawLineChart({ ...opts, formatValue: (v) => { const text = format(v); if (drawing) axis.push(text); return text; } });\n" +
-      "  drawing = false;\n" +
-      "  chartCalls.push({ series: (opts.series || []).map((s) => ({ key: s.key, label: s.label })), unit: opts.unit == null ? null : opts.unit, mode: opts.mode || null, points: opts.points, windowStart: opts.windowStart, windowEnd: opts.windowEnd, axis, node });\n" +
-      "  return node;\n" +
-      "}\n" +
-      "export function zoomableLineChart(opts) { return renderLineChart(opts); }\n"
-  );
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
+  /* The first scenario in a shared copy writes the stand-in, and copying it again would lose the real file. */
+  if (!fs.existsSync(path.join(scratch, "charts-real.js"))) {
+    fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
+    fs.writeFileSync(
+      path.join(scratch, "charts.js"),
+      'import { renderLineChart as drawLineChart } from "./charts-real.js";\n' +
+        'export * from "./charts-real.js";\n' +
+        "export const chartCalls = [];\n" +
+        "export function renderLineChart(opts) {\n" +
+        "  const axis = [];\n" +
+        "  let drawing = true;\n" +
+        "  const format = opts.formatValue || ((v) => String(v));\n" +
+        "  const node = drawLineChart({ ...opts, formatValue: (v) => { const text = format(v); if (drawing) axis.push(text); return text; } });\n" +
+        "  drawing = false;\n" +
+        "  chartCalls.push({ series: (opts.series || []).map((s) => ({ key: s.key, label: s.label })), unit: opts.unit == null ? null : opts.unit, mode: opts.mode || null, points: opts.points, windowStart: opts.windowStart, windowEnd: opts.windowEnd, axis, node });\n" +
+        "  return node;\n" +
+        "}\n" +
+        "export function zoomableLineChart(opts) { return renderLineChart(opts); }\n"
+    );
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = {
     util: await load("util.js"),
@@ -110,7 +118,7 @@ try {
     charts: await load("charts.js"),
   };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 

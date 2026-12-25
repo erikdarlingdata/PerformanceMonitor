@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
@@ -79,22 +80,29 @@ globalThis.fetch = async (url) => {
 const rejections = [];
 process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.stack : e)));
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pg-trend-charts-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "pg-trend-charts-"));
 let modules;
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
-  fs.writeFileSync(
-    path.join(scratch, "charts.js"),
-    'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
-      'export * from "./charts-real.js";\n' +
-      "export const chartCalls = [];\n" +
-      "export function zoomableLineChart(spec, id, scope) {\n" +
-      "  chartCalls.push({ spec, id, scope });\n" +
-      "  return realZoomable(spec, id, scope);\n" +
-      "}\n"
-  );
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
+  /* The first scenario in a shared copy writes the stand-in, and copying it again would lose the real file. */
+  if (!fs.existsSync(path.join(scratch, "charts-real.js"))) {
+    fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
+    fs.writeFileSync(
+      path.join(scratch, "charts.js"),
+      'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
+        'export * from "./charts-real.js";\n' +
+        "export const chartCalls = [];\n" +
+        "export function zoomableLineChart(spec, id, scope) {\n" +
+        "  chartCalls.push({ spec, id, scope });\n" +
+        "  return realZoomable(spec, id, scope);\n" +
+        "}\n"
+    );
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = {
     util: await load("util.js"),
@@ -102,7 +110,7 @@ try {
     charts: await load("charts.js"),
   };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 const data = (b) => ({ status: 200, body: b });
