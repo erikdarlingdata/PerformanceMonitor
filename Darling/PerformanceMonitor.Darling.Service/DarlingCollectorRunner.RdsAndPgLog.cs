@@ -919,9 +919,18 @@ LIMIT 1";
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
 
+    private Targets.GoogleOperationsIngestor? _googleEvents;
+
+    internal Targets.GoogleOperationsIngestor PublishedGoogleEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleEvents, () => new Targets.GoogleOperationsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleEventsIngestorForTests(Targets.GoogleOperationsIngestor ingestor) => Volatile.Write(ref _googleEvents, ingestor);
+
     /// <summary>
     /// The control-plane events of an Aurora or RDS PostgreSQL target from RDS <c>DescribeEvents</c> (#12056), or of an Azure
-    /// flexible server with a resource id from the Azure Activity Log. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
+    /// flexible server with a resource id from the Azure Activity Log, or of a Google one from its operations list. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
     /// (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
@@ -940,6 +949,17 @@ LIMIT 1";
 
             return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
                 azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+            var googleNote = google.Rows == 0 ? "no new Google Cloud operation this cycle" : null;
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+                google.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(googleNote, gap) : googleNote);
         }
 
         var ingestor = PublishedRdsEventsIngestor();

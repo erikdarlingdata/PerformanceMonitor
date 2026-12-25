@@ -59,6 +59,12 @@ WHERE w.server_id = $1
 AND   w.collection_time >= $2
 AND   w.collection_time <= $3";
 
+    /// <summary>The provider metrics that this registry fact says the server's CPU is read from, or null.</summary>
+    private static string? CloudMonitorKeyOf(Fact registry) =>
+        registry.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0 ? PgTargetScorer.AzureMonitorKey
+        : registry.Metadata.GetValueOrDefault(PgTargetScorer.GoogleMonitorKey) > 0 ? PgTargetScorer.GoogleMonitorKey
+        : null;
+
     /// <summary>
     /// <c>PG_CPU_PERCENT</c>: one fact, only when the window has rows, so stock PostgreSQL (no instance-CPU counter) has none.
     /// The value is the bandable capacity percentage when present, else raw <c>cpu_percent</c> with <c>capacity_measured = 0</c>
@@ -85,11 +91,11 @@ AND   w.collection_time <= $3";
                    Aurora source keeps priority: this runs only when it carried nothing. */
                 await reader.DisposeAsync();
                 await ReadHostCpuFactAsync(connection, context, facts);
-                /* #12299: an Azure server with a stored resource id has a source, Azure Monitor, and it gave nothing in this window. That is
+                /* #12299: an Azure or Google server with a stored resource name has a source, and it gave nothing in this window. That is
                    unavailable, which is not the "no source for this engine" of a stock target, so the fact says so and grades nothing. */
                 if (!facts.Exists(f => f.Key == PgTargetFactKeys.CpuPercent)
-                    && facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } azureRegistry
-                    && azureRegistry.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0)
+                    && facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } cloudRegistry
+                    && CloudMonitorKeyOf(cloudRegistry) is { } emptySource)
                 {
                     facts.Add(new Fact
                     {
@@ -99,7 +105,7 @@ AND   w.collection_time <= $3";
                         ServerId = context.ServerId,
                         Metadata =
                         {
-                            [PgTargetScorer.AzureMonitorKey] = 1,
+                            [emptySource] = 1,
                             [PgTargetScorer.UnavailableKey] = 1,
                             [PgTargetScorer.CpuCapacityMeasuredKey] = 0,
                             [PgTargetScorer.CpuSampleCountKey] = 0,
@@ -136,10 +142,10 @@ AND   w.collection_time <= $3";
             var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
             var fixedCapacity = banded is null && peakCpu is not null && !hasCapacityHistory
                 && registry is not null && registry.Metadata.GetValueOrDefault("is_aurora") < 1;
-            /* #12299: an Azure server with a stored resource id reads Azure Monitor. Its cpu_percent is a share of fixed compute, graded as plain
+            /* #12299: an Azure or Google server with a stored resource name reads its provider's metrics. Its cpu_percent is a share of fixed compute, graded as plain
                RDS is, and named for its own source. */
-            var azureMonitor = fixedCapacity && registry!.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
-            var plainRds = fixedCapacity && !azureMonitor;
+            var cloudMonitor = fixedCapacity ? CloudMonitorKeyOf(registry!) : null;
+            var plainRds = fixedCapacity && cloudMonitor is null;
             var graded = banded ?? (fixedCapacity ? peakCpu : null);
             var fact = new Fact
             {
@@ -159,7 +165,7 @@ AND   w.collection_time <= $3";
             if (avgCpu is { } ac) fact.Metadata[PgTargetScorer.CpuAvgPercentKey] = ac;
             if (peakCapacity is { } pk) fact.Metadata[PgTargetScorer.CpuPeakCapacityPctKey] = pk;
             if (avgCapacity is { } ak) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = ak;
-            if (azureMonitor) fact.Metadata[PgTargetScorer.AzureMonitorKey] = 1;
+            if (cloudMonitor is not null) fact.Metadata[cloudMonitor] = 1;
             if (fixedCapacity)
             {
                 if (plainRds) fact.Metadata[PgTargetScorer.PlainRdsKey] = 1;
