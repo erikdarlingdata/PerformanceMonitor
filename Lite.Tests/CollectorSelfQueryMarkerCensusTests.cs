@@ -129,7 +129,9 @@ public class CollectorSelfQueryMarkerCensusTests
 
         foreach (var schema in CollectorCatalog.All)
         {
-            if (schema.TargetEngine != CollectorTargetEngine.SqlServer)
+            /* The instance_cloud collectors read a cloud provider's API and send no SQL (#13241). */
+            if (schema.TargetEngine != CollectorTargetEngine.SqlServer
+                || schema == InstanceCloudMetricsCollector.Instance || schema == InstanceCloudEventsCollector.Instance || schema == InstanceCloudStateCollector.Instance)
             {
                 continue;
             }

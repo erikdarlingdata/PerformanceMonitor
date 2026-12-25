@@ -234,15 +234,12 @@ public static class CollectorEngineCapability
         {
             foreach (var hasMsdbAccess in new[] { true, false })
             {
-                /* #13241: Cloud SQL reports an ordinary edition, so only the two Azure editions rule it out. */
-                if (engineEdition is not (AzureSqlDatabaseEngineEdition or AzureManagedInstanceEngineEdition))
-                {
-                    yield return CloudSqlTarget(major, hasMsdbAccess);
-                }
-
                 foreach (var isAwsRds in new[] { false, true })
                 {
                     foreach (var isAwsRdsWebOrExpress in new[] { false, true })
+                    /* #13241: no edition names Cloud SQL and an operator sets the resource name, so both vary. CollectorAddresses holds the stored facts. */
+                    foreach (var isCloudSql in new[] { false, true })
+                    foreach (var googleResourceName in new string?[] { null, "set" })
                     {
                         yield return new CollectorTargetInfo
                         {
@@ -251,6 +248,8 @@ public static class CollectorEngineCapability
                             IsAzureManagedInstance = engineEdition == AzureManagedInstanceEngineEdition,
                             IsAwsRds = isAwsRds,
                             IsAwsRdsWebOrExpress = isAwsRdsWebOrExpress,
+                            IsCloudSql = isCloudSql,
+                            GoogleResourceName = googleResourceName,
                             HasMsdbAccess = hasMsdbAccess,
                             SqlMajorVersion = major,
                         };

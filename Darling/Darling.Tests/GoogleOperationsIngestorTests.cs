@@ -158,24 +158,24 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
                 command.Parameters.AddWithValue(CollectionIdGenerator.Next());
                 command.Parameters.AddWithValue(ServerId);
                 command.Parameters.AddWithValue(collector);
-                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(Now));
+                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(Now.AddDays(-3)));
                 await command.ExecuteNonQueryAsync(ct);
             }
 
-            var answers = new List<string> { Sql("RESTART", "2026-12-25T15:44:00Z"), Sql("CREATE", "2026-12-25T15:43:00Z") };
+            var answers = new List<string> { Sql("RESTART", "2026-12-25T15:44:00Z"), Sql("CREATE", "2026-12-25T15:43:00Z"), Sql("FAILOVER", "2026-12-23T15:42:30Z", start: "2026-12-23T15:42:00Z") };
             var ingestor = Ingestor(store, new Fakes.FakeHandler(_ => SqlAnswer([.. answers])));
             Task<RdsIngestOutcome> Run() => ingestor.IngestAsync(ServerId, ServerName, Fakes.CloudSql, false, ct, InstanceCloudEventsCollector.Instance);
 
-            /* The PostgreSQL collector's run does not move the start. */
+            /* A run of the PostgreSQL collector three days ago does not widen the first look-back of a day. */
             await LogAsync("pg_instance_events");
             Assert.Equal(2, (await Run()).Rows);
             Assert.Equal(0, (await Run()).Rows);
             Assert.Equal([("other", "CREATE"), ("restart", "RESTART")], (await StoredAsync(store, ct, "instance_cloud_events")).Select(r => (r.Kind, r.Categories)));
             Assert.Empty(await StoredAsync(store, ct));
 
-            /* Its own run does: an operation from long before it is not read again. */
+            /* A run of its own does, so the operation of two days ago is read. */
             await LogAsync("instance_cloud_events");
-            answers.Add(Sql("FAILOVER", "2026-12-25T15:42:30Z"));
+            Assert.Equal(1, (await Run()).Rows);
             Assert.Equal(0, (await Run()).Rows);
         });
     }

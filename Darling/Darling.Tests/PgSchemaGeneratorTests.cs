@@ -768,7 +768,7 @@ public sealed class PgSchemaGeneratorTests
            from the catalog rather than written as a second literal. */
         Assert.Equal(
             CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql),
-            rungs.Length);
+            rungs.Count(r => ((ICollectorSchemaInfo)r.Item2).TargetEngine == CollectorTargetEngine.PostgreSql));
 
         /* A rung that creates two collectors' tables (V370, #12056: the events table and the CloudWatch signals table) is compared against
            both generated texts in the order they are listed here. */
