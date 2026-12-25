@@ -340,7 +340,7 @@ public sealed record PostgresIdleInTransactionRead(
 /// <param name="Seconds">Replay age in seconds, or null.</param>
 /// <param name="Source"><see cref="PostgresReplicationLagSources"/>: <c>primary</c>, <c>standby</c>, <c>cloudwatch</c>, <c>aurora</c> or
 /// <c>aurora-cluster</c>.</param>
-/// <param name="Missing">Seen in the lookback but absent from the newest samples.</param>
+/// <param name="Missing">Seen in the lookback for 15 minutes or more, but absent from the newest samples.</param>
 /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c>, added to the age bar.</param>
 public sealed record PostgresReplicationLagStandby(
     string Standby,
