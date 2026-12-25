@@ -1121,9 +1121,24 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
     }
 
-    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241).</summary>
+    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), or the Azure Activity Log of an Azure SQL target (#13243).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudEventsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
+                InstanceCloudEventsCollector.Instance, server.Config.Database), "no new Azure Activity Log event this cycle")
+            : IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunAzureSqlAsync(Task<RdsIngestOutcome> run, string? emptyNote)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var azure = await run;
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+        var note = azure.Rows == 0 ? emptyNote : null;
+
+        return new CollectorRunResult(azure.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
 
     private async Task<CollectorRunResult> IngestGoogleEventsAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceEventsCollector.Row> into, CancellationToken cancellationToken)
@@ -1203,9 +1218,13 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
     }
 
-    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241).</summary>
+    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241), or the Azure Monitor ones of an Azure SQL target (#13243).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudMetricsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
+                InstanceCloudMetricsCollector.Instance, server.Config.Database), "no new Azure Monitor signal datapoint this cycle")
+            : IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleMetricsAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceMetricsCollector.Row> into, CancellationToken cancellationToken)
@@ -1263,9 +1282,21 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
     }
 
-    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241).</summary>
+    private Targets.AzureSqlInstancesIngestor? _azureSqlInstances;
+
+    internal Targets.AzureSqlInstancesIngestor PublishedAzureSqlInstancesIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureSqlInstances, () => new Targets.AzureSqlInstancesIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureSqlInstancesIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureSqlInstancesIngestorForTests(Targets.AzureSqlInstancesIngestor ingestor) => Volatile.Write(ref _azureSqlInstances, ingestor);
+
+    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241), or the databases or managed instance of an Azure SQL target (#13243).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudStateAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureSqlInstancesIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, server.Config.Database, cancellationToken), null)
+            : IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleInstancesAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceClusterCollector.Row> into, CancellationToken cancellationToken)

@@ -50,6 +50,8 @@ public sealed class AzureResourceIdLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config_monitored_servers (server_id, name, host, is_enabled) VALUES (912390, 'azure-check', 'azure-check', TRUE)");
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", GoodId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", HorizonId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", HorizonId.Replace("Microsoft.HorizonDb/clusters", "Microsoft.Sql/servers", StringComparison.Ordinal));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", HorizonId.Replace("Microsoft.HorizonDb/clusters", "Microsoft.Sql/managedInstances", StringComparison.Ordinal));
         await Assert.ThrowsAsync<PostgresException>(() => DarlingMcpTestData.ExecAsync(
             connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", "/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a"));
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = NULL WHERE server_id = 912390");

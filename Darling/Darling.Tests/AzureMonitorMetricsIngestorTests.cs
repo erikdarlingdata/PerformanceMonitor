@@ -39,6 +39,10 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     internal const string Host = "orders-db.postgres.database.azure.com";
     internal const string HorizonResourceId = "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz";
     internal const string HorizonHost = "orders-hz.ab12.cd34.eastus.horizondb.azure.com";
+    internal const string SqlServerId = "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.Sql/servers/orders-sql";
+    internal const string SqlHost = "orders-sql.database.windows.net";
+    internal const string ManagedInstanceId = "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.Sql/managedInstances/orders-mi";
+    internal const string ManagedInstanceHost = "orders-mi.ab12cd34.database.windows.net";
     private const string TokenText = "eyJ-token-text-that-must-never-be-logged";
     private static readonly DateTime Now = new(2026, 12, 20, 10, 5, 30, DateTimeKind.Utc);
 
@@ -71,7 +75,11 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
-            Urls.Add(url);
+            lock (Urls)
+            {
+                Urls.Add(url);
+            }
+
             return Task.FromResult(answer(url));
         }
     }
@@ -180,6 +188,85 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
                 (await StoredAsync(store, 912393, ct)).OrderBy(r => r.Metric, StringComparer.Ordinal));
         });
     }
+
+    internal static HttpResponseMessage Databases(params string[] names)
+        => Json(names.Select(n => "{\"name\":\"" + n + "\"}").ToArray());
+
+    private static HttpResponseMessage Offered(params string[] names)
+        => Json(names.Select(n => "{\"name\":{\"value\":\"" + n + "\"}}").ToArray());
+
+    private static string Totals(string name, params int[] minutes)
+        => Metric(name, minutes.Select(m => (At(m), "9")).ToArray()).Replace("\"average\":9", "\"average\":1,\"total\":9", StringComparison.Ordinal);
+
+    private static Task<RdsIngestOutcome> RunSqlAsync(AzureMonitorMetricsIngestor ingestor, CancellationToken ct, string? database = null)
+        => ingestor.IngestAsync(91301, "orders-sql", SqlHost, SqlServerId, ct, InstanceCloudMetricsCollector.Instance, database);
+
+    [Fact]
+    public Task AnAzureSqlServer_IsAskedOnlyForOfferedMetrics_AndEveryMinuteOfACountIsStoredOnce() => WithStoreAsync(async (store, ct) =>
+    {
+        var now = Now;
+        var minutes = new[] { 1, 2, 3, 4 };
+        var handler = new FakeHandler(url => url.Contains("/databases?", StringComparison.Ordinal) ? Databases("orders", "master")
+            : url.Contains("metricDefinitions", StringComparison.Ordinal) ? Offered("cpu_percent", "connection_failed", "a_metric_nobody_knows")
+            : Json(Metric("cpu_percent", (At(3), "10"), (At(4), "20")), Totals("connection_failed", minutes)));
+        var ingestor = new AzureMonitorMetricsIngestor(store, new HttpClient(handler), () => new FakeCredential()) { UtcNow = () => now };
+
+        /* Minute 4 is younger than two minutes, so its total is left for the next run. */
+        Assert.Equal(4, (await RunSqlAsync(ingestor, ct)).Rows);
+        now = now.AddMinutes(2);
+        minutes = [1, 2, 3, 4, 5];
+        Assert.Equal(2, (await RunSqlAsync(ingestor, ct)).Rows);
+
+        var rows = await StoredAsync(store, 91301, ct, "instance_cloud_metrics");
+        Assert.All(rows, r => Assert.Equal("orders", r.Source));
+        Assert.Equal([9d, 9d, 9d, 9d, 9d], rows.Where(r => r.Metric == "connection_failed").Select(r => r.Value));
+        Assert.Equal([20d], rows.Where(r => r.Metric == "cpu_percent").Select(r => r.Value));
+        Assert.DoesNotContain(handler.Urls, u => u.Contains("master", StringComparison.Ordinal));
+        Assert.Single(handler.Urls, u => u.Contains("metricDefinitions", StringComparison.Ordinal));
+        Assert.All(handler.Urls.Where(u => u.Contains("metricnames=", StringComparison.Ordinal)),
+            u => Assert.Contains("metricnames=cpu_percent,connection_failed&", u, StringComparison.Ordinal));
+    });
+
+    [Fact]
+    public Task ARefusedDatabase_KeepsTheRowsOfTheOthers_AndIsNoted_AndOneDatabaseIsReadAlone() => WithStoreAsync(async (store, ct) =>
+    {
+        HttpResponseMessage Answer(string url) => url.Contains("/databases?", StringComparison.Ordinal) ? Databases("billing", "orders")
+            : url.Contains("/billing/", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.BadRequest)
+            : url.Contains("metricDefinitions", StringComparison.Ordinal) ? Offered("cpu_percent") : Json(Metric("cpu_percent", (At(4), "20")));
+
+        var alone = new FakeHandler(Answer);
+        Assert.Equal(1, (await RunSqlAsync(Ingestor(store, alone, new FakeCredential(), Now), ct, "orders")).Rows);
+        Assert.All(alone.Urls, u => Assert.Contains("/databases/orders/", u, StringComparison.Ordinal));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunSqlAsync(Ingestor(store, new FakeHandler(Answer), new FakeCredential(), Now), ct, "billing"));
+
+        await using (var clear = store.CreateCommand("DELETE FROM collect.instance_cloud_metrics"))
+        {
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+
+        var run = await RunSqlAsync(Ingestor(store, new FakeHandler(Answer), new FakeCredential(), Now), ct, "master");
+        Assert.Equal(1, run.Rows);
+        Assert.Contains("billing", run.ReadGapNote, StringComparison.Ordinal);
+        Assert.Equal("orders", Assert.Single(await StoredAsync(store, 91301, ct, "instance_cloud_metrics")).Source);
+    });
+
+    [Fact]
+    public Task AManagedInstance_StoresItsMegabytesAsBytes_AndMoreThanFiftyDatabasesAreNoted() => WithStoreAsync(async (store, ct) =>
+    {
+        var handler = new FakeHandler(url => url.Contains("metricDefinitions", StringComparison.Ordinal)
+            ? Offered("storage_space_used_mb") : Json(Metric("storage_space_used_mb", (At(4), "2"))));
+        await Ingestor(store, handler, new FakeCredential(), Now).IngestAsync(
+            91302, "orders-mi", ManagedInstanceHost, ManagedInstanceId, ct, InstanceCloudMetricsCollector.Instance);
+        Assert.Equal([("orders-mi", "storage_space_used_mb", 2097152d, "bytes")], await StoredAsync(store, 91302, ct, "instance_cloud_metrics"));
+
+        var many = new FakeHandler(url => url.Contains("/databases?", StringComparison.Ordinal)
+            ? Databases(Enumerable.Range(1, 51).Select(i => $"db{i:00}").ToArray())
+            : url.Contains("metricDefinitions", StringComparison.Ordinal) ? Offered("cpu_percent") : Json(Metric("cpu_percent", (At(4), "20"))));
+        var run = await RunSqlAsync(Ingestor(store, many, new FakeCredential(), Now), ct);
+        Assert.Equal(50, run.Rows);
+        Assert.Contains("51", run.ReadGapNote, StringComparison.Ordinal);
+        Assert.DoesNotContain(many.Urls, u => u.Contains("db51", StringComparison.Ordinal));
+    });
 
     [Fact]
     public void Parse_KeepsTheNewestUsablePoint_AndDropsBadValuesAndFailedMetrics()

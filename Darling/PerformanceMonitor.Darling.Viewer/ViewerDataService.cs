@@ -96,6 +96,9 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// <summary>Google Cloud SQL for SQL Server, from <c>servers.is_cloud_sql</c> (V411, #13192). NULL, an older store and a failed read are false.</summary>
     public bool IsCloudSql { get; set; }
 
+    /// <summary>An Azure SQL logical server or managed instance (#13243), known by its host. Its cloud data needs <see cref="HasAzureResourceId"/>.</summary>
+    public bool IsAzureSql => !IsPostgres && AzureResourceSettings.IsAzureSqlServerName(ServerName);
+
     /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
     /// the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
     public string SidebarDetail => SameMachineAs.Count == 0

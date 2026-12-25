@@ -969,15 +969,15 @@ public partial class ViewerServerTab
     }
 
     private static string AzureServiceNoun(DarlingServer server) =>
-        server.IsHorizonDb ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
+        server.IsAzureSql ? "Azure SQL server or managed instance" : server.IsHorizonDb ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
 
     /// <summary>The empty Instance Signals note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureResourceIdNote(DarlingServer server, int rowCount) =>
-        rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
+        rowCount > 0 || !(server.IsAzurePostgres || server.IsAzureSql) || server.HasAzureResourceId
             ? null
             : new PanelNoteText(
                 "No signals: this server's Azure resource id is not set.",
-                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its storage, I/O and connection "
+                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its storage, I/O and {(server.IsAzureSql ? "CPU" : "connection")} "
                 + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
     /// <summary>The empty Instance Signals or Instance Events note of a Google server with no resource name stored (#13213), whose collector
@@ -1000,6 +1000,15 @@ public partial class ViewerServerTab
                 "No instances: this server's Google resource name is not set.",
                 "Its instances and maintenance are not read from Google Cloud. "
                 + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
+
+    /// <summary>The empty instances note of an Azure SQL server with no resource id stored (#13243). Null for any other server.</summary>
+    internal static PanelNoteText? AzureInstancesIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzureSql || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No instances: this server's Azure resource id is not set.",
+                "Its databases, or the managed instance, are not read from Azure. "
+                + "Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
     /// <summary>The empty Deadlocks, Log Events or Captured Plans note of a Google server with no resource name stored (#13228), whose server
     /// log is not read. Null for any other server.</summary>
@@ -1026,7 +1035,7 @@ public partial class ViewerServerTab
 
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
-        rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
+        rowCount > 0 || !(server.IsAzurePostgres || server.IsAzureSql) || server.HasAzureResourceId
             ? null
             : new PanelNoteText(
                 "No events: this server's Azure resource id is not set.",

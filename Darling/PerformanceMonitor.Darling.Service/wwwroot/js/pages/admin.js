@@ -461,7 +461,7 @@ export const EDIT_FIELDS = [
   /* #5452: PostgreSQL only, like port. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
      not here: it is write-only, read from its own box at Save, never held in the form's values. */
   { key: "aws_role_arn", label: "AWS role ARN" },
-  /* #12299: PostgreSQL on Azure only. The ARM id of the flexible server or HorizonDB cluster, whose subscription the service's darling.json must list. A blank box
+  /* #12299, #13243: the ARM id of an Azure server of either engine, whose subscription the service's darling.json must list. A blank box
      with a stored id removes it (sent as null), because the box shows the stored id and a cleared box means "remove". */
   { key: "azure_resource_id", label: "Azure resource id" },
   /* #13213: PostgreSQL on Cloud SQL or AlloyDB only. A cleared box over a stored name removes it (sent as null), as the Azure id does. */
@@ -571,7 +571,7 @@ export function normalizeEdit(values, engine) {
     monthly_cost_usd: cost === "" ? 0 : /^(\d+\.?\d*|\.\d+)$/.test(cost) ? Number(cost) : NaN,
     /* A blank box is "no role typed" (null): it keeps the stored role, it never removes it. */
     aws_role_arn: postgres ? trim(v.aws_role_arn) || null : null,
-    azure_resource_id: postgres ? trim(v.azure_resource_id) : "",
+    azure_resource_id: trim(v.azure_resource_id),
     google_resource_name: trim(v.google_resource_name),
     patroni_urls: postgres ? trim(v.patroni_urls) : "",
   };
@@ -665,7 +665,7 @@ export function buildEditBody(original, values, token, password, externalId) {
     if ((key === "username" && switched) || !sameValue(key, was[key], value)) body[key] = value;
   }
   if (typeof password === "string" && password !== "" && storesSecret(next.auth)) body.password = password;
-  if (postgres && next.azure_resource_id !== asText(was.azure_resource_id)) {
+  if (next.azure_resource_id !== asText(was.azure_resource_id)) {
     /* #12299: a typed id that differs is sent; a cleared box over a stored id sends null, which removes it. */
     body.azure_resource_id = next.azure_resource_id === "" ? null : next.azure_resource_id;
   }
@@ -1150,7 +1150,19 @@ function formNode(f) {
       ...KEEP_FROM_PASSWORD_MANAGERS,
     }).row,
   ];
-  if (!postgres) rows.push(...googleRows);
+  /* #12299: the box buildEditBody reads. A cleared box over a stored id sends null. */
+  const azureRows = [
+    el("h4", { class: "section-title", text: postgres ? "Azure Database for PostgreSQL or HorizonDB, optional" : "Azure SQL, optional" }),
+    textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", {
+      autocomplete: "off",
+      ...(postgres ? {} : {
+        title: "The resource id of the Azure SQL server or managed instance: /subscriptions/{subscription id}/resourceGroups/{group}/providers/Microsoft.Sql/"
+          + "servers/{name}, or managedInstances/{name}. Its subscription must be listed in azureMonitor.allowedAzureSubscriptions in darling.json.",
+      }),
+      ...KEEP_FROM_PASSWORD_MANAGERS,
+    }).row,
+  ];
+  if (!postgres) rows.push(...azureRows, ...googleRows);
   if (postgres) {
     rows.push(
       el("h4", { class: "section-title", text: "Amazon RDS or Aurora, optional" }),
@@ -1158,9 +1170,7 @@ function formNode(f) {
       checkRow(f, "aws_remove_role", "Remove AWS role"),
       externalIdRow,
       checkRow(f, "aws_clear_external_id", "Clear external ID"),
-      /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
-      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL or HorizonDB, optional" }),
-      textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
+      ...azureRows,
       ...googleRows,
       el("h4", { class: "section-title", text: "Patroni (optional)" }),
       textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
