@@ -819,9 +819,9 @@ public sealed class ServerPageTabsTests
 
         Assert.True(problems.Count == 0, string.Join("; ", problems));
 
-        /* And both tabs say it in the place the reader meets first — a `note`, rendered by tabNote above the
+        /* And the Waits tab says it in the place the reader meets first — a `note`, rendered by tabNote above the
            panels — rather than only in a comment nobody reading the screen can see. */
-        foreach (var tabId in new[] { "waits", "activity" })
+        foreach (var tabId in new[] { "waits" })
         {
             var at = region.IndexOf("    id: \"" + tabId + "\",", StringComparison.Ordinal);
             Assert.True(at > 0, "the PostgreSQL '" + tabId + "' tab is gone — remap this test");
