@@ -391,7 +391,7 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
     internal const int InstanceEventLimit = 20;
 
     /// <summary>
-    /// The period's Aurora and RDS control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
+    /// The period's Aurora, RDS and Azure control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
     /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree. Each list is oldest first, and a server with no
     /// event has no entry. Events of kind <c>other</c> are left out, since RDS emits routine ones daily (the automated backup) and
     /// would make every RDS server with backups non-quiet. The tool keeps them, labelled.
