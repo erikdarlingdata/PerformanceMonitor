@@ -228,6 +228,19 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>
+    /// #13180: for an <c>empty</c> answer that names what the window recorded, where <see cref="EmptyAsync"/>'s "nothing was recorded" would be false:
+    /// the sentence on what is not known after the newest collection, and that collection. Both null unless the server is offline as of the window end.
+    /// </summary>
+    internal static async Task<(string? Sentence, DateTime? Newest)> NothingAfterAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        return lead is null || newest is not { } at
+            ? (lead, null)
+            : ($"The server is offline, and nothing after its last collection at {at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC is known.", newest);
+    }
+
+    /// <summary>
     /// #7459: <see cref="EmptyAsync"/> for a read whose own answer to a window nobody looked at is already <c>unavailable</c>. On an offline server the
     /// reason is known, so the offline answer replaces it whichever of the two words the read chose. Judged as of the window end, so a window inside
     /// collected history keeps the read's own answer.
