@@ -44,11 +44,11 @@ public static partial class PgTargetAdvice
             "get_analysis_facts source=pg_memory carries every term in bytes.",
         Remediation:
             "Decide which term to shrink, and name what it costs. Raising work_mem globally is the classic overcommit path: " +
-            "it multiplies by max_connections and by parallel workers, so set it per role or per session for the sorts " +
+            "it multiplies by the open sessions and by parallel workers, so set it per role or per session for the sorts " +
             "that need it and keep the global value modest, the counter-objective is that a smaller global work_mem spills " +
-            "more sorts and hashes to temp files (pg_temp). Fewer max_connections behind a pooler shrinks the same term " +
+            "more sorts and hashes to temp files (pg_temp). Fewer open sessions behind a pooler shrink the same term " +
             "directly: the counter-objective is that arrivals above the pool queue in the application. A smaller " +
-            "shared_buffers shrinks the fixed term: the counter-objective is cache hits handed to the OS page cache. On a " +
+            "shared_buffers shrinks the fixed term: outside Aurora, the counter-objective is cache hits handed to the OS page cache. On a " +
             "Serverless instance size the sum to the MINIMUM capacity it scales down to, because that is the box the " +
             "configuration must fit when the instance is smallest.");
 
@@ -139,7 +139,7 @@ public static partial class PgTargetAdvice
                 + coFire
                 + EffectiveCacheSentence(sum, totalMin)
                 + SamplesSentence(sum),
-            Remediation = RemediationFor(sum, serverless, pressureFired, spillFired),
+            Remediation = RemediationFor(sum, factsByKey, observed, serverless, pressureFired, spillFired),
         };
     }
 
@@ -216,7 +216,7 @@ public static partial class PgTargetAdvice
         return $" ({Num(withMemory)} of {Num(samples)} pg_cpu_utilization samples in the window carried memory columns{ageClause}.)";
     }
 
-    private static string RemediationFor(Fact sum, bool serverless, bool pressureFired, bool spillFired)
+    private static string RemediationFor(Fact sum, IReadOnlyDictionary<string, Fact> factsByKey, bool observed, bool serverless, bool pressureFired, bool spillFired)
     {
         var wm = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryWorkMemBytesKey);
         var mc = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryMaxConnectionsKey);
@@ -231,13 +231,25 @@ public static partial class PgTargetAdvice
             ? " On this Serverless instance size the sum to the MINIMUM capacity it scales down to (the box the configuration must fit when the instance is smallest), or raise the minimum capacity, at cost for every hour it is provisioned."
             : string.Empty;
 
-        return $"Raising work_mem globally is the classic overcommit path: at {KnobBytes(wm)} it multiplies by max_connections {Num(mc)} and by parallel workers. " +
+        /* #13198: a sum graded at the sessions seen moves with max_connections only when the peak reached it. */
+        var peak = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryPeakBackendsKey);
+        var bySessions = observed && peak < mc;
+        var isAurora = (KnobMeta(KnobFact(factsByKey, PgTargetFactKeys.ConfigSharedBuffers), "not_applicable_on_aurora") ?? 0) > 0;
+
+        return $"Raising work_mem globally is the classic overcommit path: at {KnobBytes(wm)} it multiplies by " +
+               (bySessions ? $"the {Num(peak)} sessions seen" : $"max_connections {Num(mc)}") + " and by parallel workers. " +
                "Set it per role or per session for the sorts that need it and keep the global value modest: the counter-objective is that a smaller global work_mem spills more sorts and hashes to temp files (pg_temp). " +
-               $"Fewer max_connections behind a pooler shrinks the same term directly: the counter-objective is that arrivals above the pool queue in the application. " +
+               (bySessions
+                   ? "A pooler that lowers the number of open sessions shrinks the same term: the counter-objective is that arrivals above the pool queue in the application. " +
+                     $"Lowering max_connections alone does not change this figure unless it goes below the {Num(peak)} sessions seen. "
+                   : "Fewer max_connections behind a pooler shrinks the same term directly: the counter-objective is that arrivals above the pool queue in the application. ") +
                /* Aurora Serverless ignores a custom shared_buffers. A provisioned instance uses it. */
                (serverless
                    ? $"Aurora Serverless sets shared_buffers ({KnobBytes(sb)} now) from its capacity and ignores a custom value, so that term is not one to shrink."
-                   : $"A smaller shared_buffers ({KnobBytes(sb)} now) shrinks the fixed term: the counter-objective is cache hits handed to the OS page cache.") +
+                   : $"A smaller shared_buffers ({KnobBytes(sb)} now) shrinks the fixed term: the counter-objective is " +
+                     (isAurora
+                         ? "more reads from storage, because Aurora does not cache table data in the operating system."
+                         : "cache hits handed to the OS page cache.")) +
                spillCaveat + pressureCaveat + serverlessClause;
     }
 

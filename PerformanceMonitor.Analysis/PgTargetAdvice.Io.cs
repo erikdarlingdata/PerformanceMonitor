@@ -168,7 +168,7 @@ public static partial class PgTargetAdvice
               "cache; get_pg_io_stats shows whether the reads are client backends (the workload) or autovacuum and bulk reads " +
               "(maintenance, which can be scheduled); get_pg_buffer_usage shows what shared_buffers holds instead. If the " +
               "buffer-cache-pressure finding fired, shared_buffers is the knob: larger costs the instance memory that work_mem " +
-              "and the OS cache no longer get, and on Aurora is sized by the instance class. Latency alone is not a reason to " +
+              "no longer gets, and on Aurora is sized by the instance class. Latency alone is not a reason to " +
               "scale the instance; latency with cache pressure and a named statement is."
             : "Fewer reads first, faster reads second. get_pg_top_queries ordered by shared_blks_read names the statements whose " +
               "working set missed the cache; get_pg_io_stats separates client-backend reads (the workload) from autovacuum and " +
