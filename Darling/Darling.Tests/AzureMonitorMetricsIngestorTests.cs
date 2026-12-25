@@ -167,6 +167,32 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
             rows.Select(r => (r.MetricName, r.MetricValue, r.MetricTime)).OrderBy(r => r.MetricName, StringComparer.Ordinal));
     }
 
+    private sealed class NeverAnswersHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
+    [Fact]
+    public async Task AnEndpointThatNeverAnswers_EndsTheRequestAsATimeout()
+    {
+        using var http = new HttpClient(new NeverAnswersHandler());
+        var client = new AzureMonitorClient(http, () => new FakeCredential(), TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAsync<AzureMonitorTimeoutException>(() => client.GetMetricsAsync(
+            "token", "/subscriptions/x", "iops", DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(5), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void AMalformedCpuAnswer_Throws_WithoutQuotingIt()
+    {
+        var fault = Assert.Throws<InvalidOperationException>(() => AzureMonitorCpuIngestor.Parse("zq-secret-text", DateTime.UnixEpoch, DateTime.UnixEpoch.AddDays(1)));
+        Assert.DoesNotContain("zq", fault.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AMalformedAnswer_Throws_WithoutQuotingIt()
     {

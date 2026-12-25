@@ -162,7 +162,7 @@ Two analysis findings watch the sessions of a PostgreSQL 14 or later server.
 
 `get_pg_capacity_forecast` says when a server runs out of disk, transaction IDs, MultiXacts, sequence values or connections. It also gives each database's growth and its size in 90 days. A date is a UTC day, at most 365 days ahead. When there is no date, the answer says why. Disk dates on a self-hosted server need the `system_stats` extension. On Azure Database for PostgreSQL they need the server's Azure resource id, and the date is the day the server goes read-only (95 percent used or under 5 GiB free, whichever comes first). Aurora storage grows by itself, so an Aurora server has no disk date.
 
-Once a day the service stores the result for each PostgreSQL server. The fleet card shows the soonest stored date. It does not change the server's health band. The daily report lists dates within 90 days. The finding `PG_DISK_FULL_FORECAST` warns at 30 days before a volume is full and is critical at 7. It stays silent when the volume is already low, because another finding covers that.
+Once a day the service stores the result for each PostgreSQL server. The fleet card shows the soonest stored date. It does not change the server's health band. The daily report lists dates within 90 days. The finding `PG_DISK_FULL_FORECAST` warns at 30 days before a volume is full and is critical at 7. It stays silent when the volume is already low, because another finding covers that. An Azure server has no such finding, so there it warns until the storage reaches its read-only point.
 
 ## What it does not do yet
 

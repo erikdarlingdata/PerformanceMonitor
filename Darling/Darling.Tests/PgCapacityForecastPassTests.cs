@@ -57,6 +57,16 @@ public sealed class PgCapacityForecastPassTests
         Assert.Null(PgTargetDiskForecastFinding.ToFact(Disk(null, usedGiB: 50), 1));
     }
 
+    /// <summary>No finding reads Azure's current storage level, so the forecast is the only one there is until the server goes read-only.</summary>
+    [Fact]
+    public void TheDiskForecastFinding_StaysOnForAzureStorage_WhenItIsLow()
+    {
+        var disk = Disk(5, usedGiB: 95);
+        var azure = disk with { Volumes = [disk.Volumes[0] with { Name = PgTargetAdvice.AzureStorageName + " (srv)" }] };
+
+        Assert.Equal(1.0, PgTargetScorer.ScoreBase(PgTargetDiskForecastFinding.ToFact(azure, 1)!), 3);
+    }
+
     [Fact]
     public async Task OneFailingServer_DoesNotStopTheOthers_AndOnlyItIsRetried()
     {
