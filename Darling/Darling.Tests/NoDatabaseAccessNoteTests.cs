@@ -137,14 +137,14 @@ public sealed class NoDatabaseAccessNoteTests
     [Fact]
     public void ConnectionTestWarning_GivesTheCountAndTheUserToAdd()
     {
-        Assert.Null(MonitoringGrantScript.DescribeNoUserDatabases(0, "pm", awsRds: true));
+        Assert.Null(MonitoringGrantScript.DescribeNoUserDatabases(0, "pm", GrantPlatform.AwsRds));
 
-        var box = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", awsRds: false)!;
+        var box = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", GrantPlatform.SqlServer)!;
         Assert.Contains("3 online user databases", box);
         Assert.Contains("give [pm] a user in each of them", box);
         Assert.Contains("CONNECT ANY DATABASE", box);
 
-        var rds = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", awsRds: true)!;
+        var rds = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", GrantPlatform.AwsRds)!;
         Assert.Contains("give [pm] a user in each of them", rds);
         Assert.Contains("Amazon RDS has no CONNECT ANY DATABASE", rds);
     }

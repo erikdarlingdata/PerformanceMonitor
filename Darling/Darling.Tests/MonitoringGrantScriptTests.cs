@@ -310,7 +310,7 @@ public sealed class MonitoringGrantScriptTests
     /* #6889: Amazon RDS for SQL Server has no sysadmin and refuses CONNECT ANY DATABASE, ALTER SETTINGS and eight msdb grants to its
        master user. The RDS form leaves those out and gives the login a user in each user database instead. */
     private static string RdsScript(bool finOps = false) => MonitoringGrantScript.Build(
-        MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps, azureSqlDatabase: false, serverLabel: "db1.abc.us-east-1.rds.amazonaws.com", awsRds: true);
+        MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor")), finOps, azureSqlDatabase: false, serverLabel: "db1.abc.us-east-1.rds.amazonaws.com", platform: GrantPlatform.AwsRds);
 
     private static string[] StatementLines(string script) =>
         script.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("GRANT ", StringComparison.Ordinal)).ToArray();
@@ -453,7 +453,7 @@ public sealed class MonitoringGrantScriptTests
         var principal = MonitoringGrantScript.ChoosePrincipal(Inputs("sql", "pm_monitor"));
         Assert.Equal(
             MonitoringGrantScript.Build(principal, finOps: true, azureSqlDatabase: true),
-            MonitoringGrantScript.Build(principal, finOps: true, azureSqlDatabase: true, awsRds: true));
+            MonitoringGrantScript.Build(principal, finOps: true, azureSqlDatabase: true, platform: GrantPlatform.AwsRds));
     }
 
     [Theory]
@@ -520,6 +520,61 @@ public sealed class MonitoringGrantScriptTests
         Assert.Contains("GRANT CONNECT ANY DATABASE TO [pm_monitor];", plain);
         Assert.DoesNotContain("rdsadmin", plain);
         Assert.Contains("--rds", DarlingCliCommands.GrantScriptUsageText());
+    }
+
+    /* #13192: the sqlserver login of a Cloud SQL instance can give four server grants, each only AS CustomerDbRootRole, and no user in msdb. */
+    [Theory]
+    [InlineData(true, "--host", "203.0.113.10", "--cloudsql")]
+    [InlineData(true, "--host", "a1b2.c3d4.us-east1.sql.goog")]
+    [InlineData(false, "--host", "203.0.113.10")]
+    public async Task Verb_PrintsTheCloudSqlForm_ForTheFlagOrAGoogHost(bool cloudSql, params string[] host)
+    {
+        var output = new StringWriter();
+        Assert.Equal(0, await DarlingCliCommands.GrantScriptAsync(
+            [.. host, "--auth", "sql", "--username", "pm_monitor", "--finops"], output, new StringWriter(), TestContext.Current.CancellationToken,
+            readServiceAccount: () => null, machineName: "SQLHOST01", domainName: "CORP"));
+        var script = output.ToString();
+        var grants = StatementLines(script);
+
+        if (!cloudSql)
+        {
+            Assert.DoesNotContain("CustomerDbRootRole", script);
+            Assert.Contains("GRANT CONNECT ANY DATABASE TO [pm_monitor];", grants);
+            return;
+        }
+
+        Assert.Equal(
+            new[] { "VIEW SERVER STATE", "VIEW ANY DEFINITION", "ALTER ANY EVENT SESSION", "ALTER TRACE" }
+                .Select(p => "GRANT " + p + " TO [pm_monitor] AS CustomerDbRootRole;"),
+            grants);
+        Assert.DoesNotContain("[msdb]", script);
+        Assert.DoesNotContain("sp_configure", script);
+        Assert.DoesNotContain("sysadmin", script);
+        Assert.Contains("d.name <> N'gcloud_cloudsqladmin'", script);
+        Assert.Contains("CREATE USER ", script);
+        Assert.Contains("GRANT VIEW DATABASE STATE TO ", script);
+    }
+
+    [Fact]
+    public async Task ConnectionTest_OnCloudSql_AsksOnlyForGrantsThatCanBeGiven_AndForAUserInEachDatabase()
+    {
+        /* Three grants asked for: the first is missing, and two databases have no user for the login. */
+        var connection = new FakeGrantConnection(new System.Collections.Generic.List<string>(), text =>
+        {
+            Assert.DoesNotContain("CONNECT ANY DATABASE", text);
+            var table = AllHeld();
+            table.Columns.RemoveAt(0);
+            table.Rows[0][0] = 0;
+            table.Rows[0]["no_user_dbs"] = 2L;
+            return table;
+        });
+        var note = await DarlingServerConnector.ProbeMissingGrantsAsync("x", false, null, default, _ => connection, isCloudSql: true);
+
+        Assert.NotNull(note);
+        Assert.Contains("GRANT VIEW SERVER STATE TO [pm_monitor] AS CustomerDbRootRole;", note);
+        Assert.DoesNotContain("GRANT CONNECT ANY DATABASE", note);
+        Assert.Contains("--cloudsql", note);
+        Assert.Contains("[pm_monitor] a user", note);
     }
 
     [Fact]

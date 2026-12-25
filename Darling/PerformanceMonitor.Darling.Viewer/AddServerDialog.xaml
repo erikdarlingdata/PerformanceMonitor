@@ -64,7 +64,7 @@
 
         <!-- Server Name -->
         <TextBlock Grid.Row="3" Text="Server Name / Address" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <TextBox Grid.Row="4" x:Name="ServerNameBox" Margin="0,0,0,12"/>
+        <TextBox Grid.Row="4" x:Name="ServerNameBox" Margin="0,0,0,12" TextChanged="ServerNameBox_TextChanged"/>
 
         <!-- Display Name -->
         <TextBlock Grid.Row="5" Text="Display Name (optional)" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
@@ -264,9 +264,14 @@
                 <Button x:Name="CopyGrantScriptButton" Content="Copy _grant script" Width="130" Height="30" Margin="8,0,0,0"
                         Click="CopyGrantScriptButton_Click" DockPanel.Dock="Left"
                         ToolTip="Copies the T-SQL that creates the monitoring login and grants what Darling needs on this server. Safe to run twice."/>
-                <CheckBox x:Name="GrantScriptFinOpsCheck" Content="FinOps" VerticalAlignment="Center" Margin="8,0,0,0" DockPanel.Dock="Left"
-                          Foreground="{DynamicResource ForegroundBrush}"
-                          ToolTip="Also grant what the FinOps Index Analysis tab needs in each user database."/>
+                <StackPanel VerticalAlignment="Center" Margin="8,0,0,0" DockPanel.Dock="Left">
+                    <CheckBox x:Name="GrantScriptFinOpsCheck" Content="FinOps"
+                              Foreground="{DynamicResource ForegroundBrush}"
+                              ToolTip="Also grant what the FinOps Index Analysis tab needs in each user database."/>
+                    <CheckBox x:Name="GrantScriptCloudSqlCheck" Content="Cloud SQL" Margin="0,2,0,0"
+                              Foreground="{DynamicResource ForegroundBrush}"
+                              ToolTip="Copy the grant script for Google Cloud SQL for SQL Server. The connection test checks this box when it finds Cloud SQL."/>
+                </StackPanel>
             </DockPanel>
             <!-- #6823: Save and Cancel sit on their own row. They shared the DockPanel above with the three tool
                  controls, whose widths add up to more than the 450 px dialog, and a DockPanel clips its last

@@ -352,6 +352,32 @@ PerformanceMonitor.Darling.Service.exe --grant-script --host sql.example.com --r
 
 The connection test on an RDS target does not report `CONNECT ANY DATABASE` as missing. It does count the online user databases the login cannot enter and names the `CREATE USER` statement that fixes them, so after you create a database, re-run the connection test (or the script) rather than waiting for an empty Query Store read.
 
+### Google Cloud SQL for SQL Server
+
+Google gives you the `sqlserver` login. It can grant some server permissions, but only with `AS CustomerDbRootRole` at the end of the statement. These are the results on a Cloud SQL instance with SQL Server 2022 Standard, run as `sqlserver`:
+
+| Statement | On Cloud SQL |
+|---|---|
+| `CREATE LOGIN`, and `CREATE USER` in a user database | Works |
+| `GRANT VIEW SERVER STATE`, `VIEW ANY DEFINITION`, `ALTER ANY EVENT SESSION`, `ALTER TRACE` | Works with `AS CustomerDbRootRole`. Without it: "Grantor does not have GRANT permission." |
+| `GRANT CONNECT ANY DATABASE`, `GRANT ALTER SETTINGS` | Refused |
+| `CREATE USER` in msdb | Refused |
+
+The Cloud SQL form of the script has the four grants that work. It also creates a user for the login in each current user database, and it skips `gcloud_cloudsqladmin`. Run the script again after you create a database, because the login has no user in the new one.
+
+Run the script as the `sqlserver` login. `--grant-script` prints this form for a `*.sql.goog` host, and for a registered server that the service already found to be Cloud SQL. If you add the server by IP address, use `--cloudsql`:
+
+```
+PerformanceMonitor.Darling.Service.exe --grant-script --host 203.0.113.10 --cloudsql --auth sql --username pm_monitor
+```
+
+In the Add Server dialog, select **Cloud SQL** next to **Copy grant script**. The dialog selects it for you when the host ends in `.sql.goog` or when the connection test finds Cloud SQL.
+
+These do not work on Cloud SQL:
+
+- **Blocked process reports.** They need `blocked process threshold (s)`, which is 0 there, and Google has no database flag for it. The `dmv_blocking_snapshot` collector still collects blocking.
+- **SQL Agent status, running jobs, job history and Agent alerts.** Cloud SQL refuses the msdb user and grants that they need.
+
 ### PostgreSQL targets (Darling)
 
 Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants above do not apply to a PostgreSQL target. A PostgreSQL target needs these:

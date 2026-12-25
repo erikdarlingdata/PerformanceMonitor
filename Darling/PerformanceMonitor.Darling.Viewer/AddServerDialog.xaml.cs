@@ -44,6 +44,9 @@ public partial class AddServerDialog : Window
 
     private bool _testInFlight;
 
+    /* True while the dialog, not the user, checked the Cloud SQL box, so a new server name clears it. */
+    private bool _cloudSqlSetByDialog;
+
     /// <summary>The display name of the server that was saved (for the caller's status message), or null when cancelled.</summary>
     public string? SavedDisplayName { get; private set; }
 
@@ -1099,6 +1102,10 @@ public partial class AddServerDialog : Window
                 requestedBy: "viewer");
 
             StatusText.Text = DescribeTestResult(result);
+            if (result?.Status == ViewerDataService.StatusSucceeded && string.Equals(ServerNameBox.Text.Trim(), row.Host, StringComparison.Ordinal))
+            {
+                ApplyProbedPlatform(result.ResultJson);
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -1122,6 +1129,57 @@ public partial class AddServerDialog : Window
             SaveButton.IsEnabled = writable;
         }
     }
+
+    private void ServerNameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (MonitoringGrantScript.IsCloudSqlHost(ServerNameBox.Text))
+        {
+            CheckCloudSql();
+        }
+        else if (_cloudSqlSetByDialog)
+        {
+            GrantScriptCloudSqlCheck.IsChecked = false;
+            _cloudSqlSetByDialog = false;
+        }
+    }
+
+    private void CheckCloudSql()
+    {
+        if (GrantScriptCloudSqlCheck.IsChecked != true)
+        {
+            GrantScriptCloudSqlCheck.IsChecked = true;
+            _cloudSqlSetByDialog = true;
+        }
+    }
+
+    /// <summary>#13192: checks the Cloud SQL box when a successful connection test found Google Cloud SQL.</summary>
+    internal void ApplyProbedPlatform(string? resultJson)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson))
+        {
+            return;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("isCloudSql", out var cloudSql)
+                && cloudSql.ValueKind == JsonValueKind.True)
+            {
+                CheckCloudSql();
+            }
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    /// <summary>The platform the copied script is for: the Cloud SQL box, else what the host name says.</summary>
+    internal GrantPlatform GrantScriptPlatform() =>
+        GrantScriptCloudSqlCheck.IsChecked == true
+            ? GrantPlatform.CloudSql
+            : MonitoringGrantScript.IsAwsRdsHost(ServerNameBox.Text) ? GrantPlatform.AwsRds : GrantPlatform.SqlServer;
 
     /// <summary>Turns a polled <c>test_connect</c> result into a one-line status: the probed facts on success,
     /// the service's error on failure, or a still-running note on timeout.</summary>
@@ -1274,18 +1332,19 @@ public partial class AddServerDialog : Window
         var principal = MonitoringGrantScript.ChoosePrincipal(new GrantPrincipalInputs(
             auth, username, host, serviceAccount, Environment.MachineName, Environment.UserDomainName,
             ServiceNotOnThisMachine: serviceAccount is null));
-        /* #6889: an Amazon RDS host gets the RDS form (no sysadmin there, and a user in each database instead of CONNECT ANY DATABASE). */
         var isAzure = MonitoringGrantScript.IsAzureSqlDatabaseHost(host);
-        var isRds = !isAzure && MonitoringGrantScript.IsAwsRdsHost(host);
+        var platform = isAzure ? GrantPlatform.SqlServer : GrantScriptPlatform();
         var script = MonitoringGrantScript.Build(
-            principal, GrantScriptFinOpsCheck.IsChecked == true, isAzure, host, awsRds: isRds);
+            principal, GrantScriptFinOpsCheck.IsChecked == true, isAzure, host, platform: platform);
         /* The shared guard: another process can hold the clipboard, and the operator can click again. */
         StatusText.Text = !PerformanceMonitor.Ui.ClipboardText.TrySetText(script)
             ? "Could not reach the clipboard. Try again."
             : principal.IsPlaceholder
                 ? $"Copied the grant script with a placeholder account ({principal.Name}): the service is not on this machine, so its account is a guess. "
                     + "Replace it, or run PerformanceMonitor.Darling.Service.exe --grant-script --host <host> on the service's machine for the real one."
-                : isRds
+                : platform == GrantPlatform.CloudSql
+                    ? $"Copied the Cloud SQL grant script for {principal.Name}. Review it, then run it on {host} as the sqlserver login."
+                : platform == GrantPlatform.AwsRds
                     ? $"Copied the Amazon RDS grant script for {principal.Name}. Review it, then run it on {host} as the RDS master user."
                     : $"Copied the grant script for {principal.Name}. Review it, then run it on {host} as a sysadmin.";
     }
