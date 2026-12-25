@@ -112,9 +112,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_AnEmptySource_LeavesTheDaysRawHoldsToBackfillRollups()
-        => RunLiveAsync("heal bound", async (connection, ct) =>
+        => RunLiveAsync("heal bound", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             await InsertRowAsync(connection, D0.AddDays(100).AddHours(6).AddMinutes(45), 6000, ct, intervalN: 1100, firstExecution: D0.AddDays(100).AddHours(6).AddMinutes(30));
             await RefreshLegacyAsync(connection, D0.AddDays(100), D0.AddDays(101), ct);
             await RefreshCorrectedAsync(connection, D0.AddDays(100), D0.AddDays(101), ct);
@@ -161,9 +160,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFrozenStore_StaysFrozen_WhenTheMilestoneSlips()
-        => RunLiveAsync("freeze latch", async (connection, ct) =>
+        => RunLiveAsync("freeze latch", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
@@ -193,9 +191,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_ARebuiltCorrectedDaily_HealsAboveTheFloorFromTheLegacyDaily()
-        => RunLiveAsync("heal above the floor", async (connection, ct) =>
+        => RunLiveAsync("heal above the floor", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
@@ -271,9 +268,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_TheHealRefreshesNoDayTheSourceDropped_AndWritesAShortDayBack()
-        => RunLiveAsync("heal past the source floor", async (connection, ct) =>
+        => RunLiveAsync("heal past the source floor", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             await InsertServerRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ServerId - 1, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -328,9 +324,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task OnAFrozenStore_TheHealCut_IsFollowedByTheBoundaryDaysRewrite_WhenItsRowCountStillMatches()
-        => RunLiveAsync("heal cut keeps the row count", async (connection, ct) =>
+        => RunLiveAsync("heal cut keeps the row count", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             await InsertRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -374,9 +369,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ABoundaryDayWithTheRowCountAndSmallerSums_IsRewrittenOnce_WhileTheBoundaryStays()
-        => RunLiveAsync("boundary day with partial sums", async (connection, ct) =>
+        => RunLiveAsync("boundary day with partial sums", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -409,9 +403,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFrozenStoreWithNoBoundaryKey_RewritesItsBoundaryDay_OnTheDayItsHealCheckWasStamped()
-        => RunLiveAsync("no boundary key, heal stamped today", async (connection, ct) =>
+        => RunLiveAsync("no boundary key, heal stamped today", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -446,9 +439,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AMovedBoundaryDay_KeepsItsCorrectedTotals_OnceTheMarkerNamesARewrittenDay()
-        => RunLiveAsync("moved boundary day keeps corrected totals", async (connection, ct) =>
+        => RunLiveAsync("moved boundary day keeps corrected totals", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
             await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
@@ -480,9 +472,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFirstCopyThatRanOnThisBuild_LeavesAnIntactBoundaryDay_OnItsFirstHeal()
-        => RunLiveAsync("first copy on this build keeps boundary day", async (connection, ct) =>
+        => RunLiveAsync("first copy on this build keeps boundary day", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -508,9 +499,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFrozenStoreWithNoKey_AndALegacyGapAtItsBoundaryDay_NamesTheKey_AndKeepsAMovedBoundaryDayIntact()
-        => RunLiveAsync("legacy gap at the boundary day names the key", async (connection, ct) =>
+        => RunLiveAsync("legacy gap at the boundary day names the key", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
             await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
@@ -547,9 +537,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFrozenStoreWithNoKey_LeavesABoundaryDayAlone_WhenItHoldsAKeyTheLegacyDailyLacks()
-        => RunLiveAsync("boundary day holds a corrected-only key", async (connection, ct) =>
+        => RunLiveAsync("boundary day holds a corrected-only key", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -594,9 +583,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFrozenStoreWithNoKey_AndAnEmptyLegacyDaily_NamesTheKey_AndTakesTheShortcutTheSameDay()
-        => RunLiveAsync("empty legacy daily names the key", async (connection, ct) =>
+        => RunLiveAsync("empty legacy daily names the key", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             await ModelOlderBuildAsync(connection, D0.AddDays(15).AddHours(5), damage: false, ct);
@@ -622,9 +610,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnUnfrozenStoreWithNoKey_NamesNoKey_ForALegacyGapOrAnEmptyLegacyDaily()
-        => RunLiveAsync("unfrozen store names no key", async (connection, ct) =>
+        => RunLiveAsync("unfrozen store names no key", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             await DropLegacyDayAsync(connection, day15, ct);
@@ -646,9 +633,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ACommitThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft()
-        => RunLiveAsync("naming commit clears the stamp", async (connection, ct) =>
+        => RunLiveAsync("naming commit clears the stamp", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day14 = D0.AddDays(14);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
@@ -680,9 +666,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ALastSliceThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft()
-        => RunLiveAsync("naming last slice clears the stamp", async (connection, ct) =>
+        => RunLiveAsync("naming last slice clears the stamp", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day14 = D0.AddDays(14);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
@@ -763,9 +748,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ARetentionDropBeforeTheFirstHealPass_RepairsTheOlderBoundaryDay_AndKeepsTheNewOne()
-        => RunLiveAsync("retention drop before the first heal pass", async (connection, ct) =>
+        => RunLiveAsync("retention drop before the first heal pass", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
@@ -799,9 +783,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ARetentionDropBeforeTheFirstHealPass_LeavesDays15And16Alone_WhenTheOlderFloorWasMidnight()
-        => RunLiveAsync("retention drop with a midnight floor", async (connection, ct) =>
+        => RunLiveAsync("retention drop with a midnight floor", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day14 = D0.AddDays(14);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
@@ -848,9 +831,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AHealCut_KeepsTheCorrectedTotalsOfABoundaryDayItDidNotChange()
-        => RunLiveAsync("heal cut leaves the boundary day", async (connection, ct) =>
+        => RunLiveAsync("heal cut leaves the boundary day", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -897,9 +879,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ABoundaryRewriteACutOwes_IsDoneByTheNextPass_WhenTheBudgetStopsItsCommit()
-        => RunLiveAsync("owed boundary rewrite", async (connection, ct) =>
+        => RunLiveAsync("owed boundary rewrite", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -967,13 +948,13 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// 06:30 interval is seen twice and no invalidation covers it, day 14 is gone from the corrected daily), and a pass whose heal cut is
     /// cancelled before it changes day 15: a second session holds a lock on the corrected daily's materialization that the cut's refresh
     /// waits on, and the budget is cancelled once the copy's session waits for that lock. The marker owes day 15 with the digest the cut
-    /// read before it ran, and day 15 still holds its corrected totals. Returns those totals and the marker.
+    /// read before it ran, and day 15 still holds its corrected totals. Returns those totals and the marker. Runs on a clone of
+    /// <see cref="DeeperLegacyStore"/>.
     /// </summary>
     private static async Task<((long Rows, string Hash) Corrected15, QueryStoreDailyCopyMarker Owing)> OweIntactDay15Async(
         NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger? logger = null, BreakableProxy? proxy = null, NpgsqlConnection? copy = null,
         bool endOldBackend = true)
     {
-        await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
         await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
         await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -1046,7 +1027,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ABudgetCancelThatBreaksTheConnection_StillRecordsTheFailedPass()
-        => RunLiveAsync("budget cancel breaks the connection", async (connection, connectionString, ct) =>
+        => RunLiveAsync("budget cancel breaks the connection", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             await using var proxy = new BreakableProxy(connectionString);
             await using var copy = await proxy.OpenAsync(ct);
@@ -1072,9 +1053,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ABatchOfSeveralDaysCutByTheBudget_IsHalved_AfterTheConnectionBroke()
-        => RunLiveAsync("several-day batch halves after the reopen", async (connection, connectionString, ct) =>
+        => RunLiveAsync("several-day batch halves after the reopen", ServersBelowFloorStore, async (connection, connectionString, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             await DropCorrectedDayAsync(connection, D0.AddDays(8), ct);
             await DropCorrectedDayAsync(connection, D0.AddDays(10), ct);
@@ -1102,9 +1082,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ASlicedOneDayBatchCutByTheBudget_DoublesItsSlices_WhenTheBrokenSessionLetsGoOfTheLockLate()
-        => RunLiveAsync("sliced deferral reopen waits for the lock", async (connection, connectionString, ct) =>
+        => RunLiveAsync("sliced deferral reopen waits for the lock", ServersBelowFloorStore, async (connection, connectionString, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day = D0.AddDays(10);
             await DropCorrectedDayAsync(connection, day, ct);
@@ -1136,9 +1115,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AOneServerDayCutByTheBudget_IsMarkedLong_UnderTheCopysLock_AfterTheConnectionBroke()
-        => RunLiveAsync("one-server deferral writes under the lock", async (connection, connectionString, ct) =>
+        => RunLiveAsync("one-server deferral writes under the lock", ServersBelowFloorStore, async (connection, connectionString, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day = D0.AddDays(8);
             await DropCorrectedDayAsync(connection, day, ct);
@@ -1167,7 +1145,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ABudgetCancelWhoseBrokenSessionKeepsTheCopysLock_LogsOnce_AndStepsNothingDown()
-        => RunLiveAsync("budget cancel, the broken session keeps the lock", async (connection, connectionString, ct) =>
+        => RunLiveAsync("budget cancel, the broken session keeps the lock", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             await using var proxy = new BreakableProxy(connectionString);
             await using var copy = await proxy.OpenAsync(ct);
@@ -1187,9 +1165,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AOneServerDayCutByTheBudget_IsNotMarkedLong_WhenTheBrokenSessionKeepsTheCopysLock()
-        => RunLiveAsync("one-server deferral, the broken session keeps the lock", async (connection, connectionString, ct) =>
+        => RunLiveAsync("one-server deferral, the broken session keeps the lock", ServersBelowFloorStore, async (connection, connectionString, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             await DropCorrectedDayAsync(connection, D0.AddDays(8), ct);
             await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 1 }, ct);
@@ -1506,7 +1483,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnIntactBoundaryDayACancelledCutOwes_KeepsItsCorrectedTotals_WhenTheNextPassCuts()
-        => RunLiveAsync("cancelled cut, next pass cuts", async (connection, connectionString, ct) =>
+        => RunLiveAsync("cancelled cut, next pass cuts", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -1529,7 +1506,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut()
-        => RunLiveAsync("cancelled cut, next pass no cut", async (connection, connectionString, ct) =>
+        => RunLiveAsync("cancelled cut, next pass no cut", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -1556,7 +1533,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnOwedBoundaryDayClearedWithNoRewrite_IsStillRewritten_WhenItIsShortOfTheLegacyDay()
-        => RunLiveAsync("cleared owed day that is short", async (connection, connectionString, ct) =>
+        => RunLiveAsync("cleared owed day that is short", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -1604,7 +1581,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnOwedBoundaryDayWithNoStoredDigest_IsRewrittenFromTheLegacyDaily()
-        => RunLiveAsync("owed day without a digest", async (connection, connectionString, ct) =>
+        => RunLiveAsync("owed day without a digest", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -1628,9 +1605,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AHealCut_KeepsABoundaryDayTheLegacyDailyLacks()
-        => RunLiveAsync("heal cut keeps a corrected-only boundary day", async (connection, ct) =>
+        => RunLiveAsync("heal cut keeps a corrected-only boundary day", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day15 = D0.AddDays(15);
             await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -1661,9 +1637,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AHealCut_KeepsADayBelowTheSourceFloorTheLegacyDailyLacks_AndCutsTheDaysAroundIt()
-        => RunLiveAsync("heal cut keeps a corrected-only day", async (connection, ct) =>
+        => RunLiveAsync("heal cut keeps a corrected-only day", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             var day12 = D0.AddDays(12);
@@ -1704,9 +1679,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AnOwedBoundaryDay_IsHealed_WhenRetentionMovesTheHealsUpperEdgeBeforeItsRewriteCommits()
-        => RunLiveAsync("owed day past a moved heal edge", async (connection, ct) =>
+        => RunLiveAsync("owed day past a moved heal edge", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var day14 = D0.AddDays(14);
             await InsertRowAsync(connection, day14.AddHours(2).AddMinutes(30), 30_014, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(13), D0.AddDays(15), ct);
@@ -1759,9 +1733,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// whose 06:30 interval is seen twice (the legacy daily counts its executions twice, the corrected daily once), and the source and the
     /// raw table lost their rows below day 15 05:00, so day 15 is the boundary day and no day is missing (no cut runs).
     /// </summary>
-    private static async Task FreezeWithBoundaryDay15Async(NpgsqlConnection connection, CancellationToken ct)
+    private static readonly PreparedStore FrozenBoundaryDay15Store = new(DeeperLegacyStore, async (connection, _, ct) =>
     {
-        await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
         var day16 = D0.AddDays(16);
         await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
@@ -1772,7 +1745,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
         Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
         await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
         Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
-    }
+    });
 
     /// <summary>Deletes the corrected daily's row of <paramref name="day"/> whose query hash is md5(<paramref name="seed"/>) and returns how many it deleted.</summary>
     private static async Task<int> TakeCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, string seed, CancellationToken ct)
@@ -1791,9 +1764,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AShortBoundaryDay_KeepsAKeyTheLegacyDailyLacks_WhenItIsRewritten()
-        => RunLiveAsync("short day keeps a corrected-only key", async (connection, ct) =>
+        => RunLiveAsync("short day keeps a corrected-only key", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day15 = D0.AddDays(15);
             await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
             await AddLegacyKeyAsync(connection, day15, ct, "legacyD");
@@ -1818,9 +1790,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AShortBoundaryDayDeferredToTheLongStep_IsStillRewritten_WhenTheEdgeMovesPastIt()
-        => RunLiveAsync("deferred short day rewritten after the edge moves", async (connection, ct) =>
+        => RunLiveAsync("deferred short day rewritten after the edge moves", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
             await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
@@ -1864,9 +1835,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task TheCut_KeepsAMixedDay_ThatHoldsAKeyTheLegacyDailyLacks()
-        => RunLiveAsync("cut keeps a mixed day", async (connection, ct) =>
+        => RunLiveAsync("cut keeps a mixed day", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day13 = D0.AddDays(13);
             var day14 = D0.AddDays(14);
             await AddCorrectedKeyAsync(connection, day14, ct, "onlyC");
@@ -1893,9 +1863,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AHealWhoseCapIsSpent_StopsInTheCheck_CutsNothing_AndTheNextPassFinishes()
-        => RunLiveAsync("check stops on the cap", async (connection, ct) =>
+        => RunLiveAsync("check stops on the cap", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day13 = D0.AddDays(13);
             var legacy13 = await DailyHashAsync(connection, LegacyDaily, day13, day13.AddDays(1), ct);
             await DropCorrectedDayAsync(connection, day13, ct);
@@ -1923,9 +1892,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AHealWhoseBudgetRunsOut_AfterASavedDay_KeepsTheDay_AndCountsNoFailedPass()
-        => RunLiveAsync("check stops on the budget", async (connection, ct) =>
+        => RunLiveAsync("check stops on the budget", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var first = D0.AddDays(-60);
             await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
             var below = await DailyHashAsync(connection, CorrectedDaily, first, D0.AddDays(15), ct);
@@ -1958,9 +1926,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ThePassAfterAHealedBatch_DoesNotStartTheCheckOver()
-        => RunLiveAsync("check kept after a heal", async (connection, ct) =>
+        => RunLiveAsync("check kept after a heal", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day13 = D0.AddDays(13);
             var legacy = await DailyHashAsync(connection, LegacyDaily, day13, day13.AddDays(2), ct);
             await DropCorrectedDayAsync(connection, day13, ct);
@@ -1981,9 +1948,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// <summary>#12895: a day found by a pass that stopped is kept by the cut a later pass runs.</summary>
     [Fact]
     public Task ADayFoundByAStoppedPass_IsKeptByTheCutOfTheNextPass()
-        => RunLiveAsync("found day survives a stop", async (connection, ct) =>
+        => RunLiveAsync("found day survives a stop", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var first = D0.AddDays(-60);
             await AddCorrectedKeyAsync(connection, first, ct, "onlyC");
             var onlyC = await CorrectedKeyValuesAsync(connection, first, "onlyC", ct);
@@ -2002,9 +1968,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task ProgressFromAnotherMaterialization_IsNotUsed()
-        => RunLiveAsync("stale progress not used", async (connection, ct) =>
+        => RunLiveAsync("stale progress not used", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day14 = D0.AddDays(14);
             await AddCorrectedKeyAsync(connection, day14, ct, "onlyC");
             var onlyC = await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct);
@@ -2024,9 +1989,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task AFloorBelowTheSavedNextDay_LowersTheSavedDay()
-        => RunLiveAsync("floor below the saved day", async (connection, ct) =>
+        => RunLiveAsync("floor below the saved day", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
             var saved = (await CheckProgressAsync(connection, ct))!;
@@ -2041,9 +2005,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// progress. One that starts past the checked days leaves it, or the hole walk would restart the check every time.</summary>
     [Fact]
     public Task ASliceRefresh_DropsTheCheckProgress_OnlyWhenItReachesACheckedDay()
-        => RunLiveAsync("slice refresh drops progress", async (connection, ct) =>
+        => RunLiveAsync("slice refresh drops progress", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, capSpent: () => true);
             var saved = (await CheckProgressAsync(connection, ct))!;
@@ -2101,9 +2064,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     [Fact]
     public Task TheCorrectedOnlyDaysRead_MatchesANullModuleNameOnBothSides_AndNotANullAgainstAnEmptyString()
-        => RunLiveAsync("corrected-only days read, null key", async (connection, ct) =>
+        => RunLiveAsync("corrected-only days read, null key", FrozenBoundaryDay15Store, async (connection, ct) =>
         {
-            await FreezeWithBoundaryDay15Async(connection, ct);
             var day14 = D0.AddDays(14);
             var corrected = await MaterializationAsync(connection, CorrectedDaily, ct);
             var legacy = await MaterializationAsync(connection, LegacyDaily, ct);
@@ -2147,7 +2109,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// <summary>
     /// #10637: the older build's store of <see cref="ARetentionDropBeforeTheFirstHealPass_RepairsTheOlderBoundaryDay_AndKeepsTheNewOne"/>:
     /// the older boundary day is day 15 (damaged), day 16 holds one interval seen twice (its corrected rows differ from the legacy
-    /// daily's), the marker has no key. Answers the hashes of the legacy day 15, the damaged day 15 and the corrected day 16.
+    /// daily's), the marker has no key. Answers the hashes of the legacy day 15, the damaged day 15 and the corrected day 16. Runs on a clone
+    /// of <see cref="DeeperLegacyStore"/>, except with <paramref name="chunkDays"/> or <paramref name="extraTwiceSeenDays"/>: those come before the seed, so the store is unseeded.
     /// </summary>
     private static async Task<((long Rows, string Hash) Legacy15, (long Rows, string Hash) Damaged15, (long Rows, string Hash) Corrected16)> OlderBuildWithATwiceSeenDay16Async(
         NpgsqlConnection connection, CancellationToken ct, int? chunkDays = null, int[]? extraTwiceSeenDays = null, int[]? earlyRowDays = null)
@@ -2166,7 +2129,11 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await InsertRowAsync(connection, D0.AddDays(extra).AddHours(6).AddMinutes(45), 30_000 + extra, ct, intervalN: 1000 + extra, firstExecution: D0.AddDays(extra).AddHours(6).AddMinutes(30));
         }
 
-        await SeedDeeperLegacyAsync(connection, ct);
+        if (chunkDays is not null || extraTwiceSeenDays is not null)
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+        }
+
         var day15 = D0.AddDays(15);
         var day16 = D0.AddDays(16);
         await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
@@ -2221,7 +2188,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task ADeferredOneTimeDay_IsNamedByTheCommitThatWritesIt_AndIsNotRewrittenAgain()
-        => RunLiveAsync("deferred one-time day", async (connection, ct) =>
+        => RunLiveAsync("deferred one-time day", DeeperLegacyStore, async (connection, ct) =>
         {
             var (legacy15, _, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
             var day15 = D0.AddDays(15);
@@ -2270,7 +2237,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AnHourlyRefreshAfterTheDrop_NeverAimsTheRewriteAboveTheOlderBoundaryDay()
-        => RunLiveAsync("hourly refresh after the drop", async (connection, ct) =>
+        => RunLiveAsync("hourly refresh after the drop", DeeperLegacyStore, async (connection, ct) =>
         {
             var (_, damaged15, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
             var day14 = D0.AddDays(14);
@@ -2301,7 +2268,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AFirstPassThatCutsAndMeetsAMovedBoundary_RepairsOnlyTheOlderBoundaryDay()
-        => RunLiveAsync("cut on the first pass with a moved boundary", async (connection, ct) =>
+        => RunLiveAsync("cut on the first pass with a moved boundary", DeeperLegacyStore, async (connection, ct) =>
         {
             var (legacy15, _, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
             var day14 = D0.AddDays(14);
@@ -2329,7 +2296,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AFirstPassThatCutsAndMeetsAMovedBoundary_RewritesTheNewBoundaryDayFromTheLegacyDaily()
-        => RunLiveAsync("cut on the first pass rewrites the new boundary day", async (connection, ct) =>
+        => RunLiveAsync("cut on the first pass rewrites the new boundary day", DeeperLegacyStore, async (connection, ct) =>
         {
             var (legacy15, _, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, earlyRowDays: [16]);
             var day14 = D0.AddDays(14);
@@ -2451,7 +2418,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AResumedPassThatCuts_KeepsTheOneTimeDayOwedInTheFirstSlot()
-        => RunLiveAsync("resumed pass keeps the one-time day", async (connection, connectionString, ct) =>
+        => RunLiveAsync("resumed pass keeps the one-time day", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -2476,7 +2443,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task PassesOnTheSameDayAfterTheCut_StillRewriteTheNewBoundaryDay()
-        => RunLiveAsync("same-day passes after the cut", async (connection, ct) =>
+        => RunLiveAsync("same-day passes after the cut", DeeperLegacyStore, async (connection, ct) =>
         {
             var (_, _, _) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, earlyRowDays: [16]);
             var day16 = D0.AddDays(16);
@@ -2502,7 +2469,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AResumedPassThatCuts_OwesTheBoundaryDayInTheSecondSlot_WhenItIsEmpty()
-        => RunLiveAsync("resumed pass owes the boundary day in the second slot", async (connection, connectionString, ct) =>
+        => RunLiveAsync("resumed pass owes the boundary day in the second slot", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, stopped) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -2532,7 +2499,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AResumedPassThatCuts_ClearsTheSecondSlot_WhenTheCutLeavesTheBoundaryDayAsItIs()
-        => RunLiveAsync("resumed cut leaves the boundary day", async (connection, connectionString, ct) =>
+        => RunLiveAsync("resumed cut leaves the boundary day", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, stopped) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: []);
             var day15 = D0.AddDays(15);
@@ -2564,7 +2531,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task AResumedPassAfterTheRefreshChangedTheBoundaryDay_KeepsTheSecondSlotOwed()
-        => RunLiveAsync("resume after the refresh changed the day", async (connection, connectionString, ct) =>
+        => RunLiveAsync("resume after the refresh changed the day", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
             var day15 = D0.AddDays(15);
@@ -2593,7 +2560,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task APassWithBothSlotsHeldAndAMovedSourceFloor_OwesTheNewBoundaryDayBeforeItCuts()
-        => RunLiveAsync("both slots held, floor moved", async (connection, connectionString, ct) =>
+        => RunLiveAsync("both slots held, floor moved", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: [16, 17]);
             var day15 = D0.AddDays(15);
@@ -2632,7 +2599,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task ADrainPass_RewritesTheFirstSlotDay_AndTheSecondSlotMovesUpOnTheNextPass()
-        => RunLiveAsync("drain pass rewrites the first slot day", async (connection, connectionString, ct) =>
+        => RunLiveAsync("drain pass rewrites the first slot day", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, legacy16, legacy17) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: true, ct);
             var day15 = D0.AddDays(15);
@@ -2671,7 +2638,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task ADrainPassWithNoKey_LeavesTheBoundaryDayAsItIs()
-        => RunLiveAsync("drain pass with no key", async (connection, connectionString, ct) =>
+        => RunLiveAsync("drain pass with no key", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (_, legacy16, legacy17) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: false, ct);
             var day16 = D0.AddDays(16);
@@ -2693,7 +2660,7 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
     /// </summary>
     [Fact]
     public Task ADrainPassThatClearsAFirstSlotItCannotRewrite_WritesTheClear()
-        => RunLiveAsync("drain pass clears an unreachable first slot", async (connection, connectionString, ct) =>
+        => RunLiveAsync("drain pass clears an unreachable first slot", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
             var (legacy15, _, _) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: true, ct);
             var day15 = D0.AddDays(15);

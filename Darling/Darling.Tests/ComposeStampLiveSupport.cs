@@ -293,11 +293,11 @@ RETURNING date_trunc('hour', collection_time)", connection) { CommandTimeout = 1
     /// <summary>The extra backlog hours the plan offers when every built hour is backlog: all of them past the <see cref="QueryStoreComposeStamp.MaxBuildsPerTick"/> normal builds, up to <see cref="QueryStoreComposeStamp.MaxExtraBacklogBuilds"/>.</summary>
     internal static int ExtraBacklogHours => Math.Min(QueryStoreComposeStamp.MaxExtraBacklogBuilds, BuiltHours - QueryStoreComposeStamp.MaxBuildsPerTick);
 
-    /// <summary>A migrated scratch store with the three servers enrolled, the 30-hour seed, and every due hour built (<see cref="BuiltHours"/>). <paramref name="at"/>: the seed's hour (a whole hour), default this hour.</summary>
+    /// <summary>A migrated scratch store with the three servers enrolled, the 30-hour seed, and every due hour built (<see cref="BuiltHours"/>). <paramref name="at"/>: the seed's hour (a whole hour), default this hour. <paramref name="store"/>: the prepared store to clone, default the migrated template.</summary>
     internal static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Source, DateTime HourNow)> ArrangeAsync(
-        CancellationToken ct, int servers = 3, bool build = true, DateTime? at = null)
+        CancellationToken ct, int servers = 3, bool build = true, DateTime? at = null, PreparedStore? store = null)
     {
-        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var scratch = store is null ? await ScratchPostgres.CreateAsync(BaseConnectionString!, ct) : await store.CloneAsync(BaseConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
