@@ -231,6 +231,20 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
+    /// <paramref name="result"/> with <see cref="PgCronJobRunsCollector.JobsHiddenNote"/> merged into its host note when
+    /// the run recorded <see cref="PgCronJobRunsCollector.JobsHiddenMeasurement"/> (#13217).
+    /// </summary>
+    internal static CollectorRunResult WithCronJobsHiddenNote(CollectorRunResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        return result.Measurements.Any(m =>
+                string.Equals(m.Label, PgCronJobRunsCollector.JobsHiddenMeasurement, StringComparison.Ordinal) && m.Value > 0)
+            ? result with { HostNote = EnumeratedCollectorDriver.MergeNotes(result.HostNote, PgCronJobRunsCollector.JobsHiddenNote) }
+            : result;
+    }
+
+    /// <summary>
     /// <paramref name="result"/> with <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedNote"/> merged into its
     /// host note when the run recorded <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedMeasurement"/> (#4058 item 1).
     /// </summary>

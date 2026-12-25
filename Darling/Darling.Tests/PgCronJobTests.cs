@@ -63,8 +63,10 @@ public sealed class PgCronFaultChoiceTests
     public void TheRefusedRead_IsRecordedAsPermissions_NotAsAMissingExtension()
     {
         var chosen = DarlingCollectorRunner.PreferSentStatementFailure(NotCreatedHere(), Refused());
-        var (status, _) = DarlingWorker.PostgresFaultOutcome((PostgresException)chosen, "pg_cron_job_runs", "postgres");
+        var (status, text) = DarlingWorker.PostgresFaultOutcome((PostgresException)chosen, "pg_cron_job_runs", "postgres");
         Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, status);
+        Assert.Contains(PgCronJobRunsCollector.GrantStatements, text, StringComparison.Ordinal);
+        Assert.Contains(PgCronJobRunsCollector.PolicyStatements, text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -297,6 +299,103 @@ public sealed class PgCronJobLiveTests
         }
     }
 
+    private static async Task<(List<PgCronJobRunsCollector.Row> Rows, string? Note)> CollectAsRoleAsync(NpgsqlConnection connection, string? role, CancellationToken ct)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator(), Target = new CollectorTargetInfo(),
+        };
+        await Exec(connection, ct, role is null ? "RESET ROLE" : $"SET ROLE {role}");
+        try
+        {
+            await using var command = new NpgsqlCommand(PgCronJobRunsCollector.BuildQueryText(null), connection);
+            command.Parameters.AddWithValue("since", NpgsqlTypes.NpgsqlDbType.Timestamp, Naive(DateTime.UtcNow.AddHours(-1)));
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var rows = await PgCronJobRunsCollector.Instance.ReadAsync(reader, context, ct);
+            return (rows, DarlingCollectorRunner.WithCronJobsHiddenNote(new CollectorRunResult(rows.Count, 0, 0, context.Measurements)).Note);
+        }
+        finally
+        {
+            await Exec(connection, ct, "RESET ROLE");
+        }
+    }
+
+    /// <summary>#13217: pg_cron's own policy shows a login its own jobs alone, and the two policies the note names show it every one.</summary>
+    [Fact]
+    public async Task ALoginThatRowSecurityLimits_StoresWhatItSees_AndTheReadSaysJobsMayBeHidden_UntilThePoliciesExist()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var ownedScratch = scratch;
+        await using var ownedConnection = connection;
+        await MakeCronSchemaAsync(connection, ct);
+        foreach (var table in new[] { "job", "job_run_details" })
+        {
+            await Exec(connection, ct, $"ALTER TABLE cron.{table} ENABLE ROW LEVEL SECURITY");
+            await Exec(connection, ct, $"CREATE POLICY cron_{table}_policy ON cron.{table} USING (username = CURRENT_USER)");
+        }
+
+        await Exec(connection, ct, "INSERT INTO cron.job (jobid, schedule, command, database, username, active) VALUES (1, '* * * * *', 'SELECT 1', 'appdb', 'someone_else', true)");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details (jobid, runid, username, status, start_time, end_time) VALUES (1, 10, 'someone_else', 'failed', now() - interval '2 minutes', now() - interval '1 minute')");
+
+        var role = "pgcron_rls_" + Guid.NewGuid().ToString("N")[..8];
+        await Exec(connection, ct, $"CREATE ROLE {role} NOLOGIN");
+        try
+        {
+            await Exec(connection, ct, PgCronJobRunsCollector.GrantStatements.Replace("<the monitoring login>", role, StringComparison.Ordinal));
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await CensusAsync(connection, ct, "installed");
+
+            var limited = await CollectAsRoleAsync(connection, role, ct);
+            Assert.Empty(limited.Rows);
+            Assert.NotNull(limited.Note);
+            await LogAsync(connection, ct, CollectorRuntimePrecondition.CollectorSuccessStatus, limited.Note);
+            var nothingStored = await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, cancellationToken: ct);
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(nothingStored));
+            Assert.Contains("CREATE POLICY", nothingStored, StringComparison.Ordinal);
+
+            /* A job of its own is stored, and the reply still says others may be hidden. */
+            await Exec(connection, ct, $"INSERT INTO cron.job (jobid, schedule, command, database, username, active) VALUES (2, '* * * * *', 'SELECT 1', 'appdb', '{role}', true)");
+            var own = await CollectAsRoleAsync(connection, role, ct);
+            Assert.Equal(2, Assert.Single(own.Rows).JobId);
+            Assert.NotNull(own.Note);
+            await StoreAsync(scratch.ConnectionString, own.Rows, DateTime.UtcNow.AddMinutes(-1), ct);
+            Assert.True(await JobsHiddenNoteAsync(source, ct));
+
+            /* A policy on one table alone still leaves the runs hidden. */
+            var policies = PgCronJobRunsCollector.PolicyStatements.Replace("<the monitoring login>", role, StringComparison.Ordinal).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            Assert.Equal(2, policies.Length);
+            await Exec(connection, ct, policies[0]);
+            Assert.NotNull((await CollectAsRoleAsync(connection, role, ct)).Note);
+
+            await Exec(connection, ct, policies[1]);
+            var whole = await CollectAsRoleAsync(connection, role, ct);
+            Assert.Equal(new long?[] { null, null, 10 }, whole.Rows.Select(r => r.RunId).Order());
+            Assert.Null(whole.Note);
+            await Exec(connection, ct, "DELETE FROM collection_log");
+            await LogAsync(connection, ct, CollectorRuntimePrecondition.CollectorSuccessStatus, whole.Note);
+            Assert.False(await JobsHiddenNoteAsync(source, ct));
+
+            /* The scratch login is a superuser, which row security does not limit. */
+            var superuser = await CollectAsRoleAsync(connection, null, ct);
+            Assert.Equal(3, superuser.Rows.Count);
+            Assert.Null(superuser.Note);
+        }
+        finally
+        {
+            await Exec(connection, ct, "RESET ROLE");
+            await Exec(connection, ct, $"DROP OWNED BY {role}");
+            await Exec(connection, ct, $"DROP ROLE {role}");
+        }
+    }
+
+    private static async Task<bool> JobsHiddenNoteAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        using var reply = System.Text.Json.JsonDocument.Parse(await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, cancellationToken: ct));
+        Assert.NotEqual(0, reply.RootElement.GetProperty("jobs").GetArrayLength());
+        return reply.RootElement.TryGetProperty("jobs_hidden_note", out var note) && note.ValueKind == System.Text.Json.JsonValueKind.String;
+    }
+
     private static async Task<string> ReadAsync(NpgsqlConnection connection, string scratchConnectionString, CancellationToken ct, Func<Task>? seed = null)
     {
         await PgMigrations.MigrateAsync(connection, ct);
@@ -315,10 +414,10 @@ public sealed class PgCronJobLiveTests
             "INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant) VALUES ($1, $2, $3, $4, 'postgres', 'pg_cron', $5, TRUE)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), ServerId, ServerName, state);
 
-    private static async Task LogAsync(NpgsqlConnection connection, CancellationToken ct, string status) =>
+    private static async Task LogAsync(NpgsqlConnection connection, CancellationToken ct, string status, string? message = null) =>
         await Exec(connection, ct,
-            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1, $2, $3, 'pg_cron_job_runs', $4, $5)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status);
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES ($1, $2, $3, 'pg_cron_job_runs', $4, $5, $6)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status, message);
 
     [Fact]
     public async Task OnGoogle_TheMissingExtensionAnswer_NamesTheDatabaseFlag_NotThePreloadSettingGoogleOwns()
@@ -353,13 +452,15 @@ public sealed class PgCronJobLiveTests
             Assert.Contains("cron.database_name", json, StringComparison.Ordinal);
         }
 
-        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
-        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        /* The extension list is read once a day, so after CREATE EXTENSION it can still say "available" while the read is refused. */
+        foreach (var listed in new[] { "installed", "available" })
         {
+            await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
             {
-                await CensusAsync(connection, ct, "installed");
+                await CensusAsync(connection, ct, listed);
                 await LogAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus);
             });
             Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));

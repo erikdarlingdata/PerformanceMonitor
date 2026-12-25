@@ -452,6 +452,8 @@ export const READ_FIELDS = {
   get_pg_cron_jobs: {
     table: {
       rowsKey: "jobs",
+      noteKey: "jobs_hidden_note",
+      noteShort: "Jobs of other logins may be hidden.",
       emptyText: "No pg_cron job or finished run in this window.",
       columns: [
         { key: "job_name", label: "Job" },
