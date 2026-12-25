@@ -651,6 +651,12 @@ public static class ShowPlanParser
         var memEl = queryPlanEl.Element(Ns + "MemoryGrantInfo");
         if (memEl != null)
         {
+            // #13187: Query Store writes MaxUsedMemory="0" into plans that never ran, so a 0 counts only when the statement ran.
+            var hasMaxUsed = long.TryParse(memEl.Attribute("MaxUsedMemory")?.Value,
+                System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var maxUsedKB)
+                && (maxUsedKB > 0
+                    || queryPlanEl.Element(Ns + "QueryTimeStats") != null
+                    || queryPlanEl.Descendants(Ns + "RunTimeInformation").Any());
             stmt.MemoryGrant = new MemoryGrantInfo
             {
                 SerialRequiredMemoryKB = ParseLong(memEl.Attribute("SerialRequiredMemory")?.Value),
@@ -660,8 +666,7 @@ public static class ShowPlanParser
                 RequestedMemoryKB = ParseLong(memEl.Attribute("RequestedMemory")?.Value),
                 GrantedMemoryKB = ParseLong(memEl.Attribute("GrantedMemory")?.Value),
                 MaxUsedMemoryKB = ParseLong(memEl.Attribute("MaxUsedMemory")?.Value),
-                HasMaxUsedMemory = long.TryParse(memEl.Attribute("MaxUsedMemory")?.Value,
-                    System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _),
+                HasMaxUsedMemory = hasMaxUsed,
                 GrantWaitTimeMs = ParseLong(memEl.Attribute("GrantWaitTime")?.Value), // #11670: MemoryGrantInfo/@GrantWaitTime is already milliseconds (Warnings/Wait/@WaitTime is the one in seconds)
                 LastRequestedMemoryKB = ParseLong(memEl.Attribute("LastRequestedMemory")?.Value),
                 IsMemoryGrantFeedbackAdjusted = memEl.Attribute("IsMemoryGrantFeedbackAdjusted")?.Value

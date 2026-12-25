@@ -517,9 +517,9 @@ public class MemoryGrantInfo
     public long GrantedMemoryKB { get; set; }
     public long MaxUsedMemoryKB { get; set; }
     /// <summary>
-    /// True when the plan XML carried a MaxUsedMemory attribute. An estimated plan or one with no runtime
-    /// grant info lacks it and <see cref="MaxUsedMemoryKB"/> is 0 only because nothing was reported, so
-    /// a rule that acts on "used nothing" checks this first.
+    /// True when the plan reported a use of memory: a MaxUsedMemory above 0, or a 0 from a statement that ran.
+    /// Query Store writes a 0 into plans that never ran (#13187), so a rule that acts on "used nothing"
+    /// checks this first.
     /// </summary>
     public bool HasMaxUsedMemory { get; set; }
     public long GrantWaitTimeMs { get; set; }
