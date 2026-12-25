@@ -128,6 +128,8 @@ try {
    store holds in part. The earlier list is cut at 2 rows, so the text must name the rows the reply holds, not the 100 asked for. */
 async function lists(tc, q) {
   const { VIZ } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  const { compareDrawn, codeDisclosure } = await import(pathToFileURL(path.join(scratch, "pages", "server-tabs", "shared.js")).href);
+  const { localTime } = await import(pathToFileURL(path.join(scratch, "util.js")).href);
   const both = q("0xBoth", "d", 10, 100, 10);
   const slower = q("0xBoth", "d", 10, 150, 10);
   const only = q("0xOnly", "d", 20, 40, 5);
@@ -145,11 +147,12 @@ async function lists(tc, q) {
     const body = new FakeNode("div");
     const panel = new FakeNode("div");
     panel.appendChild(body);
-    tc.compareCard({ kind, params: { server: "a", hours: 24, top: 100 }, pick: "yesterday", server: "a", endMs: end, title: "t", shell: () => ({ panel, body }), viz: VIZ, plain: () => new FakeNode("div") });
+    tc.compareCard({ kind, params: { server: "a", hours: 24, top: 100 }, pick: "yesterday", server: "a", endMs: end, title: "t", shell: () => ({ panel, body }), viz: VIZ, statement: codeDisclosure, plain: () => new FakeNode("div") });
     await turns(25);
     const rows = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)).filter((c) => c.length > 0);
     const asked = urls.filter((u) => u.searchParams.has("keys")).map((u) => u.searchParams.get("as_of") + " " + u.searchParams.get("keys")).sort();
-    return { rows, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
+    const execsClass = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td")).filter((c) => c.length > 0).map((c) => String(c[5].className));
+    return { rows, execsClass, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
   };
   const end = Date.parse("2026-10-21T12:00:00Z");
   const whole = (rows) => ({ queries: rows, truncated: false, window_truncated: false });
@@ -203,6 +206,41 @@ async function lists(tc, q) {
     r.stopped = await stopped(tc, nowList, beforeList, below);
     r.measureFailed = await draw("queries", nowList, beforeList, () => null);
     r.nothingCut = await draw("queries", { ...whole([slower, late, only]), window_end: nowEnd }, whole([both, early, other]), below);
+    /* #13247: 24 hour windows of a query with 10 executions an hour, each held whole or from an instant on. This window's reply names a later end than
+       the page's clock, as a live one can. */
+    const steady = (execs) => [q("0xSteady", "d", execs, 100, 10)];
+    const from = (rows, effective_start, window_end) => ({ ...part(rows), effective_start, window_end });
+    const liveEnd = "2026-10-21T14:00:00.0000000Z";
+    const beforeEnd = "2026-10-20T12:00:00.0000000Z";
+    const starts = { before: "2026-10-20T04:00:00.0000000Z", now: "2026-10-21T06:00:00.0000000Z", later: "2026-10-20T08:00:00.0000000Z", minutes: "2026-10-20T11:54:00.0000000Z" };
+    r.starts = Object.fromEntries(Object.entries(starts).map(([name, at]) => [name, localTime(at)]));
+    r.heldWhole = await draw("queries", whole(steady(240)), whole(steady(80)));
+    r.heldBefore = await draw("queries", whole(steady(240)), from(steady(80), starts.before, beforeEnd));
+    r.heldBeforeStore = await draw("querystore", store(whole(steady(240))), store(from(steady(80), starts.before, beforeEnd)));
+    r.heldBeforeProcedures = await draw("procedures", procs(whole(steady(240))), procs(from(steady(80), starts.before, beforeEnd)));
+    r.heldNow = await draw("queries", from(steady(80), starts.now, liveEnd), whole(steady(240)));
+    r.heldBoth = await draw("queries", from(steady(80), starts.now, liveEnd), from(steady(40), starts.later, beforeEnd));
+    r.heldMinutes = await draw("queries", whole(steady(240)), from(steady(1), starts.minutes, beforeEnd));
+    r.heldNoStart = await draw("queries", whole(steady(240)), from(steady(80), undefined, beforeEnd));
+    r.heldNothing = await draw("queries", whole(steady(240)), from(steady(80), beforeEnd, beforeEnd));
+    /* A statement of 500 characters, through the card the page draws: the Query cell's one closed line and the text it opens. */
+    const statement = "select " + "column_name, ".repeat(40).slice(0, 493);
+    const cell = async (kind, row, wrap) => {
+      globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify(wrap(whole([row]))) });
+      const cmp = { server: "a", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
+      tc.comparePick.value = "yesterday";
+      try {
+        const card = compareDrawn(kind, cmp, "cpu", "t", null, undefined, () => new FakeNode("div"));
+        await turns(25);
+        const td = walk(card, "tr").map((tr) => tr.children.filter((c) => c.tag === "td")).find((c) => c.length > 0)[2];
+        const closed = walk(td, "summary")[0];
+        return { closed: closed ? closed.textContent.length : td.textContent.length, whole: walk(td, "pre").some((p) => p.textContent === statement) };
+      } finally {
+        tc.comparePick.value = "off";
+      }
+    };
+    const longRow = { ...q("0xLong", "d", 10, 100, 10), query_text: statement };
+    r.statement = { queries: await cell("queries", longRow, (reply) => reply), querystore: await cell("querystore", longRow, store) };
     const long = "n".repeat(120);
     const many = Array.from({ length: 100 }, (_, i) => q(long + i, "d" + i, 1, 1, 1));
     r.manyKeys = await draw("procedures", procs({ ...cut(many), window_end: nowEnd }), procs(cut([both])), () => procs(whole([])));
