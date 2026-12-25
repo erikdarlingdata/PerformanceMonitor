@@ -11,7 +11,7 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_memory</c>: does the configuration FIT the host? <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is the worst-case configured memory, at the
+/// <c>pg_memory</c>: does the configuration FIT the host? <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is the worst-case memory, at the
 /// window's peak backend count when sampled (<see cref="MemoryOvercommitBasisKey"/>), as a RATIO of the window's MINIMUM
 /// <c>memory_total_bytes</c> (a scaled-down Aurora Serverless v2 is where overcommit bites). <c>PG_HOST_MEMORY_PRESSURE</c> is the
 /// reclaimable (free plus cached) share at its worst SUSTAINED point.
@@ -231,7 +231,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "PG_HOST_MEMORY_PRESSURE co-fires: the host's reclaimable memory is measurably short, so the configured worst case is being felt",
+                        Description = "PG_HOST_MEMORY_PRESSURE co-fires: the host's reclaimable memory is measurably short, so the worst case is being felt",
                         /* unmeasured: KnobCoFireBoost (see PgTargetScorer.Write.cs) — 0.4 × 1.25 = 0.5, the D5 line. */
                         Boost = KnobCoFireBoost,
                         Predicate = PressureFired,
@@ -245,7 +245,7 @@ public static partial class PgTargetScorer
                     },
                     new AmplifierDefinition
                     {
-                        Description = "The configured worst case is more than twice the host's memory, and a workload co-fire says it is being felt",
+                        Description = "The worst-case memory is more than twice the host's memory, and a workload co-fire says it is being felt",
                         /* unmeasured: OvercommitCriticalBandBoost (see the constant); the band flag is the scorer's, off OvercommitCriticalRatio. */
                         Boost = OvercommitCriticalBandBoost,
                         Predicate = facts => (PressureFired(facts) || SpillFired(facts))
@@ -259,7 +259,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "CONFIG_PG_MEMORY_OVERCOMMIT fired: the configured worst case exceeds this host, and the arithmetic predicted the shortage",
+                        Description = "CONFIG_PG_MEMORY_OVERCOMMIT fired: the worst-case memory exceeds this host, and the arithmetic predicted the shortage",
                         /* unmeasured: HostMemoryCauseBoost (see the constant). */
                         Boost = HostMemoryCauseBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.ConfigMemoryOvercommit, out var sum) && sum.BaseSeverity > 0,

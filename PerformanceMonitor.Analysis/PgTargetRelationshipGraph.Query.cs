@@ -37,7 +37,7 @@ public sealed partial class PgTargetRelationshipGraph
            case exceeds this host. Base-gated on the sum's own verdict — the arithmetic is the scorer's, with its
            lineage — and inert wherever the sum fact is absent (a stock target has no host-memory source). */
         AddEdge(PgTargetFactKeys.TempSpill, PgTargetFactKeys.ConfigMemoryOvercommit, TempCategory,
-            "The configured memory worst case exceeds this host, and these spills say the per-backend work_mem term is being spent, not merely budgeted (D5)",
+            "The worst-case memory exceeds this host, and these spills say the per-backend work_mem term is being spent, not merely budgeted (D5)",
             facts => facts.TryGetValue(PgTargetFactKeys.ConfigMemoryOvercommit, out var sum) && sum.BaseSeverity > 0);
 
         /* Lane 34: the own-normal deviation leads to the statement it names — see the class summary. Predicate reads
