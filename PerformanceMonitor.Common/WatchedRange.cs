@@ -209,6 +209,14 @@ public sealed record WatchedRange(
     /// <summary>The sentence for a range that ends before the server was added, on every surface (#13185).</summary>
     public static string AddedAfterRange(string added) => $"This server was added on {added}, after this range, so nothing was watched.";
 
+    /// <summary>The sentence for a range without a run of the collector.</summary>
+    public static string DidNotRun(string collectorName) => $"The {collectorName} collector did not run in this range, so nothing was watched.";
+
+    /// <summary>No run falls in the range because the collector was not due: the last good run is at most one and a half intervals before the
+    /// end, so a stopped collector does not count (#13245).</summary>
+    public bool LiesBetweenRuns =>
+        OkRuns == 0 && OtherRuns == 0 && LastOkUtc is { } last && (EndUtc - last).TotalMinutes <= 1.5 * IntervalMinutes;
+
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
 
@@ -266,7 +274,7 @@ public sealed record WatchedRange(
             return OtherRuns > 0
                 ? new(WatchKind.EveryRunFailed,
                     $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and {(LastOtherStatus == "SUCCESS" ? "no run finished its read (last:" : $"no run succeeded (last: {LastOtherStatus}")} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.") { LastStatus = LastOtherStatus }
-                : new(WatchKind.NotWatched, $"The {CollectorName} collector did not run in this range, so nothing was watched.");
+                : new(WatchKind.NotWatched, DidNotRun(CollectorName));
         }
 
         /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. */

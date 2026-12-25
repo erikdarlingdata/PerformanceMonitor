@@ -609,6 +609,11 @@ export function longEmptyLine(res, emptyText, noteShown) {
       if (note) return note.length > LONG_EMPTY ? "The store holds no data for this window." : note;
       return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
     }
+    /* #13245: no run fell in the range, which the note says. A run that failed there has another state and points at the collectors. */
+    if (res.hints && res.hints.window_state === "not_watched" && typeof res.hints.truncation_note === "string") {
+      const note = plainText(firstSentence(res.hints.truncation_note));
+      if (note && note.length <= LONG_EMPTY) return note;
+    }
     /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
     return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
   }

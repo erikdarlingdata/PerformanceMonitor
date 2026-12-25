@@ -589,6 +589,123 @@ public sealed class WebDataStartNoteLiveTests
             store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3)), own, null, ct));
     }
 
+    /// <summary>#13245: what each panel shows for a range with nothing in it, from the real read to the drawn line: before the server was added,
+    /// before the first run, in an outage, and in a range where the collector failed.</summary>
+    [Theory]
+    [InlineData("get_pg_top_functions", "pg_function_stats", "This panel's data starts at ")]
+    [InlineData("get_pg_sequence_capacity", "pg_sequence_capacity", "This panel's data starts at ")]
+    [InlineData("get_pg_wraparound_tables", "pg_wraparound_tables", "This panel's data starts at ")]
+    [InlineData("get_pg_wait_sampling", "pg_wait_sampling", " collector did not run in this range")]
+    [InlineData("get_pg_write_stats", "pg_write_stats", "This panel's data starts at ")]
+    public async Task AnEmptyPostgresPanel_SaysWhyItsRangeIsEmpty_AgainstDevPostgres(string read, string collector, string beforeFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496726;
+        var name = "web-empty-reason-" + read.Replace('_', '-');
+        var started = store.End.AddDays(-10);
+        await store.SeedTableAsync(collector, id, name, started, started, ct, runsCollector: collector);
+        await store.AgeServerAsync(id, name, store.End.AddDays(-30), started, ct);
+        await store.CutAsync(collector, id, store.End.AddDays(-6), store.End.AddDays(-2), ct);
+        await store.SetPostgresAsync(id, ct);
+
+        var replies = new JsonObject
+        {
+            ["added"] = await store.AskWebAsync(read, name, 24, store.End.AddDays(-40), ct),
+            ["first"] = await store.AskWebAsync(read, name, 24, store.End.AddDays(-15), ct),
+            ["outage"] = await store.AskWebAsync(read, name, 24, store.End.AddDays(-3), ct),
+        };
+        await store.LogRunAsync(id, name, collector, store.End.AddDays(-3).AddHours(-2), "ERROR", null, ct);
+        replies["failed"] = await store.AskWebAsync(read, name, 24, store.End.AddDays(-3), ct);
+        var shown = DrawEmptyPanels(replies);
+
+        Assert.StartsWith("This server was added on ", shown["added"], StringComparison.Ordinal);
+        Assert.Contains(beforeFirst, shown["first"], StringComparison.Ordinal);
+        Assert.Contains(" collector did not run in this range", shown["outage"], StringComparison.Ordinal);
+        Assert.All(new[] { "added", "first", "outage" }, state => Assert.DoesNotContain("Collectors panel", shown[state], StringComparison.Ordinal));
+        Assert.Contains("Collectors panel", shown["failed"], StringComparison.Ordinal);
+    }
+
+    /// <summary>#13245: a range between two runs of a slow collector names the interval of its schedule. A stopped collector and a run
+    /// that stored nothing each have their own sentence.</summary>
+    [Fact]
+    public async Task ARangeOfASlowCollector_NamesItsSchedule_OnlyWhenNoRunWasDue_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string read = "get_pg_sequence_capacity";
+        const string collector = "pg_sequence_capacity";
+        var replies = new JsonObject();
+        async Task Case(string state, int id, double hoursAgo, long? rows, string status = "SUCCESS", int? everyMinutes = null)
+        {
+            var name = "web-empty-schedule-" + state;
+            await store.AgeServerAsync(id, name, store.End.AddDays(-30), store.End.AddDays(-1), ct, register: true);
+            await store.SetPostgresAsync(id, ct);
+            await store.LogRunAsync(id, name, collector, store.End.AddHours(-hoursAgo), status, rows, ct);
+            if (everyMinutes is { } minutes)
+            {
+                await using var schedule = store.DataSource.CreateCommand(
+                    "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ($1, $2, $3)");
+                schedule.Parameters.AddWithValue(id);
+                schedule.Parameters.AddWithValue(collector);
+                schedule.Parameters.AddWithValue(minutes);
+                await schedule.ExecuteNonQueryAsync(ct);
+            }
+
+            replies[state] = await store.AskWebAsync(read, name, 1, null, ct);
+        }
+
+        await Case("daily", -496731, 5, 4);
+        await Case("six-hourly", -496732, 5, 4, everyMinutes: 360);
+        await Case("stopped", -496733, 40, 4);
+        await Case("no-sequence", -496734, 0.5, 0);
+        await Case("failed", -496736, 0.5, null, "ERROR");
+        var shown = DrawEmptyPanels(replies);
+
+        Assert.Equal("Collected once a day, and no run falls in this range.", shown["daily"]);
+        Assert.Equal("Collected every 6 hours, and no run falls in this range.", shown["six-hourly"]);
+        Assert.Contains("did not run in this range", shown["stopped"], StringComparison.Ordinal);
+        Assert.Contains("ran in this range and stored no rows", shown["no-sequence"], StringComparison.Ordinal);
+        Assert.Contains("Collectors panel", shown["failed"], StringComparison.Ordinal);
+    }
+
+    /// <summary>The visible line of the panel that the page's scripts draw for each reply (web-empty-reason-harness.mjs).</summary>
+    private static Dictionary<string, string> DrawEmptyPanels(JsonObject replies)
+    {
+        var file = System.IO.Path.GetTempFileName();
+        try
+        {
+            System.IO.File.WriteAllText(file, replies.ToJsonString());
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            start.ArgumentList.Add(RepoFile.PathTo("Darling", "Darling.Tests", "web-empty-reason-harness.mjs"));
+            start.ArgumentList.Add(RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+            start.ArgumentList.Add(file);
+            Process process;
+            try
+            {
+                process = Process.Start(start)!;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                Assert.Skip("Node is not installed, so the shipped panel script cannot be run.");
+                throw;
+            }
+
+            using (process)
+            {
+                var error = process.StandardError.ReadToEndAsync();
+                var output = process.StandardOutput.ReadToEnd();
+                process.WaitForExit();
+                Assert.True(process.ExitCode == 0, "the empty-reason harness failed: " + error.Result);
+                return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(output)!;
+            }
+        }
+        finally
+        {
+            System.IO.File.Delete(file);
+        }
+    }
+
     /// <summary>#13185: an Aurora wait trend is measured against the engine's counters: a gap in them keeps the read's own answer though the
     /// sampler starts later, and a range before them names their first row.</summary>
     [Theory]
@@ -1008,9 +1125,14 @@ FROM generate_series($3::timestamp, $4::timestamp, make_interval(mins => $5)) AS
         }
 
         /// <summary>Registers the seeded server at <paramref name="added"/> and logs another collector's runs from <paramref name="from"/> to the end.</summary>
-        public async Task AgeServerAsync(int serverId, string serverName, DateTime added, DateTime from, CancellationToken ct)
+        public async Task AgeServerAsync(int serverId, string serverName, DateTime added, DateTime from, CancellationToken ct, bool register = false)
         {
             await using var connection = await DataSource.OpenConnectionAsync(ct);
+            if (register)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+            }
+
             await using (var update = new NpgsqlCommand("UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", connection))
             {
                 update.Parameters.AddWithValue(serverId);
@@ -1027,6 +1149,42 @@ FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t",
             log.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
             log.Parameters.AddWithValue(DateTime.SpecifyKind(End, DateTimeKind.Unspecified));
             await log.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Makes the seeded server a stock PostgreSQL target.</summary>
+        public async Task SetPostgresAsync(int serverId, CancellationToken ct)
+        {
+            await using var kind = DataSource.CreateCommand("UPDATE collect.servers SET engine_kind = $1 WHERE server_id = $2");
+            kind.Parameters.AddWithValue(MonitoredEngineKind.Postgres);
+            kind.Parameters.AddWithValue(serverId);
+            await kind.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>Logs one run of a collector.</summary>
+        public async Task LogRunAsync(int serverId, string serverName, string collector, DateTime at, string status, long? rows, CancellationToken ct)
+        {
+            await using var log = DataSource.CreateCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1::bigint * 2000000, $1, $2, $3, $4, 12, $5, $6::bigint)");
+            log.Parameters.AddWithValue(serverId);
+            log.Parameters.AddWithValue(serverName);
+            log.Parameters.AddWithValue(collector);
+            log.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+            log.Parameters.AddWithValue(status);
+            log.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)rows ?? DBNull.Value });
+            await log.ExecuteNonQueryAsync(ct);
+        }
+
+        /// <summary>What the page's request answers: the web dispatch's own read, then the data-start note with the server's registration time.</summary>
+        public async Task<JsonNode> AskWebAsync(string read, string server, int hours, DateTime? end, CancellationToken ct)
+        {
+            var asOf = end is { } at ? WebDataStartNote.FormatWindowEnd(at) : null;
+            var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
+            context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString(
+                "?server=" + Uri.EscapeDataString(server) + "&hours=" + hours.ToString(CultureInfo.InvariantCulture) + (asOf is null ? "" : "&as_of=" + Uri.EscapeDataString(asOf)));
+            using var scope = ReadScope.Open(null);
+            var own = await DarlingWebEndpoints.BuildReadDispatch()[read](context, DataSource, null!);
+            return JsonNode.Parse(await WebDataStartNote.AddAsync(DataSource, read, server, hours, asOf, own, null, ct, scope.Scope.ServerAddedUtc))!;
         }
 
         /// <summary>Takes a collector's rows and logged runs away between two instants, as if it was switched off.</summary>
