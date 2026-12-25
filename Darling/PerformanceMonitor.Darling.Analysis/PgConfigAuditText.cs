@@ -34,40 +34,67 @@ internal static class PgConfigAuditText
     /// <param name="currentValue">The value as the row shows it.</param>
     /// <param name="advice">The composed advice, or null when no block exists for the key.</param>
     /// <param name="notApplicable">The row's status is not_applicable.</param>
-    /// <param name="isAuroraCheckpointTimeout">The row is checkpoint_timeout on an Aurora target.</param>
+    /// <param name="hasSuggestion">The row has a suggested value, or a reason that blocks one.</param>
     public static string Compose(
-        Fact fact, string setting, string currentValue, AdviceBlock? advice, bool notApplicable, bool isAuroraCheckpointTimeout, bool hasSuggestion = false)
+        Fact fact, string setting, string currentValue, AdviceBlock? advice, bool notApplicable, bool hasSuggestion = false)
     {
         ArgumentNullException.ThrowIfNull(fact);
 
-        string text;
         if (advice is null)
         {
             /* No key reaches here at severity > 0 today (the three connection settings, which have no block, score 0).
                A future key added without an advice arm says so rather than render an empty sentence. */
-            text = fact.Severity > 0
+            return fact.Severity > 0
                 ? $"{Plain(fact, setting, currentValue)} No advice is composed for this setting yet, and get_analysis_facts carries the fact and its metadata."
                 : Plain(fact, setting, currentValue);
         }
-        else if (fact.Severity > 0 || notApplicable || hasSuggestion || s_contextKeys.Contains(fact.Key))
+
+        if (fact.Severity > 0 || notApplicable || hasSuggestion || s_contextKeys.Contains(fact.Key))
         {
-            text = Join(advice.Headline, DropRestatedLead(advice.Headline, advice.Remediation));
-        }
-        else
-        {
-            text = Plain(fact, setting, currentValue);
+            return Join(advice.Headline, DropRestatedLead(advice.Headline, advice.Remediation));
         }
 
-        return isAuroraCheckpointTimeout ? Join(text, AuroraCheckpointSentence) : text;
+        return Plain(fact, setting, currentValue);
     }
+
+    /// <summary>The whole text of a row whose setting Aurora's storage or service owns, because its tuning advice cannot be followed there
+    /// (#13183). Null for every other row.</summary>
+    public static string? AuroraSentence(string factKey, bool isAurora, bool notApplicable) => factKey switch
+    {
+        PgTargetFactKeys.ConfigCheckpointTimeout when notApplicable => AuroraCheckpointSentence,
+        PgTargetFactKeys.ConfigSharedBuffers when notApplicable => "Aurora sets this from the instance's memory. Nothing to change.",
+        PgTargetFactKeys.ConfigWalCompression when isAurora =>
+            "Aurora's storage layer owns full-page writes, the part of the WAL that this setting compresses. Nothing to change.",
+        _ => null,
+    };
 
     /// <summary>The setting and its value in plain words: no advice, nothing written for a fired check.</summary>
     private static string Plain(Fact fact, string setting, string currentValue) => fact.Key switch
     {
         PgTargetFactKeys.ConfigStatStatementsEviction => $"pg_stat_statements evicted entries in {currentValue}.",
-        PgTargetFactKeys.ConfigMemoryOvercommit => $"The configured worst case ({setting}) is {currentValue}.",
+        PgTargetFactKeys.ConfigMemoryOvercommit => MemoryWorstCase(fact, currentValue),
         _ => $"{setting} is {currentValue}.",
     };
+
+    /// <summary>The memory row by its basis (#13183): the graded ratio is the one at the most sessions seen, or the one at max_connections when
+    /// no session count was sampled. A fact without the basis key does not say which.</summary>
+    private static string MemoryWorstCase(Fact fact, string currentValue)
+    {
+        if (!fact.Metadata.TryGetValue(PgTargetScorer.MemoryOvercommitBasisKey, out var basis))
+            return $"The worst-case memory use is {currentValue}.";
+
+        /* The parts of the sum. Autovacuum and WAL buffers add the same bytes at both bases, and nothing when the snapshot lacks them. */
+        var parts = "shared_buffers, plus work_mem for each session and its parallel workers"
+            + (fact.Metadata.GetValueOrDefault(PgTargetScorer.MemoryAutovacuumTermBytesKey) > 0 ? ", plus autovacuum memory" : string.Empty)
+            + (fact.Metadata.GetValueOrDefault(PgTargetScorer.MemoryWalBuffersBytesKey) > 0 ? ", plus wal_buffers" : string.Empty);
+        if (basis <= 0)
+            return $"The configured worst case, with max_connections sessions, is {currentValue}. It adds up {parts}.";
+
+        var atMaxConnections = fact.Metadata.TryGetValue(PgTargetScorer.MemoryConfiguredOvercommitRatioKey, out var configured)
+            ? $" At max_connections it could reach {PgConfigAuditRows.HostMemoryRatio(configured)}."
+            : string.Empty;
+        return $"At the most sessions seen, memory use could reach {currentValue}.{atMaxConnections} This adds up {parts}.";
+    }
 
     /// <summary>Drops a remediation's opening that repeats the headline's own "name is value" (#7670): a bare restatement goes whole,
     /// a longer one loses the "name is value, " part. An opening with a semicolon before its first comma is kept.</summary>

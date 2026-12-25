@@ -86,8 +86,7 @@ internal static class PgConfigAuditRows
             {
                 var advice = FactAdvice.Compose(fact.Key, factsByKey);
 
-                /* The collector stamps not_applicable on Aurora. The checkpoint_timeout arm keeps the guarantee here: its advice
-                   says "tune it with max_wal_size", which the Aurora storage layer ignores (#3868). */
+                /* The collector stamps not_applicable on Aurora. The checkpoint_timeout arm keeps the guarantee here (#3868). */
                 var notApplicable = fact.Metadata.GetValueOrDefault("not_applicable") > 0
                     || (isAurora && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout);
 
@@ -106,12 +105,9 @@ internal static class PgConfigAuditRows
                         : fact.Severity >= 0.5 ? "warning"
                         : fact.Severity > 0 || hasSuggestion ? "review"
                         : "ok",
-                    /* #7447: a severity 0 row with no suggestion states the setting and value only. checkpoint_timeout gets the Aurora sentence by
-                       KEY, not by the stamp, because its advice block has no Aurora arm. */
-                    Recommendation: PgConfigAuditText.Compose(
-                        fact, settingName, currentValue, advice, notApplicable,
-                        isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout,
-                        hasSuggestion: hasSuggestion),
+                    /* #7447: a severity 0 row with no suggestion states the setting and value only. #13183: a setting Aurora owns says only that. */
+                    Recommendation: PgConfigAuditText.AuroraSentence(fact.Key, isAurora, notApplicable)
+                        ?? PgConfigAuditText.Compose(fact, settingName, currentValue, advice, notApplicable, hasSuggestion),
                     /* The fact's own stamp: 0 = chosen bar, 1 = measured. Absent is normal for config facts (the bar is
                        PostgreSQL's default). */
                     ThresholdLineage: fact.Metadata.TryGetValue("threshold_lineage", out var lineage) ? lineage : null,
@@ -172,15 +168,17 @@ internal static class PgConfigAuditRows
         PgTargetFactKeys.ConfigHugePages
             => "off (shared_buffers " + FormatConfigPgMb(fact.Value) + ")",
 
-        /* A ratio of the configured worst case to the host's physical memory — stated as what it divides, so
+        /* A ratio of the graded worst case (observed or configured) to the host's physical memory — stated as what it divides, so
            1.4 cannot be read as 1.4 GB. */
         PgTargetFactKeys.ConfigMemoryOvercommit
-            => fact.Value.ToString("0.0", CultureInfo.InvariantCulture) + "\u00d7 host memory",
+            => HostMemoryRatio(fact.Value),
 
         /* Planner cost ratios and anything else this build has not classified: one decimal, no unit to
            invent. random_page_cost 4.0 is the shipped default and reads as the planner writes it. */
         _ => fact.Value.ToString("0.0", CultureInfo.InvariantCulture),
     };
+
+    internal static string HostMemoryRatio(double ratio) => ratio.ToString("0.0", CultureInfo.InvariantCulture) + "\u00d7 host memory";
 
     /// <summary>Megabytes as an operator would write them: whole GB when whole, else MB — the shape
     /// <c>PgTargetAdvice</c>'s <c>KnobMb</c> renders inside an advice sentence, so one value does not read two

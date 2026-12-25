@@ -117,8 +117,8 @@ public static class PgConfigSizing
             {
                 target = RoundDown(limit - 1);
                 if (target <= current)
-                    return new(null, null, $"shared_buffers is low for {Size(Round(memory))} of memory, but raising it would let the configured memory pass the host's total. Lower work_mem or max_connections first.", true);
-                why = $"Set shared_buffers to {Size(target)}. 25 percent of the host's {Size(Round(memory))} would let the configured memory pass the total, so this is the most that fits.";
+                    return new(null, null, $"shared_buffers is low for {Size(Round(memory))} of memory, but raising it would let the worst-case memory pass the host's total. Lower work_mem or max_connections first.", true);
+                why = $"Set shared_buffers to {Size(target)}. 25 percent of the host's {Size(Round(memory))} would let the worst-case memory pass the total, so this is the most that fits.";
             }
         }
 
@@ -156,7 +156,7 @@ public static class PgConfigSizing
             {
                 target = RoundDown(limit - 1);
                 if (target <= fact.Value)
-                    return new(null, null, $"Raising maintenance_work_mem would let the configured memory pass the host's {Size(Round(memory))}, because {N(workers)} autovacuum workers can each take it. Lower work_mem or max_connections first.", true);
+                    return new(null, null, $"Raising maintenance_work_mem would let the worst-case memory pass the host's {Size(Round(memory))}, because {N(workers)} autovacuum workers can each take it. Lower work_mem or max_connections first.", true);
                 why = $"Set maintenance_work_mem to {Size(target)}. {N(workers)} autovacuum workers can each take it, so this is the most that fits in the host's {Size(Round(memory))} of memory.";
             }
         }

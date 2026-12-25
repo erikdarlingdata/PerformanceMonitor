@@ -44,9 +44,10 @@ const { AUDIT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/
 
 const draw = (columns, rows) => VIZ.table({ rows }, { rowsKey: "rows", title: "t", tools: false, columns });
 const bodyRows = (t) => t.findAll((n) => n.tag === "tr").filter((tr) => tr.findAll((n) => n.tag === "td").length > 0);
-const whyOf = (columns, rows) => {
+const whyOf = (columns, rows) => cellsOf(columns, rows, "Why");
+const cellsOf = (columns, rows, label) => {
   const t = draw(columns, rows);
-  const at = t.findAll((n) => n.tag === "th").map((n) => n.textContent.replace(/[^A-Za-z ]/g, "").trim()).indexOf("Why");
+  const at = t.findAll((n) => n.tag === "th").map((n) => n.textContent.replace(/[^A-Za-z ]/g, "").trim()).indexOf(label);
   return bodyRows(t).map((tr) => tr.findAll((n) => n.tag === "td")[at].textContent);
 };
 
@@ -62,6 +63,8 @@ const pgWhy = [
 ];
 const out = {};
 out.pg = whyOf(PG_AUDIT_COLUMNS, pgWhy.map((recommendation, i) => ({ setting: "s" + i, status: "Warning", current_value: "1", recommendation })));
+/* #13183: every status audit_config sends, as the Status column shows it. */
+out.pgStatus = cellsOf(PG_AUDIT_COLUMNS, ["ok", "review", "warning", "not_applicable"].map((status) => ({ setting: "s", status, current_value: "1", recommendation: "r" })), "Status");
 /* SQL Server: the real MAXDOP-0 message, as ConfigAuditGuidance.MaxdopUnlimitedMessage writes it. No SQL Server audit_config message names a get_ tool today,
    so plain: true changes nothing about it. */
 out.sql = whyOf(AUDIT_COLUMNS, [{ setting: "max degree of parallelism", status: "Warning", current_value: "0", suggested_value: "8",

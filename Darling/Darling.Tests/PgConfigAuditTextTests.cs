@@ -79,7 +79,7 @@ public sealed class PgConfigAuditTextTests
     private static string Row(Fact fact, string setting = "the_setting", string value = "THE_VALUE")
     {
         var advice = FactAdvice.Compose(fact.Key, new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact });
-        return PgConfigAuditText.Compose(fact, setting, value, advice, notApplicable: false, isAuroraCheckpointTimeout: false);
+        return PgConfigAuditText.Compose(fact, setting, value, advice, notApplicable: false);
     }
 
     [Theory]
@@ -213,9 +213,69 @@ public sealed class PgConfigAuditTextTests
     {
         var fact = Build(Cases.Single(x => x.Key == PgTargetFactKeys.ConfigMaxConnections), fired: false);
 
-        var text = PgConfigAuditText.Compose(fact, "max_connections", "100", null, notApplicable: false, isAuroraCheckpointTimeout: false);
+        var text = PgConfigAuditText.Compose(fact, "max_connections", "100", null, notApplicable: false);
 
         Assert.Equal("max_connections is 100.", text);
+    }
+
+    private static Fact Stamped(string key, double value, params (string Key, double Value)[] metadata)
+    {
+        var fact = new Fact { Source = PgTargetSources.ConfigSource, Key = key, Value = value, ServerId = 1 };
+        foreach (var (k, v) in metadata)
+            fact.Metadata[k] = v;
+        fact.BaseSeverity = PgTargetScorer.ScoreBase(fact);
+        fact.Severity = fact.BaseSeverity;
+        return fact;
+    }
+
+    private static PgConfigRecommendation AuditRow(Fact fact, bool isAurora) => Assert.Single(PgConfigAuditRows.Build([fact], isAurora));
+
+    /// <summary>#13183: the graded ratio is the one at the most sessions seen when they were sampled, so the row names that and gives the
+    /// ratio at max_connections beside it. Without the basis key it says neither.</summary>
+    [Theory]
+    [InlineData(1.0, 0.3, 0.8)]
+    [InlineData(0.0, 0.8, 0.8)]
+    [InlineData(null, 0.3, 0.8)]
+    public void TheMemoryRow_SaysWhichWorstCaseItsFigureIs(double? basis, double graded, double configured)
+    {
+        var fact = Stamped(PgTargetFactKeys.ConfigMemoryOvercommit, graded,
+            (PgTargetScorer.MemoryOvercommitRatioKey, graded),
+            (PgTargetScorer.MemoryConfiguredOvercommitRatioKey, configured),
+            (PgTargetScorer.MemoryAutovacuumTermBytesKey, 1024));
+        if (basis is { } b)
+            fact.Metadata[PgTargetScorer.MemoryOvercommitBasisKey] = b;
+
+        var row = AuditRow(fact, isAurora: false);
+
+        Assert.Equal("ok", row.Status);
+        Assert.Contains(row.CurrentValue, row.Recommendation, StringComparison.Ordinal);
+        Assert.Equal(basis == 0.0, row.Recommendation.Contains("configured", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(basis == 1.0, row.Recommendation.Contains("sessions seen", StringComparison.Ordinal));
+        Assert.Equal(basis is not null, row.Recommendation.Contains("max_connections", StringComparison.Ordinal));
+        Assert.Equal(basis is not null, row.Recommendation.Contains("0.8", StringComparison.Ordinal));
+        Assert.Equal(basis is not null, row.Recommendation.Contains("autovacuum", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13183: a setting Aurora owns gets no tuning advice, no figure to look up and no max_wal_size. Other servers keep the advice.</summary>
+    [Theory]
+    [InlineData(PgTargetFactKeys.ConfigCheckpointTimeout, 300, "Tune it")]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 128, "Raise it")]
+    [InlineData(PgTargetFactKeys.ConfigWalCompression, 0, "Consider enabling")]
+    public void ASettingAuroraOwns_GetsNoTuningAdvice_AndOtherServersKeepIt(string key, double value, string tuning)
+    {
+        var aurora = key == PgTargetFactKeys.ConfigSharedBuffers
+            ? Stamped(key, value, ("not_applicable", 1), ("not_applicable_on_aurora", 1))
+            : Stamped(key, value);
+
+        var onAurora = AuditRow(aurora, isAurora: true).Recommendation;
+        Assert.Contains("Aurora", onAurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(tuning, onAurora, StringComparison.Ordinal);
+        Assert.DoesNotContain("max_wal_size", onAurora, StringComparison.Ordinal);
+        Assert.DoesNotContain("acu_utilization_percent", onAurora, StringComparison.Ordinal);
+
+        var elsewhere = AuditRow(Stamped(key, value), isAurora: false).Recommendation;
+        Assert.Contains(tuning, elsewhere, StringComparison.Ordinal);
+        Assert.DoesNotContain("Aurora", elsewhere, StringComparison.Ordinal);
     }
 
     [Fact]

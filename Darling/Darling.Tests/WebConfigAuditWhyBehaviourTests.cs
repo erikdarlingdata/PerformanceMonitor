@@ -75,6 +75,15 @@ public sealed class WebConfigAuditWhyBehaviourTests
         Assert.Equal("Check the log settings with the Activity tab before changing anything.", why[6]);
     }
 
+    /// <summary>#13183: the Status column shows words, the Viewer's own (<c>PgConfigRecommendation.StatusText</c>) in the web's casing.</summary>
+    [Fact]
+    public void ThePostgresStatusCells_ShowTheViewersWords()
+    {
+        var viewer = new[] { "ok", "review", "warning", "not_applicable" }
+            .Select(s => new PerformanceMonitor.Darling.Analysis.PgConfigRecommendation("s", "k", "1", s, "r", null, null).StatusText);
+        Assert.Equal(viewer, Why("pgStatus"), StringComparer.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void TheSqlServerWhyCell_ForTheRealMaxdopMessage_IsUnchangedByPlain()
     {

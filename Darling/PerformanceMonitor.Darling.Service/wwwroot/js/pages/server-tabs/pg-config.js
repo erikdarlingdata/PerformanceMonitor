@@ -171,7 +171,7 @@ export const PG_SECURITY_COLUMNS = [
    server-level settings. */
 export const PG_AUDIT_COLUMNS = [
   { key: "setting", label: "Setting" },
-  { key: "status", label: "Status", statusSev: true },
+  { key: "status", label: "Status", format: "status", statusSev: true },
   { key: "current_value", label: "Current" },
   { key: "suggested_value", label: "Suggested" },
   { key: "object_name", label: "Table", small: true },

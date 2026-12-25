@@ -615,6 +615,44 @@ public sealed class PgTargetMemoryTests
         }
     }
 
+    /// <summary>#13183: the pressure card says the sum fits only for the sum that was graded. At the window's peak it fits here, at
+    /// max_connections it does not. A window with no computed sum gets no verdict.</summary>
+    [Fact]
+    public void ThePressureAdvice_DoesNotSayTheConfiguredWorstCaseFits_WhenOnlyTheObservedOneDoes()
+    {
+        var wide = Snapshot(new[] { ("max_connections", "5000", (string?)null), ("work_mem", "4096", (string?)"kB") });
+        var host = PgTargetFactCollector.SummariseHostMemory(Series(48, 0, 0.05, 16 * GiB), 3);
+        var facts = new List<Fact>();
+        PgTargetFactCollector.EmitMemoryFacts(Context(), facts, host,
+            PgTargetFactCollector.ReadTerms(wide)!.Value with { PeakBackends = 50, PeakBackendsSamples = 1440 }, 300, isAurora: true);
+        new FactScorer().ScoreAll(facts);
+        var sum = facts.Single(f => f.Key == PgTargetFactKeys.ConfigMemoryOvercommit);
+        Assert.Equal(0.0, sum.BaseSeverity);
+        Assert.True(sum.Metadata[PgTargetScorer.MemoryConfiguredOvercommitRatioKey] > 1.0);
+
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation;
+        Assert.DoesNotContain("configured worst case fits", text, StringComparison.Ordinal);
+        Assert.Contains("3.92×", text, StringComparison.Ordinal);
+
+        facts.Remove(sum);
+        Assert.DoesNotContain("fits this host", PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13183: on Aurora the service sizes shared_buffers, so the overcommit card does not offer it as a term to shrink.</summary>
+    [Fact]
+    public void TheOvercommitRemediation_OffersASmallerSharedBuffers_OnlyWhereTheOperatorSetsIt()
+    {
+        string Remediation(bool aurora)
+        {
+            var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
+            if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
+            return PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { Sum(1.5), knob }.ToFactLookup())!.Remediation;
+        }
+
+        Assert.Contains("A smaller shared_buffers", Remediation(aurora: false), StringComparison.Ordinal);
+        Assert.DoesNotContain("A smaller shared_buffers", Remediation(aurora: true), StringComparison.Ordinal);
+    }
+
     /* ───────────────────────── live: the careful test ───────────────────────── */
 
     /// <summary>The careful test. A stock-stamped server with a day of <c>pg_database_stats</c>, a config snapshot, and NO
