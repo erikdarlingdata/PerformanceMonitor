@@ -907,4 +907,21 @@ public sealed class WebDataStartNoteTests
 
         Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_a_read_nobody_listed", "sql01", 24, WindowEnd, own, null, Cancelled, added));
     }
+
+    /// <summary>#13185: a past range of a listed read that names another reason keeps its answer, and the store is not asked where the data starts.</summary>
+    [Theory]
+    [InlineData("\"reason\":\"extension_missing\"")]
+    [InlineData("\"window_state\":\"every_run_failed\"")]
+    [InlineData("\"samples_in_window\":3")]
+    public async Task APastRangeWithAnotherReason_IsNotPutDownToTheDataStart(string hint)
+    {
+        await using var postgres = NeverConnects();
+        var own = "{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{" + hint + "}}";
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_memory_grants", "sql01", 1, WindowEnd, own, null, Cancelled));
+
+        /* Without the reason the same range asks the store. */
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WebDataStartNote.AddAsync(
+            postgres, "get_memory_grants", "sql01", 1, WindowEnd, "{\"status\":\"unavailable\",\"message\":\"x\"}", null, Cancelled));
+    }
 }

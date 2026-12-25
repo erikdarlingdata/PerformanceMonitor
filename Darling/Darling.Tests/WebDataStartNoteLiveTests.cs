@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -511,8 +513,74 @@ public sealed class WebDataStartNoteLiveTests
         Assert.StartsWith("This panel's data starts at ", early["range_line"]!.GetValue<string>(), StringComparison.Ordinal);
 
         Assert.StartsWith("This server was added on ", JsonNode.Parse(await Ask(40))!["hints"]!["range_line"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.DoesNotContain("range_line", await Ask(3), StringComparison.Ordinal);
         Assert.Equal(store.End.AddDays(-30), added);
+
+        /* The gap asks the registry and the table once each, and never the run log. */
+        var sent = new ConcurrentQueue<string>();
+        using (store.Record(sent))
+        {
+            Assert.DoesNotContain("range_line", await Ask(3), StringComparison.Ordinal);
+        }
+
+        Assert.Single(sent, sql => sql.Contains("." + table + " ", StringComparison.Ordinal));
+        Assert.Equal(sent.Distinct(StringComparer.Ordinal).Count(), sent.Count);
+        Assert.DoesNotContain(sent, sql => sql.Contains("collection_log", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13185: a collector that only failed since the range, with nothing stored, has no data start to name.</summary>
+    [Theory]
+    [InlineData("get_memory_grants", "memory_grant_stats", "memory_grant_stats", "unavailable")]
+    [InlineData("get_pg_column_stats", "pg_column_stats", "pg_column_stats", "empty")]
+    [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", "unavailable")]
+    [InlineData("get_pg_blocking", "pg_blocking_edges", "pg_blocking", "empty")]
+    public async Task OnlyFailedRunsAfterTheRange_NameNoDataStart_AgainstDevPostgres(string read, string table, string collector, string status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var own = "{\"status\":\"" + status + "\",\"message\":\"x\"}";
+        var name = "web-range-failed-runs-" + read.Replace('_', '-');
+        var failing = store.End.AddDays(-2);
+        await store.SeedTableAsync(table, -496722, name, failing, store.End.AddDays(1), ct, runsCollector: collector);
+        await using (var fail = store.DataSource.CreateCommand("UPDATE collect.collection_log SET status = 'ERROR' WHERE server_id = -496722"))
+        {
+            await fail.ExecuteNonQueryAsync(ct);
+        }
+
+        await store.AgeServerAsync(-496722, name, store.End.AddDays(-30), store.End.AddDays(-30), ct);
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(
+            store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-4)), own, null, ct));
+    }
+
+    /// <summary>#13185: an Aurora wait trend is measured against the engine's counters: a gap in them keeps the read's own answer though the
+    /// sampler starts later, and a range before them names their first row.</summary>
+    [Theory]
+    [InlineData("get_pg_wait_trend")]
+    [InlineData("get_pg_wait_load_trend")]
+    public async Task AnAuroraWaitTrend_IsMeasuredAgainstTheEnginesCounters_AgainstDevPostgres(string read)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string own = "{\"status\":\"unavailable\",\"message\":\"x\"}";
+        const int id = -496723;
+        const string name = "web-range-aurora-waits";
+        var counters = store.End.AddDays(-20);
+        await store.SeedTableAsync("pg_wait_stats", id, name, counters, counters, ct, runsCollector: "pg_wait_stats");
+        await store.SeedTableAsync("pg_wait_sampling", id, name, counters, store.End.AddDays(-5), ct);
+        await store.AgeServerAsync(id, name, store.End.AddDays(-30), store.End.AddDays(-30), ct);
+        await store.CutAsync("pg_wait_stats", id, store.End.AddDays(-12), store.End.AddDays(-8), ct);
+        await using (var kind = store.DataSource.CreateCommand("UPDATE collect.servers SET engine_kind = $1 WHERE server_id = $2"))
+        {
+            kind.Parameters.AddWithValue(MonitoredEngineKind.AuroraPostgres);
+            kind.Parameters.AddWithValue(id);
+            await kind.ExecuteNonQueryAsync(ct);
+        }
+
+        async Task<string> Ask(int daysBack) => await WebDataStartNote.AddAsync(
+            store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-daysBack)), own, null, ct);
+
+        Assert.Same(own, await Ask(10));
+        Assert.InRange(ParseUtc(JsonNode.Parse(await Ask(25))!["hints"]!["effective_start"]), counters.AddSeconds(-1), counters.AddSeconds(1));
     }
 
     /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
@@ -815,6 +883,27 @@ public sealed class WebDataStartNoteLiveTests
 
         /// <summary>The minute the seeded history ends at, naive UTC.</summary>
         public DateTime End { get; }
+
+        /// <summary>Collects the text of each statement sent to this store's own database until the result is disposed.</summary>
+        public IDisposable Record(ConcurrentQueue<string> sent)
+        {
+            var database = new NpgsqlConnectionStringBuilder(_scratch.ConnectionString).Database!;
+            var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = activity =>
+                {
+                    var values = activity.TagObjects.Select(tag => tag.Value).OfType<string>().ToList();
+                    if (values.Contains(database) && values.Find(value => value.Contains("SELECT", StringComparison.OrdinalIgnoreCase)) is { } sql)
+                    {
+                        sent.Enqueue(sql);
+                    }
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            return listener;
+        }
 
         public static async Task<Store> CreateAsync(CancellationToken ct)
         {

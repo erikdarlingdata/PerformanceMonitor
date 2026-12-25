@@ -757,13 +757,15 @@ internal static class WebDataStartNote
 
         /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
            applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
+        Probe? probe = null;
+        var runsCount = NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool));
         if (payload is not null
-            && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)) || IsUnexplainedPastRange(tool, asOf, sources, payload))
+            && (runsCount || IsUnexplainedPastRange(tool, asOf, sources, payload))
             && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
             && (said == "unavailable" || (said == "empty" && asOf is not null)))
         {
-            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], payload, result, logger, cancellationToken);
-            if (!ReferenceEquals(answered, result))
+            (var answered, probe) = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, runsCount, payload, result, logger, cancellationToken);
+            if (probe is null)
             {
                 return answered;
             }
@@ -836,22 +838,16 @@ internal static class WebDataStartNote
 
         try
         {
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
-            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            probe ??= await ResolveProbeAsync(postgres, tool, server, hours, asOf, sources, cancellationToken);
+            if (probe is null)
             {
                 return result;
             }
 
-            if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
-                && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
-                && TryGetSource(counterTable, out var counters))
-            {
-                sources = [counters];
-            }
-
+            var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
             var dataStart = await DataWindowFloor.GetAsync(
-                postgres, sources, [resolved.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+                postgres, probe.Sources, [probe.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
 
             /* An event read follows the event-time rule (ViewerEventDataStart.Of): the earlier of the coverage start and the
                earliest event the page shows, or that event alone when the probe found no coverage but rows exist. Any other
@@ -911,32 +907,65 @@ internal static class WebDataStartNote
         && (TextOf(payload, "status") == "unavailable" || NotStartedTableByRead.ContainsKey(tool))
         && !NamesAnotherReason(payload["hints"] as JsonObject);
 
-    /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
-    private static async Task<string> AddNotStartedAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
+    /// <summary>What a data-start read needs: the registered server, the window's end and the tables that serve this server.</summary>
+    private sealed record Probe(int ServerId, string ServerName, DateTime WindowEnd, IReadOnlyList<DataWindowFloor.Source> Sources);
+
+    /// <summary>The probe for a read, or null for a server or a window it cannot use. An Aurora wait trend is served by the engine's counters (#13022).</summary>
+    private static async Task<Probe?> ResolveProbeAsync(
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, CancellationToken cancellationToken)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+        if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+        {
+            return null;
+        }
+
+        if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
+            && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
+            && TryGetSource(counterTable, out var counters))
+        {
+            sources = [counters];
+        }
+
+        return new Probe(resolved.ServerId, resolved.ServerName, windowEnd, sources);
+    }
+
+    /* The answer, and the probe when the data reaches into the window, so a partial-window note can still apply. No probe: the answer is
+       final. runsCount: a good run without rows starts the data too (NotStartedReads and the sparse reads), any other read needs a stored row. */
+    private static async Task<(string Answer, Probe? Next)> AddNotStartedAsync(
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, bool runsCount,
         JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
-            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            if (await ResolveProbeAsync(postgres, tool, server, hours, asOf, sources, cancellationToken) is not { } probe)
             {
-                return result;
+                return (result, null);
             }
 
-            var windowStart = windowEnd.AddHours(-hours);
-            var first = await DataWindowFloor.GetAsync(
-                postgres, [source], [resolved.ServerName], windowStart, DateTime.UtcNow,
-                StorageCommandDeadlines.McpReadSeconds, cancellationToken);
-            if (first is not { } start || start <= windowEnd)
+            var source = probe.Sources[0];
+            var windowStart = probe.WindowEnd.AddHours(-hours);
+            var first = runsCount
+                ? await DataWindowFloor.GetAsync(
+                    postgres, [source], [probe.ServerName], windowStart, DateTime.UtcNow,
+                    StorageCommandDeadlines.McpReadSeconds, goodRunsOnly: true, cancellationToken)
+                : await DataWindowFloor.OldestRowAsync(postgres, source, probe.ServerId, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            if (first is not { } start)
             {
-                return result;
+                return (result, null);
+            }
+
+            if (start <= probe.WindowEnd)
+            {
+                /* An oldest row before the window, in a read that found nothing, is a gap, and no start lies inside the window. */
+                return (result, runsCount || start > windowStart ? probe : null);
             }
 
             /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
-            if (await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+            if (runsCount
+                && await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, probe.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
             {
-                return result;
+                return (result, null);
             }
 
             /* True for a window before collection started and for one whose rows are purged. The page writes the time in the browser's zone. */
@@ -949,11 +978,11 @@ internal static class WebDataStartNote
             }
 
             payload["hints"] = hints;
-            return payload.ToJsonString(McpHelpers.JsonOptions);
+            return (payload.ToJsonString(McpHelpers.JsonOptions), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return ProbeFailed(result, ex, tool, logger, cancellationToken);
+            return (ProbeFailed(result, ex, tool, logger, cancellationToken), null);
         }
     }
 
