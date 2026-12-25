@@ -127,6 +127,16 @@ public sealed class ViewerPgInstanceSignalsGridTests
     }
 
     [Theory]
+    [InlineData("cloudsql-postgres", false, 0, true)]
+    [InlineData("alloydb-postgres", false, 0, true)]
+    [InlineData("cloudsql-postgres", true, 0, false)]
+    [InlineData("cloudsql-postgres", false, 3, false)]
+    [InlineData("aurora-postgres", false, 0, false)]
+    public void TheLogPanelsOfAGoogleServer_SayTheNameIsNotSet_OnlyWhenItIsMissing(string kind, bool hasName, int rows, bool says) =>
+        Assert.Equal(says, ViewerServerTab.GoogleLogNote(
+            new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasGoogleResourceName = hasName }, rows) is not null);
+
+    [Theory]
     [InlineData(false, null, true)]
     [InlineData(true, null, false)]
     [InlineData(false, 40.0, false)]

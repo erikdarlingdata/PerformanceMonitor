@@ -14,7 +14,9 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Apis.Auth.OAuth2;
@@ -23,7 +25,7 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The token request and the authorized GETs of the Google Cloud readers, with their limits and refusals (#13213).
+/// The token request and the authorized requests of the Google Cloud readers, with their limits and refusals (#13213).
 /// A caller asks <see cref="Recheck"/> before any token or HTTP call.
 /// One client serves one run: the time limit covers the run's token and all its requests, because a run holds a sweep slot that
 /// the other servers need.
@@ -33,9 +35,13 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
     internal const string MonitoringHost = "https://monitoring.googleapis.com";
     internal const string CloudSqlHost = "https://sqladmin.googleapis.com";
     internal const string AlloyDbHost = "https://alloydb.googleapis.com";
+    internal const string LoggingHost = "https://logging.googleapis.com";
 
     /// <summary>The role that a metrics read needs.</summary>
     internal const string MonitoringRole = "roles/monitoring.viewer";
+
+    /// <summary>The role that a log read needs.</summary>
+    internal const string LoggingRole = "roles/logging.viewer";
 
     /// <summary>The time limit of one run's token request and reads together.</summary>
     internal static readonly TimeSpan RequestTimeout = AzureMonitorClient.RequestTimeout;
@@ -111,8 +117,31 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
     /// time. <paramref name="url"/> has a query part and starts with one of this class's hosts, since the token goes with it.
     /// <paramref name="service"/> and <paramref name="role"/> name the API and the missing role in a refusal.
     /// </summary>
-    internal async Task<(IReadOnlyList<string> Pages, string? Note)> GetPagesAsync(
+    internal Task<(IReadOnlyList<string> Pages, string? Note)> GetPagesAsync(
         string token, string url, string service, string role, CancellationToken cancellationToken)
+        => FollowPagesAsync(
+            next => SendAsync(HttpMethod.Get, token, next is null ? url : url + "&pageToken=" + Uri.EscapeDataString(next), null, service, role, cancellationToken),
+            service, MaxPages);
+
+    /// <summary><see cref="GetPagesAsync"/> for a list that is asked for with a POST: the page size and the page token go into <paramref name="body"/>.</summary>
+    internal Task<(IReadOnlyList<string> Pages, string? Note)> PostPagesAsync(
+        string token, string url, JsonObject body, int pageSize, int maxPages, string service, string role, CancellationToken cancellationToken)
+    {
+        body["pageSize"] = pageSize;
+        return FollowPagesAsync(
+            next =>
+            {
+                if (next is not null)
+                {
+                    body["pageToken"] = next;
+                }
+
+                return SendAsync(HttpMethod.Post, token, url, body.ToJsonString(), service, role, cancellationToken);
+            },
+            service, maxPages);
+    }
+
+    private static async Task<(IReadOnlyList<string> Pages, string? Note)> FollowPagesAsync(Func<string?, Task<string>> read, string service, int maxPages)
     {
         var pages = new List<string>();
         string? next = null;
@@ -121,7 +150,7 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
             string body;
             try
             {
-                body = await GetAsync(token, next is null ? url : url + "&pageToken=" + Uri.EscapeDataString(next), service, role, cancellationToken);
+                body = await read(next);
             }
             catch (GoogleCloudTimeoutException) when (pages.Count > 0)
             {
@@ -131,9 +160,9 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
             pages.Add(body);
             next = NextPageOf(body, service);
         }
-        while (next is not null && pages.Count < MaxPages);
+        while (next is not null && pages.Count < maxPages);
 
-        return (pages, next is null ? null : $"{service} held more than {MaxPages} pages, so part of this window can be missing");
+        return (pages, next is null ? null : $"{service} held more than {maxPages} pages, so part of this window can be missing");
     }
 
     private static string? NextPageOf(string body, string service)
@@ -199,10 +228,16 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
     private static IEnumerable<JsonElement> Items(JsonElement parent, string property)
         => parent.TryGetProperty(property, out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray() : Array.Empty<JsonElement>();
 
-    /// <summary>One authorized GET with the run's time limit. Every failure throws and quotes no body.</summary>
-    private async Task<string> GetAsync(string token, string url, string service, string role, CancellationToken cancellationToken)
+    /// <summary>One authorized request with the run's time limit. Every failure throws and quotes no body.</summary>
+    private async Task<string> SendAsync(
+        HttpMethod method, string token, string url, string? json, string service, string role, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var request = new HttpRequestMessage(method, url);
+        if (json is not null)
+        {
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(Remaining);

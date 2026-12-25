@@ -44,11 +44,17 @@ public static class CollectorRuntimePrecondition
     public const string DegradedStatus = "PERMISSIONS";
 
     /// <summary>
-    /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240). The only remedy is
-    /// <c>CREATE EXTENSION</c>, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
+    /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240), or is created while its library is not
+    /// loaded (<see cref="IsLibraryNotLoaded"/>). No grant helps, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
     /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate rebuilt (#3893).</para>
     /// </summary>
     public const string ExtensionMissingStatus = "EXTENSION_MISSING";
+
+    /// <summary>#13230: how the stored text of an <see cref="ExtensionMissingStatus"/> run names an extension that is created but not loaded.</summary>
+    public const string LibraryNotLoadedText = " is created, but its library is not loaded at server start";
+
+    /// <summary>#13230: whether a stored text, or a message that quotes it, is about an extension that is created but not loaded.</summary>
+    public static bool IsLibraryNotLoaded(string? text) => text?.Contains(LibraryNotLoadedText, StringComparison.Ordinal) == true;
 
     /// <summary>
     /// Statuses meaning the run stood down because a runtime precondition was unmet. Built from the constants so a
@@ -200,6 +206,15 @@ public static class CollectorRuntimePrecondition
                    PreconditionEpilogue;
         }
 
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsLibraryNotLoaded(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but the library of the PostgreSQL extension it reads " +
+                   $"is not loaded there: its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "Loading the library at server start is the remedy, which takes a restart. No grant will change this. " +
+                   PreconditionEpilogue;
+        }
+
         if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase))
         {
             return $"The {collectorName} collector is running against {serverName} but the PostgreSQL " +
@@ -344,16 +359,16 @@ public static class CollectorRuntimePrecondition
 
     /// <summary>
     /// Structured fields the web page builds its sentence from, so it never parses the tool's message (#7410).
-    /// Null for any other status. Lite and Darling both call it.
+    /// Null for any other status. Lite and Darling both call it. <paramref name="message"/> is the answer that quotes the run's stored text.
     /// </summary>
-    public static object? StructuredReason(string collectorName, string? status)
+    public static object? StructuredReason(string collectorName, string? status, string? message = null)
     {
         if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase))
         {
             var required = CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
             return new
             {
-                reason = "extension_missing",
+                reason = IsLibraryNotLoaded(message) ? "extension_not_loaded" : "extension_missing",
                 collector = collectorName,
                 extensions = required.Select(r => r.ExtensionName).ToArray(),
                 restart_required = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries),

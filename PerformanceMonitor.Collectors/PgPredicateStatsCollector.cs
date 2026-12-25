@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Collectors;
 /// row. <c>worst_estimate_error_ratio</c> says the planner misreads the column, while selectivity says an index might help.</para>
 /// <para>Per database: rows are cluster-wide but <c>lrelid</c> and <c>lattnum</c> are OIDs local to their database, so an unscoped join
 /// drops rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to
-/// a named non-fatal skip.</para>
+/// a named non-fatal skip. So does an extension whose library is not loaded, where the function returns no rows (#13230).</para>
 /// </summary>
 public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<PgPredicateStatsCollector.Row>
 {
@@ -105,7 +105,7 @@ LIMIT 500";
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {
-        new PgExtensionDependency("pg_qualstats", PgExtensionInstallKind.SharedPreloadLibraries),
+        new PgExtensionDependency("pg_qualstats", PgExtensionInstallKind.SharedPreloadLibraries) { LoadedSetting = "pg_qualstats.enabled" },
     };
 
     /* #6143: the function named by the schema pg_qualstats was created in, in this database (the host reads it per

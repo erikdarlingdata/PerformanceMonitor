@@ -670,6 +670,10 @@ export function shortEmptyLine(res, extensionLine) {
   if (h.reason === "pg_stats_unreadable") {
     return "No column statistics are collected because the monitoring login cannot read pg_stats. " + PG_STATS_GRANT;
   }
+  if (h.reason === "extension_not_loaded") {
+    const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];
+    return names.length ? "The library of " + names.join(" and ") + " is not loaded on this server. It loads at server start, after a change of the server's settings." : null;
+  }
   if (h.reason === "extension_missing") {
     if (extensionLine) return extensionLine;
     const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];

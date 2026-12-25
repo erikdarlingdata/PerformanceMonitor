@@ -67,6 +67,23 @@ public sealed class PgPlanCaptureRaiseShapedUnitTests
         Assert.Equal("Seq Scan", row.TopNodeType);
     }
 
+    /// <summary>#13228: with no query id beside the entry, the plan's own root id is taken. An id that is not a whole number gives 0.</summary>
+    [Theory]
+    [InlineData(",\n  \"Query Identifier\": -4821736459012345678", -4821736459012345678L)]
+    [InlineData("", 0L)]
+    [InlineData(",\n  \"Query Identifier\": \"42\"", 0L)]
+    [InlineData(",\n  \"Query Identifier\": 1.5", 0L)]
+    public void PlanRowsFromCsvEntries_WithoutAQueryIdText_TakesThePlansOwnId(string root, long expected)
+    {
+        var plan = PlanJson[..^2] + root + "\n}";
+        var entry = PlanEntry("duration: 0.020 ms  plan:\n" + plan) with { QueryIdText = null };
+
+        var row = Assert.Single(PgPlanCaptureCollector.PlanRowsFromCsvEntries(new[] { entry }, out var forgedCaptures));
+
+        Assert.Equal(expected, row.QueryId);
+        Assert.Equal(0, forgedCaptures);
+    }
+
     /// <summary>
     /// #4058 review round 1 of #4137: a real <c>log_min_duration_statement</c>/<c>log_duration</c> record
     /// starts with the same marker text as an auto_explain capture but carries no " ms  plan:" tail, and
