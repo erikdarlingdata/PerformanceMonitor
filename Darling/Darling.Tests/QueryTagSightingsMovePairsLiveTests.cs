@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// the sighting row alone used to say for the same sightings. Every pair of values of two settings is in at least one row.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
-public sealed class QueryTagSightingsMovePairsLiveTests
+public sealed class QueryTagSightingsMovePairsLiveTests(SharedScratchStore shared) : IClassFixture<SharedScratchStore>
 {
     private const int Server = 7;
     private const string Key = "0x00000001";
@@ -98,6 +98,8 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
+
+        /* A store of its own: a pooled session of another test can report its update counts late, between the two reads below. */
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
 
@@ -137,8 +139,9 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var store = await OpenStoreAsync(scratch, ct);
+        var connectionString = await shared.ResetAsync(BaseConnectionString!, ct);
+        await using var store = new NpgsqlConnection(connectionString);
+        await store.OpenAsync(ct);
         int hours = windowHours == 0 ? QueryTagSightingWriter.MinTestWindowHours : windowHours;
         int days = DarlingRetention.QueryTagSightingsRetentionDays(retentionDays, _ => retentionDays);
         Assert.Equal(retentionDays, days);
@@ -150,7 +153,7 @@ public sealed class QueryTagSightingsMovePairsLiveTests
         string? coldSeen = null;
         if (state != "new")
         {
-            await WriteAsync(scratch.ConnectionString, Sighted(fill ? null : "Proc1"), ct);
+            await WriteAsync(connectionString, Sighted(fill ? null : "Proc1"), ct);
             await ExecAsync(store, string.Create(CultureInfo.InvariantCulture, $"UPDATE {Wide} SET last_seen = now() - interval '{days + 2} days'"), ct);
             string? stamp = state switch
             {
@@ -179,12 +182,12 @@ public sealed class QueryTagSightingsMovePairsLiveTests
         /* The sighting. A new key's fill is a second sighting in the same pass that brings the object name the first lacked. */
         if (state == "new")
         {
-            await WriteAsync(scratch.ConnectionString, Sighted(fill ? null : "Proc1"), ct);
+            await WriteAsync(connectionString, Sighted(fill ? null : "Proc1"), ct);
         }
 
         if (sighting != "none" && (state != "new" || fill))
         {
-            await WriteAsync(scratch.ConnectionString, Sighted("Proc1"), ct);
+            await WriteAsync(connectionString, Sighted("Proc1"), ct);
         }
 
         /* The write shape. The sighting row is written by an insert or a fill and by nothing else, and the stamp row moves only for
@@ -242,7 +245,7 @@ public sealed class QueryTagSightingsMovePairsLiveTests
         Assert.Equal(cold ? 0 : (stampBefore == "none" && !stampMoved ? 0 : 1), await CountAsync(store, $"SELECT count(*) FROM {Stamps}", ct));
 
         /* The rule test read at this window: a key still being seen comes back once, with its text sample and the last-seen above. */
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
         var read = await new QueryTagRuleStore(postgres).ReadSightingsAsync(Server, DateTimeOffset.UtcNow.AddHours(-hours), 100, ct);
         if (cold)
         {
@@ -266,9 +269,10 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var store = await OpenStoreAsync(scratch, ct);
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var connectionString = await shared.ResetAsync(BaseConnectionString!, ct);
+        await using var store = new NpgsqlConnection(connectionString);
+        await store.OpenAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
         var keys = Enumerable.Range(1, 4)
             .Select(i => new QueryTagSighting(QueryTagKeyKind.Hash, "0xK" + i.ToString(CultureInfo.InvariantCulture), "Sales", null, "App", "svc", "H1", "select " + i))
             .ToList();
