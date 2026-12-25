@@ -158,11 +158,11 @@ public sealed class WebPgXminClearedTests
         {
             await WindowFloorLiveHarness.SeedWatchStateAsync(c, Name, Collector, "held", end, [Collector], TestContext.Current.CancellationToken);
             await SeedHolderAsync(c, Name, end.AddHours(-9), 90_000, "slot_a");
-            await SeedHolderAsync(c, Name, end, 5_000, "42", "session");
+            await SeedHolderAsync(c, Name, end, 5_000, "pid-4242", "session");
 
             var panel = (await DrawAsync(ds, Name, end, "holder_present"))["Horizon Holders"];
             Assert.Contains("Held earlier in this window and let go: replication slot (last holder slot_a", panel, StringComparison.Ordinal);
-            Assert.Contains("42", panel, StringComparison.Ordinal);
+            Assert.Contains("pid-4242", panel, StringComparison.Ordinal);
         });
     }
 
