@@ -234,7 +234,11 @@ async function lists(tc, q) {
         await turns(25);
         const td = walk(card, "tr").map((tr) => tr.children.filter((c) => c.tag === "td")).find((c) => c.length > 0)[2];
         const closed = walk(td, "summary")[0];
-        return { closed: closed ? closed.textContent.length : td.textContent.length, whole: walk(td, "pre").some((p) => p.textContent === statement) };
+        let copied = "";
+        Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async (text) => void (copied = text) } } });
+        walk(card, "button").find((b) => b.textContent === "Copy all").fire("click");
+        await turns(5);
+        return { closed: closed ? closed.textContent.length : td.textContent.length, whole: walk(td, "pre").some((p) => p.textContent === statement), copied: copied.split("\n")[1].split("\t")[2] === statement };
       } finally {
         tc.comparePick.value = "off";
       }

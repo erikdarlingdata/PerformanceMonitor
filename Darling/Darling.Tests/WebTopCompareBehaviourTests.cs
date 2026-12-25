@@ -249,6 +249,7 @@ public sealed class WebTopCompareBehaviourTests
 
         Assert.InRange(cell.GetProperty("closed").GetInt32(), 1, 120);
         Assert.True(cell.GetProperty("whole").GetBoolean());
+        Assert.True(cell.GetProperty("copied").GetBoolean());
     }
 
     [Fact]

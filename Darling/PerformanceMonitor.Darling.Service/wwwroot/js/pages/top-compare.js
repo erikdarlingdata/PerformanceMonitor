@@ -37,6 +37,7 @@
  * grid: it never draws every row as NEW.
  */
 import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { withheldDisplayText } from "../mute-context.js";
 
 const DAY_MS = 86400000;
 
@@ -181,7 +182,7 @@ function listNote(kind, noNow, noBefore, dashes, measured, heldNow, heldBefore) 
     const known = parts.every(([, held]) => held.from);
     const starts = parts.map(([name, held]) => (two ? "the data of " + name : "its data") + (held.from ? " starts at " + localTime(held.from) : " starts at a time the reply does not name"));
     out.push("The store holds only part of " + (two ? "each window" : parts[0][0]) + ": " + starts.join(" and ") +
-      ", so " + (two ? "the" : "its") + " figures cover only the part after it, and Execs Δ " +
+      ", so " + (two ? "each window's figures cover only the part after its start" : "its figures cover only the part after it") + ", and Execs Δ " +
       (known ? "compares executions per hour." : "shows —, because the held hours are not known."));
   }
   return out.map((sentence) => " " + sentence).join("");
@@ -382,7 +383,7 @@ function deltaColumns(kind, statement) {
       sortValue: (r) => r._group,
     },
     { key: "database_name", label: "Database", name: true },
-    { key: "name", label: k.nameLabel, valueList: false, ...(kind === "procedures" ? {} : { wrap: true, render: (r) => statement(r.name) }) },
+    { key: "name", label: k.nameLabel, valueList: false, ...(kind === "procedures" ? {} : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
     { key: "execution_count", label: "Execs", format: "int" },
     { key: "baseline_execution_count", label: "Before Execs", format: "int" },
     col(pctCell("execution_delta_pct", "execution_delta_sev"), "Execs Δ"),
