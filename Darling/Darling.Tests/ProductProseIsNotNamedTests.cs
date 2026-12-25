@@ -40,11 +40,11 @@ public sealed class ProductProseIsNotNamedTests
     /// <summary>The connection test's warning for the same condition travels in the connect result, on Amazon RDS
     /// and elsewhere.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TheConnectionTestNoUserWarning_IsNotNamed(bool awsRds)
+    [InlineData(GrantPlatform.AwsRds)]
+    [InlineData(GrantPlatform.CloudSql)]
+    public void TheConnectionTestNoUserWarning_IsNotNamed(GrantPlatform platform)
     {
-        var warning = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", awsRds)!;
+        var warning = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", platform)!;
         Assert.Same(warning, SensitiveStatements.Text(warning));
     }
 
