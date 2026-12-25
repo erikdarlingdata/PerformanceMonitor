@@ -123,10 +123,18 @@ export function logFamilyWord(family) {
   return words[0].toUpperCase() + words.slice(1);
 }
 
-/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip. */
+/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip.
+ *  A short word that is the paragraph's own start is not copied in front of it (`detailRepeats`, #13252). */
 export function detailColumn(key, label, word, hint, extra) {
   const short = (row) => word(row[key]);
-  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, ...extra };
+  const repeats = (row) => {
+    const start = short(row);
+    const text = String(row[key] ?? "").trim();
+    if (!start) return false;
+    if (start.endsWith("…")) return text.startsWith(start.slice(0, -1)); // firstSentence cut it, maybe inside a word
+    return text.startsWith(start) && !/^\w/.test(text.slice(start.length)); // "No" does not start "Not enough data"
+  };
+  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, detailRepeats: repeats, ...extra };
 }
 
 /**

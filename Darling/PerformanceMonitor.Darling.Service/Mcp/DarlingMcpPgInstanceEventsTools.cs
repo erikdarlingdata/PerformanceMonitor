@@ -32,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgInstanceEventsTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora, RDS, Azure or Google PostgreSQL server, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest cloud metric value (storage, replica lag, capacity, I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected. A role that lacks the provider's read permission shows as a precondition, not as empty. <<GUIDE>> Gets what AWS, the Azure Activity Log or the Google Cloud operations list recorded, the events no database connection can see. Azure holds actions on the server, not a platform restart or a crash (pg_postmaster_start_time shows those). Google holds operations, not a crash, and no routine backup or export. Each row is one event with event_time (UTC), source_type (db-instance, db-cluster, flexible-server, horizondb-cluster, cloudsql-instance, alloydb-instance or alloydb-cluster), source_id, event_kind, categories (AWS's names, or the Azure or Google operation) and message. event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding restart, since availability also covers a start and a shutdown, and deciding an event AWS sent with no category. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how many events were left out and how to read them. The collector reads every 15 minutes and keeps a year. A self-hosted target, an Azure one with no azure_resource_id, or a Google one with no google_resource_name, is not_collected. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. When the answer carries other lists and no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is a sibling of events for the same window, read from CloudWatch, Azure Monitor or Google Cloud Monitoring by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. Azure metrics keep their Azure names, such as storage_free. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot), observed_time (when AWS was asked, up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty, and cluster_status is not_collected on Azure and Google. pending_maintenance is the maintenance AWS has queued, read in the same snapshot: source_id, action, description, current_apply_date, auto_applied_after_date (UTC) and opt_in_status. A role without rds:DescribePendingMaintenanceActions is named in pending_note as a precondition, and an empty list there is then not 'nothing queued'. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known.")]
+    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora, RDS, Azure or Google PostgreSQL server, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest cloud metric value (storage, replica lag, capacity, I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected. A role that lacks the provider's read permission shows as a precondition, not as empty. <<GUIDE>> Gets what AWS, the Azure Activity Log or the Google Cloud operations list recorded, the events no database connection can see. Azure holds actions on the server, not a platform restart or a crash (pg_postmaster_start_time shows those). Google holds operations, not a crash, and no routine backup or export. Each row is one event with event_time (UTC), source_type (db-instance, db-cluster, flexible-server, horizondb-cluster, cloudsql-instance, alloydb-instance or alloydb-cluster), source_id, event_kind, categories (AWS's names, or the Azure or Google operation) and message. event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding restart, since availability also covers a start and a shutdown, and deciding an event AWS sent with no category. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how many events were left out and how to read them. The collector reads every 15 minutes and keeps a year. A self-hosted target, an Azure one with no azure_resource_id, or a Google one with no google_resource_name, is not_collected. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. When the answer carries other lists and no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is a sibling of events for the same window, read from CloudWatch, Azure Monitor or Google Cloud Monitoring by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. Azure metrics keep their Azure names, such as storage_free. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot, null on Google), instance_class (the size), storage_type, state and availability (Google's text, null on AWS), observed_time (when the provider was asked, on AWS up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty, and cluster_status is not_collected on Azure, and on Google without a resource name. pending_maintenance is the maintenance the provider has queued (on Google also action maintenance-version, a newer version that is available), read in the same snapshot: source_id, action, description, current_apply_date, auto_applied_after_date (UTC) and opt_in_status. A role without rds:DescribePendingMaintenanceActions is named in pending_note as a precondition, and an empty list there is then not 'nothing queued'. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known.")]
     public static Task<string> GetPgInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -93,7 +93,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             var isAzure = MonitoredEngineKind.IsAzurePostgres(engineKind);
             var isGoogle = MonitoredEngineKind.IsGooglePostgres(engineKind);
             var (provider, log) = isAzure ? ("Azure", "the Azure Activity Log") : isGoogle ? ("Google Cloud", "the Google Cloud operations list") : ("AWS", "AWS");
-            var hasClusterList = !isAzure && !isGoogle;
+            var isAws = !isAzure && !isGoogle;
             var nothingElse = signals.Count == 0 && cluster is null;
             McpWindowNotice? emptyNotice = null;
 
@@ -115,7 +115,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
                 /* Asked before the other collectors, so a target with no control plane costs none of their reads (#13135).
                    An Azure or Google server's answer goes on, so it says why each list is empty. */
-                if (gateStatus is not null && nothingElse && hasClusterList)
+                if (gateStatus is not null && nothingElse && isAws)
                 {
                     return gateStatus;
                 }
@@ -125,7 +125,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             var (clusterReason, clusterStatus) = cluster is not null
                 ? (null, null)
                 : await ClusterReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, logger, cancellationToken);
-            var (pendingNote, pendingReadAt) = await PendingNoteAsync(postgres, resolved.ServerId, cluster, clusterReason, logger, cancellationToken);
+            var (pendingNote, pendingReadAt) = await PendingNoteAsync(postgres, resolved.ServerId, cluster, clusterReason, isGoogle, logger, cancellationToken);
 
             if (page.Rows.Count == 0)
             {
@@ -162,8 +162,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
                     var offline = answer != McpHelpers.WatchedStatus(own);
-                    /* Azure and Google have no cluster list, and only the full answer's cluster_status says so. */
-                    if ((offline && hasClusterList) || (signalsReason ?? clusterReason) is null)
+                    /* Only the full answer has the cluster_status of an Azure or Google server. */
+                    if ((offline && isAws) || (signalsReason ?? clusterReason) is null)
                     {
                         return answer;
                     }
@@ -235,12 +235,16 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     member_id = m.MemberId,
                     role = m.Role,
                     parameter_group_status = m.ParameterGroupStatus,
-                    pending_reboot = IsPendingReboot(m.ParameterGroupStatus),
+                    pending_reboot = isGoogle ? (bool?)null : IsPendingReboot(m.ParameterGroupStatus),
+                    instance_class = m.InstanceClass,
+                    storage_type = m.StorageType,
+                    state = m.State,
+                    availability = m.Availability,
                     observed_time = m.ObservedUtc is { } observed ? McpHelpers.FormatUtcInstant(observed) : null,
                     observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
                 }),
                 cluster_status = clusterStatus,
-                cluster_note = ClusterNote(cluster, clusterReason),
+                cluster_note = ClusterNote(cluster, clusterReason, isGoogle),
                 pending_maintenance = (cluster?.Maintenance ?? []).Select(a => new
                 {
                     source_id = a.ItemId,
@@ -336,8 +340,14 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// Says why <c>cluster_members</c> is empty, or how old it is (#12056). The cluster shape has its own collector, so its engine answer and
     /// its stored precondition are asked under its own name.
     /// </summary>
-    private static string ClusterNote(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason)
+    private static string ClusterNote(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, bool isGoogle)
     {
+        if (cluster is not null && isGoogle)
+        {
+            return "cluster_members is the newest snapshot in the window: each instance with its role, size, state and availability as Google Cloud lists them. "
+                + "observed_time is when Google was asked and observed_age_minutes is its age against the window end.";
+        }
+
         if (cluster is not null)
         {
             return "cluster_members is the newest cluster snapshot in the window: each instance with its role and AWS's parameter group status. "
@@ -359,7 +369,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// an empty list counts as 'nothing is queued' only when the run that stored this snapshot succeeded (#13143). <c>ReadAt</c> is the snapshot's time when its run read the list, else null (#13208).
     /// </summary>
     private static async Task<(string Note, DateTime? ReadAt)> PendingNoteAsync(
-        NpgsqlDataSource postgres, int serverId, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, ILogger? logger,
+        NpgsqlDataSource postgres, int serverId, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, bool isGoogle, ILogger? logger,
         CancellationToken cancellationToken)
     {
         if (cluster is null)
@@ -369,7 +379,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         if (cluster.Maintenance.Count > 0)
         {
-            return ("pending_maintenance holds the actions AWS has queued in the newest snapshot: current_apply_date is when one applies now, auto_applied_after_date is the date after which AWS applies it unasked, opt_in_status is AWS's text. An action AWS has finished is absent.", cluster.CollectionTimeUtc);
+            return (isGoogle
+                ? "pending_maintenance holds what Google Cloud lists in the newest snapshot: scheduled-maintenance starts at current_apply_date, and maintenance-version is a newer version that is available and has no date."
+                : "pending_maintenance holds the actions AWS has queued in the newest snapshot: current_apply_date is when one applies now, auto_applied_after_date is the date after which AWS applies it unasked, opt_in_status is AWS's text. An action AWS has finished is absent.", cluster.CollectionTimeUtc);
         }
 
         DarlingPgInstanceEventsReader.PgInstanceClusterRun? run;
@@ -390,7 +402,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         if (run.ReadMaintenance)
         {
-            return ("AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer.", cluster.CollectionTimeUtc);
+            return ((isGoogle ? "Google Cloud" : "AWS") + " reported no pending maintenance action in the newest snapshot, which is the quiet answer.", cluster.CollectionTimeUtc);
         }
 
         /* A refusal's stored text names the IAM action to grant. Any other failure is named by its class, never by AWS's text. */
@@ -405,7 +417,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
     private static async Task<(string? Reason, string? Status)> ClusterReasonAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
     {
-        if (PreconditionMessage(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken)) is { } engine)
+        if ((await DarlingPgRdsOnlyStatus.GoogleResourceNameMissingAsync(
+                postgres, serverId, serverName, cancellationToken, "instances and maintenance are not read from Google Cloud")
+            ?? PreconditionMessage(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken))) is { } engine)
         {
             return (engine, "not_collected");
         }

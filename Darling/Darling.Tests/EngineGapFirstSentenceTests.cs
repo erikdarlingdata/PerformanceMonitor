@@ -58,7 +58,7 @@ public sealed class EngineGapFirstSentenceTests
             }
 
             gaps++;
-            AssertNames(message, collector, "the server log", "Google Cloud console", "Query Insights");
+            AssertNames(message, collector, "the server log", "Query Insights");
         }
 
         Assert.True(gaps > 0);

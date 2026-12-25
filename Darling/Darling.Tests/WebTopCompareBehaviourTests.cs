@@ -185,14 +185,15 @@ public sealed class WebTopCompareBehaviourTests
 
     /* #13236: a row below the other list's cut is measured there: its figures, or 0 when it did not run. Columns as above. */
     [Theory]
-    [InlineData("measured", "NEW")]
-    [InlineData("measuredProcedures", "NEW")]
-    [InlineData("measuredStore", "NEW")]
-    [InlineData("measuredInPart", "No full history before")]
-    public void ARowBelowTheOtherListsCut_ShowsItsFiguresInBothWindows(string list, string statusOfOneNotFoundBefore)
+    [InlineData("measured", "NEW", "+0.0%", "-50.0%")]
+    [InlineData("measuredProcedures", "NEW", "+0.0%", "-50.0%")]
+    [InlineData("measuredStore", "NEW", "+0.0%", "-50.0%")]
+    /* 12 of the earlier window's 24 hours are held, so its executions per hour are twice as many (#13247). */
+    [InlineData("measuredInPart", "No full history before", "-50.0%", "-75.0%")]
+    public void ARowBelowTheOtherListsCut_ShowsItsFiguresInBothWindows(string list, string statusOfOneNotFoundBefore, string lateChange, string earlyChange)
     {
-        Assert.Equal(("", "10|10|+0.0%|300 ms|100 ms|+200.0%"), Short("0xLate"));
-        Assert.Equal(("", "5|10|-50.0%|100 ms|200 ms|-50.0%"), Short("0xEarly"));
+        Assert.Equal(("", $"10|10|{lateChange}|300 ms|100 ms|+200.0%"), Short("0xLate"));
+        Assert.Equal(("", $"5|10|{earlyChange}|100 ms|200 ms|-50.0%"), Short("0xEarly"));
         Assert.Equal(("GONE", "0|30|-100.0%|0 ms|10 ms|-100.0%"), Short("0xOther"));
         Assert.Equal(statusOfOneNotFoundBefore, Short("0xOnly").Status);
 
@@ -208,6 +209,47 @@ public sealed class WebTopCompareBehaviourTests
             drawn.GetProperty("asked").EnumerateArray().Select(x => x.GetString()!).ToArray());
 
         (string Status, string Figures) Short(string name) => DrawnRow(list, name) is var row ? (row.Status, string.Join("|", row.Figures[..6])) : default;
+    }
+
+    /* #13247: a query with 10 executions an hour shows no change over the held hours, and its counts stay as stored. */
+    [Theory]
+    [InlineData("heldWhole", "240", "80", "+200.0%", true)]
+    [InlineData("heldBefore", "240", "80", "+0.0%", false, "before")]
+    [InlineData("heldBeforeStore", "240", "80", "+0.0%", false, "before")]
+    [InlineData("heldBeforeProcedures", "240", "80", "+0.0%", false, "before")]
+    [InlineData("heldNow", "80", "240", "+0.0%", false, "now")]
+    [InlineData("heldBoth", "80", "40", "+0.0%", false, "now", "later")]
+    [InlineData("heldMinutes", "240", "1", "+0.0%", false, "minutes")]
+    [InlineData("heldNoStart", "240", "80", "—", false)]
+    [InlineData("heldNothing", "240", "80", "—", false)]
+    public void AWindowHeldInPart_ComparesExecutionsPerHeldHour_AndTheLineNamesItsStart(
+        string list, string now, string before, string change, bool coloured, params string[] starts)
+    {
+        Assert.Equal(new[] { now, before, change }, DrawnRow(list, "0xSteady").Figures[..3]);
+
+        var lists = Run().GetProperty("lists");
+        var drawn = lists.GetProperty(list);
+        Assert.Equal(coloured, drawn.GetProperty("execsClass")[0].GetString()!.Contains("Critical", System.StringComparison.Ordinal));
+        var note = drawn.GetProperty("note").GetString()!;
+        Assert.Equal(list == "heldWhole", note.Length == 0);
+        Assert.Equal(change == "—", note.Contains('—'));
+        foreach (var start in lists.GetProperty("starts").EnumerateObject())
+        {
+            Assert.Equal(starts.Contains(start.Name), note.Contains(start.Value.GetString()!, System.StringComparison.Ordinal));
+        }
+    }
+
+    /* #13247: a statement at its full width pushed every figure past the right edge of the page. */
+    [Theory]
+    [InlineData("queries")]
+    [InlineData("querystore")]
+    public void ALongStatement_IsAShortLineThatOpensToTheWholeText(string kind)
+    {
+        var cell = Run().GetProperty("lists").GetProperty("statement").GetProperty(kind);
+
+        Assert.InRange(cell.GetProperty("closed").GetInt32(), 1, 120);
+        Assert.True(cell.GetProperty("whole").GetBoolean());
+        Assert.True(cell.GetProperty("copied").GetBoolean());
     }
 
     [Fact]

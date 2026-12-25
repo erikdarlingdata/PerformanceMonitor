@@ -230,8 +230,11 @@ WHERE ";
     /// <summary>The high-water mark: the newest stored end time. Job rows carry NULL here and do not move it.</summary>
     public override string? WatermarkColumn => "end_time";
 
-    /// <summary>Every PostgreSQL target, Aurora and RDS included: they ship pg_cron. A target without it records the missing-extension outcome.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    /// <summary>
+    /// Every PostgreSQL primary, Aurora and RDS included: they ship pg_cron. A target without it records the missing-extension outcome.
+    /// pg_cron runs no job on a replica, whose copy of the run table would report each failed run again (#13234).
+    /// </summary>
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 
     /// <summary>Per database, because the read has to be sent in the one database that has pg_cron created. See the type header.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;

@@ -30,7 +30,7 @@ export { pgQueryIdLink, withPgQueryLinks } from "../pg-query-link.js";
 export function codeDisclosure(rawText) {
   if (rawText == null || rawText === "") return document.createTextNode("—");
   const text = withheldDisplayText(rawText); /* #7548: the stored marker reads as words; every other text is shown as stored. */
-  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100 });
+  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100, whole: text });
 }
 
 /**
@@ -449,6 +449,7 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
     signal,
     shell: panelShell,
     viz: VIZ,
+    statement: codeDisclosure,
     params: kind === "querystore" ? withTagPick(base, "querystore") : rankedParams(base, ranking, kind),
     /* The plain grid is drawn after the two reads, so it takes this draw's signal again: a pick that redraws still aborts its read. */
     plain: () => {

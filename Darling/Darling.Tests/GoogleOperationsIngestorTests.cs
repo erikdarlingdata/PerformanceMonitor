@@ -217,6 +217,8 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
             Assert.Equal("not_collected", missing.GetProperty("events_status").GetString());
             Assert.Contains("google_resource_name", missing.GetProperty("events_note").GetString(), StringComparison.Ordinal);
             Assert.Contains("google_resource_name", missing.GetProperty("signals_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal("not_collected", missing.GetProperty("cluster_status").GetString());
+            Assert.Contains("google_resource_name", missing.GetProperty("cluster_note").GetString(), StringComparison.Ordinal);
             var cpu = await CpuAsync();
             Assert.Equal("precondition", cpu.GetProperty("status").GetString());
             Assert.Contains("google_resource_name", cpu.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -246,7 +248,7 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
             var served = await EventsToolAsync(store, ct);
             Assert.Equal("restart", Assert.Single(served.GetProperty("events").EnumerateArray()).GetProperty("event_kind").GetString());
             Assert.Equal(JsonValueKind.Null, served.GetProperty("events_status").ValueKind);
-            Assert.Equal("not_collected", served.GetProperty("cluster_status").GetString());
+            Assert.Equal(JsonValueKind.Null, served.GetProperty("cluster_status").ValueKind);
         });
     }
 

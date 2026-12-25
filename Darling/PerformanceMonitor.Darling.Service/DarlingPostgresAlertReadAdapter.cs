@@ -898,6 +898,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
     /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
+    /// So is one that another standby of its instance replaced (#13234): each join replaces one leave, from 15 minutes before that leave on,
+    /// newest leave first. A leave that no join can take is a new low in <c>spare</c>, so it does not count against the older ones.
+    /// An AlloyDB node name is the instance name plus a random ending, so the ending is cut off to find the instance.
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
     /// <c>$1</c> is the server id. One clock-only row when no standby is stored clears a standing alert. A NULL clock is no sample.
@@ -926,19 +929,46 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                    max(replay_lag_ms) FILTER (WHERE rn = 1) AS lag_ms
             FROM ranked
             GROUP BY application_name, client_addr
+        ),
+        known AS (
+            SELECT a.*,
+                   regexp_replace(coalesce(a.application_name, ''), '-[0-9a-f]{8}-[0-9a-z]{4}(-rep)?$', '') AS instance,
+                   coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS gone
+            FROM agg AS a
+            CROSS JOIN clock AS c
+        ),
+        lasting AS (
+            SELECT k.*,
+                   row_number() OVER (PARTITION BY instance, gone ORDER BY last_seen DESC, application_name, client_addr) AS leaves
+            FROM known AS k
+            WHERE NOT k.gone OR k.last_seen - k.first_seen >= INTERVAL '15 minutes'
+        ),
+        slack AS (
+            SELECT l.*,
+                   (SELECT count(*)
+                    FROM lasting AS o
+                    WHERE o.instance = l.instance
+                    AND   o.first_seen > l.last_seen - INTERVAL '15 minutes') - l.leaves AS spare
+            FROM lasting AS l
+        ),
+        judged AS (
+            SELECT s.*,
+                   s.spare < least(0, min(s.spare) OVER (PARTITION BY s.instance, s.gone ORDER BY s.leaves
+                                                         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)) AS unreplaced
+            FROM slack AS s
         )
         SELECT
             c.newest,
-            a.application_name,
-            a.client_addr,
-            a.bytes,
-            a.lag_ms,
-            coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
+            j.application_name,
+            j.client_addr,
+            j.bytes,
+            j.lag_ms,
+            coalesce(j.gone, FALSE) AS missing
         FROM clock AS c
-        LEFT JOIN agg AS a
-          ON  a.last_seen >= c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes')
-          OR  a.last_seen - a.first_seen >= INTERVAL '15 minutes'
-        ORDER BY a.application_name, a.client_addr
+        LEFT JOIN judged AS j
+          ON  NOT j.gone
+          OR  j.unreplaced
+        ORDER BY j.application_name, j.client_addr
         """;
 
     /// <summary>#12274: the CloudWatch lag signals, as seconds, in the one place the unit is decided. <c>ReplicaLag</c> is published in seconds, <c>AuroraReplicaLag</c> and

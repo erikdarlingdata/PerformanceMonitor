@@ -115,7 +115,7 @@ public sealed class PgRdsPerformanceInsightsGateTests
     [Fact]
     public void TheViewersRows_OfAGoogleServer_NameNoOtherProvider()
     {
-        var names = new[] { "pg_instance_cluster", "pg_wait_insights" };
+        var names = new[] { "pg_wait_insights" };
         var server = new PerformanceMonitor.Darling.Viewer.DarlingServer(1, "g", "g", true, null, engineKind: MonitoredEngineKind.CloudSqlPostgres);
         var rows = PerformanceMonitor.Darling.Viewer.ViewerDataService.BuildPostgresCollectorHealth(
             server, names.Select(n => CollectorCatalog.Find(n)!).ToList(), []);

@@ -30,10 +30,14 @@
  * first ("Not in top 100 before", or "now"), and
  * when the store holds only part of the window ("No full history before") (#13190).
  *
+ * #13247: when a window is held in part, the change of executions compares executions per hour over each window's held hours, as the Viewer and Lite
+ * do (ComparisonItemBase.ExecutionDeltaPct). The counts stay raw, and the averages are per execution, so they need no hours.
+ *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
-import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { withheldDisplayText } from "../mute-context.js";
 
 const DAY_MS = 86400000;
 
@@ -117,6 +121,24 @@ export function deltaPct(now, before) {
   return ((now - before) / before) * 100;
 }
 
+/**
+ * #13247: the change of an execution count. `hours`: null when both windows are held in full, and the counts compare as they are. Otherwise
+ * `{ now, before }`, the held hours of each, and executions per hour compare. A side of unknown length (null) gives no change.
+ */
+function executionPct(now, before, hours) {
+  if (!hours) return deltaPct(now, before);
+  return hours.now && hours.before ? deltaPct(now / hours.now, before / hours.before) : null;
+}
+
+/** #13247: how a reply's window is held: `{ part, from, hours }`. `from` is where a part starts and `hours` the held length, both null when not known. */
+function heldWindow(res, asked, endText) {
+  if (!res.data || res.data.window_truncated !== true) return { part: false, from: null, hours: Number(res.keptHours || asked) || null };
+  const start = parseUtc(res.data.effective_start);
+  const end = parseUtc(res.data.window_end || endText);
+  const hours = start && end ? (end.getTime() - start.getTime()) / 3600000 : 0;
+  return hours > 0 ? { part: true, from: res.data.effective_start, hours } : { part: true, from: null, hours: null };
+}
+
 /** "+12.3%" or "-4.0%", a dash for no delta (the Viewer's FormatDelta). */
 export function formatDelta(pct) {
   if (pct == null) return "—";
@@ -142,12 +164,13 @@ function lackedKeys(kind, rows, otherRows, measured) {
   return [...aggregateByKey(kind, otherRows).keys()].filter((id) => !have.has(id) && !(measured && measured.has(id)));
 }
 
-/* The sentences for what the two lists leave out, "" when both are whole. `dashes`: a cut list still lacks a row. `measured`: a second read answered. */
-function listNote(kind, noNow, noBefore, dashes, measured) {
+/* The sentences for what the two lists leave out, "" when both are whole. `dashes`: a cut list still lacks a row. `measured`: a second read answered.
+   `heldNow` and `heldBefore`: heldWindow's answers. */
+function listNote(kind, noNow, noBefore, dashes, measured, heldNow, heldBefore) {
   const { noun } = KINDS[kind];
   const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
   const cuts = sides.filter(([, missing]) => missing.cut);
-  const parts = sides.filter(([, missing]) => missing.part);
+  const parts = [["this window", heldNow], ["the earlier window", heldBefore]].filter(([, held]) => held.part);
   const out = [];
   if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
   else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
@@ -155,8 +178,12 @@ function listNote(kind, noNow, noBefore, dashes, measured) {
   else if (cuts.length && dashes) out.push("A " + noun + " that could not be measured in a window shows — for it.");
   else if (cuts.length) out.push("A " + noun + " in only one of the two lists is measured in the other window too.");
   if (parts.length) {
-    out.push("The store holds only part of " + (parts.length === 2 ? "each window" : parts[0][0]) +
-      ", so its figures cover less time and the changes do not compare equal windows.");
+    const two = parts.length === 2;
+    const known = parts.every(([, held]) => held.from);
+    const starts = parts.map(([name, held]) => (two ? "the data of " + name : "its data") + (held.from ? " starts at " + localTime(held.from) : " starts at a time the reply does not name"));
+    out.push("The store holds only part of " + (two ? "each window" : parts[0][0]) + ": " + starts.join(" and ") +
+      ", so " + (two ? "each window's figures cover only the part after its start" : "its figures cover only the part after it") + ", and Execs Δ " +
+      (known ? "compares executions per hour." : "shows —, because the held hours are not known."));
   }
   return out.map((sentence) => " " + sentence).join("");
 }
@@ -175,9 +202,9 @@ function band(pct, red, green) {
  * last in its group), then the rows one window has no figures for, GONE last; equal rows keep the order the reads gave.
  * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is 0, anything else
  * leaves its figures and every delta null. `currentMeasured` and `baselineMeasured`: the keys a second read of that window answered for,
- * so one without a row is 0 there, unless the store holds only part of the window.
+ * so one without a row is 0 there, unless the store holds only part of the window. `hours`: executionPct's.
  */
-export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null, currentMeasured = null, baselineMeasured = null) {
+export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null, currentMeasured = null, baselineMeasured = null, hours = null) {
   const lack = (id, missing, measured) => (missing && measured && measured.has(id) ? (missing.part ? { cut: 0, part: true } : null) : missing);
   const cur = aggregateByKey(kind, currentRows);
   const base = aggregateByKey(kind, baselineRows);
@@ -195,7 +222,7 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
     const isGone = !unknown && now.execs === 0 && before.execs > 0;
     const durationPct = unknown ? null : deltaPct(now.avgDuration, before.avgDuration);
     const cpuPct = unknown ? null : deltaPct(now.avgCpu, before.avgCpu);
-    const execPct = unknown ? null : deltaPct(now.execs, before.execs);
+    const execPct = unknown ? null : executionPct(now.execs, before.execs, hours);
     const src = c || b;
     rows.push({
       database_name: src.database_name,
@@ -235,9 +262,10 @@ export function hasExecutions(kind, rows) {
  * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what the lists leave out, "" for two whole lists) when
  * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice }`: the plain grid under a
  * sentence saying why there is no comparison. The earlier window's answer being empty or an error is "no data for the comparison
- * window", never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer.
+ * window", never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer. `asked`: the
+ * windows asked for, `{ hours, nowEnd, beforeEnd }`, the ends for a reply that names none.
  */
-export function planComparison(kind, currentRes, baselineRes, more = {}) {
+export function planComparison(kind, currentRes, baselineRes, more = {}, asked = {}) {
   const rowsOf = (res) => rowsIn(kind, res);
   /* #6353: when the page's own window is the empty one (nothing there, or unread) its card already says so, and "no data for the
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
@@ -257,10 +285,13 @@ export function planComparison(kind, currentRes, baselineRes, more = {}) {
   const dashed = (rows, other, missing, answer) => !!missing && missing.cut > 0 &&
     lackedKeys(kind, answer ? rows.concat(answer.rows) : rows, other, answer && !missing.part ? answer.ids : null).length > 0;
   const dashes = dashed(now, before, noNow, more.now) || dashed(before, now, noBefore, more.before);
+  const heldNow = heldWindow(currentRes, asked.hours, asked.nowEnd);
+  const heldBefore = heldWindow(baselineRes, asked.hours, asked.beforeEnd);
+  const hours = heldNow.part || heldBefore.part ? { now: heldNow.hours, before: heldBefore.hours } : null;
   return {
     mode: "delta",
-    rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured),
-    note: listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before)),
+    rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
+    note: listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
   };
 }
 
@@ -341,7 +372,7 @@ const pctCell = (key, sevKey) => ({
   sortValue: (r) => r[key],
 });
 
-function deltaColumns(kind) {
+function deltaColumns(kind, statement) {
   const k = KINDS[kind];
   const col = (c, label) => ({ ...c, label });
   return [
@@ -352,22 +383,22 @@ function deltaColumns(kind) {
       sortValue: (r) => r._group,
     },
     { key: "database_name", label: "Database", name: true },
-    { key: "name", label: k.nameLabel, valueList: false },
+    { key: "name", label: k.nameLabel, valueList: false, ...(kind === "procedures" ? {} : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
     { key: "execution_count", label: "Execs", format: "int" },
     { key: "baseline_execution_count", label: "Before Execs", format: "int" },
     col(pctCell("execution_delta_pct", "execution_delta_sev"), "Execs Δ"),
     { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
-    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms" },
+    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms", wrapHead: true },
     col(pctCell("duration_delta_pct", "duration_delta_sev"), "Duration Δ"),
     { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms" },
+    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms", wrapHead: true },
     col(pctCell("cpu_delta_pct", "cpu_delta_sev"), "CPU Δ"),
   ];
 }
 
 /**
  * The card for a grid with Compare on. `o`: `kind`, `params` (the read's params for the current window, `top` already
- * COMPARE_TOP), `pick`, `server`, `title`, `subtitle`, `picker`, `signal`, `shell` (panelShell), `viz` (VIZ), and `plain()`, which
+ * COMPARE_TOP), `pick`, `server`, `title`, `subtitle`, `picker`, `signal`, `shell` (panelShell), `viz` (VIZ), `statement` (codeDisclosure), and `plain()`, which
  * draws the grid as it is with Compare off. A read that fails, or an earlier window with nothing in it, puts the notice
  * inside `plain()`'s card (none when the page's own window is the empty one).
  */
@@ -384,7 +415,8 @@ export function compareCard(o) {
       readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
-    let plan = planComparison(o.kind, currentRes, baselineRes);
+    const asked = { hours: o.params.hours, nowEnd: o.params.as_of || new Date(windowEnd).toISOString(), beforeEnd: asOf };
+    let plan = planComparison(o.kind, currentRes, baselineRes, {}, asked);
     if (plan.mode === "delta") {
       /* The grid waits for these, so it is drawn once and a sort the person sets is not lost. A live window's end is the one the first reply names. */
       const [now, before] = await Promise.all([
@@ -392,7 +424,7 @@ export function compareCard(o) {
         measureKeys(o.kind, params, baselineRes.data.window_end || asOf, baselineRes, currentRes, o.signal),
       ]);
       if (o.signal && o.signal.aborted) return;
-      if (now || before) plan = planComparison(o.kind, currentRes, baselineRes, { now, before });
+      if (now || before) plan = planComparison(o.kind, currentRes, baselineRes, { now, before }, asked);
     }
     if (plan.mode === "plain") {
       const card = o.plain();
@@ -415,7 +447,7 @@ export function compareCard(o) {
     }
     const end = windowEnd - compareShiftMs(o.pick);
     const hours = Number(o.params.hours) || 0;
-    const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind), emptyText: NO_COMPARISON_DATA + "." });
+    const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind, o.statement), emptyText: NO_COMPARISON_DATA + "." });
     mount(body, [
       el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
       grid,
