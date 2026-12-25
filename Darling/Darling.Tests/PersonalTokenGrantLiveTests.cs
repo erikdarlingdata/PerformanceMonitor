@@ -110,10 +110,14 @@ public sealed class PersonalTokenGrantLiveTests(PersonalTokenGrantLiveTests.Prov
             }
 
             _scratch = null;
-            await using (scratch)
+            try
             {
                 await LiveStoreCleanup.RunAsync(scratch.ConnectionString, succeeded, async (cleanup, cleanupCt) =>
                     await new LiveCleanupBatch(cleanup).RemoveRolesAsync(s_cleanupRoles, "personaltoken8737none", cleanupCt));
+            }
+            finally
+            {
+                await scratch.DisposeAsync();
             }
         }
 
