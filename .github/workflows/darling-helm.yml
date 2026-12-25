@@ -85,6 +85,9 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           values_files=("" "${CHART_DIR}"/ci/*.yaml)
+          # Without a cache kubeconform downloads every schema again for each render, and one failed download fails the job.
+          schemas="${RUNNER_TEMP}/kube-schemas"
+          mkdir -p "${schemas}"
           for values in "${values_files[@]}"; do
             args=()
             label="default values"
@@ -97,7 +100,7 @@ jobs:
             for version in "${KUBE_VERSION_OLDEST}" "${KUBE_VERSION_NEWEST}"; do
               echo "kubeconform ${version}"
               helm template t "${CHART_DIR}" "${args[@]}" \
-                | kubeconform -strict -summary -kubernetes-version "${version}" -
+                | kubeconform -strict -summary -cache "${schemas}" -kubernetes-version "${version}" -
             done
             echo "::endgroup::"
           done
