@@ -1373,6 +1373,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V414 (#13239): the state columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
         new(414, null,
             "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS state, DROP COLUMN IF EXISTS availability;"),
+        // V415 (#13241): the three instance_cloud tables, no probe sentinel. The rewind drops them.
+        new(415, null,
+            "DROP TABLE IF EXISTS collect.instance_cloud_metrics, collect.instance_cloud_events, collect.instance_cloud_state;"),
     ];
 
     /// <summary>

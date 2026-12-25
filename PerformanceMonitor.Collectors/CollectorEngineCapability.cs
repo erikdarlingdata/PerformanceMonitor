@@ -139,6 +139,9 @@ public static class CollectorEngineCapability
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, the restarts and changes the Azure Activity Log holds for an Azure flexible server, and those the operations list of a Cloud SQL or AlloyDB instance holds",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance, and the instances and maintenance Google Cloud lists for a Cloud SQL or AlloyDB instance",
+            ["instance_cloud_metrics"] = "the storage, I/O, memory and replica lag figures that Google Cloud Monitoring reports for a Cloud SQL instance",
+            ["instance_cloud_events"] = "the restarts, failovers, maintenance and changes in Google Cloud's operations list for a Cloud SQL instance",
+            ["instance_cloud_state"] = "the instances, replicas and maintenance Google Cloud lists for a Cloud SQL instance",
             ["pg_patroni_cluster"] = "the cluster and member state Patroni's REST API reports for a self-hosted server",
             ["pg_patroni_history"] = "the timeline history Patroni's REST API reports for a self-hosted server",
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
@@ -234,6 +237,9 @@ public static class CollectorEngineCapability
                 foreach (var isAwsRds in new[] { false, true })
                 {
                     foreach (var isAwsRdsWebOrExpress in new[] { false, true })
+                    /* #13241: no edition names Cloud SQL and an operator sets the resource name, so both vary. CollectorAddresses holds the stored facts. */
+                    foreach (var isCloudSql in new[] { false, true })
+                    foreach (var googleResourceName in new string?[] { null, "set" })
                     {
                         yield return new CollectorTargetInfo
                         {
@@ -242,6 +248,8 @@ public static class CollectorEngineCapability
                             IsAzureManagedInstance = engineEdition == AzureManagedInstanceEngineEdition,
                             IsAwsRds = isAwsRds,
                             IsAwsRdsWebOrExpress = isAwsRdsWebOrExpress,
+                            IsCloudSql = isCloudSql,
+                            GoogleResourceName = googleResourceName,
                             HasMsdbAccess = hasMsdbAccess,
                             SqlMajorVersion = major,
                         };
@@ -343,6 +351,8 @@ public static class CollectorEngineCapability
                 {
                     foreach (var hasMsdbAccess in new[] { true, false })
                     {
+                        yield return CloudSqlTarget(major, hasMsdbAccess);
+
                         foreach (var isAwsRds in new[] { false, true })
                         {
                             foreach (var isAzureSqlDb in new[] { false, true })
@@ -371,6 +381,16 @@ public static class CollectorEngineCapability
                 break;
         }
     }
+
+    /// <summary>A SQL Server on Google Cloud SQL with its resource name set (#13241). The bare shapes beside it cover the unset name.</summary>
+    private static CollectorTargetInfo CloudSqlTarget(int major, bool hasMsdbAccess) => new()
+    {
+        Engine = CollectorTargetEngine.SqlServer,
+        IsCloudSql = true,
+        GoogleResourceName = "set",
+        HasMsdbAccess = hasMsdbAccess,
+        SqlMajorVersion = major,
+    };
 
     /// <summary>A bare SQL Server target, for the engine half of the dispatch gate alone.</summary>
     private static readonly CollectorTargetInfo SqlServerProbe = new() { Engine = CollectorTargetEngine.SqlServer };

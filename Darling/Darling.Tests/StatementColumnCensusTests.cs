@@ -63,6 +63,7 @@ public sealed class StatementColumnCensusTests
     /// <summary>Keyed "definition.column" (the definition's Name, which is what schedules and logs call it).</summary>
     private static readonly Dictionary<string, Entry> Listed = new(StringComparer.Ordinal)
     {
+        ["instance_cloud_events.message"] = Exempt("this service's own sentence for a cloud provider's operation, no statement text"),
         /* Rows 1-4: query_stats and procedure_stats text and plans, inline and deferred fetch (R2). */
         ["query_stats.query_text"] = Hooked("1", "R2", pending: false),
         ["query_stats.query_plan_xml"] = Hooked("2 and 3 (deferred plan fetch)", "R2", pending: false),

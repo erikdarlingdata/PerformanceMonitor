@@ -485,6 +485,10 @@ public static class CollectorScheduleDefaults
            old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
            snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
         ["pg_instance_cluster"] = new(15, 30),
+        /* #13241: the SQL Server twins of the three entries above, read from the same services. */
+        ["instance_cloud_metrics"] = new(5, 30),
+        ["instance_cloud_events"] = new(15, 365),
+        ["instance_cloud_state"] = new(15, 30),
         ["pg_patroni_cluster"] = new(1, 30),
         ["pg_patroni_history"] = new(5, 365),
         ["pg_pgbouncer_pools"] = new(1, 30),

@@ -128,10 +128,10 @@ public partial class ViewerServerTab
     /// <summary>The optional addresses the store holds for this server (#12875), read with the role. Null until read and when the read fails, which makes no claim.</summary>
     private CollectorAddresses? _collectorAddresses;
 
-    /// <summary>#12027: the stored role and addresses of a PostgreSQL target, which a failover or a settings edit changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
+    /// <summary>#12027: the stored role and addresses, which a failover or a settings edit changes. The role is null on SQL Server, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
     private async Task<(bool? IsInRecovery, CollectorAddresses? Addresses)> ReadPostgresGateFactsAsync() =>
         PostgresRoleReadOverride is { } read ? (await read(), null)
-        : _server.IsPostgres ? await _dataService.GetPostgresGateFactsAsync(_server.ServerId) : (null, null);
+        : await _dataService.GetPostgresGateFactsAsync(_server.ServerId);
 
     /// <summary>A test's stand-in for the stored role read, so a test sets the role a load sees; null in the product.</summary>
     internal Func<Task<bool?>>? PostgresRoleReadOverride { get; set; }

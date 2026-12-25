@@ -71,7 +71,7 @@ internal sealed class AzureActivityLogIngestor
         var store = new RdsStorePhase(null);
         var now = UtcNow();
         /* The newest stored event would grow the window to two weeks on a quiet server, and the log is full of entries that are not kept. */
-        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, serverId, cancellationToken));
+        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, cancellationToken));
         var start = RdsEventsReader.StartFor(lastRun, now);
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
@@ -85,7 +85,7 @@ internal sealed class AzureActivityLogIngestor
 
         if (rows.Count > 0)
         {
-            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, serverId, from, cancellationToken));
+            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, from, cancellationToken));
             rows.RemoveAll(r => !stored.Add((r.EventTime, r.SourceId, r.Message)));
         }
 
@@ -96,14 +96,15 @@ internal sealed class AzureActivityLogIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
     }
 
-    /// <summary>When the events collector last finished for this server. The Google twin reads it too.</summary>
-    internal static async Task<DateTime?> GetLastSuccessAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    /// <summary>When <paramref name="collector"/> last finished for this server. The Google twin reads it too.</summary>
+    internal static async Task<DateTime?> GetLastSuccessAsync(NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT MAX(collection_time) FROM collect.collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND status = 'SUCCESS'", connection);
+            "SELECT MAX(collection_time) FROM collect.collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'SUCCESS'", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collector.Name);
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime last ? DateTime.SpecifyKind(last, DateTimeKind.Utc) : null;
     }
 

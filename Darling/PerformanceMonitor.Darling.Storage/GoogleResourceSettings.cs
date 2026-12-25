@@ -32,9 +32,9 @@ public static class GoogleResourceSettings
     public const string InvalidResourceNameMessage =
         "The Google resource name must look like projects/{project id}/instances/{instance} for Cloud SQL, or projects/{project id}/locations/{region}/clusters/{cluster}/instances/{instance} for AlloyDB.";
 
-    /// <summary>The resource name was given for a target that is not PostgreSQL.</summary>
-    public const string NeedsPostgresMessage =
-        "A Google resource name applies only to a PostgreSQL target on Cloud SQL or AlloyDB.";
+    /// <summary>An AlloyDB name was given for a SQL Server target.</summary>
+    public const string AlloyDbNeedsPostgresMessage =
+        "An AlloyDB resource name is for PostgreSQL. A SQL Server target takes projects/{project id}/instances/{instance}.";
 
     /// <summary>The name is of the other Google service than the server that answered.</summary>
     public const string WrongServiceMessage =
@@ -92,7 +92,7 @@ public static class GoogleResourceSettings
     public static bool IsProjectId(string? value) => value is not null && ProjectOnly.IsMatch(value);
 
     /// <summary>
-    /// The first error in a name set on a target, or null when fine or not set: the name's shape, then PostgreSQL only. Pass the name
+    /// The first error in a name set on a target, or null when fine or not set: the name's shape, then no AlloyDB name on a SQL Server. Pass the name
     /// through <see cref="Normalize"/> first. The caller checks the project allow list.
     /// </summary>
     public static string? Validate(string? resourceName, bool isPostgres)
@@ -102,7 +102,7 @@ public static class GoogleResourceSettings
             return null;
         }
 
-        return Parse(resourceName) is null ? InvalidResourceNameMessage : isPostgres ? null : NeedsPostgresMessage;
+        return Parse(resourceName) is not { } name ? InvalidResourceNameMessage : name.IsAlloyDb && !isPostgres ? AlloyDbNeedsPostgresMessage : null;
     }
 
     /// <summary>The error for a valid name of the other Google service than the connected server, or null when it fits.</summary>

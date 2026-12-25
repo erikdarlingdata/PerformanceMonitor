@@ -572,7 +572,7 @@ export function normalizeEdit(values, engine) {
     /* A blank box is "no role typed" (null): it keeps the stored role, it never removes it. */
     aws_role_arn: postgres ? trim(v.aws_role_arn) || null : null,
     azure_resource_id: postgres ? trim(v.azure_resource_id) : "",
-    google_resource_name: postgres ? trim(v.google_resource_name) : "",
+    google_resource_name: trim(v.google_resource_name),
     patroni_urls: postgres ? trim(v.patroni_urls) : "",
   };
 }
@@ -669,7 +669,7 @@ export function buildEditBody(original, values, token, password, externalId) {
     /* #12299: a typed id that differs is sent; a cleared box over a stored id sends null, which removes it. */
     body.azure_resource_id = next.azure_resource_id === "" ? null : next.azure_resource_id;
   }
-  if (postgres && next.google_resource_name !== asText(was.google_resource_name)) {
+  if (next.google_resource_name !== asText(was.google_resource_name)) {
     body.google_resource_name = next.google_resource_name === "" ? null : next.google_resource_name;
   }
   if (postgres && next.patroni_urls !== asText(was.patroni_urls).trim()) {
@@ -1139,6 +1139,18 @@ function formNode(f) {
   rows.push(
     textRow(f, "monthly_cost_usd", "Monthly Cost ($):", { inputmode: "decimal", title: "On an Aurora cluster, this is the whole cluster's AWS bill." }).row,
   );
+  const googleRows = [
+    el("h4", { class: "section-title", text: postgres ? "Google Cloud SQL or AlloyDB for PostgreSQL, optional" : "Google Cloud SQL, optional" }),
+    textRow(f, "google_resource_name", "Google resource name: blank removes the stored name", {
+      autocomplete: "off",
+      placeholder: "projects/my-project/instances/my-instance",
+      title: "Cloud SQL: projects/{project}/instances/{instance}. "
+        + (postgres ? "AlloyDB: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. " : "")
+        + "The service reads Google Cloud Monitoring only for a project listed in googleCloud.allowedProjects in darling.json.",
+      ...KEEP_FROM_PASSWORD_MANAGERS,
+    }).row,
+  ];
+  if (!postgres) rows.push(...googleRows);
   if (postgres) {
     rows.push(
       el("h4", { class: "section-title", text: "Amazon RDS or Aurora, optional" }),
@@ -1149,14 +1161,7 @@ function formNode(f) {
       /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
       el("h4", { class: "section-title", text: "Azure Database for PostgreSQL or HorizonDB, optional" }),
       textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
-      el("h4", { class: "section-title", text: "Google Cloud SQL or AlloyDB for PostgreSQL, optional" }),
-      textRow(f, "google_resource_name", "Google resource name: blank removes the stored name", {
-        autocomplete: "off",
-        placeholder: "projects/my-project/instances/my-instance",
-        title: "Cloud SQL: projects/{project}/instances/{instance}. AlloyDB: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. "
-          + "The service reads Google Cloud Monitoring only for a project listed in googleCloud.allowedProjects in darling.json.",
-        ...KEEP_FROM_PASSWORD_MANAGERS,
-      }).row,
+      ...googleRows,
       el("h4", { class: "section-title", text: "Patroni (optional)" }),
       textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );

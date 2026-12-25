@@ -1043,13 +1043,7 @@ LIMIT 1";
 
         if (server.Target.IsGooglePostgres)
         {
-            var google = await PublishedGoogleEventsIngestor().IngestAsync(
-                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
-            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
-            var googleNote = google.Rows == 0 ? "no new Google Cloud operation this cycle" : null;
-
-            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
-                google.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(googleNote, gap) : googleNote);
+            return await IngestGoogleEventsAsync(server, PgInstanceEventsCollector.Instance, cancellationToken);
         }
 
         var ingestor = PublishedRdsEventsIngestor();
@@ -1061,6 +1055,23 @@ LIMIT 1";
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
+    }
+
+    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudEventsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+
+    private async Task<CollectorRunResult> IngestGoogleEventsAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceEventsCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleEventsIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+        var googleNote = google.Rows == 0 ? "no new Google Cloud operation this cycle" : null;
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+            google.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(googleNote, gap) : googleNote);
     }
 
     private RdsInstanceMetricsIngestor? _rdsMetrics;
@@ -1114,12 +1125,7 @@ LIMIT 1";
 
         if (server.Target.IsGooglePostgres)
         {
-            var google = await PublishedGoogleMetricsIngestor().IngestAsync(
-                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
-            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
-
-            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
-                google.Rows == 0 ? "no new Google Cloud signal this cycle" : null);
+            return await IngestGoogleMetricsAsync(server, PgInstanceMetricsCollector.Instance, cancellationToken);
         }
 
         var ingestor = PublishedRdsMetricsIngestor();
@@ -1131,6 +1137,22 @@ LIMIT 1";
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
+    }
+
+    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudMetricsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
+
+    private async Task<CollectorRunResult> IngestGoogleMetricsAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceMetricsCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleMetricsIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+            google.Rows == 0 ? "no new Google Cloud signal this cycle" : null);
     }
 
     private RdsInstanceClusterIngestor? _rdsCluster;
@@ -1161,11 +1183,7 @@ LIMIT 1";
 
         if (server.Target.IsGooglePostgres)
         {
-            var google = await PublishedGoogleInstancesIngestor().IngestAsync(
-                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
-            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
-
-            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements, null);
+            return await IngestGoogleInstancesAsync(server, PgInstanceClusterCollector.Instance, cancellationToken);
         }
 
         var ingestor = PublishedRdsClusterIngestor();
@@ -1179,6 +1197,21 @@ LIMIT 1";
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
+    }
+
+    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudStateAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
+
+    private async Task<CollectorRunResult> IngestGoogleInstancesAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceClusterCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleInstancesIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements, null);
     }
 
     private PatroniIngestor? _patroni;

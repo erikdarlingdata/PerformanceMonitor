@@ -49,6 +49,7 @@ const PAGE_FOR_TOOLS = [
   ["the File I/O tab", ["get_file_io_trend", "get_tempdb_trend"]],
   ["the CPU tab", ["get_cpu_utilization"]],
   ["the Query Store Health panel", ["get_query_store_health"]],
+  ["the Config Changes tab", ["get_instance_events"]],
   ["the Memory tab", ["get_memory_grants", "get_memory_trend", "get_resource_semaphore"]],
   ["the System Events tab", ["get_default_trace_events"]],
   /* #7402: the slots read is the Slots section, so a message on the Replication tab's own Connected Replicas panel points at that section, not at the page the reader is already on. */
