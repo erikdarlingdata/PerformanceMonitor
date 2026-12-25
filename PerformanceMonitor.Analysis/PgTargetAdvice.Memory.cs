@@ -349,7 +349,9 @@ public static partial class PgTargetAdvice
                     $"Minimum {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))}, mean {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMeanReclaimableShareKey))} across {Num(samples)} rows." +
                     (pctSustained is { } pss ? $" The worst share held for {Num(pctSustain)} consecutive samples was {Share(pss)}: the graded figure." : $" No run of {Num(pctSustain)} consecutive samples exists, so nothing is graded.") +
                     (pressure.Metadata.TryGetValue(PgTargetScorer.MemoryTotalMinBytesKey, out var size)
-                        ? $" The {machine} has {KnobBytes(size)} of memory. "
+                        ? $" The {machine} has {KnobBytes(size)} of memory" +
+                          (pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMaxBytesKey, size) is var largest && largest > size
+                              ? $" at its smallest in this window and {KnobBytes(largest)} at its largest. " : ". ")
                         : $" No memory size in bytes is stored from {source} for this window, so no memory total is stated and the configured-memory composition check is not made for this server. ") +
                     "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
             };

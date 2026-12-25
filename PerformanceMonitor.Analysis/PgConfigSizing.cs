@@ -59,6 +59,7 @@ public static class PgConfigSizing
             IsAzure = Meta(registry, PgTargetScorer.IsAzureKey) > 0;
             IsGoogle = Meta(registry, PgTargetScorer.IsGoogleKey) > 0;
             IsAlloyDb = Meta(registry, PgTargetScorer.IsAlloyDbKey) > 0;
+            IsGoogleRead = Meta(registry, PgTargetScorer.GoogleMonitorKey) > 0;
             Overcommit = Find(PgTargetFactKeys.ConfigMemoryOvercommit);
             /* Both facts carry the smallest total in the window. */
             Terms = Overcommit ?? Find(PgTargetFactKeys.HostMemoryPressure);
@@ -73,6 +74,7 @@ public static class PgConfigSizing
         public bool IsAzure { get; }
         public bool IsGoogle { get; }
         public bool IsAlloyDb { get; }
+        public bool IsGoogleRead { get; }
         public Fact? Overcommit { get; }
         public Fact? Terms { get; }
         public double? MemoryMb { get; }
@@ -87,7 +89,8 @@ public static class PgConfigSizing
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
         host.IsAzure ? "Azure Monitor gives host memory as a percent only, so no value can be sized from it."
             : host.IsAlloyDb ? "Google Cloud Monitoring gives no memory size for an AlloyDB instance, so no value can be sized."
-            : host.IsGoogle ? "No memory size from Google Cloud Monitoring is stored for this server, so no value can be sized. Set the server's googleResourceName to read it."
+            : host.IsGoogleRead ? "No memory size from Google Cloud Monitoring is stored for this window, so no value can be sized."
+            : host.IsGoogle ? "No memory size is stored for this server, so no value can be sized. Set the server's googleResourceName to read it from Google Cloud Monitoring."
             : host.IsAurora ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
             : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");
@@ -142,6 +145,14 @@ public static class PgConfigSizing
     private static PgSizingSuggestion EffectiveCacheSize(Fact fact, Host host)
     {
         if (host.MemoryMb is not { } memory) return NoMemory(host);
+        if (host.IsGoogle)
+        {
+            /* Google documents 10 to 70 percent for this flag and starts a server at about 40: https://docs.cloud.google.com/sql/docs/postgres/flags */
+            if (fact.Value >= memory * 0.35 && fact.Value <= memory * 0.70) return Fine();
+            var most = RoundDown(memory * 0.70);
+            return Memory(most, $"Set effective_cache_size to {Size(most)}. Google documents at most 70 percent of the instance's {HostSize(memory)} of memory for it.", host);
+        }
+
         if (fact.Value >= memory * 0.50 && fact.Value <= memory * 0.90) return Fine();
         var target = Round(memory * 0.75);
         return Memory(target, $"Set effective_cache_size to {Size(target)}, 75 percent of the host's {HostSize(memory)} of memory.", host);
