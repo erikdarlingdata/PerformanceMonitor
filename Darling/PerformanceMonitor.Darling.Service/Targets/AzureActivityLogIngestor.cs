@@ -1,0 +1,176 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Azure.Core;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Targets;
+
+/// <summary>
+/// Restarts and changes of an Azure Database for PostgreSQL flexible server, from the Azure Activity Log into
+/// <c>collect.pg_instance_events</c>. The log holds actions on the server, not a restart by the platform or a crash.
+/// </summary>
+internal sealed class AzureActivityLogIngestor
+{
+    internal const string SourceType = "flexible-server";
+
+    private const string ProviderPrefix = "Microsoft.DBforPostgreSQL/";
+    private const string ServerPrefix = "flexibleServers/";
+    private const string ConfigurationsSegment = "/configurations/";
+    private const int MaxSettingNameChars = 100;
+
+    private readonly NpgsqlDataSource _postgres;
+    private readonly HttpClient _http;
+    private readonly Func<TokenCredential> _credential;
+    private readonly ILogger? _logger;
+
+    /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
+    internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
+
+    public AzureActivityLogIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
+    {
+        _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+        _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+        _logger = logger;
+    }
+
+    public async Task<RdsIngestOutcome> IngestAsync(
+        int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken)
+    {
+        if (AzureMonitorClient.Recheck(resourceId, host) is { } refusal)
+        {
+            throw new AzureMonitorPreconditionException(refusal);
+        }
+
+        var id = AzureResourceSettings.Normalize(resourceId)!;
+        var sourceId = id[(id.LastIndexOf('/') + 1)..];
+        var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
+        var token = await client.GetTokenAsync(cancellationToken);
+
+        var store = new RdsStorePhase(null);
+        var watermark = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetWatermarkAsync(_postgres, serverId, cancellationToken));
+        var now = UtcNow();
+        var start = RdsEventsReader.StartFor(watermark, now);
+        /* The request carries whole seconds, so the stored keys are read from the same second. */
+        var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+        var (pages, note) = await client.GetActivityLogAsync(token, id, from, now, cancellationToken);
+        var rows = new List<PgInstanceEventsCollector.Row>();
+        foreach (var page in pages)
+        {
+            rows.AddRange(Parse(page, sourceId));
+        }
+
+        if (rows.Count > 0)
+        {
+            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, serverId, from, cancellationToken));
+            rows.RemoveAll(r => !stored.Add((r.EventTime, r.SourceId, r.Message)));
+        }
+
+        var written = rows.Count == 0
+            ? 0
+            : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+                PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Azure Activity Log", cancellationToken));
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
+    }
+
+    /// <summary>The finished administrative actions of one answer. An event without one of the asked fields has no row.
+    /// A malformed answer throws without quoting it.</summary>
+    internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId)
+    {
+        var rows = new List<PgInstanceEventsCollector.Row>();
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            foreach (var item in document.RootElement.GetProperty("value").EnumerateArray())
+            {
+                if (ValueOf(item, "category") is not { } category || ValueOf(item, "operationName") is not { } operation
+                    || ValueOf(item, "status") is not { } status || TextOf(item, "resourceId") is not { } resource
+                    || !DateTime.TryParse(TextOf(item, "eventTimestamp"), CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
+                {
+                    continue;
+                }
+
+                var failed = Same(status, "Failed");
+                if (!Same(category, "Administrative") || !(failed || Same(status, "Succeeded"))
+                    || operation.EndsWith("/read", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var action = WithoutPrefix(operation, ProviderPrefix);
+                var (kind, message) = Describe(action, failed, resource);
+                rows.Add(new PgInstanceEventsCollector.Row(ToMicroseconds(at), SourceType, sourceId, kind, action, message));
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            /* No inner exception: its text can hold a piece of the answer. */
+            throw new InvalidOperationException("Azure sent an answer that is not an activity log list. The next run retries.");
+        }
+
+        return rows;
+    }
+
+    /// <summary>Azure sends seven decimals and PostgreSQL keeps six, so an uncut time never equals its stored row.</summary>
+    private static DateTime ToMicroseconds(DateTime at) => new(at.Ticks - at.Ticks % TimeSpan.TicksPerMicrosecond, DateTimeKind.Utc);
+
+    private static (string Kind, string Message) Describe(string action, bool failed, string resource)
+    {
+        if (Same(action, "flexibleServers/restart/action"))
+        {
+            return failed ? ("other", "The restart failed.") : ("restart", "The server was restarted.");
+        }
+
+        if (Same(action, "flexibleServers/configurations/write"))
+        {
+            var setting = SettingOf(resource) is { } name ? "The setting " + name : "A setting";
+            return failed ? ("other", setting + " could not be changed.") : ("parameter_change", setting + " was changed.");
+        }
+
+        if (Same(action, "flexibleServers/write"))
+        {
+            return ("other", failed
+                ? "Creating or changing the server failed."
+                : "The server was created or changed: size, storage or another property.");
+        }
+
+        var recorded = "Azure recorded " + WithoutPrefix(action, ServerPrefix);
+        return ("other", recorded + (failed ? ", which failed." : "."));
+    }
+
+    private static string? SettingOf(string resource)
+    {
+        var at = resource.LastIndexOf(ConfigurationsSegment, StringComparison.OrdinalIgnoreCase);
+        var name = at < 0 ? string.Empty : resource[(at + ConfigurationsSegment.Length)..];
+        return name.Length == 0 ? null : name.Length <= MaxSettingNameChars ? name : name[..MaxSettingNameChars];
+    }
+
+    private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static string WithoutPrefix(string text, string prefix)
+        => text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? text[prefix.Length..] : text;
+
+    private static string? ValueOf(JsonElement item, string property)
+        => item.TryGetProperty(property, out var holder) && holder.ValueKind == JsonValueKind.Object ? TextOf(holder, "value") : null;
+
+    private static string? TextOf(JsonElement item, string property)
+        => item.TryGetProperty(property, out var text) && text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } found ? found : null;
+}

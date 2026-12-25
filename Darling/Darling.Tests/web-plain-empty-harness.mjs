@@ -223,14 +223,14 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.heatmapEmptyMessage = heatmapMessage;
 }
 
-/* The real Activity tab of an Azure server: the events answer is not_collected and its siblings are lists. */
+/* The real Activity tab of an Azure server: the events answer has the given status and its siblings are lists. */
 {
   const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
-  const azure = async (instanceSignals) => {
+  const azure = async (instanceSignals, eventsStatus) => {
     const reply = {
-      events_returned: 0, events_status: "not_collected", events_note: "EVENTS-REASON", events: [],
+      events_returned: 0, events_status: eventsStatus, events_note: "EVENTS-REASON", events: [],
       instance_signals: instanceSignals, signals_note: "SIGNALS-REASON",
-      cluster_members: [], cluster_note: "CLUSTER-REASON", pending_maintenance: [], pending_note: "PENDING-REASON",
+      cluster_members: [], cluster_status: "not_collected", cluster_note: "CLUSTER-REASON", pending_maintenance: [], pending_note: "PENDING-REASON",
     };
     globalThis.fetch = async (url) => ({ ok: true, status: 200, headers: { get: () => null },
       text: async () => JSON.stringify(String(url).includes("get_pg_instance_events") ? reply : { status: "unavailable", message: "n/a" }) });
@@ -243,8 +243,8 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
       return [title, { shown: p.style.display !== "none", text: p.findAll((x) => String(x.className).includes("panel-body"))[0].textContent }];
     }));
   };
-  out.azureSignals = await azure([{ metric: "storage_free", value: 5000, unit: "bytes", metric_time: "2026-12-20T10:03:00Z", age_minutes: 2, source_id: "orders-db" }]);
-  out.azureNoSignals = await azure([]);
+  out.azureSignals = await azure([{ metric: "storage_free", value: 5000, unit: "bytes", metric_time: "2026-12-20T10:03:00Z", age_minutes: 2, source_id: "orders-db" }], null);
+  out.azureNoSignals = await azure([], "not_collected");
 }
 
 /* #7410 pass 4: an empty alert list that hid dismissed alerts says so in words; any other empty reply keeps its text. */

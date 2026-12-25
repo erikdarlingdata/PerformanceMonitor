@@ -161,7 +161,6 @@ public sealed class AzurePostgresTargetTests
 
     /// <summary>The collectors gated on Aurora or an RDS endpoint answer not_collected on an Azure kind (Azure is never an RDS endpoint), and stay unclaimed on a stock server, which can be RDS.</summary>
     [Theory]
-    [InlineData("pg_instance_events")]
     [InlineData("pg_wait_insights")]
     [InlineData("pg_instance_cluster")]
     public void RdsOnlyCollectors_AnswerNotCollectedNamingAzure_OnTheAzureKind(string collector)
@@ -177,6 +176,7 @@ public sealed class AzurePostgresTargetTests
     [Theory]
     [InlineData("pg_cpu_utilization")]
     [InlineData("pg_instance_metrics")]
+    [InlineData("pg_instance_events")]
     public void AzureMonitorCollectors_AreNotAnEngineGap_OnTheAzureKind(string collector)
     {
         Assert.Null(CollectorEngineCapability.NotCollectedMessage("az", 0, MonitoredEngineKind.AzurePostgres, collector, AwsRdsKind.None));

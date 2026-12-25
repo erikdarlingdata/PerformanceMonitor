@@ -251,7 +251,7 @@ public sealed class AzureMonitorMetricsStoreLiveTests : IDisposable
             return doc.RootElement.Clone();
         }
 
-        /* No resource id and no signal: the events are not collected on this engine, and the signals wait on the setting. */
+        /* No resource id and no signal: the events and the signals wait on the setting. */
         var missing = await ToolAsync();
         Assert.Equal("not_collected", missing.GetProperty("events_status").GetString());
         Assert.Contains("azure_resource_id", missing.GetProperty("signals_note").GetString(), StringComparison.Ordinal);
@@ -266,7 +266,7 @@ public sealed class AzureMonitorMetricsStoreLiveTests : IDisposable
         Assert.Single(await AzureMonitorMetricsIngestorTests.StoredAsync(store, ServerId, ct));
 
         var served = await ToolAsync();
-        Assert.Equal("not_collected", served.GetProperty("events_status").GetString());
+        Assert.Equal("not_collected", served.GetProperty("cluster_status").GetString());
         Assert.Equal(0, served.GetProperty("cluster_members").GetArrayLength());
         var signal = Assert.Single(served.GetProperty("instance_signals").EnumerateArray());
         Assert.Equal("storage_free", signal.GetProperty("metric").GetString());
@@ -353,7 +353,8 @@ public sealed class AzureMonitorMetricsStoreLiveTests : IDisposable
 
         Assert.True(Applies(PgInstanceMetricsCollector.Instance, AzureMonitorMetricsIngestorTests.ResourceId));
         Assert.False(Applies(PgInstanceMetricsCollector.Instance, null));
-        Assert.False(Applies(PgInstanceEventsCollector.Instance, AzureMonitorMetricsIngestorTests.ResourceId));
+        Assert.True(Applies(PgInstanceEventsCollector.Instance, AzureMonitorMetricsIngestorTests.ResourceId));
+        Assert.False(Applies(PgInstanceEventsCollector.Instance, null));
         Assert.False(Applies(PgInstanceClusterCollector.Instance, AzureMonitorMetricsIngestorTests.ResourceId));
     }
 }

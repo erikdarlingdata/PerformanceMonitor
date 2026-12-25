@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Core;
@@ -32,11 +34,14 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
 
     internal const string Scope = "https://management.azure.com/.default";
 
-    /// <summary>The time limit of one run's token request and metrics requests together.</summary>
+    /// <summary>The time limit of one run's token request and reads together.</summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
     internal const int MaxResponseBytes = 4 * 1024 * 1024;
+
+    /// <summary>The most activity log pages one run reads.</summary>
+    internal const int MaxActivityLogPages = 10;
 
     private const string MonitoringReaderNote =
         "Azure Monitor refused the read. The credential needs the Monitoring Reader role on the server or its resource group.";
@@ -75,12 +80,64 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     }
 
     /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span. Every failure throws and quotes no body.</summary>
-    internal async Task<string> GetMetricsAsync(
+    internal Task<string> GetMetricsAsync(
         string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken)
     {
         var url = ManagementHost + resourceId + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=" + metricNames
             + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until);
+        return GetAsync(token, url, cancellationToken);
+    }
 
+    /// <summary>The activity log pages of one server over the span, and a note when more pages were left unread. The answer is asked
+    /// for named fields only, because the full event carries the caller's name, address and claims.</summary>
+    internal async Task<(IReadOnlyList<string> Pages, string? Note)> GetActivityLogAsync(
+        string token, string resourceId, DateTime from, DateTime until, CancellationToken cancellationToken)
+    {
+        var filter = $"eventTimestamp ge '{Iso(from)}' and eventTimestamp le '{Iso(until)}' and resourceUri eq '{resourceId}'";
+        /* A checked id starts with /subscriptions/{id}/. */
+        string? url = ManagementHost + "/subscriptions/" + resourceId.Split('/')[2]
+            + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + Uri.EscapeDataString(filter)
+            + "&$select=eventTimestamp,category,operationName,status,resourceId";
+        var pages = new List<string>();
+        while (url is not null && pages.Count < MaxActivityLogPages)
+        {
+            var body = await GetAsync(token, url, cancellationToken);
+            pages.Add(body);
+            url = NextLinkOf(body);
+        }
+
+        return (pages, url is null
+            ? null
+            : $"the Azure Activity Log held more than {MaxActivityLogPages} pages, so events of this window can be missing");
+    }
+
+    /// <summary>The next page's address, or null. The token goes with it, so any other host than the management one is refused.</summary>
+    private static string? NextLinkOf(string body)
+    {
+        string? next;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            next = document.RootElement.TryGetProperty("nextLink", out var link) ? link.GetString() : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("Azure sent an answer that is not an activity log list. The next run retries.");
+        }
+
+        if (string.IsNullOrEmpty(next))
+        {
+            return null;
+        }
+
+        return next.StartsWith(ManagementHost + "/", StringComparison.OrdinalIgnoreCase)
+            ? next
+            : throw new InvalidOperationException("Azure sent a next page address outside the management endpoint, so it was not read.");
+    }
+
+    /// <summary>One authorized GET with the run's time limit. Every failure throws and quotes no body.</summary>
+    private async Task<string> GetAsync(string token, string url, CancellationToken cancellationToken)
+    {
         using (var request = new HttpRequestMessage(HttpMethod.Get, url))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
