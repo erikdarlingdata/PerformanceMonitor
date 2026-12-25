@@ -29,7 +29,7 @@ export function settingsCopySubtitle(data) {
   if (!aged) return null;
   return aged + (Date.now() - parseUtc(data.captured_at).getTime() > SETTINGS_COPY_LATE_MS
     ? ". By default a new copy is stored at least once a day. This one is older, so a setting may have changed since."
-    : ". By default a new copy is stored when a setting changes, and at least once a day.");
+    : ". By default a new copy is stored within about an hour of a setting change, and at least once a day.");
 }
 
 /* The WPF Database Configuration grid's columns in its order and wording, less its per-row Collected column:

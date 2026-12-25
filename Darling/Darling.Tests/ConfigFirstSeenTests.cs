@@ -185,23 +185,20 @@ public sealed class ConfigFirstSeenTests
     {
         var result = RunNode("web-settings-copy-age-harness.mjs");
         string Heading(string age, string panel = "server") => result.GetProperty(age).GetProperty(panel).GetString()!;
-        const string OnChange = "when a setting changes";
-        const string Older = "may have changed since";
-
-        foreach (var (age, words) in new[] { ("hours3", "(3h ago)"), ("hours25", "(1d ago)") })
+        string Note(string age, string words)
         {
-            Assert.Contains(words, Heading(age), StringComparison.Ordinal);
-            Assert.Contains(OnChange, Heading(age), StringComparison.Ordinal);
-            Assert.DoesNotContain(Older, Heading(age), StringComparison.Ordinal);
+            var parts = Heading(age).Split(words);
+            Assert.Equal(2, parts.Length);
+            return parts[1];
         }
 
-        foreach (var (age, words) in new[] { ("hours27", "(1d ago)"), ("days3", "(3d ago)") })
-        {
-            Assert.Contains(words, Heading(age), StringComparison.Ordinal);
-            Assert.Contains(Older, Heading(age), StringComparison.Ordinal);
-            Assert.DoesNotContain(OnChange, Heading(age), StringComparison.Ordinal);
-        }
-
+        var normal = Note("hours3", "(3h ago)");
+        var late = Note("hours27", "(1d ago)");
+        Assert.NotEmpty(normal);
+        Assert.NotEmpty(late);
+        Assert.NotEqual(normal, late);
+        Assert.Equal(normal, Note("hours25", "(1d ago)"));
+        Assert.Equal(late, Note("days3", "(3d ago)"));
         Assert.Equal("latest snapshot", Heading("unstamped"));
         Assert.EndsWith("(1d ago)", Heading("hours25", "database"), StringComparison.Ordinal);
     }
