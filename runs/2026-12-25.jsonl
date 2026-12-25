@@ -225,3 +225,4 @@
 {"run_id":51813538770,"attempt":2,"workflow":"PR CI","event":"pull_request","branch":"fix/13186-pg-panel-texts","head_sha":"78e81d4bf23b2291beeeb1c5f0dfc02465186a38","pr":13210,"fork":false,"conclusion":"success","created_at":"2026-12-25T16:19:57Z","finished_at":"2026-12-25T16:32:05Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":51813538770,"attempt":2,"created_at":"2026-12-25T16:19:57Z","classes_ran":["Darling.Tests.PgAutovacuumWorkersTests"],"skipped_artifacts":0}
 {"run_id":51814987315,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"0cdce24999173b79a70f6ddf94a3d2ec38deaca5","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-25T16:31:32Z","finished_at":"2026-12-25T16:38:47Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":51814987315,"attempt":1,"created_at":"2026-12-25T16:31:32Z","classes_ran":null,"skipped_artifacts":0}
