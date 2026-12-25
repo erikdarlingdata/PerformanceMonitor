@@ -326,7 +326,7 @@ export const PG_LOG_EVENT_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "user_name", label: "User" },
   { key: "application_name", label: "App" },
-  { key: "client", label: "Client" },
+  { key: "client_address", label: "Client" },
   { key: "pid", label: "PID", format: "id", small: true },
   { key: "message", label: "Message" },
   { key: "detail", label: "Detail" },
