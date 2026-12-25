@@ -109,6 +109,9 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   const gone = (note) => strip("unavailable", never + " " + note, panel, { window_truncated: true, window_state: "not_held", truncation_note: note });
   out.notHeldNote = gone(purged);
   out.notHeldLongNote = gone(noFloor);
+  /* #13185: raw rows are gone and the hourly rollup cannot rank this way: the answer has no note. */
+  const cannotRank = "raw procedure_stats holds nothing in this window; the hourly rollup, which covers this window, cannot rank by reads (the stitched rollups carry no per-procedure logical reads). Rank by cpu to read the rollup.";
+  out.notHeldNoNote = strip("unavailable", cannotRank, panel, { window_truncated: true, window_state: "not_held" });
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
