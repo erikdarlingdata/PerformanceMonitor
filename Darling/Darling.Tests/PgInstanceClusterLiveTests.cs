@@ -435,8 +435,8 @@ public sealed class PgInstanceClusterLiveTests
     /// <summary>Moves every stored snapshot and its logged run into the past by the same time.</summary>
     private static async Task MoveBackAsync(NpgsqlConnection connection, TimeSpan by, CancellationToken ct)
     {
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.pg_instance_cluster SET collection_time = collection_time - make_interval(secs => $2) WHERE server_id = $1", ServerId, by.TotalSeconds);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collection_time = collection_time - make_interval(secs => $2) WHERE server_id = $1", ServerId, by.TotalSeconds);
+        await DarlingMcpTestData.AgeRowsAsync(connection, ct, "collect.pg_instance_cluster", (int)by.TotalMinutes, $"server_id = {ServerId}");
+        await DarlingMcpTestData.AgeRowsAsync(connection, ct, "collect.collection_log", (int)by.TotalMinutes, $"server_id = {ServerId}");
     }
 
     private static async Task<JsonElement> AnswerAsync(NpgsqlDataSource postgres, DateTime? asOf, CancellationToken ct) =>
