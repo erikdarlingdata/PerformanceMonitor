@@ -23,9 +23,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class FleetEngineGatedCollectors
 {
     /// <summary>The registry's engine facts and the stored addresses for every server, the columns <see cref="CollectorOutcomeStatements.ServerEngineGateSql"/> reads for one.</summary>
-    public const string Sql = @"
+    public const string Sql = $@"
 SELECT s.server_id, s.sql_engine_edition, s.engine_kind, s.is_aws_rds, s.is_aws_rds_web_or_express, s.sql_major_version, s.postgres_major_version, s.is_in_recovery,
-       m.patroni_urls
+       {CollectorAddresses.Columns}
 FROM servers AS s
 LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
 
@@ -77,7 +77,7 @@ LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
                 /* V366: NULL is a role no connect has reported, and keeps the writer-only collectors due. */
                 bool? inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
                 var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery,
-                    new CollectorAddresses(reader.IsDBNull(8) ? null : reader.GetString(8)));
+                    CollectorAddresses.Read(reader, 8));
                 if (gated.Count > 0)
                 {
                     byServer[reader.GetInt32(0)] = gated;

@@ -266,8 +266,6 @@ internal static class DarlingGatedCollectorRows
             CollectorCatalog.All,
             engineKind,
             loggedRows.Select(r => r.CollectorName).ToHashSet(StringComparer.Ordinal),
-            /* The RDS kind is inert here while Rows admits PostgreSQL definitions only (the kind axis returns before the RDS axis
-               is reached). It is passed so the answer stays right if that filter ever widens. */
             /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see. Rows lists
                only a collector with no log row, so "ranRecently: false" here is the run record: a server that ran it has a row and is left out. */
             name => CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, name, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)

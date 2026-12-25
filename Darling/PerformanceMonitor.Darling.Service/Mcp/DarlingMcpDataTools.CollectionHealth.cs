@@ -83,7 +83,7 @@ ORDER BY server_name";
 
     /// <summary>
     /// #6074: <c>get_collection_health</c> with <c>server_name</c> "*": one collector's liveness on every enabled server
-    /// (<see cref="CollectorFleetLiveness.LivenessSql"/>, one row per server). Two reads plus two for <c>query_store_hints</c> (#8361).
+    /// (<see cref="CollectorFleetLiveness.LivenessSql"/>, one row per server). Two reads plus two for <c>query_store_hints</c> (#8361), or one for a collector that needs an address (#12844).
     /// </summary>
     private static async Task<string> GetCollectionHealthFleetAsync(
         NpgsqlDataSource postgres, string? collector_name, int hours_back, bool full_detail, CancellationToken cancellationToken)
@@ -175,6 +175,22 @@ ORDER BY server_name";
                         && CollectorEngineCapability.NotCollectedMessage(s.ServerName, s.EngineEdition, s.EngineKind, collector, s.AwsRdsKind, sqlMajorVersion: s.SqlMajorVersion, postgresMajorVersion: s.PostgresMajorVersion, postgresIsInRecovery: s.IsInRecovery) is null)
                     .ToList();
                 noRunReasons = await DarlingGatedCollectorRows.QueryStoreSecondaryFleetMessagesAsync(postgres, asked, cancellationToken);
+            }
+            else if (CollectorAddresses.IsNeededBy(collector))
+            {
+                /* #12844: the runner skips a server with no address for this collector, so its missing run is a setting and not an outage. */
+                var ran = runs.Select(r => r.ServerId).ToHashSet();
+                var addresses = await CollectorAddresses.ReadFleetAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                var reasons = new Dictionary<int, string>();
+                foreach (var server in servers.Where(s => !ran.Contains(s.ServerId)))
+                {
+                    if (CollectorAddresses.MissingMessage(server.ServerName, server.EngineKind, collector, addresses.GetValueOrDefault(server.ServerId)) is { } reason)
+                    {
+                        reasons[server.ServerId] = reason;
+                    }
+                }
+
+                noRunReasons = reasons;
             }
 
             return CollectorFleetLiveness.Build(collector, hours_back, windowStart, windowEnd, servers, runs, noRunReasons, full_detail);

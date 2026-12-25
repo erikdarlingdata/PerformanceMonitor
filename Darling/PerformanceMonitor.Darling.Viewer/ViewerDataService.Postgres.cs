@@ -768,7 +768,7 @@ LIMIT 1";
         try
         {
             await using var command = _dataSource.CreateCommand(
-                "SELECT s.is_in_recovery, m.patroni_urls FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
+                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -778,7 +778,7 @@ LIMIT 1";
             }
 
             bool? inRecovery = reader.IsDBNull(0) ? null : reader.GetBoolean(0);
-            return (inRecovery, new CollectorAddresses(reader.IsDBNull(1) ? null : reader.GetString(1)));
+            return (inRecovery, CollectorAddresses.Read(reader, 1));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

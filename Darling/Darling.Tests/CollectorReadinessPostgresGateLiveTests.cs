@@ -167,9 +167,10 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, replica));
             Assert.Contains("pg_io_stats", replica);
 
-            /* #12875: the Patroni collectors wait only on a server that has an address. */
+            /* #12875, #12844: the Patroni and PgBouncer collectors wait only on a server that has an address for them. */
             string[] patroni = ["pg_patroni_cluster", "pg_patroni_history"];
-            Assert.All(patroni, name => Assert.DoesNotContain(name, replica));
+            string[] pgBouncer = ["pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_pgbouncer_clients"];
+            Assert.All(patroni.Concat(pgBouncer), name => Assert.DoesNotContain(name, replica));
             using (var address = new NpgsqlCommand("INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES (12021003, 'pg-new', 'patroni.example.test', 'https://pg1:8008')", connection))
             {
                 await address.ExecuteNonQueryAsync(ct);
@@ -177,6 +178,15 @@ public sealed class CollectorReadinessPostgresGateLiveTests
 
             var withAddress = await WaitingCollectorsAsync(postgres, start, now, ct);
             Assert.All(patroni, name => Assert.Contains(name, withAddress));
+            Assert.All(pgBouncer, name => Assert.DoesNotContain(name, withAddress));
+            using (var address = new NpgsqlCommand("UPDATE config_monitored_servers SET pgbouncer_addresses = 'pg1:6432' WHERE server_id = 12021003", connection))
+            {
+                await address.ExecuteNonQueryAsync(ct);
+            }
+
+            var withBoth = await WaitingCollectorsAsync(postgres, start, now, ct);
+            Assert.Equal(withAddress.Count + pgBouncer.Length, withBoth.Count);
+            Assert.All(pgBouncer, name => Assert.Contains(name, withBoth));
 
             /* A failover promotes it, and the next connect reports the writer: the four are due again. */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, false, ct);
