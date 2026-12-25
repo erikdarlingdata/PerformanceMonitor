@@ -370,7 +370,8 @@ public sealed class StatementFilterPlanReadsLiveTests
     [Fact]
     public async Task ATwentyMegabytePlan_ReadThroughGetPlanXml_StaysInsideTheCeiling_WithAndWithoutAHit()
     {
-        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212).
+           The ceiling below is then the only guard against a read that filters the whole plan. */
         using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         await StatementFilterWarmUp.EnsureAsync();
         var cs = ConnectionString;
