@@ -496,8 +496,6 @@ public sealed class WebTileTruthsTests
         Assert.Equal("Sev 20, Sev 19", ViewerAgentAlertsText.GapWhich(new AgentAlertGap("alert_disabled", "An alert is disabled, so it cannot fire.", ["Sev 20", "Sev 19"], [])));
     }
 
-    // #8778: a server holding more workers than max worker threads with nothing waiting for one reads OK, with the worker
-    // count over the ceiling under it, not a negative free count.
     [Fact]
     public void TheCpuTile_NamesTheSettingAPostgresTargetLacks()
     {
@@ -508,6 +506,8 @@ public sealed class WebTileTruthsTests
         Assert.DoesNotContain("set the", chips.GetProperty("gap").GetString(), StringComparison.Ordinal);
     }
 
+    // #8778: a server holding more workers than max worker threads with nothing waiting for one reads OK, with the worker
+    // count over the ceiling under it, not a negative free count.
     [Fact]
     public void TheThreadsChip_OnAServerPastTheWorkerCeilingWithNothingWaiting_ReadsOkWithTheWorkerCount() =>
         Assert.Equal("ThreadsOK1,782 workers / 1,472 max", Run().GetProperty("workersPastCeiling").GetString());
