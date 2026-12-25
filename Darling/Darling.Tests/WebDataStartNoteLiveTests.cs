@@ -325,6 +325,9 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Contains("Earlier period: This panel's data starts at", text, StringComparison.Ordinal);
     }
 
+    /// <summary>#13244: a week, or an hour less for the one table kept for 7 days: its purge edge moves past a full week's start while the test runs.</summary>
+    private static int KeptWeek(string read) => read == "get_pg_progress" ? 167 : 168;
+
     /// <summary>#13244: a checked range whose start is held: the reply as it came, and the one field that says so.</summary>
     private static void AssertHeld(string sent, string answered)
     {
@@ -476,7 +479,7 @@ public sealed class WebDataStartNoteLiveTests
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
+            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, rows, null, ct));
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
         }
     }
@@ -513,7 +516,7 @@ public sealed class WebDataStartNoteLiveTests
             var oneDayBack = store.End.AddDays(-1);
             await store.SeedTableAsync(table, -496640 - i, name, store.End.AddDays(-30), oneDayBack, ct, runsCollector: collector, lastRow: oneDayBack);
 
-            AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
+            AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, StandInRows, null, ct));
         }
     }
 
