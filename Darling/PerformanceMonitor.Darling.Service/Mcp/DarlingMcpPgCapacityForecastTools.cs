@@ -29,7 +29,7 @@ public sealed class DarlingMcpPgCapacityForecastTools
     [McpServerTool(Name = "get_pg_capacity_forecast"), Description(
         "When a PostgreSQL server runs out of disk, transaction IDs, MultiXacts, sequence values or connections, soonest first. <<GUIDE>> " +
         "Each resource has its own reason word and sentence: dated, at_limit, more_than_a_year, growth_uneven, not_growing, too_little_history, stale (nothing in 3 days), " +
-        "no_data, read_failed, aurora_storage_grows, horizondb_storage_grows, no_host_statistics, limit_not_collected, freeze_not_due, freezing_keeping_up, setting_not_collected, no_limit. " +
+        "no_data, read_failed, aurora_storage_grows, horizondb_storage_grows, alloydb_storage_grows, no_host_statistics, limit_not_collected, freeze_not_due, freezing_keeping_up, setting_not_collected, no_limit. " +
         "A date is a UTC day, at most 365 days ahead, given only when the short and long lines agree (disk and connections 14 and 30 days, database size 14 and 60). " +
         "A fall of 10% or more between days starts the history again. Disk is used bytes per volume (limit: RDS autoscaling maximum, Azure read-only point), connections the highest daily peak of the last 7 days " +
         "against max_connections less the reserved slots, read at limit_collected (stale after 3 days, too). Transaction IDs and MultiXacts give days_left at the average daily rise, and a date only when a freeze is due and the age is not falling. " +

@@ -86,7 +86,7 @@ public sealed class PgRdsPerformanceInsightsGateTests
     [Theory]
     [InlineData("cloudsql-postgres")]
     [InlineData("alloydb-postgres")]
-    public async Task AGoogleServersCpuAndEvents_AreNotCollected_AndNameGoogleOnly(string kind)
+    public async Task AGoogleServersCpuAndEvents_WithNoResourceName_NameGoogleOnly(string kind)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Google gate test.");
@@ -95,14 +95,14 @@ public sealed class PgRdsPerformanceInsightsGateTests
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, kind);
 
-            foreach (var answer in new[]
+            var events = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            var cpu = Parse(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("precondition", cpu.GetProperty("status").GetString());
+            Assert.Equal("not_collected", events.GetProperty("events_status").GetString());
+
+            foreach (var message in new[] { cpu.GetProperty("message").GetString(), events.GetProperty("events_note").GetString() })
             {
-                Parse(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, ServerName, cancellationToken: ct)),
-                Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)),
-            })
-            {
-                var message = answer.GetProperty("message").GetString();
-                Assert.Equal("not_collected", answer.GetProperty("status").GetString());
+                Assert.Contains("google_resource_name", message, StringComparison.Ordinal);
                 Assert.Contains("Google Cloud", message, StringComparison.Ordinal);
                 Assert.DoesNotContain("AWS", message, StringComparison.Ordinal);
                 Assert.DoesNotContain("RDS", message, StringComparison.Ordinal);
@@ -111,11 +111,11 @@ public sealed class PgRdsPerformanceInsightsGateTests
         });
     }
 
-    /// <summary>The Viewer's Overview grid says the same fact for every collector that reads a provider's own service.</summary>
+    /// <summary>The Viewer's Overview grid says the same fact for the collectors that have no Google source.</summary>
     [Fact]
     public void TheViewersRows_OfAGoogleServer_NameNoOtherProvider()
     {
-        var names = new[] { "pg_cpu_utilization", "pg_instance_metrics", "pg_instance_events", "pg_instance_cluster", "pg_wait_insights" };
+        var names = new[] { "pg_instance_cluster", "pg_wait_insights" };
         var server = new PerformanceMonitor.Darling.Viewer.DarlingServer(1, "g", "g", true, null, engineKind: MonitoredEngineKind.CloudSqlPostgres);
         var rows = PerformanceMonitor.Darling.Viewer.ViewerDataService.BuildPostgresCollectorHealth(
             server, names.Select(n => CollectorCatalog.Find(n)!).ToList(), []);

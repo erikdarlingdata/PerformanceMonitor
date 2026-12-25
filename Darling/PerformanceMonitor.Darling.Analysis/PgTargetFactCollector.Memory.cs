@@ -395,8 +395,11 @@ ORDER BY w.collection_time";
                 }
             }
 
-            var azureMonitor = registry is not null && registry.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
-            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora, azureMonitor);
+            bool Says(string key) => registry is not null && registry.Metadata.GetValueOrDefault(key) > 0;
+            var azureMonitor = Says(PgTargetScorer.AzureMonitorKey);
+            var googleReason = !Says(PgTargetScorer.GoogleMonitorKey) ? null
+                : Says(PgTargetScorer.IsAlloyDbKey) ? PgTargetScorer.HostMemoryReasonAlloyDbKey : PgTargetScorer.HostMemoryReasonGoogleNoRowsKey;
+            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora, azureMonitor, googleReason);
             if (fromHostStats)
                 foreach (var f in facts)
                     if (f.Key == PgTargetFactKeys.HostMemoryPressure) f.Metadata[PgTargetScorer.HostSourceKey] = 1;
@@ -452,7 +455,7 @@ ORDER BY w.collection_time";
     /// <c>unavailable</c> fact with <c>reason_no_host_memory_source</c> is emitted. On Aurora zero rows is unknown (collector not yet run, or Performance
     /// Insights off) and nothing is emitted, since "unavailable" might mean "not yet". A missing registry fact is unknown too.
     /// </summary>
-    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false)
+    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false, string? googleReason = null)
     {
         if (host.Samples == 0 && isAurora != false) return;
 
@@ -475,8 +478,9 @@ ORDER BY w.collection_time";
         {
             pressure.Metadata["unavailable"] = 1;
             /* #12299: an Azure server with a stored resource id has a source, so zero rows is the source giving nothing. */
-            pressure.Metadata[host.Samples == 0
-                ? (azureMonitor ? PgTargetScorer.HostMemoryReasonAzureNoRowsKey : PgTargetScorer.HostMemoryReasonNoSourceKey)
+            pressure.Metadata[googleReason == PgTargetScorer.HostMemoryReasonAlloyDbKey ? googleReason
+                : host.Samples == 0
+                ? (azureMonitor ? PgTargetScorer.HostMemoryReasonAzureNoRowsKey : googleReason ?? PgTargetScorer.HostMemoryReasonNoSourceKey)
                 : PgTargetScorer.HostMemoryReasonSparseKey] = 1;
             /* The configured sum rides the unavailable fact so the advice can state it beside "no host memory to compare
                against" — the terms are true even when the denominator is not collected. */

@@ -32,6 +32,7 @@ public static class PgCapacityReasons
     public const string ReadFailed = "read_failed";
     public const string AuroraStorageGrows = "aurora_storage_grows";
     public const string HorizonDbStorageGrows = "horizondb_storage_grows";
+    public const string AlloyDbStorageGrows = "alloydb_storage_grows";
     public const string NoHostStatistics = "no_host_statistics";
     public const string LimitNotCollected = "limit_not_collected";
     public const string FreezeNotDue = "freeze_not_due";
@@ -235,6 +236,10 @@ public static class PgCapacityForecast
         {
             return NoDisk(PgCapacityReasons.AuroraStorageGrows, "Aurora storage grows by itself, so there is no disk date.");
         }
+        if (MonitoredEngineKind.IsAlloyDb(data.EngineKind))
+        {
+            return NoDisk(PgCapacityReasons.AlloyDbStorageGrows, "AlloyDB storage grows by itself, so there is no disk date.");
+        }
         if ((data.EngineError ?? data.Cloud.Error ?? data.Host.Error) is { } error)
         {
             return NoDisk(PgCapacityReasons.ReadFailed, $"The disk read failed: {error}");
@@ -249,6 +254,7 @@ public static class PgCapacityForecast
 
         var series = new List<(string Name, List<(DateTime At, double Value)> Samples, double Limit)>();
         var missingLimit = 0;
+        var isGoogle = MonitoredEngineKind.IsGooglePostgres(data.EngineKind);
 
         /* As the disk alert does, a target with a free storage signal is managed and read from signals. */
         var free = data.Cloud.Rows.Where(r => r.Metric == "FreeStorageSpace").ToList();
@@ -300,8 +306,8 @@ public static class PgCapacityForecast
                 }
 
                 var total = totals[^1];
-                series.Add(($"{PgTargetAdvice.AzureStorageName} ({source.Key})", used.Select(u => (u.AtUtc, u.Value)).ToList(),
-                    Math.Min(total * AzureReadOnlyUsedShare, total - AzureReadOnlyFreeBytes)));
+                series.Add(($"{(isGoogle ? PgTargetAdvice.GoogleStorageName : PgTargetAdvice.AzureStorageName)} ({source.Key})", used.Select(u => (u.AtUtc, u.Value)).ToList(),
+                    isGoogle ? total : Math.Min(total * AzureReadOnlyUsedShare, total - AzureReadOnlyFreeBytes)));
             }
 
             if (series.Count == 0)
@@ -336,9 +342,9 @@ public static class PgCapacityForecast
         {
             return NoDisk(PgCapacityReasons.NoData, "No Azure storage metrics are stored. A disk date needs the server's Azure resource id.");
         }
-        if (series.Count == 0 && MonitoredEngineKind.IsGooglePostgres(data.EngineKind))
+        if (series.Count == 0 && isGoogle)
         {
-            return NoDisk(PgCapacityReasons.NoData, "No disk date: this server's disk figures are in Google Cloud Monitoring, and Darling does not read them.");
+            return NoDisk(PgCapacityReasons.NoData, "No Google Cloud storage metrics are stored. A disk date needs the server's Google resource name.");
         }
         if (series.Count == 0)
         {
@@ -353,6 +359,10 @@ public static class PgCapacityForecast
             .ToList();
         var first = all[0];
         var sentence = $"{first.Name}: {first.Sentence}";
+        if (isGoogle)
+        {
+            sentence += " Cloud SQL adds disk by itself when automatic storage increase is on.";
+        }
         if (missingLimit > 0)
         {
             sentence += $" {missingLimit} instance(s) have no known storage size and are not forecast.";

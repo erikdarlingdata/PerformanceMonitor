@@ -20,13 +20,14 @@ public static class PgTargetDiskForecastFinding
 {
     /// <summary>
     /// The fact for the soonest volume dated within <see cref="PgTargetScorer.DiskForecastWarningDays"/> that is not already low, or
-    /// null. A volume that is low now has its own finding, by the same test. Azure storage has none, so it keeps this one to the end.
+    /// null. A volume that is low now has its own finding, by the same test. Azure and Google storage have none, so they keep this one to the end.
     /// </summary>
     public static Fact? ToFact(PgDiskForecast disk, int serverId)
     {
         var volume = disk.Volumes
             .Where(v => v is { DateUtc: not null, DaysLeft: <= PgTargetScorer.DiskForecastWarningDays, Used: not null, Limit: > 0, GrowthPerDay: not null }
                 && (v.Name.StartsWith(PgTargetAdvice.AzureStorageName, StringComparison.Ordinal)
+                    || v.Name.StartsWith(PgTargetAdvice.GoogleStorageName, StringComparison.Ordinal)
                     || !PgTargetScorer.IsLocalStorageLow(v.Limit!.Value - v.Used!.Value, v.Limit.Value)))
             .OrderBy(v => v.DaysLeft)
             .FirstOrDefault();

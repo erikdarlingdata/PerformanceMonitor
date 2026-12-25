@@ -61,6 +61,11 @@ public static partial class PgTargetScorer
 
     /// <summary>1 when the server is Google Cloud SQL or AlloyDB (#13195).</summary>
     public const string IsGoogleKey = "is_google";
+    /// <summary>1 on the registry fact for an AlloyDB server, for which Google gives no memory percentage.</summary>
+    public const string IsAlloyDbKey = "is_alloydb";
+    /// <summary>The twin of <see cref="AzureMonitorKey"/> for a Google server with a resource name stored (#13213): its CPU is read from
+    /// Google Cloud Monitoring.</summary>
+    public const string GoogleMonitorKey = "google_monitoring";
 
     /// <summary>1 on an Azure Monitor fact whose window carries no <c>pg_cpu_utilization</c> row: the source exists and gave nothing, which is
     /// different from a target that has no source at all.</summary>
