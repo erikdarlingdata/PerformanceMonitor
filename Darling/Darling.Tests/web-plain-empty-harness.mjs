@@ -228,7 +228,7 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
   const azure = async (instanceSignals, eventsStatus) => {
     const reply = {
-      events_returned: 0, events_status: eventsStatus, events_note: "EVENTS-REASON", events: [],
+      events_returned: 0, events_status: eventsStatus, events_note: eventsStatus && "EVENTS-REASON", events: [],
       instance_signals: instanceSignals, signals_note: "SIGNALS-REASON",
       cluster_members: [], cluster_status: "not_collected", cluster_note: "CLUSTER-REASON", pending_maintenance: [], pending_note: "PENDING-REASON",
     };
