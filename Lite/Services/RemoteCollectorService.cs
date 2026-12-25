@@ -855,6 +855,7 @@ public partial class RemoteCollectorService
                 IsAzureManagedInstance = engineEdition == 8,
                 IsAwsRds = serverStatus.IsAwsRds,
                 IsAwsRdsWebOrExpress = serverStatus.IsAwsRdsWebOrExpress,
+                IsCloudSql = serverStatus.IsCloudSql,
                 SqlMajorVersion = serverStatus.SqlMajorVersion,
                 HasMsdbAccess = serverStatus.HasMsdbAccess,
             };

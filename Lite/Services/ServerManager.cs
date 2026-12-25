@@ -67,7 +67,8 @@ public class ServerManager
             CONVERT(integer, SERVERPROPERTY('EngineEdition')) AS engine_edition,
             CASE WHEN DB_ID('rdsadmin') IS NOT NULL THEN 1 ELSE 0 END AS is_aws_rds,
             HAS_DBACCESS(N'msdb') AS has_msdb_access,
-            CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name";
+            CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
+            CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
     /// <summary>
     /// Best-effort start-time read. <c>sqlserver_start_time</c> is the only probe fact that needs <c>sys.dm_os_sys_info</c>
@@ -923,6 +924,7 @@ public class ServerManager
                     /* #6893: RDS refuses every Extended Events session create on Web and Express, and EngineEdition is 2 for Web and Standard alike. */
                     status.IsAwsRdsWebOrExpress = status.IsAwsRds && !reader.IsDBNull(6)
                         && PerformanceMonitor.Collectors.CollectorEngineCapability.IsWebOrExpressEditionName(reader.GetString(6));
+                    status.IsCloudSql = !reader.IsDBNull(7) && Convert.ToInt32(reader.GetValue(7)) == 1;
                 }
             }
             catch (SqlException metaEx)

@@ -74,7 +74,7 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     /// <summary>A database snapshot: it has no identity state of its own.</summary>
     public const string SkipSnapshot = "snapshot";
 
-    /// <summary>The monitoring login cannot enter the database (<c>HAS_DBACCESS</c>). On Amazon RDS a user must exist in each database.</summary>
+    /// <summary>The monitoring login cannot enter the database (<c>HAS_DBACCESS</c>). On Amazon RDS and Google Cloud SQL a user must exist in each database.</summary>
     public const string SkipNoAccess = "no_access";
 
     /// <summary>
@@ -87,7 +87,7 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     public const string NoViewDefinitionFix =
         "Run GRANT VIEW ANY DEFINITION TO [monitoring login]; on the server to cover every database, or GRANT VIEW DEFINITION TO [monitoring user]; "
         + "in each database. On Azure SQL Database run GRANT VIEW DEFINITION TO [monitoring user]; in the database, or ALTER SERVER ROLE ##MS_DefinitionReader## "
-        + "ADD MEMBER [monitoring login]; in master.";
+        + "ADD MEMBER [monitoring login]; in master. On Google Cloud SQL end the server grant with AS CustomerDbRootRole.";
 
     /// <summary>What a reader says for a database stored with <paramref name="reason"/>, or null for a reason this build does not know.</summary>
     public static string? SkipReasonText(string? reason) => reason switch
@@ -95,7 +95,7 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
         SkipNoViewDefinition => "not scanned: the monitoring login has no VIEW DEFINITION in this database, so its identity columns are hidden. " + NoViewDefinitionFix,
         SkipSecondary => "not scanned: readable secondary",
         SkipSnapshot => "not scanned: database snapshot",
-        SkipNoAccess => "not scanned: the monitoring login has no access to this database (on Amazon RDS it needs a user in each database)",
+        SkipNoAccess => "not scanned: the monitoring login has no access to this database (on Amazon RDS and Google Cloud SQL it needs a user in each database)",
         _ => null,
     };
 

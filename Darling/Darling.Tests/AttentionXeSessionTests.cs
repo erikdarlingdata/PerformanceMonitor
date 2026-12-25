@@ -50,6 +50,19 @@ public sealed class AttentionXeSessionTests
         }
     }
 
+    /// <summary>#13192: Google Cloud SQL refuses a max_memory outside 4 MB to 8 MB, for the target and for the session.</summary>
+    [Fact]
+    public void OnCloudSql_EveryMemorySizeIsBetween4And8Megabytes()
+    {
+        var sql = AlwaysOnXeSessions.BuildAttentionServerCreateSql(OwnName, cloudSql: true);
+
+        var sizes = System.Text.RegularExpressions.Regex.Matches(sql, @"max_memory\s*=\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
+            .ToList();
+        Assert.Equal(2, sizes.Count);
+        Assert.All(sizes, kb => Assert.InRange(kb, 4096, 8192));
+    }
+
     [Fact]
     public void TheServerScopedStatement_IsServerScoped_WithTheTwoTargetsTheFiveActionsAndNoHash()
     {

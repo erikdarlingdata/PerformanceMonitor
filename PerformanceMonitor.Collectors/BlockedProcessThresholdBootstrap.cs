@@ -65,10 +65,16 @@ public sealed class BlockedProcessThresholdBootstrap
     /// <see cref="BlockedProcessThresholdOutcome.Refused"/> and is remembered. Another database error is
     /// <see cref="BlockedProcessThresholdOutcome.Transient"/> and not recorded. A non-database error propagates.
     /// <paramref name="errorNumbersOf"/> is the host's error-number reader (this project has no SqlClient).
+    /// <paramref name="isCloudSql"/>: Google Cloud SQL always refuses the change, so nothing is sent (#13192).
     /// </summary>
     public async Task<BlockedProcessThresholdResult> RunAsync(
-        int serverId, string connectionSettings, Func<Task<int>> sendBatch, Func<DbException, IEnumerable<int>> errorNumbersOf)
+        int serverId, string connectionSettings, Func<Task<int>> sendBatch, Func<DbException, IEnumerable<int>> errorNumbersOf, bool isCloudSql = false)
     {
+        if (isCloudSql)
+        {
+            return new(BlockedProcessThresholdOutcome.AlreadyRefused);
+        }
+
         var settingsKey = KeyOf(connectionSettings);
         if (_refusedSettings.TryGetValue(serverId, out var refused) && string.Equals(refused, settingsKey, StringComparison.Ordinal))
         {

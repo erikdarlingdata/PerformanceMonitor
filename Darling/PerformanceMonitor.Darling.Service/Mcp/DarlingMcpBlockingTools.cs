@@ -171,7 +171,8 @@ public sealed class DarlingMcpBlockingTools
                             null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                             watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")),
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
-                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken)), cancellationToken, windowStart);
+                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
+                            await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
             if (scanTruncated) rows = rows.Take(DarlingBlockingReader.FingerprintScanCeiling).ToList();
@@ -367,14 +368,14 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>An event read's empty answer (#12948, #13034): only a range watched to its end that lost no events says plainly that nothing was found in it.</summary>
     private static string EmptyEvents(
-        string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false) =>
+        string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false, bool isCloudSql = false) =>
         McpHelpers.Status(
             "empty",
             notice.QuietUnlessCut(
                 factual: factual,
                 coveredClaim: loss is { } claimed ? ", but " + RingBufferLossAnswer.Claim(claimed) + "." : ".",
                 tail: notice.WindowTruncated && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
-            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff));
+            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff, isCloudSql));
 
     /// <summary>The table names <see cref="BlockingPageSources"/> probes, as the truncation note names them.</summary>
     private const string BlockingPageTables = "blocked_process_reports and dmv_blocking_snapshots";

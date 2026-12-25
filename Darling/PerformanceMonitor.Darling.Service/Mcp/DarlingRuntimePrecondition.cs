@@ -122,7 +122,26 @@ ORDER BY lower(database_name), database_name";
             return (null, null);
         }
 
-        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc), status);
+        var isCloudSql = CollectorRuntimePrecondition.IsNamedSkip(status)
+            && CollectorRuntimePrecondition.MsdbGrantsByCollector.ContainsKey(collectorName)
+            && await IsCloudSqlAsync(postgres, serverId, cancellationToken);
+        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql), status);
+    }
+
+    /// <summary>Whether the last connect found the server to be Google Cloud SQL (<c>servers.is_cloud_sql</c>, #13192). NULL and a failed read are false: no claim.</summary>
+    internal static async Task<bool> IsCloudSqlAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand("SELECT is_cloud_sql FROM servers WHERE server_id = $1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            return await command.ExecuteScalarAsync(cancellationToken) is true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

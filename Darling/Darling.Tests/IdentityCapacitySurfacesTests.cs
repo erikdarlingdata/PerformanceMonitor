@@ -205,7 +205,7 @@ public sealed class ViewerIdentityCapacityTextTests : IDisposable
         Assert.Equal(
             [
                 "Scanned, clean", "Not yet scanned", "Not scanned: readable secondary", "Not scanned: database snapshot",
-                "Not scanned: the monitoring login has no access to this database (on Amazon RDS it needs a user in each database)",
+                "Not scanned: the monitoring login has no access to this database (on Amazon RDS and Google Cloud SQL it needs a user in each database)",
             ],
             rows.Select(r => r.State).ToArray());
         Assert.Contains("Skipped: 3", ViewerIdentityCapacityText.StatusLine(read), StringComparison.Ordinal);

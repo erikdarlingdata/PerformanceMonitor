@@ -718,7 +718,7 @@ public sealed partial class DarlingCollectorRunner
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
-            var cycleProbeFailures = new CycleProbeFailures(context.Target.IsAwsRds);
+            var cycleProbeFailures = new CycleProbeFailures(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
             /* One pooled store connection for the whole body; one binary COPY per database on it
                (completing an importer commits that database — commit-1..N-1 semantics on abort). The watermark and state calls
@@ -1038,7 +1038,7 @@ public sealed partial class DarlingCollectorRunner
                         if (definition.EmitsProbeFailures)
                         {
                             cycleProbeFailures.Add(
-                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, context.Target.IsAwsRds));
+                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target)));
                         }
                     }
                     /* #6182: procedure_stats' plan phase on Azure SQL Database. #5449 moved the plan out of the main query into a second
@@ -1433,7 +1433,7 @@ public sealed partial class DarlingCollectorRunner
                     /* Shared read (#1837): the item list, then the OPTIONAL second result set of items the
                        enumeration could not probe. Both hosts route through it so the item read, the
                        failure read, and the note wording cannot drift. */
-                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds);
+                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
                     if (qsRun is { Configured: true })
                     {
                         foreach (var fact in await QueryStoreCollector.ReadPrimaryFactsAsync(enumerationReader, cancellationToken))
@@ -2241,7 +2241,7 @@ public sealed partial class DarlingCollectorRunner
                        note, never `rows`. */
                     if (definition.EmitsProbeFailures)
                     {
-                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, context.Target.IsAwsRds);
+                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
                         collectionNote = EnumeratedCollectorDriver.MergeNotes(collectionNote, probes.Note);
                         LogEnumerationProbeFailures(definition, server, probes.ProbeFailures);
                     }

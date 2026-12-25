@@ -96,6 +96,9 @@ public class ServerConnectionStatus
     /// </summary>
     public bool IsAwsRdsWebOrExpress { get; set; }
 
+    /// <summary>Whether this server is Google Cloud SQL for SQL Server (the gcloud_cloudsqladmin database exists, #13192).</summary>
+    public bool IsCloudSql { get; set; }
+
     /// <summary>
     /// Whether the connected login has access to msdb. (Lite)
     /// Used for gating collectors that query msdb system tables (e.g., running jobs).

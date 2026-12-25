@@ -462,24 +462,37 @@ public static class AlwaysOnXeSessions
     /* event_counter is the exact count (it never drops an event); the ring buffer is a sample for the detail. 1024 KB is
        Microsoft's tip for a ring buffer and stays under the 4 MB cut-off of the XML a read shreds. */
     private const string AttentionTargets =
+        AttentionTargetsBeforeSize + "1024" + AttentionTargetsAfterSize;
+
+    private const string AttentionTargetsBeforeSize =
         "ADD TARGET package0.event_counter,\n"
         + "ADD TARGET package0.ring_buffer\n"
         + "(\n"
-        + "    SET max_memory = 1024\n"
-        + ")\n";
+        + "    SET max_memory = ";
+
+    private const string AttentionTargetsAfterSize = "\n)\n";
+
+    /* #13192: Google Cloud SQL refuses a max_memory outside 4 MB to 8 MB. */
+    private const string CloudSqlMaxMemoryKb = "4096";
+
+    /* SQL Server cuts a ring buffer's XML at about 4 MB and keeps the oldest events (#6441), so the bigger buffer holds fewer events.
+       The collector reads it every minute, and event_counter still counts every timeout. */
+    private const string CloudSqlMaxEvents = "250";
 
     /// <summary>
     /// The create and start of the client-timeout session on a server, box, VM, managed instance, RDS or read replica (#5640):
     /// <c>ON SERVER</c>, <c>MEMORY_PARTITION_MODE = NONE</c> (AWS RDS requires it), <c>STARTUP_STATE = ON</c>. Both products build
     /// it here. <paramref name="sessionName"/> is this install's own session (<see cref="OwnNameFor"/>, #9895). Throws for any other name.
+    /// <paramref name="cloudSql"/> asks for the smallest memory Google Cloud SQL allows (#13192).
     /// </summary>
-    public static string BuildAttentionServerCreateSql(string sessionName) =>
+    public static string BuildAttentionServerCreateSql(string sessionName, bool cloudSql = false) =>
         "\nCREATE EVENT SESSION [" + RequireOwnAttention(sessionName) + "]\n"
         + "ON SERVER\n"
         + AttentionEventClause(azure: false)
-        + AttentionTargets
+        + (cloudSql ? AttentionTargetsBeforeSize + CloudSqlMaxMemoryKb + ", max_events_limit = " + CloudSqlMaxEvents + AttentionTargetsAfterSize : AttentionTargets)
         + "WITH\n"
         + "(\n"
+        + (cloudSql ? "    MAX_MEMORY = " + CloudSqlMaxMemoryKb + " KB,\n" : string.Empty)
         + "    MAX_DISPATCH_LATENCY = 5 SECONDS,\n"
         + "    EVENT_RETENTION_MODE = ALLOW_SINGLE_EVENT_LOSS,\n"
         + "    MEMORY_PARTITION_MODE = NONE,\n"

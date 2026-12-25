@@ -57,15 +57,19 @@ public enum GrantScope
 /// </summary>
 public sealed record GrantEntry(
     GrantSet Set, GrantScope Scope, string Permission, string? OnObject, bool Required, string Why, bool RdsRefused = false,
-    bool ObjectCreatedOnFirstUse = false)
+    bool ObjectCreatedOnFirstUse = false,
+    /* True for a server grant Google Cloud SQL refuses its sqlserver login (error 4613), with or without AS CustomerDbRootRole. */
+    bool CloudSqlRefused = false)
 {
     /// <summary>
     /// The statement that grants this to <paramref name="principal"/> (a bare name, bracket-quoted here). For an object the server creates
     /// on first use, the GRANT sits inside <c>IF OBJECT_ID(N'...') IS NOT NULL BEGIN ... END;</c>.
     /// </summary>
-    public string Statement(string principal)
+    public string Statement(string principal, GrantPlatform platform = GrantPlatform.SqlServer)
     {
-        var grant = GrantPrefix + MonitoringGrantScript.QuoteName(principal) + ";";
+        /* #13192: on Cloud SQL the sqlserver login can grant server permissions only as this role. */
+        var grantor = platform == GrantPlatform.CloudSql && Scope == GrantScope.Server ? " AS CustomerDbRootRole" : "";
+        var grant = GrantPrefix + MonitoringGrantScript.QuoteName(principal) + grantor + ";";
         return ObjectCreatedOnFirstUse
             ? "IF OBJECT_ID(N'" + OnObject + "') IS NOT NULL\nBEGIN\n    " + grant + "\nEND;"
             : grant;
@@ -73,6 +77,19 @@ public sealed record GrantEntry(
 
     /// <summary>The statement up to the principal: <c>GRANT ... TO </c>, for a script that quotes the principal itself.</summary>
     public string GrantPrefix => OnObject is null ? $"GRANT {Permission} TO " : $"GRANT {Permission} ON {OnObject} TO ";
+}
+
+/// <summary>Where the SQL Server runs, when that changes which grants its administrator can give.</summary>
+public enum GrantPlatform
+{
+    /// <summary>A server whose administrator can give every grant.</summary>
+    SqlServer,
+
+    /// <summary>Amazon RDS for SQL Server (#6889).</summary>
+    AwsRds,
+
+    /// <summary>Google Cloud SQL for SQL Server (#13192).</summary>
+    CloudSql,
 }
 
 /// <summary>The kind of principal a script creates.</summary>
@@ -132,7 +149,7 @@ public static class MonitoringGrantScript
         new(GrantSet.Base, GrantScope.Server, "VIEW SERVER STATE", null, true,
             "Server-scoped DMVs, the required core. Also implies VIEW DATABASE STATE in every database."),
         new(GrantSet.Base, GrantScope.Server, "CONNECT ANY DATABASE", null, true,
-            "Enter every current and future database, with no per-database users to maintain.", RdsRefused: true),
+            "Enter every current and future database, with no per-database users to maintain.", RdsRefused: true, CloudSqlRefused: true),
         new(GrantSet.Base, GrantScope.Server, "VIEW ANY DEFINITION", null, true,
             "Catalog visibility. Catalog views hide rows instead of raising an error, so without this the index, object, identity column capacity and availability group collectors see nothing. The identity check also stops on a database where it is missing, rather than report it clean."),
         new(GrantSet.Base, GrantScope.Server, "ALTER ANY EVENT SESSION", null, true,
@@ -140,7 +157,7 @@ public static class MonitoringGrantScript
         new(GrantSet.Base, GrantScope.Server, "ALTER TRACE", null, false,
             "Optional: the default-trace collector reads sys.traces. ALTER TRACE is not read-only; withhold it and the collector records a permissions skip."),
         new(GrantSet.Base, GrantScope.Server, "ALTER SETTINGS", null, false,
-            "Optional: lets the login change any server option. Needed only if you want the service to set 'blocked process threshold (s)' to 5 itself when it is 0, because the script below sets it.", RdsRefused: true),
+            "Optional: lets the login change any server option. Needed only if you want the service to set 'blocked process threshold (s)' to 5 itself when it is 0, because the script below sets it.", RdsRefused: true, CloudSqlRefused: true),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobs", false, "Optional: SQL Agent job monitoring and failed-job alerts. Direct table grants, not SQLAgentReaderRole."),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobsteps", false, "Optional: names the Agent job and step on a Long-Running Query alert.", RdsRefused: true),
         new(GrantSet.Base, GrantScope.Msdb, "SELECT", "dbo.sysjobactivity", false, "Optional: SQL Agent job monitoring."),
@@ -175,6 +192,10 @@ public static class MonitoringGrantScript
     /// <summary>The server-scoped grants the connection test checks on Amazon RDS: <see cref="RequiredServerGrants"/> without the ones RDS refuses (#6889).</summary>
     public static IReadOnlyList<GrantEntry> RequiredRdsServerGrants { get; } =
         RequiredServerGrants.Where(e => !e.RdsRefused).ToList();
+
+    /// <summary>The server-scoped grants the connection test checks on Google Cloud SQL: <see cref="RequiredServerGrants"/> without the ones it refuses (#13192).</summary>
+    public static IReadOnlyList<GrantEntry> RequiredCloudSqlServerGrants { get; } =
+        RequiredServerGrants.Where(e => !e.CloudSqlRefused).ToList();
 
     /// <summary>The database-scoped grants the connection test checks on an Azure SQL Database.</summary>
     public static IReadOnlyList<GrantEntry> RequiredAzureGrants { get; } =
@@ -240,6 +261,20 @@ public static class MonitoringGrantScript
             || text.EndsWith(".rds.amazonaws.com.cn", StringComparison.OrdinalIgnoreCase)
             || System.Text.RegularExpressions.Regex.IsMatch(text, @"\.rds\.cn-[a-z]+-\d\.amazonaws\.com\.cn$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
+
+    /// <summary>
+    /// #13192: true when <paramref name="host"/> is a Google Cloud SQL DNS name (<c>*.sql.goog</c>). Most Cloud SQL servers are added by
+    /// IP address, which says nothing: the CLI's <c>--cloudsql</c> and the Viewer's check box cover those.
+    /// </summary>
+    public static bool IsCloudSqlHost(string? host) =>
+        BareHost(host).TrimEnd('.').EndsWith(".sql.goog", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The platform the script is for. A flag or stored fact wins over the host name, and Cloud SQL over RDS.</summary>
+    public static GrantPlatform PlatformFor(string? host, bool awsRds = false, bool cloudSql = false) =>
+        cloudSql ? GrantPlatform.CloudSql
+        : awsRds || IsAwsRdsHost(host) ? GrantPlatform.AwsRds
+        : IsCloudSqlHost(host) ? GrantPlatform.CloudSql
+        : GrantPlatform.SqlServer;
 
     /// <summary>The host name alone: no <c>tcp:</c> prefix, no <c>,port</c>, no surrounding space.</summary>
     private static string BareHost(string? host)
@@ -370,18 +405,19 @@ public static class MonitoringGrantScript
     /// The script. An Azure SQL Database (<paramref name="azureSqlDatabase"/>) gets the contained user and database
     /// grants. Other servers get the login, base and msdb grants, plus FinOps per-database grants when
     /// <paramref name="finOps"/>. Running it twice is clean.
-    /// <paramref name="awsRds"/> (#6889): RDS has no sysadmin and refuses its master user CONNECT ANY DATABASE,
-    /// ALTER SETTINGS and some msdb grants, so those are left out and the login gets a user in each current user
-    /// database. No effect on an Azure SQL Database script.
+    /// <paramref name="platform"/>: Amazon RDS (#6889) and Google Cloud SQL (#13192) have no sysadmin and refuse some grants, so
+    /// those are left out and the login gets a user in each current user database. No effect on an Azure SQL Database script.
     /// <paramref name="columnStatsDatabases"/> (#8798) adds the database-level SELECT that column_stats needs, in
     /// exactly those databases (none when null or empty). An Azure script adds it for the database it runs in and
     /// names the listed databases to run it in.
     /// </summary>
     public static string Build(
-        GrantPrincipal principal, bool finOps, bool azureSqlDatabase, string? serverLabel = null, bool awsRds = false,
+        GrantPrincipal principal, bool finOps, bool azureSqlDatabase, string? serverLabel = null, GrantPlatform platform = GrantPlatform.SqlServer,
         IReadOnlyList<string>? columnStatsDatabases = null)
     {
         ArgumentNullException.ThrowIfNull(principal);
+        var awsRds = platform == GrantPlatform.AwsRds;
+        var cloudSql = platform == GrantPlatform.CloudSql;
         var name = principal.Name;
         var q = QuoteName(name);
         var sb = new StringBuilder();
@@ -398,6 +434,8 @@ public static class MonitoringGrantScript
 
         var runAs = awsRds && !azureSqlDatabase
             ? "as the RDS master user (RDS has no sysadmin)"
+            : cloudSql && !azureSqlDatabase
+            ? "as the sqlserver login of the Cloud SQL instance"
             : "as a sysadmin" + (azureSqlDatabase ? " connected to the database you monitor, not master" : "");
         Line("   Review it, then run it " + runAs + ". It is safe to run twice. */");
         Line();
@@ -464,20 +502,35 @@ public static class MonitoringGrantScript
                 continue;
             }
 
+            if (cloudSql && entry.CloudSqlRefused)
+            {
+                Line("/* Left out: Cloud SQL refuses the " + entry.Permission + " grant. "
+                    + (entry.Permission == "ALTER SETTINGS"
+                        ? "It has no way to set 'blocked process threshold (s)' either, so there are no blocked process reports."
+                        : "The per-database block below adds a user in each database instead.")
+                    + " */");
+                Line();
+                continue;
+            }
+
             Line("/* " + entry.Why + " */");
 
             /* #11730: ALTER SETTINGS lets the login change any server option, and the service uses it only to set the blocked process
                threshold, which the block below sets as the administrator. The grant stays in the script as a comment. */
-            Line(entry.Permission == "ALTER SETTINGS" ? "-- " + entry.Statement(name) : entry.Statement(name));
+            Line(entry.Permission == "ALTER SETTINGS" ? "-- " + entry.Statement(name, platform) : entry.Statement(name, platform));
             Line();
         }
 
-        if (!awsRds)
+        if (platform == GrantPlatform.SqlServer)
         {
             AppendBlockedProcessThreshold(sb);
         }
 
-        if (awsRds)
+        if (cloudSql)
+        {
+            Line("/* No msdb grants: Cloud SQL does not let you add a user in msdb. SQL Agent job, status and alert data is not collected. */");
+        }
+        else if (awsRds)
         {
             Line("/* Optional: SQL Agent job history. RDS refuses the grants on sysjobsteps, sysjobschedules, syscategories, sysalerts, sysnotifications, syssessions, agent_datetime and backupset, so they are left out: a Long-Running Query alert cannot name the Agent job and step, Running Jobs and Agent Status do not collect on RDS, and Agent alerts and their operators are not collected on RDS. Job History is complete without them apart from the job category, which shows as empty (the collector reads it as NULL when the login cannot read syscategories). The backup history grant is refused too, but a login with a user in msdb can read msdb.dbo.backupset without it, so the backups and CHECKDB view still fills. The cdc_jobs grant is left out as well, since RDS lets its master user grant only those three job tables: on an RDS instance with CDC configured, the query snapshots collector matches CDC capture jobs by name instead. */");
         }
@@ -486,20 +539,24 @@ public static class MonitoringGrantScript
             Line("/* Optional: SQL Agent job monitoring and failed-job alerts. Skip this block if the server has no msdb Agent surface. */");
         }
 
-        Line("USE [msdb];");
-        Line();
-        AppendCreateUser(sb, name, q, "    CREATE USER " + q + " FOR LOGIN " + q + ";");
-        foreach (var entry in All.Where(e => e.Set == GrantSet.Base && e.Scope == GrantScope.Msdb && !(awsRds && e.RdsRefused)))
+        if (!cloudSql)
         {
-            Line(entry.Statement(name));
+            Line("USE [msdb];");
+            Line();
+            AppendCreateUser(sb, name, q, "    CREATE USER " + q + " FOR LOGIN " + q + ";");
+            foreach (var entry in All.Where(e => e.Set == GrantSet.Base && e.Scope == GrantScope.Msdb && !(awsRds && e.RdsRefused)))
+            {
+                Line(entry.Statement(name));
+            }
+
+            Line();
+            Line("USE [master];");
         }
 
-        Line();
-        Line("USE [master];");
-        if (finOps || awsRds)
+        if (finOps || platform != GrantPlatform.SqlServer)
         {
             Line();
-            AppendEachDatabase(sb, name, finOps, awsRds);
+            AppendEachDatabase(sb, name, finOps, platform);
         }
 
         if (columnStatsDatabases is not null)
@@ -647,10 +704,10 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The per-database block. <paramref name="grants"/> adds the FinOps grants; <paramref name="awsRds"/> (#6889) is the RDS form, which
-    /// is there for the CREATE USER alone (RDS has no CONNECT ANY DATABASE, so no user means no database) and skips rdsadmin.
+    /// The per-database block. <paramref name="grants"/> adds the FinOps grants. The RDS (#6889) and Cloud SQL (#13192) forms
+    /// are there for the CREATE USER alone (neither gives CONNECT ANY DATABASE, so no user means no database) and skip the vendor's own database.
     /// </summary>
-    private static void AppendEachDatabase(StringBuilder sb, string name, bool grants, bool awsRds)
+    private static void AppendEachDatabase(StringBuilder sb, string name, bool grants, GrantPlatform platform)
     {
         /* The block docs/permissions.md gives for "all databases", built from the list: a cursor over the online read-write user
            databases that are not single-user and that the caller can open, each one in a TRY/CATCH that prints the error and goes on (not
@@ -659,9 +716,12 @@ public static class MonitoringGrantScript
            doubles once. */
         var inner = BuildPerDatabaseInner(All.Where(e => grants && e.Set == GrantSet.FinOps));
 
-        if (awsRds)
+        if (platform != GrantPlatform.SqlServer)
         {
-            sb.Append("/* RDS has no CONNECT ANY DATABASE, so the login needs its own user in each user database before it can read there. This adds it in every current online read-write user database (system databases and rdsadmin are skipped)"
+            var (product, vendorDatabase) = platform == GrantPlatform.CloudSql
+                ? ("Cloud SQL", VendorControlledDatabase.CloudSqlAdmin)
+                : ("RDS", "rdsadmin");
+            sb.Append("/* " + product + " has no CONNECT ANY DATABASE, so the login needs its own user in each user database before it can read there. This adds it in every current online read-write user database (system databases and " + vendorDatabase + " are skipped)"
                 + (grants ? ", with the FinOps Index Analysis grants" : "")
                 + ". A database created later needs the same CREATE USER ... FOR LOGIN ...: run this script again after you create one. */\n");
         }
@@ -678,9 +738,9 @@ public static class MonitoringGrantScript
         sb.Append("DECLARE\n    database_cursor CURSOR LOCAL FAST_FORWARD FOR\n");
         sb.Append("    SELECT\n        d.name\n    FROM sys.databases AS d\n");
         sb.Append("    WHERE d.database_id > 4\n");
-        if (awsRds)
+        if (platform != GrantPlatform.SqlServer)
         {
-            sb.Append("    AND   d.name <> N'rdsadmin'\n");
+            sb.Append("    AND   d.name <> N'" + (platform == GrantPlatform.CloudSql ? VendorControlledDatabase.CloudSqlAdmin : "rdsadmin") + "'\n");
         }
 
         sb.Append("    AND   d.state = 0\n");
@@ -781,14 +841,14 @@ public static class MonitoringGrantScript
     /// which is not necessarily the connecting login. <paramref name="held"/> aligns with <paramref name="entries"/>. Only exactly 0 counts as missing.
     /// </summary>
     public static IReadOnlyList<(GrantEntry Entry, string Statement)> MissingGrants(
-        IReadOnlyList<GrantEntry> entries, IReadOnlyList<int?> held, string principal)
+        IReadOnlyList<GrantEntry> entries, IReadOnlyList<int?> held, string principal, GrantPlatform platform = GrantPlatform.SqlServer)
     {
         var missing = new List<(GrantEntry, string)>();
         for (var i = 0; i < entries.Count && i < held.Count; i++)
         {
             if (held[i] == 0)
             {
-                missing.Add((entries[i], entries[i].Statement(principal)));
+                missing.Add((entries[i], entries[i].Statement(principal, platform)));
             }
         }
 
@@ -798,7 +858,7 @@ public static class MonitoringGrantScript
     /// <summary>
     /// The warning the connection test adds when online user databases cannot be entered by the login (#6889), or null for none.
     /// </summary>
-    public static string? DescribeNoUserDatabases(long count, string principal, bool awsRds)
+    public static string? DescribeNoUserDatabases(long count, string principal, GrantPlatform platform)
     {
         if (count <= 0)
         {
@@ -806,8 +866,8 @@ public static class MonitoringGrantScript
         }
 
         var text = $"{CountText.Plural(count, "online user database")} cannot be entered by this login, so the per-database collectors skip {(count == 1 ? "it" : "them")}";
-        return awsRds
-            ? text + $": Amazon RDS has no CONNECT ANY DATABASE, so give {Quote(principal)} a user in {(count == 1 ? "it" : "each of them")}. The --grant-script --rds command prints the statement for every current database."
+        return platform != GrantPlatform.SqlServer
+            ? text + $": {(platform == GrantPlatform.CloudSql ? "Cloud SQL" : "Amazon RDS")} has no CONNECT ANY DATABASE, so give {Quote(principal)} a user in {(count == 1 ? "it" : "each of them")}. The --grant-script {(platform == GrantPlatform.CloudSql ? "--cloudsql" : "--rds")} command prints the statement for every current database."
             : text + $": give {Quote(principal)} a user in {(count == 1 ? "it" : "each of them")}, or grant CONNECT ANY DATABASE.";
     }
 

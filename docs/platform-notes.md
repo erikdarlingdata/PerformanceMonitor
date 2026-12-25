@@ -40,6 +40,10 @@ Choose one of these:
 
 **Azure SQL Database** — The blocked process threshold is fixed at 20 seconds and cannot be changed. The `blocked_process_report` event fires automatically when blocking exceeds this duration.
 
+### Google Cloud SQL for SQL Server
+
+Cloud SQL does not let you set `blocked process threshold (s)`, so there are no blocked process reports. The `dmv_blocking_snapshot` collector still collects blocking. For the grants, see [Permissions](permissions.md#google-cloud-sql-for-sql-server).
+
 ### AWS RDS and Aurora for PostgreSQL (Darling)
 
 A PostgreSQL server entry in `darling.json` can set `awsRoleArn`, and `awsExternalId` when the role's trust policy asks for one. Darling then assumes that role for its AWS calls for that server. These are the host check, CPU, host memory and waits by statement from Performance Insights, instance events, CloudWatch signals, and the log reads. A server with no role uses the AWS credentials of the Darling process. Those can come from an `AWS_PROFILE` profile that has a `role_arn`.

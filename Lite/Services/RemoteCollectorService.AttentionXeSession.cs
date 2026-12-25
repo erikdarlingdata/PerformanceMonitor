@@ -136,7 +136,7 @@ public partial class RemoteCollectorService
         }
 
         /* No catch here: a failure propagates to the ensure's catch, which logs it once at Warn or Error and then at Debug (#4964). */
-        using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(AttentionXeSessionName), connection);
+        using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(AttentionXeSessionName, _serverManager.GetConnectionStatus(server.Id).IsCloudSql), connection);
         createCmd.CommandTimeout = CommandTimeoutSeconds;
         await createCmd.ExecuteNonQueryAsync(cancellationToken);
         AppLogger.Info("XeSession", $"[{server.DisplayName}] Created and started client timeout XE session");

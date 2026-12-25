@@ -264,7 +264,7 @@ public sealed class IdentityCapacityCollectorTests
     [Theory]
     [InlineData("secondary", "not scanned: readable secondary")]
     [InlineData("snapshot", "not scanned: database snapshot")]
-    [InlineData("no_access", "not scanned: the monitoring login has no access to this database (on Amazon RDS it needs a user in each database)")]
+    [InlineData("no_access", "not scanned: the monitoring login has no access to this database (on Amazon RDS and Google Cloud SQL it needs a user in each database)")]
     public async Task ASkippedDatabase_StoresOneRowWithItsReason_NoMarker_AndNoColumns(string reason, string text)
     {
         var table = NewTable();

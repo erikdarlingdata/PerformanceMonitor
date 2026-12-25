@@ -2026,6 +2026,7 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
                INSERT's ON CONFLICT (server_id) did when both derived the same id. */
             if (!heldAddresses.Add(server.StorageName))
             {
+                logger?.LogWarning("Server '{Server}' in darling.json was not added: another entry has the same address.", server.DisplayName);
                 continue;
             }
 

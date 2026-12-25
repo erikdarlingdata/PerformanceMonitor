@@ -33,18 +33,19 @@ public sealed class ProductProseIsNotNamedTests
     [Fact]
     public void TheNoDatabaseAccessSentence_OnRds_IsNotNamed()
     {
-        var sentence = NoDatabaseAccessNote.Sentence(new[] { "Sales", "Billing" }, awsRds: true)!;
+        var sentence = NoDatabaseAccessNote.Sentence(new[] { "Sales", "Billing" }, refusingService: "Amazon RDS")!;
         Assert.Same(sentence, SensitiveStatements.Text(sentence));
     }
 
     /// <summary>The connection test's warning for the same condition travels in the connect result, on Amazon RDS
     /// and elsewhere.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TheConnectionTestNoUserWarning_IsNotNamed(bool awsRds)
+    [InlineData(GrantPlatform.SqlServer)]
+    [InlineData(GrantPlatform.AwsRds)]
+    [InlineData(GrantPlatform.CloudSql)]
+    public void TheConnectionTestNoUserWarning_IsNotNamed(GrantPlatform platform)
     {
-        var warning = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", awsRds)!;
+        var warning = MonitoringGrantScript.DescribeNoUserDatabases(3, "pm", platform)!;
         Assert.Same(warning, SensitiveStatements.Text(warning));
     }
 
