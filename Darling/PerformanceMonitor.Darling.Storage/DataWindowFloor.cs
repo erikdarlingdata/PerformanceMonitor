@@ -543,12 +543,21 @@ public static class DataWindowFloor
     /// Where coverage of <paramref name="source"/> starts for one server: the desktop viewer's server-tab form of
     /// <see cref="GetAsync"/>, with the same answers, null included for a window wholly before the coverage.
     /// </summary>
-    public static async Task<DateTime?> GetForServerAsync(
+    public static Task<DateTime?> GetForServerAsync(
         NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(source);
+        return GetForServerAsync(postgres, [source], serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>#13201: the earliest start over <paramref name="sources"/>, for a read that takes one window from more than one relation.</summary>
+    public static async Task<DateTime?> GetForServerAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(sources);
 
         /* #4966: a window no longer than the truncation slack can never get a coverage note. The answer is at or before the window's
            end, and RawWindowFloor.IsTruncated needs it MORE than the slack after the window's start, so the tab's banner could not
@@ -558,22 +567,27 @@ public static class DataWindowFloor
             return null;
         }
 
-        return await ReadForServerAsync(postgres, source, serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+        return await ReadForServerAsync(postgres, sources, serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
     }
 
     /// <summary>
     /// <see cref="GetForServerAsync"/> for a window of any length, the short ones included: a caller with an empty grid asks
     /// whether the store holds the window at all.
     /// </summary>
-    public static async Task<DateTime?> ReadForServerAsync(
+    public static Task<DateTime?> ReadForServerAsync(
         NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        ReadForServerAsync(postgres, [source], serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+
+    private static async Task<DateTime?> ReadForServerAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = postgres.CreateCommand(FloorSql([source], Scope.ServerId));
+        await using var command = postgres.CreateCommand(FloorSql(sources, Scope.ServerId));
         command.CommandTimeout = commandTimeoutSeconds;
         AddWindow(command, startUtc, endUtc);
         command.Parameters.AddWithValue(serverId);
-        AddLowerBounds(command, [source]);
+        AddLowerBounds(command, sources);
 
         return CoverageWithin(await command.ExecuteScalarAsync(cancellationToken), endUtc);
     }

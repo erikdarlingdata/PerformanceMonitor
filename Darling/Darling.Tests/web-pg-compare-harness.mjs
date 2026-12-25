@@ -125,7 +125,7 @@ if (scenario === "periods") {
     return { text: s.notes.map((n) => n.text || n).join("\n"), detail: s.notes.map((n) => n.detail || "").join("\n"), warns: s.notes.filter((n) => !n.quiet).length, labels: s.rows.map((r) => r[0]) };
   };
   const held = (data) => good({ window_truncated: false, ...data });
-  const reply = (message, window_state = "all_clear", status = "empty") => model.sideOf({ kind: "empty", status, message, hints: { window_truncated: window_state !== "all_clear", window_state } });
+  const reply = (message, window_state = "all_clear", status = "empty", data = {}) => model.sideOf({ kind: "empty", status, message, data, hints: { window_truncated: window_state !== "all_clear", window_state } });
   const long = " " + "x".repeat(200);
   const writes = { checkpoints_timed: 12, checkpoints_requested: 3, checkpoint_write_time_ms: 50, buffers_written_checkpoint: 9, buffers_clean: 7, wal_bytes: 100 };
   const aurora = { ...writes, wal_bytes: null, checkpoint_note: "CLOCK-NOTE", wal_availability: "not_collected: NO-WAL" };
@@ -144,7 +144,8 @@ if (scenario === "periods") {
   out.timing = { guessed: show("io", inferred, inferred), known: show("io", known, known) };
   const idle = reply("No autovacuum worker ran in 60 readable samples of the window." + long);
   const blind = reply("No autovacuum worker ran in 50 readable samples of the window. 10 of the 60 samples were unreadable." + long);
-  const off = reply("No autovacuum worker ran in 60 readable samples of the window. The autovacuum setting is off, so no worker starts on its own." + long);
+  /* #13208: the text leaves the setting out, so only the field can tell. */
+  const off = reply("No autovacuum worker ran in 60 readable samples of the window." + long, "all_clear", "empty", { autovacuum_newest_sample: "off" });
   const ran = (autovacuum) => held({ workers: { autovacuum }, window: { samples: 60, unreadable_samples: 0, peak_workers: 2, saturated_share: 0, longest_runs: [] } });
   out.off = { both: show("vacuum", off, off), later: show("vacuum", ran("on"), off), earlierRows: show("vacuum", ran("off"), ran("on")), on: show("vacuum", ran("on"), idle) };
   out.quiet = [show("io", held(hitsOnly), held(hitsOnly)), show("vacuum", idle, idle)];

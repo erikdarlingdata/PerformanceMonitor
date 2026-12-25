@@ -354,6 +354,7 @@ WHERE false");
         var idle = await ReadAsync("avw-idle");
         Assert.Equal("empty", idle.GetProperty("status").GetString());
         Assert.Contains("idle", idle.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Equal("on", idle.GetProperty("autovacuum_newest_sample").GetString());
 
         var blind = await ReadAsync("avw-blind");
         Assert.Equal("precondition", blind.GetProperty("status").GetString());
@@ -365,11 +366,17 @@ WHERE false");
         var between = await ReadAsync("avw-between");
         Assert.Equal(1, between.GetProperty("window").GetProperty("peak_workers").GetInt32());
 
-        /* An empty reply names the setting only in its text, and the compare page looks for these words. */
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_autovacuum_workers SET autovacuum_on = false WHERE server_id = $1", 912_134);
+        /* #13208: the field is the newest sample's setting, whatever an earlier sample of the window held. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_autovacuum_workers SET autovacuum_on = false WHERE server_id = $1 AND collection_time = (SELECT max(collection_time) FROM pg_autovacuum_workers WHERE server_id = $1)", 912_134);
         var off = await ReadAsync("avw-idle");
         Assert.Equal("empty", off.GetProperty("status").GetString());
-        Assert.Contains("autovacuum setting is off", off.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Equal("off", off.GetProperty("autovacuum_newest_sample").GetString());
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_autovacuum_workers SET autovacuum_on = NULL WHERE server_id = $1", 912_134);
+        var unrecorded = await ReadAsync("avw-idle");
+        Assert.Equal(JsonValueKind.Null, unrecorded.GetProperty("autovacuum_newest_sample").ValueKind);
+        Assert.DoesNotContain("Autovacuum is on", unrecorded.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }
 
     [Fact]

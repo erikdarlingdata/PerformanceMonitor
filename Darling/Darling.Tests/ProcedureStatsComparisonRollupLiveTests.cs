@@ -117,6 +117,50 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             Assert.Equal(expected, routed);
         });
 
+    /// <summary>#13201: a server whose history starts inside the baseline is reported from the rollup's first hour, not from where raw starts after a purge.</summary>
+    [Fact]
+    public Task Comparison_HandsOverWhereTheRollupsDataOfTheBaselineStarts() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+
+            /* Another server's older rows take the store's rollup back past the baseline's start. */
+            await using (var older = new NpgsqlCommand($"""
+                INSERT INTO collect.procedure_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle,
+                     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
+                SELECT {ServerId}::bigint * 1000000 - row_number() OVER (ORDER BY t), t, {ServerId - 1}, 'older', 'DbA', 'dbo', 'usp_old', 'P', '0xOLD', 10, 100, 100, 10, 0, 1, 300
+                FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t
+                """, connection))
+            {
+                older.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-40));
+                older.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-38));
+                Assert.True(await older.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await RefreshAsync(connection, Hour.AddHours(-42), ct);
+            await using (var purge = new NpgsqlCommand($"DELETE FROM collect.procedure_stats WHERE server_id = {ServerId} AND collection_time < $1", connection))
+            {
+                purge.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-20));
+                Assert.True(await purge.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            /* The start is read without the database filter. A comparison row needs Windows, so the filter asks for none. */
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            async Task<DateTime?> StartAsync(DateTime baselineStart)
+            {
+                Task<DateTime?>? read = null;
+                await viewer.GetProcedureStatsComparisonAsync(
+                    ServerId, Current.Start, Current.End, baselineStart, Hour.AddHours(-14).AddMinutes(33), ["no-such-database"],
+                    baselineDataStart: started => read = started, cancellationToken: ct);
+                Assert.NotNull(read);
+                return await read;
+            }
+
+            Assert.Equal(Hour.AddHours(-30), await StartAsync(Hour.AddHours(-36).AddMinutes(17)));
+            Assert.False(RawWindowFloor.IsTruncated(await StartAsync(Baseline.Start), Baseline.Start));
+        });
+
     [Fact]
     public Task Comparison_WhenTheStartHourIsOlderThanRaw_TakesThatWholeHourFromTheRollup() =>
         WithStoreAsync(async (scratch, connection, ct) =>
