@@ -861,7 +861,7 @@ public static class CollectorEngineCapability
     /// </summary>
     public static string? HorizonDbServerLogGapMessage(string serverName, string collectorName) =>
         ManagedServerLogCollectors.Contains(collectorName)
-            ? $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.AzurePostgres, isHorizonDb: true)}. " +
+            ? $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.AzurePostgres, isHorizonDb: true)}, where nothing can read the server log. " +
               "Azure offers no server log files for a HorizonDB cluster, and SQL cannot read the log. No grant changes that. " +
               $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
               CoveredInsteadSuffix(collectorName)
