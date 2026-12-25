@@ -575,6 +575,22 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.Contains(context.Measurements, m => m.Label == AttentionCollector.ShredGatedMeasurement && m.Value == 1);
     }
 
+    /// <summary>#13192: a buffer SQL Server cut loses the newest timeouts, so the run says so.</summary>
+    [Fact]
+    public async Task ReadAsync_ACutBuffer_IsMeasured_AndAWholeOneIsNot()
+    {
+        foreach (var cut in new[] { true, false })
+        {
+            var context = MakeContext(state: Prior(25));
+            using var reader = FakeCollectorDataReader.WithResultSets(Array.Empty<object[]>(),
+                new[] { new object[] { 4L, 26L, false, DBNull.Value, false, cut, 7L, 90L } });
+
+            await AttentionCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+            Assert.Equal(cut, context.Measurements.Any(m => m.Label == RingBufferXml.EventsHiddenMeasurement && m.Value == 7));
+        }
+    }
+
     [Fact]
     public async Task ReadAsync_AnUnreadableCounter_StagesNothing_SoAPriorIsNeverOverwrittenWithAGuess()
     {

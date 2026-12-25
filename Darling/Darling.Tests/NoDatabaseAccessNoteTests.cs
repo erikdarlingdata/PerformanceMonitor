@@ -29,14 +29,14 @@ public sealed class NoDatabaseAccessNoteTests
     [Fact]
     public void NoNote_WhenEveryDatabaseIsAccessible()
     {
-        Assert.Null(NoDatabaseAccessNote.Sentence(Array.Empty<string>(), awsRds: false));
-        Assert.Null(EnumeratedCollectorDriver.BuildNote(enumerationWasEmpty: false, Array.Empty<EnumerationProbeFailure>(), awsRds: true));
+        Assert.Null(NoDatabaseAccessNote.Sentence(Array.Empty<string>(), refusingService: null));
+        Assert.Null(EnumeratedCollectorDriver.BuildNote(enumerationWasEmpty: false, Array.Empty<EnumerationProbeFailure>(), refusingService: "Amazon RDS"));
     }
 
     [Fact]
     public void Note_ForSome_GivesTheCountAndTheNames_AndNoCreateUserOffRds()
     {
-        var note = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales"), NoAccess("Billing") }, awsRds: false);
+        var note = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales"), NoAccess("Billing") }, refusingService: null);
 
         Assert.NotNull(note);
         Assert.Contains("2 online user databases", note);
@@ -47,15 +47,23 @@ public sealed class NoDatabaseAccessNoteTests
     }
 
     [Fact]
+    public void ACloudSqlServer_NamesItsOwnServiceInTheFix_AndAPlainServerHasNone()
+    {
+        var google = new CollectorTargetInfo { IsCloudSql = true }.ServiceWithoutConnectAnyDatabase;
+        Assert.Contains("Google Cloud SQL", EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales") }, google)!, StringComparison.Ordinal);
+        Assert.Null(new CollectorTargetInfo().ServiceWithoutConnectAnyDatabase);
+    }
+
+    [Fact]
     public void Note_OnRds_AlsoSaysToGiveTheLoginAUserInEachDatabase()
     {
-        var note = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales") }, awsRds: true);
+        var note = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales") }, refusingService: "Amazon RDS");
 
         Assert.NotNull(note);
         Assert.Contains("give the monitoring login a user in it", note);
         Assert.Contains("1 online user database", note);
 
-        var two = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales"), NoAccess("Billing") }, awsRds: true);
+        var two = EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales"), NoAccess("Billing") }, refusingService: "Amazon RDS");
         Assert.Contains("2 online user databases not collected", two);
         Assert.Contains("so nothing was collected from them. Amazon RDS has no CONNECT ANY DATABASE, so give the monitoring login a user in each of them", two);
     }
@@ -64,7 +72,7 @@ public sealed class NoDatabaseAccessNoteTests
     public void Note_NamesAtMostTen_AndCountsTheRest()
     {
         var failures = Enumerable.Range(1, 12).Select(i => NoAccess("Db" + i)).ToList();
-        var note = EnumeratedCollectorDriver.BuildNote(false, failures, awsRds: false)!;
+        var note = EnumeratedCollectorDriver.BuildNote(false, failures, refusingService: null)!;
 
         Assert.Contains("12 online user databases", note);
         Assert.Contains("Db10", note);
@@ -76,7 +84,7 @@ public sealed class NoDatabaseAccessNoteTests
     public void OtherProbeFailures_KeepTheirOwnCount_BesideTheNoAccessSentence()
     {
         var note = EnumeratedCollectorDriver.BuildNote(
-            false, new[] { NoAccess("Sales"), new EnumerationProbeFailure("Mid", "database is restoring") }, awsRds: false)!;
+            false, new[] { NoAccess("Sales"), new EnumerationProbeFailure("Mid", "database is restoring") }, refusingService: null)!;
 
         Assert.Contains("1 item failed the enumeration probe", note);
         Assert.Contains("1 online user database", note);
@@ -94,7 +102,7 @@ public sealed class NoDatabaseAccessNoteTests
         probes.Rows.Add("Locked", NoDatabaseAccessNote.ProbeErrorText);
 
         using var reader = new DataTableReader(new[] { items, probes });
-        var outcome = await EnumeratedCollectorDriver.ReadEnumerationAsync(reader, CancellationToken.None, awsRds: true);
+        var outcome = await EnumeratedCollectorDriver.ReadEnumerationAsync(reader, CancellationToken.None, refusingService: "Amazon RDS");
 
         Assert.Equal(new[] { "Open" }, outcome.Items);
         Assert.Single(outcome.ProbeFailures);
@@ -105,7 +113,7 @@ public sealed class NoDatabaseAccessNoteTests
     [Fact]
     public void CycleNote_AccumulatesNoAccessAcrossDatabases()
     {
-        var cycle = new CycleProbeFailures(awsRds: false);
+        var cycle = new CycleProbeFailures(refusingService: null);
         cycle.Add(new ProbeFailureOutcome(new[] { NoAccess("A") }, null));
         cycle.Add(new ProbeFailureOutcome(new[] { NoAccess("B") }, null));
 
@@ -116,7 +124,7 @@ public sealed class NoDatabaseAccessNoteTests
     [Fact]
     public void AnEmptyQueryStoreRead_IsNotATrueNegative_WhenTheNewestSuccessRunCarriesTheNote()
     {
-        var note = EnumeratedCollectorDriver.BuildNote(true, new[] { NoAccess("Sales") }, awsRds: false);
+        var note = EnumeratedCollectorDriver.BuildNote(true, new[] { NoAccess("Sales") }, refusingService: null);
         var at = new DateTime(2026, 10, 28, 12, 0, 0, DateTimeKind.Utc);
 
         Assert.Null(CollectorRuntimePrecondition.HealthyEmptyMessage("srv", "query_store", "Query Store rows", "SUCCESS", note, at));
