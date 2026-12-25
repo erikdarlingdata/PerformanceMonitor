@@ -69,12 +69,15 @@ public sealed class FinOpsAwsCostScreenTests
         var notDone = Run("recommendations", Answer("", $"{Info},{Unavailable},{Ok}"));
         Assert.Contains("I/O: Billed I/O is small.", notDone);
         Assert.Contains("Idle readers: Only 79% was collected.", notDone);
-        Assert.DoesNotContain("Serverless capacity", notDone);
+        /* #13186: an ok check says so when another check keeps "No cost findings." off the page. */
+        Assert.Contains("Serverless capacity: no saving found.", notDone);
         Assert.DoesNotContain("No cost findings.", notDone);
         Assert.DoesNotContain("No recommendations", notDone);
         Assert.DoesNotContain(NoCost, notDone);
 
-        Assert.Contains("No cost findings.", Run("recommendations", Answer("", Ok)));
+        var allOk = Run("recommendations", Answer("", Ok));
+        Assert.Contains("No cost findings.", allOk);
+        Assert.DoesNotContain("Serverless capacity", allOk);
 
         var found = Run("recommendations", Answer(Row, """{"check":"readers","status":"finding","message":null}"""));
         Assert.Contains("A finding row", found);

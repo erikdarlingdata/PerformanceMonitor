@@ -114,7 +114,8 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                 ? await DarlingPgAutovacuumWorkersReader.ReadTrendAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken)
                 : null;
 
-            if (active.Count == 0 && runs.Count == 0)
+            /* A worker seen between two transactions has no xact_start, so it is in the peak and not in the runs. */
+            if (active.Count == 0 && runs.Count == 0 && window.PeakWorkers == 0)
             {
                 var first = newest[0];
                 /* #12132: a sample the login could not read says nothing about the workers, so it is not part of "idle at every sample". */

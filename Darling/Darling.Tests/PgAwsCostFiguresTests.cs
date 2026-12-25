@@ -106,6 +106,19 @@ public sealed class PgAwsCostFiguresTests
     }
 
     [Fact]
+    public void ScreenLines_NameAnOkCheck_OnlyBesideACheckWithALineOfItsOwn()
+    {
+        var ok = new PgAwsCostCheck(PgAwsCostFigures.ServerlessCheck, PgAwsCostFigures.Ok, null, 7, 100);
+        var finding = new PgAwsCostCheck(PgAwsCostFigures.ClassCheck, PgAwsCostFigures.Finding, null, 7, 100);
+        PgAwsCostCheck Short(string check) => new(check, PgAwsCostFigures.Unavailable, "Too little data.", 7, 50);
+
+        Assert.Equal(
+            ["I/O: Too little data.", "Serverless capacity: no saving found.", "Idle readers: Too little data."],
+            PgAwsCostFigures.ScreenLines([Short(PgAwsCostFigures.IoCheck), ok, Short(PgAwsCostFigures.ReadersCheck)]));
+        Assert.Empty(PgAwsCostFigures.ScreenLines([ok, finding]));
+    }
+
+    [Fact]
     public void EveryText_StaysShortAtALongName()
     {
         var rows = new[]
