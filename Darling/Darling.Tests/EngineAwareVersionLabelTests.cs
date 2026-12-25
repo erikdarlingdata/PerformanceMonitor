@@ -925,7 +925,7 @@ public sealed class EngineAwareVersionLabelTests
     public void AnAzurePostgresHost_NamesItsService(string host, string expected, bool isHorizonDb)
     {
         const string kind = MonitoredEngineKind.AzurePostgres;
-        var name = PerformanceMonitor.Common.Services.ServerIdHelper.BuildStorageName(host, "postgres", false, "postgres", 5432);
+        var name = PerformanceMonitor.Common.ServerIdHelper.BuildStorageName(host, "postgres", false, "postgres", 5432);
         var now = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
         using var list = JsonDocument.Parse(DarlingMcpDataTools.RenderServerList(
