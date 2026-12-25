@@ -561,6 +561,8 @@ public sealed class SensitiveStatementOutputFilterTests
     [Fact]
     public async Task MeasureSweepOverheadOnAOneMegabyteResponseThatNamesNothing()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         await StatementFilterWarmUp.EnsureAsync();
         var rows = new JsonArray();
         string filler = string.Concat(Enumerable.Repeat("SELECT c FROM dbo.t WHERE id = @id; ", 140));

@@ -42,6 +42,8 @@ public sealed class DarlingMcpDeadlockDetailBudgetLiveTests
     [Fact]
     public async Task GetDeadlockDetail_Default_StaysUnderResponseBudget_WithFiveWideGraphs()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live deadlock-detail budget test.");
 
