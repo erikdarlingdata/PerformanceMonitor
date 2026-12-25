@@ -14,7 +14,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>V413 (#13213): the Google resource name of a server entry, against a real store.</summary>
+/// <summary>V413 (#13213): the Google resource name of a server entry, against a real store.
+/// #1776 own-store: the test mints its own database through <c>ScratchPostgres</c>.</summary>
 public sealed class GoogleResourceNameLiveTests
 {
     private const string CloudSql = "projects/example.com:orders-prod/instances/orders-db";

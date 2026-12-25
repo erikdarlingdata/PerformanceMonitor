@@ -2084,14 +2084,16 @@ internal static class PgDisplay
         public string Unit { get; init; } = "";
         private bool IsBytes => string.Equals(Unit, "bytes", StringComparison.OrdinalIgnoreCase);
         private bool IsByteRate => string.Equals(Unit, "bytes_per_second", StringComparison.OrdinalIgnoreCase);
+        private bool IsMilliseconds => string.Equals(Unit, "milliseconds", StringComparison.OrdinalIgnoreCase);
         private bool IsMicroseconds => string.Equals(Unit, "microseconds", StringComparison.OrdinalIgnoreCase);
         /// <summary><see cref="Value"/> as the grid draws it: a readable size, rate or time, two decimals for the rest. The column sorts by the number.</summary>
         public string ValueText => IsBytes ? Bytes((long)Value)
             : IsByteRate ? Bytes((long)Value) + "/s"
             : IsMicroseconds ? Microseconds(Value)
+            : IsMilliseconds ? Microseconds(Value * 1000)
             : Value.ToString("N2", CultureInfo.CurrentCulture);
         /// <summary>Blank when <see cref="ValueText"/> carries its own unit.</summary>
-        public string UnitText => IsBytes || IsByteRate || IsMicroseconds ? "" : Unit;
+        public string UnitText => IsBytes || IsByteRate || IsMicroseconds || IsMilliseconds ? "" : Unit;
         public string MetricTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="MetricTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime MetricTimeUtc { get; init; }

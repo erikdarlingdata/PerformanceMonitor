@@ -348,6 +348,7 @@ export const PG_INSTANCE_EVENT_COLUMNS = [
 const SIGNAL_VALUE_TEXT = {
   bytes: (v) => fmtBytes(v),
   bytes_per_second: (v) => (v == null ? fmtBytes(v) : fmtBytes(v) + "/s"),
+  milliseconds: (v) => fmtMs(v),
   microseconds: (v) => fmtMs(v == null ? v : v / 1000),
 };
 const signalValueText = (row) => SIGNAL_VALUE_TEXT[String(row.unit).toLowerCase()];
@@ -389,7 +390,7 @@ export const PG_INSTANCE_MAINTENANCE_COLUMNS = [
    away. A grid with no rows has a note that says why (a refused grant, the interval), and that is drawn as the read wrote it. */
 export function pgInstanceSignalsNoteShort(data) {
   const rows = data && Array.isArray(data.instance_signals) ? data.instance_signals : [];
-  return rows.length > 0 ? "Each row is the newest reading of one metric from CloudWatch or Azure Monitor, with its own time. A metric the engine does not publish has no row." : null;
+  return rows.length > 0 ? "Each row is the newest reading of one metric from CloudWatch, Azure Monitor or Google Cloud Monitoring, with its own time. A metric the engine does not publish has no row." : null;
 }
 
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
