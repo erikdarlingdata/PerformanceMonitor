@@ -227,9 +227,7 @@ public static class MonitoredServerConnection
                TLS. TrustServerCertificate maps to VerifyFull-vs-Require rather than to disabling TLS —
                Aurora presents an RDS CA that a stock trust store does not know, which is the case
                TrustServerCertificate exists to cover. */
-            SslMode = server.EncryptMode?.Trim().ToUpperInvariant() == "OPTIONAL"
-                ? SslMode.Prefer
-                : server.TrustServerCertificate ? SslMode.Require : SslMode.VerifyFull,
+            SslMode = PostgresSslMode(server.EncryptMode, server.TrustServerCertificate),
         };
 
         if (server.Port > 0)
@@ -245,6 +243,12 @@ public static class MonitoredServerConnection
 
         return builder.ConnectionString;
     }
+
+    /// <summary>The TLS rule of a PostgreSQL target, which the PgBouncer console sign-in (#12844) follows too.</summary>
+    internal static SslMode PostgresSslMode(string? encryptMode, bool trustServerCertificate) =>
+        encryptMode?.Trim().ToUpperInvariant() == "OPTIONAL"
+            ? SslMode.Prefer
+            : trustServerCertificate ? SslMode.Require : SslMode.VerifyFull;
 
     /// <summary>The startup option every monitoring connection to a PostgreSQL target carries (#6143).</summary>
     public const string PinnedSearchPathOption = "-c search_path=pg_catalog,pg_temp";

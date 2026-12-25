@@ -156,6 +156,11 @@ internal static class DiagnosticsBundle
            into the name set instead of projecting either. */
         "MonitoredServer.HypotheticalIndexUsername",
         "MonitoredServer.HypotheticalIndexEncryptedPassword",
+        /* #12844: PgBouncer addresses are host names and its login a name, both seeded into the name set, and the password slot is a reference. */
+        "MonitoredServer.PgBouncer",
+        "MonitoredServer.PgBouncerUsername",
+        "MonitoredServer.PgBouncerEncryptedPassword",
+        "MonitoredServer.PgBouncerEncryptMode",
         /* #5452: the AWS roles a deployment may use, the role a server assumes and its external ID are an account's
            identifiers and a secret. The bundle seeds all three into the name set instead of projecting them. */
         "DarlingConfig.AllowedAwsRoles",
@@ -500,6 +505,12 @@ internal static class DiagnosticsBundle
             aliaser.AddName(AliasKind.Login, server.Username);
             aliaser.AddName(AliasKind.Login, server.RemediationUsername);
             aliaser.AddName(AliasKind.Login, server.HypotheticalIndexUsername);
+            aliaser.AddName(AliasKind.Login, server.PgBouncerUsername);
+            foreach (var address in Targets.PgBouncerSettings.Parse(server.PgBouncer) ?? [])
+            {
+                aliaser.AddName(AliasKind.Host, address.Host);
+            }
+
             foreach (var listed in server.XeSessionDatabases ?? new List<string>())
             {
                 aliaser.AddName(AliasKind.Database, listed);

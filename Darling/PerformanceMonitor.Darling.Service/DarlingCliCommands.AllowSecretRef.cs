@@ -124,6 +124,7 @@ public static partial class DarlingCliCommands
             server.EncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.EncryptedPassword);
             server.RemediationEncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.RemediationEncryptedPassword);
             server.HypotheticalIndexEncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.HypotheticalIndexEncryptedPassword);
+            server.PgBouncerEncryptedPasswordDeclaredByFile |= DarlingSecretSource.IsReference(server.PgBouncerEncryptedPassword);
         }
 
         return servers;

@@ -295,4 +295,30 @@ public sealed class DiagnosticsBundleSecretTests
     [InlineData("mytoken=5")]
     [InlineData("the password was wrong for user 'bob'")]
     public void TextWithNoSecretPair_ComesBackUnchanged(string text) => Assert.Equal(text, SecretTextGuard.RedactText(text));
+
+    [Fact]
+    public void ThePgBouncerAddressesAndLogin_AreAliased_AndTheShapeHoldsNeitherThemNorTheReference()
+    {
+        var config = new DarlingConfig
+        {
+            Servers =
+            [
+                new MonitoredServer
+                {
+                    Name = "alpha", Host = "alpha.example.test", Engine = "postgresql",
+                    PgBouncer = "pgb-host-12844.example.test:6000", PgBouncerUsername = "pgb_login_12844",
+                    PgBouncerEncryptedPassword = "env:PGB_REFERENCE_12844",
+                },
+            ],
+        };
+        var aliaser = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(aliaser, config, null);
+
+        var text = aliaser.Alias("pgb_login_12844 failed at pgb-host-12844.example.test");
+        var shape = DiagnosticsBundle.BuildConfigShape(config).ToJsonString();
+
+        Assert.DoesNotContain("pgb-host-12844", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("pgb_login_12844", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("12844", shape, StringComparison.Ordinal);
+    }
 }

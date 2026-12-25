@@ -36,7 +36,7 @@ internal static partial class PgBouncerConsole
 
     /// <summary>Runs one SHOW up to ReadyForQuery. The second value is a note for the reading's message, when there is something to say.</summary>
     private static async Task<(PgBouncerResult Result, string? Note)> RunAsync(
-        Stream stream, PgBouncerCommand command, PgBouncerLimits limits, CancellationToken total)
+        Stream stream, PgBouncerCommand command, PgBouncerLimits limits, ByteBudget budget, CancellationToken total)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(total);
         timer.CancelAfter(limits.Command);
@@ -47,7 +47,6 @@ internal static partial class PgBouncerConsole
         var rows = new List<PgBouncerRow>();
         Dictionary<string, int>? columns = null;
         var fields = 0;
-        long bytes = 0;
         string? error = null;
         var truncated = false;
 
@@ -56,7 +55,7 @@ internal static partial class PgBouncerConsole
             var (type, body) = await ReadMessageAsync(stream, ct);
             switch (type)
             {
-                case 'T':
+                case 'T' when columns is null:
                     (columns, fields) = ParseDescription(body);
                     break;
 
@@ -67,14 +66,14 @@ internal static partial class PgBouncerConsole
                     }
 
                     var values = ParseRow(body, fields);
-                    bytes += body.Length;
-                    if (truncated || rows.Count >= MaxRows || bytes > MaxBytes)
+                    if (truncated || rows.Count >= MaxRows || budget.Used + body.Length > MaxBytes)
                     {
                         /* The rest is read and dropped, so the connection is ready for the next command. */
                         truncated = true;
                         break;
                     }
 
+                    budget.Used += body.Length;
                     var row = new PgBouncerRow(columns, values);
                     if (command != PgBouncerCommand.Config || IsWantedSetting(row.GetText("key")))
                     {
@@ -101,6 +100,12 @@ internal static partial class PgBouncerConsole
                     throw Protocol("The server sent an unexpected message.");
             }
         }
+    }
+
+    /* The row bytes every command of one call keeps, counted against one limit. */
+    private sealed class ByteBudget
+    {
+        public long Used { get; set; }
     }
 
     private static (Dictionary<string, int> Columns, int Fields) ParseDescription(byte[] body)

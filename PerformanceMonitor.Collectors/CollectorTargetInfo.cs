@@ -124,6 +124,9 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public string? AzureResourceId { get; init; }
 
+    /// <summary>The PgBouncer addresses listed for a PostgreSQL target, as the entry's setting text, or null (#12844).</summary>
+    public string? PgBouncerAddresses { get; init; }
+
     /// <summary>
     /// True when the target is in recovery, a read replica (<c>pg_is_in_recovery()</c>). Not a routing hint: on Aurora every reader
     /// has its own <c>pg_stat_statements</c> contents and wait profile, so it is a distinct monitoring identity. Some surfaces are
