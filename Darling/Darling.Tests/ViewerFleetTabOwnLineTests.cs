@@ -68,6 +68,9 @@ public sealed class ViewerFleetTabOwnLineTests
                 var box = (CheckBox)tab.FindName("ShowClosedCheckBox");
                 var grid = (DataGrid)tab.FindName("WatchItemsDataGrid");
 
+                /* No service runs here to answer the store host command, so the first refresh would wait out its 45 s. */
+                typeof(FleetSweepsTab).GetField("_storeHostAsked", Instance)!.SetValue(tab, true);
+
                 /* The timer's refresh against a store that answers: an empty store has no sweeps, every read finishes, and the tab stamps. */
                 tab.Initialize(new ViewerDataService(live));
                 await tab.RefreshAsync();
