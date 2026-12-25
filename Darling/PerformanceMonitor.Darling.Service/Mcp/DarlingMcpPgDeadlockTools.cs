@@ -121,6 +121,7 @@ public sealed class DarlingMcpPgDeadlockTools
                    pg_plan_capture; the deadlock read reads the same file the same way and had never asked. */
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken);
                 if (unmet is null)
@@ -210,6 +211,7 @@ public sealed class DarlingMcpPgDeadlockTools
                     ? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, DateTime.UtcNow,
                           await DarlingEngineCapability.NotCollectedStatusAsync(
                               postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
+                          ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
                           ?? McpHelpers.Status(
                               "empty",
                               NoDeadlockGraphText(resolved.DisplayName)),

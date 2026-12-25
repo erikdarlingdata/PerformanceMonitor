@@ -776,15 +776,6 @@ public static class CollectorEngineCapability
                        CoveredInsteadSuffix(collectorName);
             }
 
-            /* #13195: the same three readers on Cloud SQL and AlloyDB. */
-            if (MonitoredEngineKind.IsGooglePostgres(engineKind) && ManagedServerLogCollectors.Contains(collectorName))
-            {
-                return engine +
-                       "Google sends the server log to Cloud Logging and closes pg_read_file, so SQL cannot read the log, and no grant changes that. " +
-                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
-                       CoveredInsteadSuffix(collectorName);
-            }
-
             /* Not the edition axis's wording any more (#6457): that one leads with what the engine lacks,
                which is true of a SQL Server edition and not of stock PostgreSQL, where the surface exists
                and only this collector's own gate says it is not read here. The closing epilogue is still
@@ -854,7 +845,7 @@ public static class CollectorEngineCapability
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
 
-    /// <summary>#12297, #13195: the collectors that read the server log, which Azure and Google do not expose to SQL. Each one's AppliesTo is false on those engine kinds.</summary>
+    /// <summary>#12297: the collectors that read the server log, which Azure does not expose to SQL. Each one's AppliesTo is false there.</summary>
     internal static readonly IReadOnlySet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
         "pg_deadlocks",

@@ -349,7 +349,7 @@ LIMIT 1";
     /// NULL verdict (unknown, not false), a TRUE verdict, and a failed store read, as <see cref="GetCollectorStateAsync"/>
     /// does. Not cached.
     /// </summary>
-    internal async Task<string?> AutoExplainNotLoadedReasonAsync(int serverId, CancellationToken cancellationToken)
+    internal async Task<string?> AutoExplainNotLoadedReasonAsync(int serverId, CancellationToken cancellationToken, string logName = "RDS log")
     {
         try
         {
@@ -371,7 +371,7 @@ LIMIT 1";
             var detail = reader.IsDBNull(2) ? null : reader.GetString(2);
             var checkedAt = reader.GetDateTime(3);
 
-            return AutoExplainNotLoadedSentence(observed, detail, checkedAt);
+            return AutoExplainNotLoadedSentence(observed, detail, checkedAt, logName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -381,7 +381,7 @@ LIMIT 1";
     }
 
     /// <summary>#8982: the stored stand-down sentence: what readiness saw, its remedy, and when capture resumes.</summary>
-    internal static string AutoExplainNotLoadedSentence(string? observed, string? detail, DateTime checkedAtUtc)
+    internal static string AutoExplainNotLoadedSentence(string? observed, string? detail, DateTime checkedAtUtc, string logName = "RDS log")
     {
         var sb = new StringBuilder();
         sb.Append("auto_explain is not loaded on this target, so its server log holds no plan to capture. ");
@@ -401,7 +401,7 @@ LIMIT 1";
             sb.Append(' ');
         }
 
-        sb.Append("The RDS log was not downloaded this run. Plan capture resumes on the first run after the readiness ");
+        sb.Append("The ").Append(logName).Append(" was not downloaded this run. Plan capture resumes on the first run after the readiness ");
         sb.Append("check sees auto_explain loaded. This is a setup step, not 'no new plans'.");
         return sb.ToString();
     }
@@ -925,6 +925,75 @@ LIMIT 1";
 
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
+
+    private Targets.GoogleLogIngestor? _googleLogs;
+
+    internal Targets.GoogleLogIngestor PublishedGoogleLogIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleLogs, () => new Targets.GoogleLogIngestor(
+            _postgres, CloudLogsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), GetCollectorStateAsync, SaveCollectorStateAsync, _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleLogIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleLogIngestorForTests(Targets.GoogleLogIngestor ingestor) => Volatile.Write(ref _googleLogs, ingestor);
+
+    /// <summary>Deadlocks of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGoogleDeadlocksAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedGoogleLogIngestor().IngestDeadlocksAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), cancellationToken);
+        return GoogleLogResult(server, started, 0, outcome, "no new deadlock in Google Cloud Logging this cycle");
+    }
+
+    /// <summary>Classified log events of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGoogleLogEventsAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        /* #4004: no key, no hashing. */
+        var logHashKey = _logHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedGoogleLogIngestor().IngestLogEventsAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), logHashKey, RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString), cancellationToken);
+        ForgetPgLogErrorVerbosityIfReread(outcome.Ingest.ErrorVerbosityReread, server);
+        return GoogleLogResult(server, started, 0, outcome, "no new classifiable log event in Google Cloud Logging this cycle");
+    }
+
+    /// <summary>Captured plans of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGooglePlansAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var notLoaded = await AutoExplainNotLoadedReasonAsync(server.ServerId, cancellationToken, "log in Google Cloud Logging");
+        var readinessMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (notLoaded is not null)
+        {
+            throw new PgPlanCapturePreconditionException(notLoaded);
+        }
+
+        var outcome = await PublishedGoogleLogIngestor().IngestPlansAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), cancellationToken);
+        return GoogleLogResult(server, started, readinessMs, outcome, "no new auto_explain plan in Google Cloud Logging this cycle");
+    }
+
+    private async Task<Targets.GoogleLogFormat> GoogleLogFormatAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var (timezoneIsUtc, _) = await TryReadLogTimezoneAsync(server, cancellationToken);
+        var (_, verbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
+        return new Targets.GoogleLogFormat(timezoneIsUtc, await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity);
+    }
+
+    private CollectorRunResult GoogleLogResult(ServerRuntime server, long started, long readinessMs, Targets.GoogleLogOutcome outcome, string nothingNewNote)
+    {
+        var ingest = outcome.Ingest;
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + ingest.StoreMs);
+        var measurements = MeasurementsFor(server, ingest.ForeignZoneLines, forgedCaptures: ingest.ForgedCaptures, raiseShapedSkipped: ingest.RaiseShapedSkipped,
+            slowStatementsDropped: ingest.SlowStatementsDropped, unreadablePlans: ingest.UnreadablePlans);
+        var note = !outcome.SawAnyLine ? "Google Cloud Logging holds no log line of this instance"
+            : ingest.Rows == 0 ? nothingNewNote
+            : null;
+        return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
+            ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
 
     private Targets.GoogleOperationsIngestor? _googleEvents;
 

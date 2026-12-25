@@ -732,7 +732,8 @@ public sealed class DarlingMcpPgPlanTools
         NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
-            postgres, serverId, displayName, "pg_plan_capture", cancellationToken);
+            postgres, serverId, displayName, "pg_plan_capture", cancellationToken)
+            ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, serverId, displayName, cancellationToken);
         if (gated != null)
         {
             return gated;

@@ -288,12 +288,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
 
     /// <summary>
-    /// Every PostgreSQL target except Azure and Google. Gating on the engine would report a permanent gap on Aurora and RDS, which use the
-    /// RDS log API (see <see cref="PgPlanCaptureCollector"/>).
+    /// Every PostgreSQL target except Azure. Gating on the engine would report a permanent gap on Aurora and RDS, which use the
+    /// RDS log API (see <see cref="PgPlanCaptureCollector"/>), or on Cloud SQL and AlloyDB, which use Google Cloud Logging (#13228).
     /// <para>Azure Database for PostgreSQL keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so SQL cannot reach
-    /// its log (#12297). Cloud SQL and AlloyDB send it to Google Cloud Logging (#13195). Reads report false as not_collected.</para>
+    /// its log (#12297). Reads report false as not_collected.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres && !target.IsGooglePostgres;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's deadlocks.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
