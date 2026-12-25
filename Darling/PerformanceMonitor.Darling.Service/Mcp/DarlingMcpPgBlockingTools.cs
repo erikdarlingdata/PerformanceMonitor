@@ -154,6 +154,8 @@ public sealed class DarlingMcpPgBlockingTools
                     cycles_truncated = cyclesTruncated,
                     captures_total = kept.CapturesTotal,
                     captures_with_blocking = kept.CapturesWithBlocking,
+                    pct_of_captures_with_blocking = PercentWithBlocking(kept),
+                    cycles_sampled = cycleEntries.Count,
                     finding =
                         "Blocking was captured, but every participant was itself blocked: a lock cycle "
                         + "(deadlock) rather than a chain with a root. There is no root blocker to name.",
@@ -297,6 +299,9 @@ public sealed class DarlingMcpPgBlockingTools
         }).ToList();
     }
 
+    private static double PercentWithBlocking(DarlingPgBlockingReader.PgBlockingCaptureCounts captures) =>
+        captures.CapturesTotal > 0 ? Math.Round((double)captures.CapturesWithBlocking / captures.CapturesTotal * 100, 1) : 0;
+
     /// <summary>
     /// The blocking_sampled response body, split out so the wire shape can be asserted without a live store (#2548).
     /// </summary>
@@ -371,9 +376,7 @@ public sealed class DarlingMcpPgBlockingTools
             status = "blocking_sampled",
             captures_total = captures.CapturesTotal,
             captures_with_blocking = captures.CapturesWithBlocking,
-            pct_of_captures_with_blocking = captures.CapturesTotal > 0
-                ? Math.Round((double)captures.CapturesWithBlocking / captures.CapturesTotal * 100, 1)
-                : 0,
+            pct_of_captures_with_blocking = PercentWithBlocking(captures),
             /* Lead with the worst chain and what to do about it, the same shape as the xmin tool:
                the cause, then the action for that cause. */
             worst_chain_victims = worst.total_victims,

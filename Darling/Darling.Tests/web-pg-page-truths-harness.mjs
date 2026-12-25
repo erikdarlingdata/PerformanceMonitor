@@ -145,6 +145,12 @@ try {
     get_pg_blocking: { captures_total: 40, captures_with_blocking: 3, pct_of_captures_with_blocking: 7.5, worst_chain_victims: 2, worst_chain_root_state: "idle in transaction", cycles_sampled: 0, chains: [], cycles: [] },
   });
 
+  /* The only blocking of the window was a lock cycle: the read has no chain and no root blocker to give. */
+  const blockedByCycle = await draw("activity", {
+    get_pg_blocking: { status: "cycles_only", captures_total: 400, captures_with_blocking: 1, pct_of_captures_with_blocking: 0.3, cycles_sampled: 1, finding: "A lock cycle.",
+      cycles: [{ captured_at: "2026-11-01T00:00:00Z", participant_count: 2, pids: [11, 12], database: "db", application: "psql", blocked_behind_count: 0, blocked_behind_pids: [], finding: "A cycle." }] },
+  });
+
   console.log(JSON.stringify({
     notCollected: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsGone, t))])),
     withRows: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsFull, t))])),
@@ -155,6 +161,8 @@ try {
     blockedNone: tiles(panelTitled(blockedNone, "Blocking Sampling")),
     blockedUnavailable: tiles(panelTitled(blockedUnavailable, "Blocking Sampling")),
     blockedWithChain: tiles(panelTitled(blockedWithChain, "Blocking Sampling")),
+    chainsNone: panelTitled(blockedNone, "Blocking Chains").textContent,
+    chainsByCycle: panelTitled(blockedByCycle, "Blocking Chains").textContent,
   }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
