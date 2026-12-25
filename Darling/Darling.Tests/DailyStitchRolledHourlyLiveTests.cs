@@ -30,8 +30,9 @@ namespace Darling.Tests;
 /// holds, each day with the rows of one side, whatever the roll depth, whether the successor hourly's first bucket sat at midnight or
 /// mid-day, and whether the legacy ends after or before the successor daily's first day.
 /// </summary>
-/* #1776 own-store: deliberately NOT [Collection("live-postgres")]; ScratchPostgres creates and drops its own database. */
-public sealed class DailyStitchRolledHourlyLiveTests
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]; ScratchPostgres creates and drops its own databases. */
+public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLiveTests.RefreshedStores stores)
+    : IClassFixture<DailyStitchRolledHourlyLiveTests.RefreshedStores>
 {
     private const int ServerId = -1023901;
     private const string ServerName = "i10239-daily-stitch-roll";
@@ -76,8 +77,155 @@ public sealed class DailyStitchRolledHourlyLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var prepared = await stores.GetAsync(baseConnectionString!, firstBucketHour, legacyLastOffset, ct);
+        await using var scratch = await ScratchPostgres.MintAsync(
+            baseConnectionString!, prepared.DatabaseName, $"{nameof(DailyStitchRolledHourlyLiveTests)} rolled {rolledDays}", ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var firstDay = S.AddDays(-LegacyDaysBefore);
+        var end = S.AddDays(SuccessorDays);
+        var legacyLast = S.AddDays(legacyLastOffset);
+
+        /* The successor hourly rolls: its retention drops the buckets older than the roll depth, the successor daily keeps
+           the days (it is indefinite). */
+        if (rolledDays > 0)
+        {
+            foreach (var view in SuccessorHourlies)
+            {
+                await RollAsync(connection, view, S.AddDays(rolledDays), ct);
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        Assert.True(rollups.QueryGrainIntervalDaily);
+        Assert.True(rollups.DbGrainIntervalDaily);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+        var windowStart = end.AddDays(-365);
+        var expectedBoundary = S.AddDays(boundaryOffset);
+
+        Assert.Equal(legacyLast, coverage.LastBucketOf(TimescaleSupport.QueryStatsDailyView));
+        Assert.Equal(legacyLast, coverage.LastBucketOf(TimescaleSupport.QueryStatsDbDailyView));
+
+        foreach (var legacyDaily in new[] { TimescaleSupport.QueryStatsDailyView, TimescaleSupport.QueryStatsDbDailyView })
+        {
+            Assert.Equal(expectedBoundary, coverage.StitchFloor(legacyDaily, RollupCoverage.StitchTier.Daily, windowStart));
+            Assert.Contains(
+                string.Create(CultureInfo.InvariantCulture, $"bucket < TIMESTAMP '{expectedBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'"),
+                coverage.StitchedRelationSql(legacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily),
+                StringComparison.Ordinal);
+        }
+
+        var partialFirstDay = firstBucketHour != 0;
+        var expectedTotalUs = 0L;
+        for (var day = firstDay; day < end; day = day.AddDays(1))
+        {
+            var legacyHolds = day <= legacyLast;
+            var successorHolds = day >= S;
+            var fromLegacy = day < expectedBoundary;
+            var holds = fromLegacy ? legacyHolds : successorHolds;
+            if (holds)
+            {
+                expectedTotalUs += fromLegacy ? LegacyDayTotal : (day == S && partialFirstDay ? SuccessorPartialDayTotal : SuccessorWholeDayTotal);
+            }
+        }
+
+        foreach (var (legacyDaily, groupsLegacy, groupsWhole, groupsPartial) in new[]
+                 {
+                     (TimescaleSupport.QueryStatsDailyView, 4, 3, 1),
+                     (TimescaleSupport.QueryStatsDbDailyView, 1, 1, 1),
+                 })
+        {
+            var relation = coverage.StitchedRelationSql(legacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily);
+            var rows = await ReadDaysAsync(connection, relation, windowStart, end, ct);
+
+            for (var day = windowStart; day < end; day = day.AddDays(1))
+            {
+                var legacyHolds = day >= firstDay && day <= legacyLast;
+                var successorHolds = day >= S;
+                var fromLegacy = day < expectedBoundary;
+                rows.TryGetValue(day, out var actual);
+
+                if (!legacyHolds && !successorHolds)
+                {
+                    Assert.True(actual == default, $"{legacyDaily} {day:yyyy-MM-dd}: no side holds the day, got {actual}");
+                    continue;
+                }
+
+                Assert.True(actual != default, $"{legacyDaily} {day:yyyy-MM-dd}: a side holds this day and the read came back empty");
+                var expected = fromLegacy
+                    ? (groupsLegacy, LegacyDayTotal)
+                    : day == S && partialFirstDay ? (groupsPartial, SuccessorPartialDayTotal) : (groupsWhole, SuccessorWholeDayTotal);
+                Assert.True(
+                    actual == expected,
+                    $"{legacyDaily} {day:yyyy-MM-dd}: expected {expected} from the {(fromLegacy ? "legacy" : "successor")}, got {actual}");
+            }
+        }
+
+        /* FinOps' database resource read over the daily tier: the window total is the sum of every day's one side. */
+        var finOpsSql = ViewerDataService.DatabaseResourceUsageSqlFor(RetentionTier.Daily, coverage, firstDay);
+        await using (var finOps = new NpgsqlCommand(finOpsSql, connection))
+        {
+            finOps.Parameters.AddWithValue(ServerId);
+            finOps.Parameters.AddWithValue(firstDay);
+            await using var reader = await finOps.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct), "FinOps database-resource read returned no row for the seeded database");
+            Assert.Equal(Db, reader.GetString(0));
+            Assert.Equal(expectedTotalUs / 1000.0, Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 3);
+            Assert.False(await reader.ReadAsync(ct), "only one database was seeded");
+        }
+    }
+
+    private static readonly string[] SuccessorHourlies = { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView };
+
+    /// <summary>One refreshed store per first bucket hour and legacy last day, which no test opens. Each case rolls a clone of its own:
+    /// the product caches the rollup floors per database, so two roll depths in one database would read the first one's floors.</summary>
+    public sealed class RefreshedStores : IAsyncDisposable
+    {
+        private readonly Dictionary<(int FirstBucketHour, int LegacyLastOffset), ScratchPostgres> _stores = new();
+
+        internal async Task<ScratchPostgres> GetAsync(string baseConnectionString, int firstBucketHour, int legacyLastOffset, CancellationToken ct)
+        {
+            if (_stores.TryGetValue((firstBucketHour, legacyLastOffset), out var ready))
+            {
+                return ready;
+            }
+
+            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+            try
+            {
+                await PrepareAsync(scratch, firstBucketHour, legacyLastOffset, ct);
+
+                /* A clone needs a source with no session in it, and the launcher starts a scheduler in every open database. */
+                await using var admin = new NpgsqlConnection(baseConnectionString);
+                await admin.OpenAsync(ct);
+                await using var close = new NpgsqlCommand($"ALTER DATABASE \"{scratch.DatabaseName}\" WITH ALLOW_CONNECTIONS false", admin);
+                await close.ExecuteNonQueryAsync(ct);
+            }
+            catch
+            {
+                await scratch.DisposeAsync();
+                throw;
+            }
+
+            _stores.Add((firstBucketHour, legacyLastOffset), scratch);
+            return scratch;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var scratch in _stores.Values)
+            {
+                await scratch.DisposeAsync();
+            }
+        }
+    }
+
+    private static async Task PrepareAsync(ScratchPostgres scratch, int firstBucketHour, int legacyLastOffset, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
@@ -94,132 +242,40 @@ public sealed class DailyStitchRolledHourlyLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
-        var bodySucceeded = false;
-        try
+        var firstDay = S.AddDays(-LegacyDaysBefore);
+        var end = S.AddDays(SuccessorDays);
+        var legacyLast = S.AddDays(legacyLastOffset);
+        await PlantAsync(connection, firstDay, end, ct);
+
+        /* The frozen legacy: refreshed through its last day, never again. The hourlies come before the dailies built on them. */
+        foreach (var view in new[]
+                 {
+                     TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDbHourlyView,
+                     TimescaleSupport.QueryStatsDailyView, TimescaleSupport.QueryStatsDbDailyView,
+                 })
         {
-            var firstDay = S.AddDays(-LegacyDaysBefore);
-            var end = S.AddDays(SuccessorDays);
-            var legacyLast = S.AddDays(legacyLastOffset);
-            await PlantAsync(connection, firstDay, end, ct);
-
-            /* The frozen legacy: refreshed through its last day, never again. */
-            foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDbHourlyView })
-            {
-                await RefreshAsync(connection, view, firstDay, legacyLast.AddDays(1), ct);
-            }
-
-            foreach (var view in new[] { TimescaleSupport.QueryStatsDailyView, TimescaleSupport.QueryStatsDbDailyView })
-            {
-                await RefreshAsync(connection, view, firstDay, legacyLast.AddDays(1), ct);
-            }
-
-            /* The successors: refreshed over the whole span, the hourlies from their first bucket. */
-            foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView })
-            {
-                await RefreshAsync(connection, view, S.AddHours(firstBucketHour), end, ct);
-            }
-
-            foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalDailyView, TimescaleSupport.QueryStatsDbIntervalDailyView })
-            {
-                await RefreshAsync(connection, view, S, end, ct);
-            }
-
-            /* The successor hourly rolls: its retention drops the buckets older than the roll depth, the successor daily keeps
-               the days (it is indefinite). */
-            if (rolledDays > 0)
-            {
-                foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView })
-                {
-                    await RollAsync(connection, view, S.AddDays(rolledDays), ct);
-                }
-            }
-
-            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
-            Assert.True(rollups.QueryGrainIntervalDaily);
-            Assert.True(rollups.DbGrainIntervalDaily);
-            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
-
-            var windowStart = end.AddDays(-365);
-            var expectedBoundary = S.AddDays(boundaryOffset);
-
-            Assert.Equal(legacyLast, coverage.LastBucketOf(TimescaleSupport.QueryStatsDailyView));
-            Assert.Equal(legacyLast, coverage.LastBucketOf(TimescaleSupport.QueryStatsDbDailyView));
-
-            foreach (var legacyDaily in new[] { TimescaleSupport.QueryStatsDailyView, TimescaleSupport.QueryStatsDbDailyView })
-            {
-                Assert.Equal(expectedBoundary, coverage.StitchFloor(legacyDaily, RollupCoverage.StitchTier.Daily, windowStart));
-                Assert.Contains(
-                    string.Create(CultureInfo.InvariantCulture, $"bucket < TIMESTAMP '{expectedBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'"),
-                    coverage.StitchedRelationSql(legacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily),
-                    StringComparison.Ordinal);
-            }
-
-            var partialFirstDay = firstBucketHour != 0;
-            var expectedTotalUs = 0L;
-            for (var day = firstDay; day < end; day = day.AddDays(1))
-            {
-                var legacyHolds = day <= legacyLast;
-                var successorHolds = day >= S;
-                var fromLegacy = day < expectedBoundary;
-                var holds = fromLegacy ? legacyHolds : successorHolds;
-                if (holds)
-                {
-                    expectedTotalUs += fromLegacy ? LegacyDayTotal : (day == S && partialFirstDay ? SuccessorPartialDayTotal : SuccessorWholeDayTotal);
-                }
-            }
-
-            foreach (var (legacyDaily, groupsLegacy, groupsWhole, groupsPartial) in new[]
-                     {
-                         (TimescaleSupport.QueryStatsDailyView, 4, 3, 1),
-                         (TimescaleSupport.QueryStatsDbDailyView, 1, 1, 1),
-                     })
-            {
-                var relation = coverage.StitchedRelationSql(legacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily);
-                var rows = await ReadDaysAsync(connection, relation, windowStart, end, ct);
-
-                for (var day = windowStart; day < end; day = day.AddDays(1))
-                {
-                    var legacyHolds = day >= firstDay && day <= legacyLast;
-                    var successorHolds = day >= S;
-                    var fromLegacy = day < expectedBoundary;
-                    rows.TryGetValue(day, out var actual);
-
-                    if (!legacyHolds && !successorHolds)
-                    {
-                        Assert.True(actual == default, $"{legacyDaily} {day:yyyy-MM-dd}: no side holds the day, got {actual}");
-                        continue;
-                    }
-
-                    Assert.True(actual != default, $"{legacyDaily} {day:yyyy-MM-dd}: a side holds this day and the read came back empty");
-                    var expected = fromLegacy
-                        ? (groupsLegacy, LegacyDayTotal)
-                        : day == S && partialFirstDay ? (groupsPartial, SuccessorPartialDayTotal) : (groupsWhole, SuccessorWholeDayTotal);
-                    Assert.True(
-                        actual == expected,
-                        $"{legacyDaily} {day:yyyy-MM-dd}: expected {expected} from the {(fromLegacy ? "legacy" : "successor")}, got {actual}");
-                }
-            }
-
-            /* FinOps' database resource read over the daily tier: the window total is the sum of every day's one side. */
-            var finOpsSql = ViewerDataService.DatabaseResourceUsageSqlFor(RetentionTier.Daily, coverage, firstDay);
-            await using (var finOps = new NpgsqlCommand(finOpsSql, connection))
-            {
-                finOps.Parameters.AddWithValue(ServerId);
-                finOps.Parameters.AddWithValue(firstDay);
-                await using var reader = await finOps.ExecuteReaderAsync(ct);
-                Assert.True(await reader.ReadAsync(ct), "FinOps database-resource read returned no row for the seeded database");
-                Assert.Equal(Db, reader.GetString(0));
-                Assert.Equal(expectedTotalUs / 1000.0, Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 3);
-                Assert.False(await reader.ReadAsync(ct), "only one database was seeded");
-            }
-
-            bodySucceeded = true;
+            await RefreshAsync(connection, view, firstDay, legacyLast.AddDays(1), ct);
         }
-        finally
+
+        /* The successors: refreshed over the whole span, the hourlies from their first bucket. */
+        foreach (var view in SuccessorHourlies)
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+            await RefreshAsync(connection, view, S.AddHours(firstBucketHour), end, ct);
         }
+
+        foreach (var view in new[] { TimescaleSupport.QueryStatsIntervalDailyView, TimescaleSupport.QueryStatsDbIntervalDailyView })
+        {
+            await RefreshAsync(connection, view, S, end, ct);
+        }
+
+        /* A clone can get a scheduler of its own, and the retention jobs would drop the seeded days. */
+        await using (var unschedule = new NpgsqlCommand(
+                         "SELECT count(*) FROM (SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs WHERE job_id >= 1000) AS j", connection))
+        {
+            await unschedule.ExecuteScalarAsync(ct);
+        }
+
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
     }
 
     /// <summary>One <c>query_stats</c> row per <see cref="DayRows"/> entry for every day in <paramref name="from"/> to

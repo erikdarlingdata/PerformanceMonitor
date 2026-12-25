@@ -483,20 +483,15 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         var at = anchor ?? Anchor;
         var layout = Layout.For(at);
 
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseCs!, ct);
         NpgsqlConnection? connection = null;
         NpgsqlDataSource? dataSource = null;
         try
         {
             connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-            Assert.SkipWhen(!timescaleEnabled, "The hourly-raw-edges route reads a continuous aggregate: TimescaleDB is required.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerIdA, ServerA, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerIdB, ServerB, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True(await DarlingModuleMap.EnsureTableAsync(connection, null, ct));
 
             /* a FRESH data source per fact: the rollup and coverage probe is cached per data source */

@@ -23,6 +23,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgOldVersionWebCellsTests
 {
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
     private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -61,7 +65,7 @@ public sealed class PgOldVersionWebCellsTests
     [Fact]
     public void TheTopQueriesGrid_DrawsADashForUnreportedWal_AndTheNumberForAReportedOne()
     {
-        var grid = RunHarness().GetProperty("topQueries");
+        var grid = Run().GetProperty("topQueries");
 
         Assert.True(grid.GetProperty("present").GetBoolean());
         /* #7410: the column is "WAL" and the cell is written in the unit that fits (2048 bytes is 2.0 KB). */
@@ -77,7 +81,7 @@ public sealed class PgOldVersionWebCellsTests
     [Fact]
     public void TheTopQueriesGrid_NamesTheDatabaseInItsFirstColumn()
     {
-        var grid = RunHarness().GetProperty("topQueries");
+        var grid = Run().GetProperty("topQueries");
 
         Assert.True(grid.GetProperty("present").GetBoolean());
         Assert.Equal("Database", grid.GetProperty("headers")[0].GetString());
@@ -88,7 +92,7 @@ public sealed class PgOldVersionWebCellsTests
     [Fact]
     public void TheSampledWaitsGrid_DrawsADashForAnUnreportedQueryId_AndShowsNoStatementForQueryIdZero()
     {
-        var grid = RunHarness().GetProperty("sampledWaits");
+        var grid = Run().GetProperty("sampledWaits");
 
         Assert.True(grid.GetProperty("present").GetBoolean());
         Assert.Equal("—", Cell(grid, 0, "Query ID"));

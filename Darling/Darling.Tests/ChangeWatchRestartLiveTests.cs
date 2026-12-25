@@ -27,9 +27,18 @@ namespace Darling.Tests;
 /// resize that came with it named in its text. A watch whose compared windows hold a restart compares nothing across it, so a cold plan cache cannot move a
 /// duration measure, and a server setting found across a restart is dated at the restart in Change Watch only.
 /// </summary>
-/* #1776 own-store: every fact mints its own scratch database through ScratchPostgres (RunAsync), so the class is deliberately NOT [Collection("live-postgres")]. */
-public sealed class ChangeWatchRestartLiveTests
+/* #1776 own-store: the facts share one scratch database of this class, emptied before each (RunAsync), so the class is deliberately NOT [Collection("live-postgres")]. */
+public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : IClassFixture<SharedScratchStore>
 {
+    /// <summary>Hides the imported RunAsync, which mints a database per call: this one empties the class's store first.</summary>
+    private async Task RunAsync(bool agentRoute, Func<Harness, CancellationToken, Task> body)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the change watch live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await RunOnAsync(await shared.ResetAsync(baseConnectionString!, ct), agentRoute, body, ct);
+    }
+
     /* A duration counts as moved only when it added 60 seconds in the after window, so the lab runs each query 1,000 times as often as its seed says. */
     private const long LabScale = 1_000;
     private const string MemorySetting = "max server memory (MB)";
@@ -2025,7 +2034,7 @@ public sealed class ChangeWatchRestartLiveTests
     }
 
     /// <summary>The restart reads (one per read of the server's changes) over 50 one-minute ticks, which span the whole wait of a watch (at most the 30-minute bound after its window end), with the watch evaluated on time or waiting for a run.</summary>
-    private static async Task<int> ReadsOverTheTicksAsync(bool runOnTime)
+    private async Task<int> ReadsOverTheTicksAsync(bool runOnTime)
     {
         var reads = 0;
         await RunAsync(true, async (h, ct) =>

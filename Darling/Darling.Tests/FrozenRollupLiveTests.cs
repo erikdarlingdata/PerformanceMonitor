@@ -53,23 +53,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -162,23 +149,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -250,23 +224,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -351,23 +312,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -467,23 +415,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -566,23 +501,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -663,23 +585,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -774,23 +683,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live io seam fill test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -860,23 +756,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -983,23 +866,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1088,23 +958,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1186,23 +1043,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1303,23 +1147,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1396,23 +1227,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1484,23 +1302,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1579,23 +1384,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1674,23 +1466,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1777,23 +1556,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1839,23 +1605,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -1930,23 +1683,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2006,23 +1746,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2096,23 +1823,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2304,23 +2018,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2379,23 +2080,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2454,23 +2142,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2521,23 +2196,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2591,23 +2253,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2660,23 +2309,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2740,23 +2376,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2842,23 +2465,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try
@@ -2931,23 +2541,10 @@ public sealed class FrozenRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live A6 freeze test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var bodySucceeded = false;
         try

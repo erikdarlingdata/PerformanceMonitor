@@ -310,10 +310,16 @@ const panelErrors = new WeakSet();
 const turnedAway = new WeakSet();
 
 /** True when `node` sits in a new panel whose read failed, so the refresh kept the old panel and this one never reaches the page. */
-export function neverShown(node) {
+function neverShown(node) {
   let top = node;
   while (top.parentNode) top = top.parentNode;
   return turnedAway.has(top);
+}
+
+/** False once `node`, built on the signal `built`, is gone from the page or can no longer get there. A node off the page waits to be swapped in until
+ *  its read fails or a newer build aborts `built`. A node on the page outlives that abort: a refresh keeps it until the new one lands (#13124). */
+export function canReachPage(node, built) {
+  return node.isConnected !== false || !((built && built.aborted) || neverShown(node));
 }
 
 function flushSwaps() {

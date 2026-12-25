@@ -43,10 +43,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
 
         var before = await ReadChunksAsync(connection, ct);
         Assert.Equal(6, before.Count);
@@ -152,10 +151,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
         Assert.Equal("server_id, counter_name", await HypertableSegmentByAsync(connection, ct));
@@ -198,10 +196,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
 
@@ -227,10 +224,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
 
         var logger = new CapturingTestLogger();
@@ -260,10 +256,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -294,10 +289,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         var before = await ReadChunksAsync(connection, ct);
 
@@ -328,10 +322,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -365,10 +358,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
         TimescaleSupport.BusyStreaks.Reset();
@@ -408,10 +400,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
         Assert.Equal("server_id, counter_name", await HypertableSegmentByAsync(connection, ct));
@@ -462,10 +453,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
         TimescaleSupport.BusyStreaks.Reset();
@@ -513,10 +503,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
         TimescaleSupport.BusyStreaks.Reset();
@@ -551,10 +540,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         var day = ChunkOfDay(await ReadChunksAsync(connection, ct), 3);
 
         var before = await CompressedScanFilterAsync(connection, day.Start, ct);
@@ -578,10 +566,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
 
         var logger = new CapturingTestLogger();
@@ -627,10 +614,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -660,10 +646,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -710,10 +695,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -758,10 +742,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -788,10 +771,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
 
         var chunk = ChunkOfDay(await ReadChunksAsync(connection, ct), 2);
@@ -823,10 +805,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
 
         var chunk = ChunkOfDay(await ReadChunksAsync(connection, ct), 2);
@@ -848,10 +829,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
 
         /* THREE gone chunks (the failure limit is three in a row): a gone chunk that counted as a failure would end the run at the
@@ -884,10 +864,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         TimescaleSupport.BusyStreaks.Reset();
 
@@ -925,10 +904,9 @@ public sealed class PerfmonRegroupLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        await using var scratch = await OldStore.CloneAsync(connectionString, ct);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql(TimescaleSupport.PerfmonStatsTable), ct);
         await ExecAsync(connection,
             "INSERT INTO config.config_collector_schedules (server_id, collector_name, retention_days) VALUES (NULL, 'perfmon_stats', 4)", ct);

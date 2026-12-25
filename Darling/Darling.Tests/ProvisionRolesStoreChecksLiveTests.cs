@@ -24,7 +24,7 @@ namespace Darling.Tests;
 [Collection("darling-config-env")]
 public sealed class ProvisionRolesStoreChecksLiveTests
 {
-    /* One cluster for every check, because a migrated store of its own is nearly all a check costs. Each check undoes its change. */
+    /* One cluster for every check, because a migrated store of its own is nearly all a check costs. Each check undoes its change to that store. */
     [Fact]
     public async Task TheStoreChecks_AgainstOneMigratedStore()
     {

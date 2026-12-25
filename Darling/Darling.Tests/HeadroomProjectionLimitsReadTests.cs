@@ -29,7 +29,7 @@ namespace Darling.Tests;
 /// names inside the reply budget, and database_name narrowing the file findings.
 /// </summary>
 [Collection("live-postgres")]
-public sealed class HeadroomProjectionLimitsReadLiveTests
+public sealed class HeadroomProjectionLimitsReadLiveTests(SharedScratchStore shared) : IClassFixture<SharedScratchStore>
 {
     private const string BoxServer = "darling-headroom-limits-box";
     private const string PostgresServer = "darling-headroom-limits-pg";
@@ -40,35 +40,27 @@ public sealed class HeadroomProjectionLimitsReadLiveTests
     private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
     private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
 
-    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    /// <summary>The class's store, emptied, with the box registered and <paramref name="seed"/> run.</summary>
+    private async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom limits live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        var store = await shared.ResetAsync(cs!, ct, AddBaselineViewAsync);
+        await using var connection = new NpgsqlConnection(store);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
-        {
-            if (await probe.ExecuteScalarAsync(ct) is true)
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
-            }
-        }
-
         await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
-        var bodySucceeded = false;
-        try
+        await seed(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(store);
+        await body(postgres, ct);
+    }
+
+    private static async Task AddBaselineViewAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection);
+        if (await probe.ExecuteScalarAsync(ct) is true)
         {
-            await seed(connection, ct);
-            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await body(postgres, ct);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
         }
     }
 

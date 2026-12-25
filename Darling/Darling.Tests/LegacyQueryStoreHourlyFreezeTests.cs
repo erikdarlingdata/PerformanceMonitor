@@ -580,19 +580,33 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     internal static Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
         => RunLiveAsync(what, (connection, _, ct) => body(connection, ct));
 
+    /// <summary>The aggregates store with the rows of <see cref="SeedDeeperLegacyAsync"/>.</summary>
+    internal static readonly PreparedStore DeeperLegacyStore = new(PreparedStore.Aggregates, (connection, _, ct) => SeedDeeperLegacyAsync(connection, ct));
+
+    /// <summary>The aggregates store with the rows of <see cref="SeedServersBelowFloorAsync"/>.</summary>
+    internal static readonly PreparedStore ServersBelowFloorStore = new(PreparedStore.Aggregates, (connection, _, ct) => SeedServersBelowFloorAsync(connection, ct));
+
+    internal static Task RunLiveAsync(string what, PreparedStore store, Func<NpgsqlConnection, CancellationToken, Task> body)
+        => RunLiveAsync(what, store, (connection, _, ct) => body(connection, ct));
+
+    internal static Task RunLiveAsync(
+        string what, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
+        => RunLiveAsync(what, PreparedStore.Aggregates, body, cancellationTimeout);
+
     /// <param name="what">Names the test in the skip reason.</param>
+    /// <param name="store">The prepared store the test gets its own clone of.</param>
     /// <param name="body">The test.</param>
     /// <param name="cancellationTimeout">The test connection's Cancellation Timeout: 0 (the default here) keeps the connection through a
     /// cancel, -1 breaks it at once when a cancel reaches a statement under way (#10953).</param>
     internal static async Task RunLiveAsync(
-        string what, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
+        string what, PreparedStore store, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             $"Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10227 {what} test.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await store.CloneAsync(baseConnectionString!, ct);
         /* #10944: a test that cancels a statement on this connection and then reads through it again (the Query Store daily copy tests
            cancel the copy's budget while its cut waits on a held lock) needs the connection to survive the cancel. Npgsql breaks the
            connection when the server does not answer the cancel request within its Cancellation Timeout (2000 ms by default), and the
@@ -604,7 +618,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         var bodySucceeded = false;
         try
         {
-            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await body(connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }

@@ -33,6 +33,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectionCaveatsWebTests
 {
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
     private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -70,7 +74,7 @@ public sealed class CollectionCaveatsWebTests
     [InlineData("postgres")]
     public void AServerWithNoCaveats_ShowsNoGrid_AndOneWithCaveatsShowsTheFourColumns(string engine)
     {
-        var e = RunHarness().GetProperty(engine);
+        var e = Run().GetProperty(engine);
 
         var empty = e.GetProperty("empty");
         Assert.True(empty.GetProperty("hidden").GetBoolean(), "a payload without stored_caveats must leave the panel hidden");
@@ -90,7 +94,7 @@ public sealed class CollectionCaveatsWebTests
     [InlineData("postgres")]
     public void WhileTheReadIsOutstanding_AServerNeverSeenShowsNoCard_AndARebuildOfOneWithCaveatsKeepsIt(string engine)
     {
-        var e = RunHarness().GetProperty(engine);
+        var e = Run().GetProperty(engine);
 
         var pending = e.GetProperty("pending");
         Assert.True(pending.GetProperty("present").GetBoolean());
@@ -105,7 +109,7 @@ public sealed class CollectionCaveatsWebTests
     [InlineData("postgres")]
     public void TheGridRidesTheHealthRead_WithItsParams_AndNoSecondRead(string engine)
     {
-        var e = RunHarness().GetProperty(engine);
+        var e = Run().GetProperty(engine);
         foreach (var arm in new[] { "empty", "rows" })
         {
             var a = e.GetProperty(arm);
