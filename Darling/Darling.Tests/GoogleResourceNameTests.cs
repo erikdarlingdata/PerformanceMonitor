@@ -47,7 +47,7 @@ public sealed class GoogleResourceNameTests
     [InlineData(CloudSql, false, GoogleResourceSettings.NeedsPostgresMessage)]
     [InlineData("projects/123456789012/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     [InlineData("projects/Orders-Prod/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
-    [InlineData(CloudSql + "\n", true, GoogleResourceSettings.InvalidResourceNameMessage)]
+    [InlineData("projects/orders-prod\n/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     [InlineData("projects/orders-prod/instances/or\u212Aers-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     [InlineData("projects/orders-prod/clusters/orders/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     public void TheRules_AcceptAndRefuse(string name, bool postgres, string? expected) =>

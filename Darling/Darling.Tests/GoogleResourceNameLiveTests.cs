@@ -19,7 +19,11 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>V413 (#13213): the Google resource name of a server entry, against a real store.</summary>
+/// <summary>
+/// V413 (#13213): the Google resource name of a server entry, against a real store: the rung, the seed, and the function that only the web and
+/// mcp roles may call. #1776 own-store: each test mints its own database through <c>ScratchPostgres</c>.
+/// </summary>
+[Collection("pg-cluster-roles")]
 public sealed class GoogleResourceNameLiveTests
 {
     private const string CloudSql = "projects/example.com:orders-prod/instances/orders-db";

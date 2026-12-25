@@ -606,7 +606,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrl
                 }
             }
 
-            return present is 0 or 5;
+            return present is 0 or 6;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
