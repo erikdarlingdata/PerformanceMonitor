@@ -191,7 +191,7 @@ if (scenario === "periods") {
     show("vacuum", reply("No sample." + long, "not_watched", "unavailable"), idle),
   ];
 } else if (scenario === "reads") {
-  out.reads = [...model.SECTIONS, model.CONFIG_SECTION].map((s) => s.read);
+  out.reads = [...model.SECTIONS, model.CONFIG_SECTION, model.SAMPLED_WAITS].map((s) => s.read);
 } else if (scenario === "editorKeys") {
   const derive = await import(pathToFileURL(root + "/derive.js").href);
   out.keys = derive.deriveStats({ total: 1, range_start_held: true }).map((s) => s.key);
@@ -234,7 +234,7 @@ if (scenario === "periods") {
     if (tool === "get_pg_wait_stats" && scenario === "sampled") body = { status: "not_collected", message: "not this engine" };
     if (tool === "get_pg_wait_sampling") {
       const row = (queryid, ms) => ({ event_type: "IO", wait_event: "DataFileRead", queryid, estimated_wait_ms: ms });
-      body = { waits: later ? [row("1", 30), row("2", 20)] : [row("1", 10)] };
+      body = { waits: later ? [row("1", 30), null, row("2", 20)] : [row("1", 10)] };
     }
     const quiet = (hints, more = {}) => ({ status: "empty", message: "No setting changed. EMPTY-REPLY", hints, ...more });
     const cutHints = { effective_start: "2026-03-10T11:30:00Z", window_truncated: true, window_state: "partly_watched", truncation_note: "partial" };

@@ -252,6 +252,7 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("held", true)]
     [InlineData("cut", false)]
     [InlineData("late", false)]
+    [InlineData("gap", false)]
     [InlineData("failed", false)]
     [InlineData("short", false)]
     public async Task TwoPeriodsOfZeroes_AreQuietOnThePage_OnlyWhenTheirStartWasChecked_AgainstDevPostgres(string state, bool quiet)
@@ -277,6 +278,12 @@ public sealed class WebDataStartNoteLiveTests
             await set.ExecuteNonQueryAsync(ct);
         }
 
+        if (state == "gap")
+        {
+            /* Old samples exist, but the earlier period's first four hours have none, and the write read says so itself. */
+            await store.CutAsync("pg_write_stats", id, store.End.AddHours(-13), store.End.AddHours(-8), ct);
+        }
+
         await using var broken = NpgsqlDataSource.Create("Host=127.0.0.1;Port=9;Username=x;Database=x;Timeout=15;Pooling=false");
         async Task<string> Ask(string read, DateTime end)
         {
@@ -296,7 +303,7 @@ public sealed class WebDataStartNoteLiveTests
         Assert.NotEmpty(JsonNode.Parse(replies["get_pg_io_stats"].Earlier)!["combinations"]!.AsArray());
         var text = PgCompareWebBehaviourTests.RunServed(replies);
 
-        Assert.Equal(quiet, text["io"].Contains("No reads from storage were recorded in either period.", StringComparison.Ordinal));
+        Assert.Equal(quiet || state == "gap", text["io"].Contains("No reads from storage were recorded in either period.", StringComparison.Ordinal));
         Assert.Equal(quiet, text["writes"].Contains("No buffers written by the background writer were recorded in either period.", StringComparison.Ordinal));
         Assert.Contains("On Aurora", text["writes"], StringComparison.Ordinal);
         Assert.All(text.Where(s => s.Key is "io" or "writes"), s => Assert.DoesNotContain("No rows.", s.Value, StringComparison.Ordinal));
@@ -372,6 +379,9 @@ public sealed class WebDataStartNoteLiveTests
         /* The later period was watched in part, so only the earlier one has a date to give. */
         Assert.Contains("Earlier period: This panel's data starts at", text, StringComparison.Ordinal);
     }
+
+    /// <summary>#13244: a week, or an hour less for the one table kept for 7 days: its purge edge moves past a full week's start while the test runs.</summary>
+    private static int KeptWeek(string read) => read == "get_pg_progress" ? 167 : 168;
 
     /// <summary>#13244: a checked range whose start is held: the reply as it came, and the one field that says so.</summary>
     private static void AssertHeld(string sent, string answered)
@@ -524,7 +534,7 @@ public sealed class WebDataStartNoteLiveTests
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
+            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, rows, null, ct));
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
         }
     }
@@ -561,7 +571,7 @@ public sealed class WebDataStartNoteLiveTests
             var oneDayBack = store.End.AddDays(-1);
             await store.SeedTableAsync(table, -496640 - i, name, store.End.AddDays(-30), oneDayBack, ct, runsCollector: collector, lastRow: oneDayBack);
 
-            AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
+            AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, StandInRows, null, ct));
         }
     }
 

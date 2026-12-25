@@ -479,12 +479,18 @@ public sealed class PgCompareWebBehaviourTests
                 await WebDataStartNote.AddAsync(null!, read!, "pg", 1, "2026-03-10T12:00:00Z", rows, null, TestContext.Current.CancellationToken, added));
         }
 
-        var earlierMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.Rows)));
-        var laterMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.Rows, r.Value.None)));
-        var bothMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.None)));
+        var earlier = replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.Rows));
+        var later = replies.ToDictionary(r => r.Key, r => (r.Value.Rows, r.Value.None));
+        var both = replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.None));
+        var earlierMissing = RunServed(earlier);
+        var laterMissing = RunServed(later);
+        var bothMissing = RunServed(both);
+        /* A server without measured waits: the sampled read fills the Waits section. */
+        const string NotMeasured = "{\"status\":\"not_collected\",\"message\":\"not this engine\"}";
+        var sampled = new[] { earlier, later, both }.SelectMany(r => RunServed(new(r) { ["get_pg_wait_stats"] = (NotMeasured, NotMeasured) }));
 
-        Assert.Equal(replies.Count, earlierMissing.Count);
-        Assert.All(earlierMissing.Concat(laterMissing).Concat(bothMissing), s => Assert.DoesNotContain("This section failed", s.Value));
+        Assert.Equal(replies.Count - 1, earlierMissing.Count);
+        Assert.All(earlierMissing.Concat(laterMissing).Concat(bothMissing).Concat(sampled), s => Assert.DoesNotContain("This section failed", s.Value));
         Assert.Contains("Earlier period: This server was added", earlierMissing["writes"]);
         Assert.Contains("Later period: This server was added", laterMissing["writes"]);
         Assert.Contains("Both periods: This server was added", bothMissing["writes"]);
