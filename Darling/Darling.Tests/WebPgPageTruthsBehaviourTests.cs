@@ -133,6 +133,13 @@ public sealed class WebPgPageTruthsBehaviourTests
     }
 
     [Fact]
+    public void TheBlockingChainsPanel_PointsToTheLockCycles_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("Lock Cycles", Page.Value.GetProperty("chainsByCycle").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("Lock Cycles", Page.Value.GetProperty("chainsNone").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ADashInASmallTile_IsDrawnAtTheFullTileSize_AndARealValueKeepsTheSmallSize()
     {
         Assert.Equal("—", Text("blockedNone", "Root state"));

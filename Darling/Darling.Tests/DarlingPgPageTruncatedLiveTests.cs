@@ -230,6 +230,8 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 'id', -1, 0, 8, 0.1, $6, 3)",
             Assert.Equal("cycles_only", cut.GetProperty("status").GetString());
             Assert.True(cut.GetProperty("cycles_truncated").GetBoolean(),
                 "a page of 1 cycle cut from 2 must say it was cut");
+            Assert.Equal(1, cut.GetProperty("cycles_sampled").GetInt32());
+            Assert.True(cut.TryGetProperty("pct_of_captures_with_blocking", out _), "the share of captures is sent for a cycle too");
 
             var whole = JsonDocument.Parse(
                 await DarlingMcpPgBlockingTools.GetPgBlocking(dataSource, ServerName, limit: 25)).RootElement;

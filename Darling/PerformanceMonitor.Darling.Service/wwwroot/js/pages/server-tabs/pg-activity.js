@@ -49,6 +49,12 @@ export const PG_BLOCKING_STATS = [
   { key: "cycles_sampled", label: "Cycles", format: "int" },
 ];
 
+/* Every session of a lock cycle is blocked, so a window with only cycles has blocking and no chain. */
+export function pgOnlyCyclesText(data) {
+  return data && Array.isArray(data.cycles) && data.cycles.length
+    ? "No chain with a root blocker was sampled. The blocked sessions waited on each other, see Lock Cycles." : null;
+}
+
 /* Every total here is the WINDOW's (#3653): the read computes them in the same statement as the rows, above
    its LIMIT, so "Temp files" is every database that moved and not the twenty the grid below shows. Until
    #3653 these were sums over the returned rows and the labels said so ("Databases returned", "Cache hit %
