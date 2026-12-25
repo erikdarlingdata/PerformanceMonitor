@@ -1449,5 +1449,7 @@ END $$;";
         new Migration(CloudSqlServerColumn.Version, "servers-is-cloud-sql", CloudSqlServerColumn.MigrationSql),
         /* V412 (#13196): the azure_resource_id CHECK also accepts an Azure HorizonDB cluster's id. Every id that V390's CHECK accepts still passes. */
         new Migration(HorizonDbResourceIdCheck.Version, "horizondb-resource-id", HorizonDbResourceIdCheck.MigrationSql),
+        /* V413 (#13213): config.config_monitored_servers.google_resource_name, one nullable text column with no default and no backfill, plus a guarded shape CHECK. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgGoogleResourceName.Version, "pg-google-resource-name", PgGoogleResourceName.MigrationSql),
     };
 }

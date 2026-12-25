@@ -238,6 +238,29 @@ public sealed class DiagnosticsBundleSecretTests
         Assert.Equal("secret", Assert.Single(leaks).Class);
     }
 
+    [Fact]
+    public void AGoogleResourceNameAndEveryProject_AreRemoved_AndTheShapeCarriesOnlyCounts()
+    {
+        const string name = "projects/file-project-1/instances/orders-pg";
+        var config = new DarlingConfig
+        {
+            Servers = { new MonitoredServer { Name = "alpha-pg-01", Engine = "postgresql", GoogleResourceName = name } },
+            GoogleCloud = new GoogleCloudConfig { CredentialFile = "/keys/listed-key.json", AllowedProjects = { "listed-project-2" } },
+        };
+        var a = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(a, config, storeConnectionString: null);
+        DiagnosticsBundle.SeedGoogleResourceName(a, "projects/stored-project-3/instances/pg3");
+        var text = a.Alias("read " + name + " in file-project-1, listed-project-2 and stored-project-3");
+        Assert.DoesNotContain("-project-", text, StringComparison.Ordinal);
+
+        var shape = DiagnosticsBundle.BuildConfigShape(config);
+        Assert.True((bool)shape["google_credential_file_set"]!);
+        Assert.Equal(1, (int)shape["google_allowed_project_count"]!);
+        Assert.Equal(1, (int)shape["google_resource_name_server_count"]!);
+        Assert.DoesNotContain("-project-", shape.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("listed-key", shape.ToJsonString(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("aws_external_id")]
     [InlineData("awsExternalId")]

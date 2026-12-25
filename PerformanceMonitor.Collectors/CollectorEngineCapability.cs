@@ -135,7 +135,7 @@ public static class CollectorEngineCapability
                to be told nothing was holding its horizon back, which is a confident all-clear about a
                mechanism that engine does not have. */
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
-            ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance and Azure Monitor for an Azure flexible server",
+            ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, and the restarts and changes the Azure Activity Log holds for an Azure flexible server",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
@@ -144,7 +144,7 @@ public static class CollectorEngineCapability
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
             ["pg_pgbouncer_stats"] = "the traffic totals PgBouncer's admin console reports",
             ["pg_pgbouncer_clients"] = "the client connections PgBouncer's admin console reports",
-            ["pg_instance_metrics"] = "the free-storage, capacity, replica-lag and I/O signals that CloudWatch reports for an Aurora or RDS instance and Azure Monitor for an Azure flexible server",
+            ["pg_instance_metrics"] = "the free-storage, capacity, replica-lag and I/O signals that CloudWatch reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
             ["pg_kernel_stats"] = "the pg_stat_kcache extension's per-statement OS CPU and device I/O",
@@ -310,6 +310,8 @@ public static class CollectorEngineCapability
                                         foreach (var patroniUrls in new string?[] { null, "set" })
                                         /* #12844: an operator sets the PgBouncer addresses, so they vary. */
                                         foreach (var pgBouncer in new string?[] { null, "set" })
+                                        /* #13213: a Google server reads Google Cloud Monitoring by its resource name, which an operator sets. */
+                                        foreach (var googleResourceName in isCloudSqlPostgres || isAlloyDb ? new string?[] { null, "set" } : new string?[] { null })
                                         yield return new CollectorTargetInfo
                                         {
                                             PatroniUrls = patroniUrls,
@@ -321,6 +323,7 @@ public static class CollectorEngineCapability
                                             IsAlloyDb = isAlloyDb,
                                             IsAwsRds = isAwsRds,
                                             AzureResourceId = azureResourceId,
+                                            GoogleResourceName = googleResourceName,
                                             PostgresMajorVersion = major,
                                             PostgresVersionNum = versionNum,
                                             IsInRecovery = isInRecovery,
@@ -911,6 +914,8 @@ public static class CollectorEngineCapability
         var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? PostgresRdsDescription : MonitoredEngineKind.DescribeEngineKind(engineKind);
         var why = MonitoredEngineKind.IsAzurePostgres(engineKind)
             ? "it is not in azure.extensions and CREATE EXTENSION answers that it is not available"
+            : MonitoredEngineKind.IsAlloyDb(engineKind) && definition.RequiredPgExtensions.Any(r => r.ExtensionName == "pg_qualstats")
+            ? "it must load at server start, and AlloyDB has no database flag that loads it"
             : "the extension is not in pg_available_extensions";
         return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition, engineKind, isRds))} extension " +
                $"({why}), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +

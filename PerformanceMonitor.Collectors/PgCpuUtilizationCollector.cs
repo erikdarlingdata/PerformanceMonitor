@@ -78,7 +78,8 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host for a PostgreSQL target (<c>DarlingServerConnector</c>), so a
     /// self-hosted server is neither and the collector does not apply there.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId))
+        || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 

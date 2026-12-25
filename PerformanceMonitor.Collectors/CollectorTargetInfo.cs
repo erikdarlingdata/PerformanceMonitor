@@ -142,6 +142,12 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public string? AzureResourceId { get; init; }
 
+    /// <summary>
+    /// The Google resource name stored for a Cloud SQL or AlloyDB server (#13213), or null. The CPU, instance metric and instance event
+    /// collectors apply to a Google server only when this is set. <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> varies it.
+    /// </summary>
+    public string? GoogleResourceName { get; init; }
+
     /// <summary>The PgBouncer addresses listed for a PostgreSQL target, as the entry's setting text, or null (#12844).</summary>
     public string? PgBouncerAddresses { get; init; }
 

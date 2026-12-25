@@ -824,9 +824,9 @@ LIMIT 1";
         }
     }
 
-    /* #12337 security review: no redirect is followed (the management endpoint never legitimately redirects a metrics read) and the answer is capped
+    /* #12337 security review: no redirect is followed (neither Azure nor Google legitimately redirects a metrics read) and the answer is capped
        at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
-    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    private static readonly System.Net.Http.HttpClient CloudMetricsHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
     {
         Timeout = Targets.AzureMonitorClient.RequestTimeout,
         MaxResponseContentBufferSize = Targets.AzureMonitorClient.MaxResponseBytes,
@@ -836,10 +836,19 @@ LIMIT 1";
 
     internal Targets.AzureMonitorCpuIngestor PublishedAzureCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureCpu, () => new Targets.AzureMonitorCpuIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>#12299: hands this runner the Azure Monitor ingestor <see cref="PublishedAzureCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureCpuIngestorForTests(Targets.AzureMonitorCpuIngestor ingestor) => Volatile.Write(ref _azureCpu, ingestor);
+
+    private Targets.GoogleMonitorCpuIngestor? _googleCpu;
+
+    internal Targets.GoogleMonitorCpuIngestor PublishedGoogleCpuIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleCpu, () => new Targets.GoogleMonitorCpuIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleCpuIngestorForTests(Targets.GoogleMonitorCpuIngestor ingestor) => Volatile.Write(ref _googleCpu, ingestor);
 
     /// <summary>
     /// Instance CPU for Aurora and RDS Postgres, read from the AWS Performance Insights API (#2719). The only route:
@@ -863,6 +872,16 @@ LIMIT 1";
 
             return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
                 azure.Rows == 0 ? "no new Azure Monitor CPU samples this cycle" : null);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleCpuIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+                google.Rows == 0 ? "no new Google Cloud CPU sample this cycle" : null);
         }
 
         var rdsCpu = PublishedRdsCpuIngestor();
@@ -909,14 +928,23 @@ LIMIT 1";
 
     internal Targets.AzureActivityLogIngestor PublishedAzureEventsIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureEvents, () => new Targets.AzureActivityLogIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
 
+    private Targets.GoogleOperationsIngestor? _googleEvents;
+
+    internal Targets.GoogleOperationsIngestor PublishedGoogleEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleEvents, () => new Targets.GoogleOperationsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleEventsIngestorForTests(Targets.GoogleOperationsIngestor ingestor) => Volatile.Write(ref _googleEvents, ingestor);
+
     /// <summary>
     /// The control-plane events of an Aurora or RDS PostgreSQL target from RDS <c>DescribeEvents</c> (#12056), or of an Azure
-    /// flexible server with a resource id from the Azure Activity Log. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
+    /// flexible server with a resource id from the Azure Activity Log, or of a Google one from its operations list. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
     /// (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
@@ -935,6 +963,17 @@ LIMIT 1";
 
             return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
                 azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+            var googleNote = google.Rows == 0 ? "no new Google Cloud operation this cycle" : null;
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+                google.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(googleNote, gap) : googleNote);
         }
 
         var ingestor = PublishedRdsEventsIngestor();
@@ -960,14 +999,23 @@ LIMIT 1";
 
     internal Targets.AzureMonitorMetricsIngestor PublishedAzureMetricsIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureMetrics, () => new Targets.AzureMonitorMetricsIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureMetricsIngestorForTests(Targets.AzureMonitorMetricsIngestor ingestor) => Volatile.Write(ref _azureMetrics, ingestor);
 
+    private Targets.GoogleMonitorMetricsIngestor? _googleMetrics;
+
+    internal Targets.GoogleMonitorMetricsIngestor PublishedGoogleMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleMetrics, () => new Targets.GoogleMonitorMetricsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleMetricsIngestorForTests(Targets.GoogleMonitorMetricsIngestor ingestor) => Volatile.Write(ref _googleMetrics, ingestor);
+
     /// <summary>
     /// The instance signals of an Aurora or RDS target from CloudWatch (#12056), or of an Azure flexible server with a resource id
-    /// from Azure Monitor. The only routes, and the collector's own gate
+    /// from Azure Monitor, or of a Google one from Cloud Monitoring. The only routes, and the collector's own gate
     /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
@@ -986,6 +1034,16 @@ LIMIT 1";
 
             return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
                 azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+                google.Rows == 0 ? "no new Google Cloud signal this cycle" : null);
         }
 
         var ingestor = PublishedRdsMetricsIngestor();

@@ -1278,7 +1278,8 @@ export const POSTGRES_TABS = [
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719, #12289, #12299: Aurora and plain Amazon RDS from AWS Performance Insights, and an Azure flexible server from Azure Monitor. */
+      /* #2719, #12289, #12299: Aurora and plain Amazon RDS from AWS Performance Insights, an Azure flexible server from Azure Monitor, and a Google
+         server from Google Cloud Monitoring (#13213). */
       linePanel(
         "Instance CPU",
         "get_pg_cpu_utilization",
@@ -1290,7 +1291,7 @@ export const POSTGRES_TABS = [
           subtitle: "from the cloud provider's own metrics",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role.",
+          emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role. A Google server needs its Google resource name and the Monitoring Viewer role.",
           /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
           hideEmptySeries: true,
@@ -1724,7 +1725,7 @@ export const POSTGRES_TABS = [
         {
           title: "Instance Events",
           emptyLine: true,
-          subtitle: "newest 50, from AWS or Azure",
+          subtitle: "newest 50, from AWS, Azure or Google Cloud",
           viz: "table",
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,

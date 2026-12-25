@@ -111,7 +111,13 @@ public static partial class PgTargetScorer
     /// <summary>The window had no row for an Azure flexible server that has a resource id stored (#12299): Azure Monitor is the source and it gave
     /// nothing. This is unavailable, not the "no source for this engine" of <see cref="HostMemoryReasonNoSourceKey"/>.</summary>
     public const string HostMemoryReasonAzureNoRowsKey = "reason_azure_monitor_no_rows";
-    /// <summary>1 on a pressure fact whose shares come from Azure Monitor's <c>memory_percent</c> (percent in use), so it carries no memory byte
+
+    /// <summary>1 when a Cloud SQL server with a resource name stored has no row in the window (#13213).</summary>
+    public const string HostMemoryReasonGoogleNoRowsKey = "reason_google_monitoring_no_rows";
+
+    /// <summary>1 on an AlloyDB server with a resource name stored: Google gives no memory percentage for it (#13213).</summary>
+    public const string HostMemoryReasonAlloyDbKey = "reason_alloydb_no_memory_percent";
+    /// <summary>1 on a pressure fact whose shares come from the <c>memory_percent</c> (percent in use) of Azure Monitor, or of Google Cloud Monitoring when <see cref="IsGoogleKey"/> is set, so it carries no memory byte
     /// figure and no composition fact follows it (#12299). The reclaimable share is <c>1 - memory_percent / 100</c>; no byte total is derived.</summary>
     public const string HostMemoryPercentSourceKey = "memory_percent_source";
 

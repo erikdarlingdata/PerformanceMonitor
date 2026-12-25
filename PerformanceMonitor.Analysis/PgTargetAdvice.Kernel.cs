@@ -148,6 +148,9 @@ public static partial class PgTargetAdvice
     /// <summary>The start of the forecast's volume name for an Azure server, whose limit is the point where it goes read-only.</summary>
     public const string AzureStorageName = "Azure storage";
 
+    /// <summary>The start of the forecast's volume name for a Cloud SQL server.</summary>
+    public const string GoogleStorageName = "Google Cloud storage";
+
     private static AdviceBlock ComposeDiskFullForecast(IReadOnlyDictionary<string, Fact> facts)
     {
         var fact = KnobFact(facts, PgTargetFactKeys.DiskFullForecast);
@@ -175,6 +178,16 @@ public static partial class PgTargetAdvice
                     $"the fastest growing databases. {volume} grows about {KnobBytes(growth)} a day, which reaches that point on {date}. " +
                     "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
                 Remediation: Fix);
+        }
+
+        if (volume.StartsWith(GoogleStorageName, StringComparison.Ordinal))
+        {
+            return new AdviceBlock(
+                Headline: $"{volume} is forecast to be full on {date}",
+                Investigation: "Cloud SQL adds disk by itself when automatic storage increase is on, and Darling does not read that setting. When it is off, " +
+                    $"an instance that runs out of storage is stopped and goes offline. {volume} grows about {KnobBytes(growth)} a day, which reaches the present size on {date}. " +
+                    "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+                Remediation: "Check that automatic storage increase is on for the instance, and that its limit leaves room. " + Fix);
         }
 
         return new AdviceBlock(

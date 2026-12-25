@@ -207,6 +207,15 @@
     "allowedAzureSubscriptions": []
   },
 
+  // Google Cloud (#13213): how the service signs in to read CPU, memory, storage and operations for Cloud SQL and AlloyDB for PostgreSQL,
+  // and which projects a server's "googleResourceName" may name. The name is projects/{project}/instances/{instance} for Cloud SQL, or
+  // projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance} for AlloyDB. Set it per server from the web, MCP or
+  // "googleResourceName" in "servers" (a server listed there also lists its project). "credentialFile" is the full path of a Google
+  // credential file. Leave it out on a Google virtual machine, where the default service account is used. Read at start.
+  "googleCloud": {
+    "allowedProjects": []
+  },
+
   // Capture execution plans (default true). A query_stats plan is stored ONCE per distinct plan in
   // query_plan_dim, and the fact row carries only its content digest (query_plan_digest), so
   // re-collecting the same cached plan every cycle costs a hash rather than another copy of the XML

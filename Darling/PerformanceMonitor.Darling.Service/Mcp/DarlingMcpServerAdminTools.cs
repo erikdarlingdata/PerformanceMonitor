@@ -767,6 +767,11 @@ public sealed partial class DarlingMcpServerAdminTools
             entry["azure_resource_id"] = row.AzureResourceId;
         }
 
+        if (row.GoogleResourceName is not null)
+        {
+            entry["google_resource_name"] = row.GoogleResourceName;
+        }
+
         if (row.PatroniUrls is not null)
         {
             entry["patroni_urls"] = row.PatroniUrls;
@@ -851,13 +856,15 @@ ORDER BY d.host, d.database";
     /// healthy key and a key that is not ready each answer for a literal password.</summary>
     internal static (List<ParsedServerEntry> Entries, List<ServerResult> Invalid, string? WholeError) ParseRequest(
         string servers_json, PasswordKeyStatus key, bool allowSecretReferences = false, AwsRoleAllowlist? awsRoleAllowlist = null,
-        AzureSubscriptionAllowlist? azureSubscriptionAllowlist = null)
+        AzureSubscriptionAllowlist? azureSubscriptionAllowlist = null, GoogleProjectAllowlist? googleProjectAllowlist = null)
     {
         /* #5452: the roles this surface may set. The host command line (allowSecretReferences) is the operator's own and is
            not held to the list; the service runs a role only if it is listed. Null means the list in use. */
         var roleList = allowSecretReferences ? null : awsRoleAllowlist ?? AwsRoleAllowlist.Current;
         /* #12299: the same for the Azure subscriptions a resource id may name. */
         var subscriptionList = allowSecretReferences ? null : azureSubscriptionAllowlist ?? AzureSubscriptionAllowlist.Current;
+        /* #13213: the same for the Google Cloud projects a resource name may name. */
+        var projectList = allowSecretReferences ? null : googleProjectAllowlist ?? GoogleProjectAllowlist.Current;
         var entries = new List<ParsedServerEntry>();
         var invalid = new List<ServerResult>();
 
@@ -883,7 +890,7 @@ ORDER BY d.host, d.database";
 
         for (var i = 0; i < array.Count; i++)
         {
-            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList, subscriptionList);
+            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList, subscriptionList, projectList);
             if (entry != null)
             {
                 entries.Add(entry);
@@ -901,7 +908,7 @@ ORDER BY d.host, d.database";
     /// problem. The service honors Windows, SQL, and the two non-interactive Entra modes (ServicePrincipal,
     /// ManagedIdentity); the interactive Entra modes (MFA/device-code/default-credential) are rejected — they
     /// cannot run headless (#3484).</summary>
-    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList, AzureSubscriptionAllowlist? subscriptionList)
+    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList, AzureSubscriptionAllowlist? subscriptionList, GoogleProjectAllowlist? projectList)
     {
         if (node is not JsonObject obj)
         {
@@ -1102,6 +1109,24 @@ ORDER BY d.host, d.database";
             return (null, Invalid(azureListRefusal));
         }
 
+        /* #13213: the Google resource name of a Cloud SQL or AlloyDB server. Nothing compares it with the host, so from the web and MCP its
+           project must be on the list. */
+        if (obj["google_resource_name"] is not null && TryGetString(obj, "google_resource_name") is null)
+        {
+            return (null, Invalid("google_resource_name must be text."));
+        }
+
+        var googleResourceName = GoogleResourceSettings.Normalize(TryGetString(obj, "google_resource_name"));
+        if (GoogleResourceSettings.Validate(googleResourceName, engine != EngineSqlServer) is { } googleError)
+        {
+            return (null, Invalid(googleError));
+        }
+
+        if (projectList is not null && GoogleResourceListRefusal(googleResourceName, null, projectList) is { } googleListRefusal)
+        {
+            return (null, Invalid(googleListRefusal));
+        }
+
         /* #12875: the Patroni addresses. Blank is "not set"; the rules are PatroniUrlsSetting's own. */
         if (obj["patroni_urls"] is not null && TryGetString(obj, "patroni_urls") is null)
         {
@@ -1181,6 +1206,7 @@ ORDER BY d.host, d.database";
             AwsRoleArn = awsRole,
             AwsExternalId = awsExternalId,
             AzureResourceId = azureResourceId,
+            GoogleResourceName = googleResourceName,
             PatroniUrls = patroniUrls,
             Name = displayName,
             Host = host,
@@ -1335,8 +1361,8 @@ INSERT INTO config_monitored_servers (
     server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, created_at, modified_at,
-    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22, $24)
+    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls, google_resource_name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22, $24, $25)
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
@@ -1484,6 +1510,7 @@ ON CONFLICT (server_id) DO NOTHING";
         AddNullableText(command, AzureResourceSettings.Normalize(config.AzureResourceId));                                            // $22 (#12299)
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = entry.IsEnabled });                                           // $23 (#12595)
         AddNullableText(command, PatroniUrlsSetting.Normalize(config.PatroniUrls));                                                   // $24 (#12875)
+        AddNullableText(command, GoogleResourceSettings.Normalize(config.GoogleResourceName));                                        // $25 (#13213)
         var written = await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return written;

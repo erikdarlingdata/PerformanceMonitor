@@ -84,6 +84,21 @@ public sealed class DarlingConfig
     private AzureMonitorConfig _azureMonitor = new();
 
     /// <summary>
+    /// Google Cloud (#13213): the credential for Google Cloud Monitoring and the projects a server's <c>googleResourceName</c> may name.
+    /// File-only, read at start. See <see cref="GoogleCloudConfig"/>.
+    /// </summary>
+    [JsonPropertyName("googleCloud")]
+    public GoogleCloudConfig GoogleCloud
+    {
+        get => _googleCloud;
+
+        /* "googleCloud": null means the defaults, the same as an absent block. */
+        set => _googleCloud = value ?? new();
+    }
+
+    private GoogleCloudConfig _googleCloud = new();
+
+    /// <summary>
     /// Capture execution-plan text. Set false to skip plan capture. Feeds <see cref="CollectorContext.CapturePlanXml"/>.
     /// </summary>
     [JsonPropertyName("capturePlans")]
@@ -606,6 +621,7 @@ public sealed class DarlingConfig
 
         /* #12299: the Azure Monitor credential and subscription list, checked with no servers too, for the same reason. */
         problems.AddRange(AzureMonitorConfig.Validate(AzureMonitor));
+        problems.AddRange(GoogleCloudConfig.Validate(GoogleCloud));
 
         problems.AddRange(PeersConfig.Validate(Peers));
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
@@ -700,6 +716,11 @@ public sealed class DarlingConfig
             if (AzureResourceSettings.Validate(AzureResourceSettings.Normalize(server.AzureResourceId), server.IsPostgres, server.Host) is { } azureProblem)
             {
                 problems.Add($"{label}: {azureProblem}");
+            }
+
+            if (GoogleResourceSettings.Validate(GoogleResourceSettings.Normalize(server.GoogleResourceName), server.IsPostgres) is { } googleProblem)
+            {
+                problems.Add($"{label}: {googleProblem}");
             }
 
             if (PatroniUrlsSetting.Validate(server.PatroniUrls, server.IsPostgres) is { } patroniProblem)
@@ -3054,6 +3075,14 @@ public sealed class MonitoredServer
     /// </summary>
     [JsonPropertyName("azureResourceId")]
     public string? AzureResourceId { get; set; }
+
+    /// <summary>
+    /// The Google resource name of a Cloud SQL or AlloyDB for PostgreSQL server (#13213), whose Google Cloud Monitoring metrics and
+    /// operations are read: <c>projects/{project}/instances/{instance}</c>, or
+    /// <c>projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}</c>. Seeds a new row only.
+    /// </summary>
+    [JsonPropertyName("googleResourceName")]
+    public string? GoogleResourceName { get; set; }
 
     /// <summary>
     /// A PostgreSQL server's Patroni REST addresses (#12875), 1 to 5 separated by commas, such as <c>https://pg1:8008</c>. Seeds a new row only.

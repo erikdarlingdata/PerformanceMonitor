@@ -84,7 +84,7 @@ public static class PgConfigSizing
     /* The facts do not tell an RDS instance from a self-hosted server, and RDS cannot install system_stats: the second text names both ways. */
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
         host.IsAzure ? "Azure Monitor gives host memory as a percent only, so no value can be sized from it."
-            : host.IsGoogle ? "This server's memory size is in Google Cloud, and Darling does not read it, so no value can be sized."
+            : host.IsGoogle ? "Darling reads no memory size in bytes from Google Cloud, so no value can be sized."
             : host.IsAurora ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
             : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");

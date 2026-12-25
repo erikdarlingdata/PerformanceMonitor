@@ -833,6 +833,8 @@ public sealed partial class DarlingWorker
         Targets.AzureSubscriptionAllowlist.Current = Targets.AzureSubscriptionAllowlist.FromConfig(config);
         /* #12299 part B: the credential Azure Monitor is read with, built on the first read from the same block. */
         Targets.AzureMonitorCredentials.Current = new Targets.AzureMonitorCredentials(config.AzureMonitor);
+        Targets.GoogleProjectAllowlist.Current = Targets.GoogleProjectAllowlist.FromConfig(config);
+        Targets.GoogleCloudCredentials.Current = new Targets.GoogleCloudCredentials(config.GoogleCloud);
         var runner = new DarlingCollectorRunner(postgres, deltas, _logger, () => config.CapturePlans, () => config.CollectSchemaChangeEvents,
             () => StoreConfigProvider.ClampTextBudgetMb(config.QueryStoreTextBudgetMb),
             /* #2171: live provider like its siblings — a store reload flipping plan_xml_compression

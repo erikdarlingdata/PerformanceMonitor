@@ -911,7 +911,7 @@ export const READ_FIELDS = {
   get_pg_cpu_utilization: {
     table: {
       rowsKey: "samples",
-      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS and Azure servers.",
+      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS, Azure and Google servers.",
       columns: [
         { key: "sample_time", label: "Time", format: "time" },
         { key: "cpu_percent", label: "CPU %", format: "num1" },
@@ -925,7 +925,7 @@ export const READ_FIELDS = {
       xKey: "sample_time",
       format: "pct",
       unit: "%",
-      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS and Azure servers.",
+      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS, Azure and Google servers.",
       series: [
         { key: "cpu_percent", label: "CPU %" },
         { key: "acu_utilization_percent", label: "ACU %" },

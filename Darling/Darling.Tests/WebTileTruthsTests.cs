@@ -496,6 +496,16 @@ public sealed class WebTileTruthsTests
         Assert.Equal("Sev 20, Sev 19", ViewerAgentAlertsText.GapWhich(new AgentAlertGap("alert_disabled", "An alert is disabled, so it cannot fire.", ["Sev 20", "Sev 19"], [])));
     }
 
+    [Fact]
+    public void TheCpuTile_NamesTheSettingAPostgresTargetLacks()
+    {
+        var chips = Run().GetProperty("cpuSources");
+        Assert.Contains("Google resource name", chips.GetProperty("noGoogleName").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Azure resource id", chips.GetProperty("noAzureId").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Google", chips.GetProperty("google").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("set the", chips.GetProperty("gap").GetString(), StringComparison.Ordinal);
+    }
+
     // #8778: a server holding more workers than max worker threads with nothing waiting for one reads OK, with the worker
     // count over the ceiling under it, not a negative free count.
     [Fact]

@@ -71,7 +71,7 @@ internal sealed class AzureActivityLogIngestor
         var store = new RdsStorePhase(null);
         var now = UtcNow();
         /* The newest stored event would grow the window to two weeks on a quiet server, and the log is full of entries that are not kept. */
-        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(serverId, cancellationToken));
+        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, serverId, cancellationToken));
         var start = RdsEventsReader.StartFor(lastRun, now);
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
@@ -96,9 +96,10 @@ internal sealed class AzureActivityLogIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
     }
 
-    private async Task<DateTime?> GetLastSuccessAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>When the events collector last finished for this server. The Google twin reads it too.</summary>
+    internal static async Task<DateTime?> GetLastSuccessAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
             "SELECT MAX(collection_time) FROM collect.collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND status = 'SUCCESS'", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;

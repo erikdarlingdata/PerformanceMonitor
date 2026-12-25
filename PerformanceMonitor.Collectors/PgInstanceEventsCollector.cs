@@ -32,7 +32,8 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
     }
 
     /// <param name="EventTime">The time the cloud provider stamped the event, UTC.</param>
-    /// <param name="SourceType">The source type, <c>db-instance</c> or <c>db-cluster</c> on AWS and <c>flexible-server</c> or <c>horizondb-cluster</c> on Azure.</param>
+    /// <param name="SourceType">The source type, <c>db-instance</c> or <c>db-cluster</c> on AWS and <c>flexible-server</c> or <c>horizondb-cluster</c> on Azure,
+    /// <c>cloudsql-instance</c>, <c>alloydb-instance</c> or <c>alloydb-cluster</c> on Google.</param>
     /// <param name="SourceId">The instance or cluster identifier the event belongs to.</param>
     /// <param name="EventKind">failover, restart, parameter_change, maintenance, low_storage or other.</param>
     /// <param name="Categories">AWS's own category names, comma separated, or the Azure operation.</param>
@@ -64,7 +65,8 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
     /// <summary>Aurora and RDS PostgreSQL, and an Azure flexible server with a resource id. <c>IsAurora</c> is probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host
     /// for a PostgreSQL target (<c>DarlingServerConnector</c>), so a stock PostgreSQL server is neither.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId))
+        || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 

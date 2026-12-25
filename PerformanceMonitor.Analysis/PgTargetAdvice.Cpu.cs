@@ -69,6 +69,21 @@ public static partial class PgTargetAdvice
             };
         }
 
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.UnavailableKey) >= 1.0 && fact.Metadata.GetValueOrDefault(PgTargetScorer.GoogleMonitorKey) >= 1.0)
+        {
+            return s_cpuFactStatic with
+            {
+                Headline = "Instance CPU is unavailable for this window: Google Cloud Monitoring gave no rows",
+                Investigation =
+                    "This server has a Google resource name stored, so its CPU is read from Google Cloud Monitoring into pg_cpu_utilization, " +
+                    "and the window holds no row. Nothing is graded: a missing reading is unknown, never healthy. The read may not have run yet, " +
+                    "or Google returned no points (it answers a wrong instance name with none).",
+                Remediation =
+                    "get_collection_health shows whether the pg_cpu_utilization collector ran for this server and what it recorded, " +
+                    "and get_collection_log has the precondition text if the role or the resource name is wrong.",
+            };
+        }
+
         if (!measured)
         {
             return s_cpuFactStatic with
@@ -89,10 +104,14 @@ public static partial class PgTargetAdvice
             return ComposeHostCpu(fact, samplesClause);
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.PlainRdsKey) >= 1.0)
-            return ComposePlainRdsCpu(fact, samplesClause, azure: false);
+            return ComposePlainRdsCpu(fact, samplesClause,
+                "read from AWS Performance Insights: os.cpuUtilization.total, the window's peak of the collector's five-minute averages");
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) >= 1.0)
-            return ComposePlainRdsCpu(fact, samplesClause, azure: true);
+            return ComposePlainRdsCpu(fact, samplesClause, "read from Azure Monitor: the flexible server's cpu_percent metric, one average per minute");
+
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.GoogleMonitorKey) >= 1.0)
+            return ComposePlainRdsCpu(fact, samplesClause, "read from Google Cloud Monitoring, one value per minute");
 
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
@@ -121,7 +140,7 @@ public static partial class PgTargetAdvice
     /// Insights (<c>os.cpuUtilization.total</c>). It says nothing of ACU, since a plain RDS instance has none. The
     /// 80% and 95% bars are the Aurora fleet's, not measured here.
     /// </summary>
-    private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause, bool azure)
+    private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause, string source)
     {
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
@@ -132,9 +151,7 @@ public static partial class PgTargetAdvice
                 : $"Instance CPU peaked at {Pct(peak)} of the instance's capacity, under the warning bar",
             Investigation:
                 $"Instance CPU peaked at {Pct(peak)} and averaged {Pct(avg)}{samplesClause} (cpu_percent from pg_cpu_utilization, " +
-                (azure
-                    ? "read from Azure Monitor: the flexible server's cpu_percent metric, one average per minute"
-                    : "read from AWS Performance Insights: os.cpuUtilization.total, the window's peak of the collector's five-minute averages") + "). " +
+                source + "). " +
                 "On this instance that is a share of its fixed vCPU count, which is the figure the fleet card and the High CPU alert band on. " +
                 "The 80% and 95% bars are the fleet ladder measured on Aurora and applied here without a measurement of their own." +
                 (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),

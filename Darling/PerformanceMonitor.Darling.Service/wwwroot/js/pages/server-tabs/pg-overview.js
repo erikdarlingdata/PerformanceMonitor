@@ -19,7 +19,7 @@ export function momentStat(title, read, params, stats, subtitle, span = 1, empty
 }
 
 /* Stays local: the PostgreSQL CPU read draws one series, where the catalog entry for the SQL Server read draws three. */
-/* Only an Azure server has memory as a percent. The panel leaves the line out where no point has it. */
+/* Only an Azure or Cloud SQL server has memory as a percent. The panel leaves the line out where no point has it. */
 export const PG_CPU_SERIES = [{ key: "cpu_percent", label: "CPU %" }, { key: "memory_percent", label: "Memory %" }];
 
 /* #12100: the host of a self-hosted server, read through the optional system_stats extension. The tiles are the newest snapshot (latest.*), the

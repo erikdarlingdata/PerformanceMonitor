@@ -927,8 +927,14 @@ public sealed class ServerSummaryItem
     /// <summary>Whether the store says this target is an Azure flexible server (#12299), stamped from the registry row like <see cref="IsAurora"/>.</summary>
     public bool IsAzurePostgres { get; set; }
 
+    /// <summary>Whether the store says this target is a Cloud SQL or AlloyDB instance (#13213), stamped from the registry row like <see cref="IsAurora"/>.</summary>
+    public bool IsGooglePostgres { get; set; }
+
     /// <summary>Whether an Azure resource id is stored for this server (#12299): without one the Azure Monitor read cannot run.</summary>
     public bool HasAzureResourceId { get; set; }
+
+    /// <summary>Whether a Google resource name is stored for this server (#13213): without one the Google Cloud Monitoring read cannot run.</summary>
+    public bool HasGoogleResourceName { get; set; }
 
     /// <summary>
     /// Which collector produced this card's CPU number, and when there is none, which of the two reasons (#3267), through
@@ -937,17 +943,20 @@ public sealed class ServerSummaryItem
     /// </summary>
     public FleetCpuSource CpuSource =>
         FleetCpuProvenance.ClassifyCpuSource(
-            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand);
+            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand,
+            IsGooglePostgres, HasGoogleResourceName);
 
     /// <summary>
-    /// The words the card's CPU row says for the two Azure sources (#12299) and for Performance Insights off (#12431), and null for every other
+    /// The words the card's CPU row says for the two Azure sources (#12299), for Google Cloud Monitoring (#13213) and for Performance Insights off (#12431), and null for every other
     /// source, whose row reads as it did. An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on,
     /// so the row says what to set, and so does a target whose Performance Insights is off.
     /// </summary>
     internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
     {
         FleetCpuSource.AzureMonitor => "Azure Monitor",
+        FleetCpuSource.GoogleMonitoring => "Google Cloud",
         FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        FleetCpuSource.PreconditionGoogleResourceName => "set the Google resource name",
         FleetCpuSource.PerformanceInsightsOff => "Performance Insights is off",
         _ => null,
     };

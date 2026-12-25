@@ -5390,7 +5390,7 @@
                                     <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="110"/>
                                     <DataGridTextColumn Header="Source" Binding="{Binding SourceType}" Width="110"/>
                                     <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
-                                    <DataGridTextColumn Header="AWS Categories" Binding="{Binding Categories}" Width="150"/>
+                                    <DataGridTextColumn Header="Categories" Binding="{Binding Categories}" Width="150"/>
                                     <DataGridTextColumn Header="Message" Binding="{Binding Message}" ElementStyle="{StaticResource FreeTextCell}" Width="*"/>
                                 </DataGrid.Columns>
                             </DataGrid>
