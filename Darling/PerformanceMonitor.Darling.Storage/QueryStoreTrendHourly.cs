@@ -11,7 +11,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// #13117: <c>collect.query_store_trend_hourly</c>, which <see cref="QueryStoreComposeStamp"/> builds from the wide table, so each interval counts once.
 /// A row with a NULL interval start has no exact point, so a reader that finds one must not answer from this table.
-/// An hour whose <c>trend_built_seq</c> is NULL or behind <c>late_seq</c> is not built here. Lite has no compose stamp, so no twin.
+/// A (hour, server) pair of <c>query_store_compose_stamp_built</c> whose <c>trend_built_seq</c> is NULL or behind <c>late_seq</c> is not built here. Lite has no compose stamp, so no twin.
 /// </summary>
 public static class QueryStoreTrendHourly
 {
