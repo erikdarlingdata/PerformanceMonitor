@@ -92,6 +92,26 @@ public sealed class WebPgXminClearedTests
         });
     }
 
+    /// <summary>The holder let go before the collector stopped: the panel says which part was watched, and not that nothing was found in it.</summary>
+    [Fact]
+    public async Task AHolderThatLetGo_InARangeNotWatchedToItsEnd_IsNotFollowedByNothingFound()
+    {
+        const string Name = "xmin-cleared-stopped-web";
+        await RunAsync(Name, async (c, ds, end) =>
+        {
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, Name, Collector, "stopped", end, [Collector], TestContext.Current.CancellationToken);
+            await SeedHolderAsync(c, Name, end.AddHours(-14), 90_000, "slot_a");
+
+            var drawn = await DrawAsync(ds, Name, end);
+            foreach (var panel in Panels.Concat(ViewPanels))
+            {
+                Assert.Contains("slot_a", drawn[panel], StringComparison.Ordinal);
+                Assert.Contains("was watched.", drawn[panel], StringComparison.Ordinal);
+                Assert.DoesNotContain("nothing was found", drawn[panel], StringComparison.Ordinal);
+            }
+        });
+    }
+
     private static Task RunAsync(string name, Func<NpgsqlConnection, NpgsqlDataSource, DateTime, Task> body) =>
         WindowFloorLiveHarness.RunAsync(ConnectionString, [Collector], [name], [Collector], body);
 
