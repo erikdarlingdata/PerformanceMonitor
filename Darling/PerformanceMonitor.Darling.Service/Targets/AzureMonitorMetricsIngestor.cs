@@ -57,7 +57,7 @@ internal sealed class AzureMonitorMetricsIngestor
     [
         ("ActiveConnections", "count"),
         ("PageReadIops", "count"),
-        ("PageReadThroughput", "bytes"),
+        ("PageReadThroughput", "bytes_per_second"),
         ("BufferPoolCacheHitRatio", "percent"),
         ("SsdCacheHitRatio", "percent"),
     ];
@@ -68,7 +68,7 @@ internal sealed class AzureMonitorMetricsIngestor
         ("StorageUsed", "bytes"),
         ("BackupStorageUsed", "bytes"),
         ("WALWriteIops", "count"),
-        ("WALWriteThroughput", "bytes"),
+        ("WALWriteThroughput", "bytes_per_second"),
         ("CommitLatency", "microseconds"),
         ("WriteLatency", "microseconds"),
         ("MaxLogicalReplicationDelay", "bytes"),

@@ -328,6 +328,8 @@ WHERE command_id = $1
 
         var isAzurePostgres = probeResult.TryGetProperty("isAzurePostgres", out var azure) && azure.ValueKind == JsonValueKind.True;
 
+        var isHorizonDb = probeResult.TryGetProperty("isHorizonDb", out var horizon) && horizon.ValueKind == JsonValueKind.True;
+
         var engineKind =
             probeResult.TryGetProperty("engine", out var engineName)
             && engineName.ValueKind == JsonValueKind.String
@@ -335,7 +337,7 @@ WHERE command_id = $1
                 ? MonitoredEngineKind.For(engine, isAurora, isAzurePostgres)
                 : null;
 
-        return MonitoredEngineVersion.DescribeEngineVersion(engineKind, sqlMajor, postgresMajor, engineEdition);
+        return MonitoredEngineVersion.DescribeEngineVersion(engineKind, sqlMajor, postgresMajor, engineEdition, isHorizonDb);
     }
 }
 

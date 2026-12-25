@@ -102,6 +102,10 @@ out.signalValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Value");
 out.signalUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Unit");
 out.signalSortedAsc = sortedSizes(pg.PG_INSTANCE_SIGNAL_COLUMNS, undefined, "instance_signals", signals, "Value");
 
+const rates = [{ value: 12582912, unit: "bytes_per_second" }, { value: 2048, unit: "bytes_per_second" }, { value: 850, unit: "microseconds" }, { value: 12000, unit: "microseconds" }];
+out.signalRateValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Value");
+out.signalRateUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Unit");
+
 /* 29 buffers of 8 KB is 0.2% of a small pool and 232 KB; the reply rounds it to 0.2 MB. */
 out.resident = cells(io.PG_BUFFER_USAGE_COLUMNS, [{ buffer_bytes: 29 * 8192, buffer_mb: 0.2 }, { buffer_bytes: 0, buffer_mb: 0 }], "Resident");
 out.deviceRead = cells(waits.PG_KERNEL_COLUMNS, [{ device_read_bytes: 209715, device_read_mb: 0.2, device_write_bytes: 0, device_write_mb: 0 }], "Device Read");

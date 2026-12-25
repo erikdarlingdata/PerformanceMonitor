@@ -113,11 +113,14 @@ public static class MonitoredEngineKind
     /// How the token reads in a sentence an operator sees. One copy, like
     /// <see cref="CollectorEngineCapability.DescribeEngineEdition"/>, so two description tables cannot drift.
     /// </summary>
-    public static string DescribeEngineKind(string? engineKind) => Normalize(engineKind) switch
+    /// <param name="engineKind">The raw engine kind token, or null.</param>
+    /// <param name="isHorizonDb">True when the host is an Azure HorizonDB cluster, which has the same token as a flexible server.</param>
+    public static string DescribeEngineKind(string? engineKind, bool isHorizonDb = false) => Normalize(engineKind) switch
     {
         SqlServer => "SQL Server",
         Postgres => "PostgreSQL",
         AuroraPostgres => "Aurora PostgreSQL",
+        AzurePostgres when isHorizonDb => "Azure HorizonDB",
         AzurePostgres => "Azure Database for PostgreSQL",
         _ => "an unrecognised engine",
     };

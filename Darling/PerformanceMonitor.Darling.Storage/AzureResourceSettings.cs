@@ -100,6 +100,9 @@ public static class AzureResourceSettings
     /// <summary>True for the host of an Azure HorizonDB cluster in the public cloud: its name, at least one more label, then the suffix.</summary>
     public static bool IsHorizonDbHost(string? host) => FirstLabelOf(host, HorizonDbHostSuffix, moreLabels: true) is not null;
 
+    /// <summary><see cref="IsHorizonDbHost"/> for a stored server name, which is the host and then parts that each start with a colon.</summary>
+    public static bool IsHorizonDbServerName(string? serverName) => IsHorizonDbHost(serverName?.Split(':')[0]);
+
     /// <summary>The first label of a host with the suffix, or null when the suffix or the number of labels before it does not fit.</summary>
     private static string? FirstLabelOf(string? host, string suffix, bool moreLabels)
     {

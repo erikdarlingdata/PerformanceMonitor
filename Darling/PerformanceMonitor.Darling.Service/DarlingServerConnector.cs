@@ -839,7 +839,8 @@ FROM pg_catalog.pg_control_system() AS s";
                 QueryStoreReplicaIgnoredOnAzureSqlDb: replicaIgnored,
                 MissingGrantsNote: missingGrants,
                 GateTarget: runtime.Target,
-                IsCloudSql: runtime.Target.IsCloudSql);
+                IsCloudSql: runtime.Target.IsCloudSql,
+                IsHorizonDb: runtime.Target.IsAzurePostgres && AzureResourceSettings.IsHorizonDbHost(config.Host));
         }
         catch (OperationCanceledException)
         {
@@ -1194,13 +1195,13 @@ FROM pg_catalog.pg_control_system() AS s";
     /// (<see cref="DescribeEditionForProbe"/>). A PostgreSQL target gives its major version and
     /// <see cref="MonitoredEngineKind.DescribeEngineKind"/>'s words.
     /// </summary>
-    public static string DescribeConnectedFacts(CollectorTargetInfo target, int engineEdition, string? editionName)
+    public static string DescribeConnectedFacts(CollectorTargetInfo target, int engineEdition, string? editionName, bool isHorizonDb = false)
     {
         ArgumentNullException.ThrowIfNull(target);
 
         if (target.Engine == CollectorTargetEngine.PostgreSql)
         {
-            return $"major {target.PostgresMajorVersion}, engine {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.For(target))}";
+            return $"major {target.PostgresMajorVersion}, engine {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.For(target), isHorizonDb)}";
         }
 
         var engineType = target.IsAzureSqlDb ? "AzureSqlDb" : target.IsAzureManagedInstance ? "ManagedInstance" : "Box";
@@ -1270,7 +1271,9 @@ public sealed record ConnectionProbeResult(
        addresses, an RDS endpoint). Null for a failure and for a result built without one. Never write it to an answer: it names addresses. */
     CollectorTargetInfo? GateTarget = null,
     /* #13192: Google Cloud SQL for SQL Server, probed at connect. */
-    bool IsCloudSql = false)
+    bool IsCloudSql = false,
+    /* #13196: an Azure PostgreSQL target whose host is an Azure HorizonDB cluster. */
+    bool IsHorizonDb = false)
 {
     /// <summary>
     /// The gate's view of this target, so a count derived from <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>

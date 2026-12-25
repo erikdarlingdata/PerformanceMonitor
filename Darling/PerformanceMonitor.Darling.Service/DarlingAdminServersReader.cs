@@ -184,7 +184,8 @@ internal static class DarlingAdminServersReader
             display_name = displayName,
             engine = engineKind,
             version = MonitoredEngineVersion.DescribeEngineVersion(
-                engineKind, r.SqlMajorVersion, r.PostgresMajorVersion, r.SqlEngineEdition),
+                engineKind, r.SqlMajorVersion, r.PostgresMajorVersion, r.SqlEngineEdition,
+                AzureResourceSettings.IsHorizonDbHost(r.Host)),
             freshness = DarlingMcpDataTools.FreshnessStatus(r.LastCollection, r.RegisteredAt, nowUtc, r.ConnectDownSince, r.Attempted),
             read_only = r.ReadOnlyIntent || serverName.EndsWith(":RO", StringComparison.Ordinal),
             last_collected = r.LastCollection?.ToString("o", CultureInfo.InvariantCulture),

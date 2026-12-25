@@ -3047,9 +3047,10 @@ public sealed class MonitoredServer
     public string? AwsExternalId { get; set; }
 
     /// <summary>
-    /// The Azure resource id of a PostgreSQL flexible server (#12299), whose Azure Monitor metrics are read:
-    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>. The name must be the first
-    /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c>. Seeds a new row only.
+    /// The Azure resource id of a PostgreSQL flexible server (#12299) or a HorizonDB cluster (#13196), whose Azure Monitor metrics are read:
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c> or
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.HorizonDb/clusters/{name}</c>. The name must be the first
+    /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c> or <c>.horizondb.azure.com</c>. Seeds a new row only.
     /// </summary>
     [JsonPropertyName("azureResourceId")]
     public string? AzureResourceId { get; set; }

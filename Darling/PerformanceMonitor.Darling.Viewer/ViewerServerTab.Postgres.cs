@@ -961,13 +961,16 @@ public partial class ViewerServerTab
         }
     }
 
+    private static string AzureServiceNoun(DarlingServer server) =>
+        server.IsHorizonDb ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
+
     /// <summary>The empty Instance Signals note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureResourceIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
             ? null
             : new PanelNoteText(
                 "No signals: this server's Azure resource id is not set.",
-                "This is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its storage, I/O and connection "
+                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its storage, I/O and connection "
                 + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
@@ -976,7 +979,7 @@ public partial class ViewerServerTab
             ? null
             : new PanelNoteText(
                 "No events: this server's Azure resource id is not set.",
-                "This is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its restarts and changes are not read "
+                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its restarts and changes are not read "
                 + "from the Azure Activity Log. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
     /// <summary>
