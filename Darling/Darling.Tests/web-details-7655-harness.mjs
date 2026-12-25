@@ -168,7 +168,16 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   const emptyWith = (history_error) => panels.VIZ.table({ promotions: [], history_error }, { ...promotions, tools: false }).textContent;
   out.noPromotion = emptyWith(null);
   out.failedPromotion = emptyWith("address 1: HTTP 500.");
-  out.historyNote = promotions.noteFrom({ history_error: "address 1: HTTP 500." });
+  /* Drawn as the tab's fanout draws a panel's note. */
+  const strip = (data) => {
+    const note = promotions.noteFrom(data);
+    return note === null ? null : modules.util.noteStrip(promotions, note, data).textContent;
+  };
+  const failed = { history_error: "address 1: HTTP 500." };
+  out.historyNote = strip(failed);
+  out.cutNote = strip({ history_error: null, promotions_truncated: true });
+  out.bothNote = strip({ ...failed, promotions_truncated: true });
+  out.wholeNote = strip({ history_error: null, promotions_truncated: false });
   out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
   out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
 } else if (scenario === "tiles") {

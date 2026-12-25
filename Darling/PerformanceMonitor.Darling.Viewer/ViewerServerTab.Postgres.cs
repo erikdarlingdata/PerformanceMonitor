@@ -238,7 +238,7 @@ public partial class ViewerServerTab
         }
 
         /* #12033: the stored role, read with each PostgreSQL tab load because a failover moves it, so a read replica's writer-only panels say so. */
-        _postgresIsInRecovery = await Timed(timer, "PostgreSQL role read", ReadPostgresRoleAsync());
+        (_postgresIsInRecovery, _collectorAddresses) = await Timed(timer, "PostgreSQL role read", ReadPostgresGateFactsAsync());
 
         /* #12296: a stock-kind server is self-hosted or RDS and only the collectors' run record says which, so the Aurora or RDS only collectors are read
            with each tab load. A failed read leaves it null, which makes no claim. */
@@ -340,7 +340,7 @@ public partial class ViewerServerTab
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan, _collectorAddresses);
     }
 
     private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
@@ -2114,7 +2114,7 @@ public partial class ViewerServerTab
             var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun);
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated);
             ShowNote(PgPatroniPromotionsNote, historyNote);
             PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;

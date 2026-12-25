@@ -73,16 +73,17 @@ internal static class DarlingGatedCollectorRows
     /// </summary>
     internal sealed record EngineGate(
         string ServerName, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, IReadOnlySet<string> Names,
-        IReadOnlyCollection<string>? ExtensionsNotOffered = null, int SqlMajorVersion = 0, int PostgresMajorVersion = 0, bool? PostgresIsInRecovery = null)
+        IReadOnlyCollection<string>? ExtensionsNotOffered = null, int SqlMajorVersion = 0, int PostgresMajorVersion = 0, bool? PostgresIsInRecovery = null,
+        CollectorAddresses? Addresses = null)
     {
-        /// <summary>True when <paramref name="collectorName"/> does not run on this server's engine.</summary>
+        /// <summary>True when <paramref name="collectorName"/> does not run on this server: its engine shuts it out, or it has no address (#12875).</summary>
         internal bool IsGated(string collectorName) => Names.Contains(collectorName);
 
-        /// <summary>The logged rows that still count: everything this engine runs.</summary>
+        /// <summary>The logged rows that still count: everything this server runs.</summary>
         internal List<CollectorHealth> RowsThatRun(IEnumerable<CollectorHealth> loggedRows) =>
             loggedRows.Where(r => !IsGated(r.CollectorName)).ToList();
 
-        /// <summary>One <c>not_collected</c> row per gated collector that <paramref name="loggedRows"/> lists, with the engine's own sentence.</summary>
+        /// <summary>One <c>not_collected</c> row per gated collector that <paramref name="loggedRows"/> lists, with the engine's sentence or the missing address's.</summary>
         internal IReadOnlyList<object> NotCollectedRows(IEnumerable<CollectorHealth> loggedRows) =>
             loggedRows
                 .Select(r => r.CollectorName)
@@ -93,7 +94,8 @@ internal static class DarlingGatedCollectorRows
                 {
                     collector = n,
                     status = NotCollectedStatus,
-                    message = CollectorEngineCapability.NotCollectedMessage(ServerName, EngineEdition, EngineKind, n, AwsRdsKind, ExtensionsNotOffered, SqlMajorVersion, PostgresMajorVersion, PostgresIsInRecovery),
+                    message = CollectorEngineCapability.NotCollectedMessage(ServerName, EngineEdition, EngineKind, n, AwsRdsKind, ExtensionsNotOffered, SqlMajorVersion, PostgresMajorVersion, PostgresIsInRecovery)
+                        ?? CollectorAddresses.MissingMessage(ServerName, EngineKind, n, Addresses),
                 })
                 .ToList();
     }
@@ -108,13 +110,13 @@ internal static class DarlingGatedCollectorRows
         try
         {
             /* #12027: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors are gated here as in the fleet form. */
-            var (edition, kind, rds, major, postgresMajor, inRecovery) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+            var (edition, kind, rds, major, postgresMajor, inRecovery, addresses) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
             /* #8913: an Aurora server that does not offer an optional extension gates the collector that reads it. */
             var notOffered = MonitoredEngineKind.IsAurora(kind)
                 ? (await ExtensionsNotOffered.ReadAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken)).GetValueOrDefault(serverId)
                 : null;
-            var names = FleetEngineGatedCollectors.For(edition, kind, rds, notOffered, major, postgresMajor, inRecovery);
-            return names.Count == 0 ? null : new EngineGate(serverName, edition, kind, rds, names, notOffered, major, postgresMajor, inRecovery);
+            var names = FleetEngineGatedCollectors.For(edition, kind, rds, notOffered, major, postgresMajor, inRecovery, addresses);
+            return names.Count == 0 ? null : new EngineGate(serverName, edition, kind, rds, names, notOffered, major, postgresMajor, inRecovery, addresses);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -250,9 +252,10 @@ internal static class DarlingGatedCollectorRows
         int sqlMajorVersion;
         int postgresMajorVersion;
         bool? postgresIsInRecovery;
+        CollectorAddresses? addresses;
         try
         {
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -268,7 +271,8 @@ internal static class DarlingGatedCollectorRows
             /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see. Rows lists
                only a collector with no log row, so "ranRecently: false" here is the run record: a server that ran it has a row and is left out. */
             name => CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, name, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)
-                ?? CollectorEngineCapability.RdsEndpointGapMessage(serverName, engineKind, name, ranRecently: false));
+                ?? CollectorEngineCapability.RdsEndpointGapMessage(serverName, engineKind, name, ranRecently: false)
+                ?? CollectorAddresses.MissingMessage(serverName, engineKind, name, addresses));
     }
 
     /// <summary>

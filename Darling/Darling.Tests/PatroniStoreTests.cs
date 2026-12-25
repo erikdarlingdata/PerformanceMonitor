@@ -266,6 +266,32 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         Assert.Equal(0, (await ReadAsync(postgres)).GetProperty("promotions").GetArrayLength());
     });
 
+    /// <summary>Replaces the server's stored timelines with 1 to <paramref name="count"/>.</summary>
+    internal static async Task StoreTimelinesAsync(NpgsqlConnection connection, int serverId, int count)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_patroni_history WHERE server_id = $1", serverId);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.pg_patroni_history (collection_id, collection_time, server_id, server_name, system_identifier, timeline, lsn)
+              SELECT 700 + n, now() AT TIME ZONE 'UTC', $1, 'patroni', $2, n, n * 100 FROM generate_series(1, $3) AS n",
+            serverId, FakePatroni.Identifier, count);
+    }
+
+    [Fact]
+    public Task APromotionPastTheLimitIsSaid() => WithStoreAsync(async (postgres, connection) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        foreach (var (stored, truncated) in new[] { (4, true), (3, false) })
+        {
+            await StoreTimelinesAsync(connection, ServerId, stored);
+            using var answer = JsonDocument.Parse(await DarlingMcpPgPatroniTools.GetPgPatroni(postgres, ServerName, 3, TestContext.Current.CancellationToken));
+
+            Assert.Equal(3, answer.RootElement.GetProperty("promotions").GetArrayLength());
+            Assert.Equal(stored, answer.RootElement.GetProperty("promotions")[0].GetProperty("timeline").GetInt64());
+            Assert.Equal(truncated, answer.RootElement.GetProperty("promotions_truncated").GetBoolean());
+        }
+    });
+
     [Fact]
     public Task AFailedHistoryReadIsReportedBesideAHealthyCluster() => WithStoreAsync(async (postgres, connection) =>
     {

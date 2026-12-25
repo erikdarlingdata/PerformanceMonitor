@@ -37,6 +37,9 @@ export function pgPatroniNote(data) {
   return lines.length ? lines.join(" ") : null;
 }
 
+const patroniOlderHidden = "Older promotions are not shown.";
+const patroniHistoryFailed = "The newest read of the promotion history failed.";
+
 export const PG_PATRONI_PANELS = [
   {
     title: "Patroni Cluster",
@@ -57,8 +60,9 @@ export const PG_PATRONI_PANELS = [
     viz: "table",
     rowsKey: "promotions",
     columns: PG_PATRONI_PROMOTION_COLUMNS,
-    noteFrom: (data) => (data && data.history_error) || null,
-    noteShort: "The newest read of the promotion history failed.",
+    noteFrom: (data) => (data && (data.history_error || (data.promotions_truncated === true ? patroniOlderHidden : null))) || null,
+    noteShort: (data) => (!data || !data.history_error ? null
+      : data.promotions_truncated === true ? patroniHistoryFailed + " " + patroniOlderHidden : patroniHistoryFailed),
     noteQuiet: true,
     hideWhenNotCollected: true,
     emptyText: "No promotion is stored.",
