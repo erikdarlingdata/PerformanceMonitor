@@ -879,7 +879,8 @@ LIMIT 1;";
         int pendingRowCap,
         int maxRowsDroppedPerPass,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NpgsqlConnection? lentConnection = null)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(observations);
@@ -916,8 +917,8 @@ LIMIT 1;";
 
         try
         {
-            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.OversizedPlanIntake, cancellationToken).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand(RecordSightingsSql, connection);
+            await using var lease = await StoreConnectionLease.TakeAsync(postgres, StoreSessionNames.OversizedPlanIntake, lentConnection, logger, cancellationToken).ConfigureAwait(false);
+            await using var command = new NpgsqlCommand(RecordSightingsSql, lease.Connection);
             command.CommandTimeout = CommandTimeoutSeconds;
 
             /* $1..$12 in statement order. One statement, so the whole batch is one transaction. */

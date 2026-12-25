@@ -150,7 +150,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// never wrong data.
     /// </summary>
     internal async Task RecordQueryStoreBackfillHoleAsync(
-        int serverId, string databaseName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+        int serverId, string databaseName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         try
         {
@@ -159,7 +159,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                save that followed put the serviced range back for the backfill to walk (and copy) again. With no row yet there is
                nothing to lock and nothing for a slice to have changed, so the upsert alone is right. */
             var key = QueryStoreBackfillState.HoleKeyPrefix + databaseName;
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+            var connection = lease.Connection;
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
             string? encoded;
@@ -218,7 +219,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// first one that no longer clamps, all of a server's cycle in ONE transaction. Best-effort like
     /// <see cref="RecordQueryStoreBackfillHoleAsync"/>: a failed write costs one possible re-walk after a restart, never wrong data,
     /// and its deletes are not confirmed, so the next cycle that does not clamp returns them again.</summary>
-    internal async Task PersistQueryStoreLandedAsync(int serverId, IReadOnlyList<QueryStoreLandedChange> changes, CancellationToken cancellationToken)
+    internal async Task PersistQueryStoreLandedAsync(int serverId, IReadOnlyList<QueryStoreLandedChange> changes, CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         if (changes.Count == 0)
         {
@@ -229,7 +230,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         {
             var upserts = changes.Where(change => change.Value is not null).ToList();
             var deletes = changes.Where(change => change.Value is null).Select(change => change.Key).ToArray();
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+            var connection = lease.Connection;
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
             if (upserts.Count > 0)
@@ -454,7 +456,7 @@ RETURNING s.state_key";
     /// </summary>
     internal async Task<List<string>> PrunePgPerDatabaseStateAsync(
         int serverId, string collectorName, IReadOnlyList<string> enumeratedDatabases,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         var pruned = new List<string>();
 
@@ -471,7 +473,8 @@ RETURNING s.state_key";
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+            var connection = lease.Connection;
             var live = enumeratedDatabases.ToArray();
 
             foreach (var (owner, prefix) in owned)
@@ -609,9 +612,10 @@ RETURNING s.state_key";
     /// </summary>
     public async Task<DateTime?> GetLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
-        CancellationToken cancellationToken, DateTime? collectedSince = null)
+        CancellationToken cancellationToken, DateTime? collectedSince = null, NpgsqlConnection? lentConnection = null)
         => (await ReadLastCollectedTimeForDatabaseAsync(
-            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince)).Value;
+            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince,
+            lentConnection: lentConnection)).Value;
 
     /// <summary>
     /// The read behind <see cref="GetLastCollectedTimeForDatabaseAsync"/> plus whether it succeeded: a failed read's null must
@@ -620,12 +624,14 @@ RETURNING s.state_key";
     /// </summary>
     internal async Task<(DateTime? Value, bool Succeeded)> ReadLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
-        CancellationToken cancellationToken, DateTime? collectedSince = null, bool failureSkipsThePass = false)
+        CancellationToken cancellationToken, DateTime? collectedSince = null, bool failureSkipsThePass = false,
+        NpgsqlConnection? lentConnection = null)
     {
         var failed = false;
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+            var connection = lease.Connection;
             var primary = await ReadDatabaseWatermarkAsync(
                 connection, serverId, tableName, columnName, databaseColumnName, databaseName, collectedSince, cancellationToken);
             if (!string.Equals(tableName, AttentionLegacyTableWatermark.TargetTable, StringComparison.Ordinal))
@@ -746,11 +752,12 @@ RETURNING s.state_key";
     /// </summary>
     internal async Task<(DateTime? Value, DateTime? Witness, bool Succeeded)> ReadLastCollectedTimeAndWitnessForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
-        DateTime collectedSince, CancellationToken cancellationToken)
+        DateTime collectedSince, CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+            var connection = lease.Connection;
             var rawSql = BuildServerWatermarkWithWitnessForDatabaseSql(tableName, columnName, databaseColumnName);
             if (IsQueryStoreWatermarkShape(tableName, columnName, databaseColumnName))
             {

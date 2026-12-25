@@ -64,14 +64,15 @@ WHERE p.server_id = $1
     /// collector sends no module query. A store fault gives an empty list and a debug line, and the follow-up still ends at its time.
     /// </summary>
     public static async Task<IReadOnlyList<ProcedureStatsCollector.WatchedModule>> ReadWatchedAsync(
-        NpgsqlDataSource dataSource, int serverId, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, int serverId, ILogger? logger, CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
 
         var modules = new List<ProcedureStatsCollector.WatchedModule>();
         try
         {
-            await using var command = dataSource.CreateCommand(WatchedSql);
+            await using var lease = await StoreConnectionLease.TakeAsync(dataSource, applicationName: null, lentConnection, logger, cancellationToken);
+            await using var command = new NpgsqlCommand(WatchedSql, lease.Connection);
             command.CommandTimeout = WatchedReadTimeoutSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);

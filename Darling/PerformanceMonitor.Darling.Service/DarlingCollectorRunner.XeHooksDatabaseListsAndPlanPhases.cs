@@ -1009,7 +1009,8 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>#6009: how long a read watch list is reused: longer than one collection's fan-out over databases, far shorter than the collection interval.</summary>
     private const long WatchedModulesReuseMs = 30_000;
 
-    private async Task<IReadOnlyList<ProcedureStatsCollector.WatchedModule>> WatchedModulesAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ProcedureStatsCollector.WatchedModule>> WatchedModulesAsync(
+        int serverId, CancellationToken cancellationToken, NpgsqlConnection? lentConnection = null)
     {
         var now = Environment.TickCount64;
         if (_watchedModules.TryGetValue(serverId, out var held) && now - held.ReadAtMs < WatchedModulesReuseMs)
@@ -1017,7 +1018,7 @@ public sealed partial class DarlingCollectorRunner
             return held.Modules;
         }
 
-        var modules = await ProcedureStatsModuleDates.ReadWatchedAsync(_postgres, serverId, _logger, cancellationToken);
+        var modules = await ProcedureStatsModuleDates.ReadWatchedAsync(_postgres, serverId, _logger, cancellationToken, lentConnection);
         _watchedModules[serverId] = (now, modules);
         return modules;
     }

@@ -75,7 +75,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         public DarlingCollectorRunner Runner = null!;
         public List<(LogLevel Level, string Message)> Logged = [];
 
-        public static async Task<Rig> OpenAsync(CancellationToken ct)
+        public static async Task<Rig> OpenAsync(CancellationToken ct, bool oneStoreConnection = false)
         {
             var rig = new Rig();
             rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
@@ -85,7 +85,10 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
                 await PgMigrations.MigrateAsync(migrate, ct);
             }
 
-            rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).UseLoggerFactory(rig.Logger).Build();
+            var store = oneStoreConnection
+                ? new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString
+                : rig.Scratch.ConnectionString;
+            rig.Source = new NpgsqlDataSourceBuilder(store).UseLoggerFactory(rig.Logger).Build();
             rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), new CapturingLogger(rig.Logged));
             return rig;
         }
@@ -196,6 +199,42 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         Assert.Contains(QueryStoreBackfillState.HoleKeyPrefix + Alpha, state.Keys);
         Assert.DoesNotContain(QueryStoreBackfillState.HoleKeyPrefix + Zeta, state.Keys);
         Assert.True(rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads >= 2);
+    }
+
+    /// <summary>
+    /// #13142: the loop holds the pool's only connection, so each database's watermark read, hole record and side row must use that one.
+    /// A second lease fails here, and the stale database would then record no hole.
+    /// </summary>
+    [Fact]
+    public async Task WithOneStoreConnection_EachDatabasesWatermarkHoleAndRowsStillLand()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13142 Azure loop test.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, oneStoreConnection: true);
+
+        await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
+        {
+            await connection.OpenAsync(token);
+            await using var seed = new NpgsqlCommand(
+                "INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, collection_time, database_name, query_id, plan_id, last_execution_time)"
+                + " VALUES (1, @s, 'h', @t, 'alpha', 1, 2, @t);",
+                connection);
+            seed.Parameters.AddWithValue("s", LiveServerId);
+            seed.Parameters.AddWithValue("t", DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-2), DateTimeKind.Unspecified));
+            await seed.ExecuteNonQueryAsync(token);
+        }
+
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: null, token);
+
+        var state = await rig.Runner.GetCollectorStateAsync(LiveServerId, QueryStoreBackfillState.StateCollectorName, token);
+        Assert.Contains(QueryStoreBackfillState.HoleKeyPrefix + Alpha, state.Keys);
+        Assert.DoesNotContain(QueryStoreBackfillState.HoleKeyPrefix + Zeta, state.Keys);
+
+        await using var read = rig.Source.CreateCommand(
+            "SELECT string_agg(database_name || ':' || n, ',' ORDER BY database_name)"
+            + " FROM (SELECT database_name, count(*) AS n FROM collect.query_store_stats WHERE server_id = $1 GROUP BY database_name) AS d");
+        read.Parameters.AddWithValue(LiveServerId);
+        Assert.Equal("alpha:2,zeta:1", await read.ExecuteScalarAsync(token) as string);
     }
 
     /// <summary>

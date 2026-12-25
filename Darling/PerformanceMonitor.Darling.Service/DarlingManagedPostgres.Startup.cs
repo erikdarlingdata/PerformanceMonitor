@@ -72,24 +72,14 @@ public sealed partial class DarlingManagedPostgres
                24 comfortably covers the 4-wide sweep + command/beacon/alert/analysis seams; Npgsql's
                default idle pruning shrinks the pool between bursts.
 
-               #2819 re-derived this rather than raising it, and 24 is still right — but the arithmetic
-               above was only ever true by accident. Each swept server holds ONE store connection for its
-               whole body, so the sweep's demand is MaxConcurrentSweeps, not 24. Until #2819 the Query Store
-               plan and text fetches each opened another connection per database on top of it.
+               A swept server holds ONE store connection for its whole body. The Query Store plan and text fetches (#2819) and the
+               per-database watermark, state, watched-module and oversized-plan calls (#13142) borrow that connection, so the sweep's
+               demand is its width: 16 at the ClampConcurrentSweeps limit, which leaves 8 for the seams. A call in a per-database loop
+               that leases a second connection doubles that to 32 and starves the pool. A stall probe and a full query-tag buffer's
+               flush still lease their own, briefly and rarely.
 
-               Two different multipliers, and only one of them is what this bound governs. Per database the
-               fetches ACQUIRED three connections (body + plan + text), which is the ~228-per-cycle figure
-               #2819 measured the 673-893ms floor against. But they acquire SEQUENTIALLY — readItem awaits
-               the plan fetch to completion, disposing its connection, before the text fetch starts — so
-               peak CONCURRENT holds per swept server were body + one in-flight fetch = 2. MaxPoolSize
-               bounds concurrency, so 2x the sweep width is the number that had to fit: fine at the 4-wide
-               default (8), over this bound at the 16-wide ClampConcurrentSweeps limit (32). Borrowing puts
-               peak concurrent demand back at the sweep width itself, so even a 16-wide sweep now fits inside
-               24 with the seams — which it demonstrably did not before.
-
-               Raising this number would have been the wrong fix for the same reason it is bounded at all:
-               every pooled connection is a postgres.exe PROCESS, and this store logged 8 "could not reserve
-               shared memory region" retries on 2026-09-03. Fewer acquisitions, not a bigger pool. */
+               Lend the connection rather than raise this number: every pooled connection is a postgres.exe PROCESS, and more of
+               them brings back the "could not reserve shared memory region" retries. */
             MaxPoolSize = maxPoolSize,
         };
         return builder.ConnectionString;

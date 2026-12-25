@@ -225,7 +225,7 @@ public sealed partial class DarlingCollectorRunner
         /* #3392: record the over-cap plans this batch saw. AFTER the rows are stored, deliberately — a write
            that threw never reaches here, so the backlog cannot end up claiming a sighting for a cycle whose
            rows were lost. */
-        await RecordOversizedPlanSightingsAsync(definition, rows, server, collectionTime, cancellationToken);
+        await RecordOversizedPlanSightingsAsync(pgConnection, definition, rows, server, collectionTime, cancellationToken);
 
         /* #5985: the query keys and callers this batch saw, for the tag map. Same placement and reason as above. */
         await RecordQueryTagSightingsAsync(definition, rows, server, cancellationToken);
@@ -385,6 +385,7 @@ public sealed partial class DarlingCollectorRunner
     /// is failure-isolated in <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>, so it never fails a cycle.
     /// </summary>
     private async Task RecordOversizedPlanSightingsAsync<TRow>(
+        NpgsqlConnection pgConnection,
         ICollectorDefinition<TRow> definition,
         List<TRow> rows,
         ServerRuntime server,
@@ -407,7 +408,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         await OversizedPlanBacklogIntake.RecordAsync(
-            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken);
+            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken, pgConnection);
     }
 
     /// <summary>
