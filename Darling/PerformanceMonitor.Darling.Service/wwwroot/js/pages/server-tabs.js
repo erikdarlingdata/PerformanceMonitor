@@ -2450,7 +2450,10 @@ export function queryStoreSeamCaption(seam, data) {
   const today = new Date();
   const sameDay = seam.getFullYear() === today.getFullYear() && seam.getMonth() === today.getMonth() && seam.getDate() === today.getDate();
   const at = sameDay ? time : seam.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + time;
-  const later = (data && Array.isArray(data.trend) ? data.trend : []).filter((p) => p && parseUtc(p.time) >= seam);
+  const points = (data && Array.isArray(data.trend) ? data.trend : []).filter((p) => p);
+  /* A range that starts at or after the seam has no hourly point to describe. */
+  if (!points.some((p) => parseUtc(p.time) < seam)) return null;
+  const later = points.filter((p) => parseUtc(p.time) >= seam);
   const grain = later.every((p) => p.interval_end) ? "Query Store interval" : "collection";
   return "Hourly averages until " + at + ", then one point per " + grain + ". A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
 }

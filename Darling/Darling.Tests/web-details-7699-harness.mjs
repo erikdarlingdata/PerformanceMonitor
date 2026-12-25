@@ -94,6 +94,7 @@ try {
   out.captionEarlier = serverTabs.queryStoreSeamCaption(earlier, reply(earlier, true));
   out.captionCollections = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, false));
   out.captionNone = serverTabs.queryStoreSeamCaption(null);
+  out.captionNoHourly = serverTabs.queryStoreSeamCaption(sameDay, { trend: reply(sameDay, true).trend.slice(1) });
   out.captionToday7 = sameDay.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   process.stdout.write(JSON.stringify(out));
 } finally {

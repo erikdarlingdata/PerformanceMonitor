@@ -106,5 +106,7 @@ public sealed class WebDetails7699HarnessTests
         Assert.StartsWith("Hourly averages until ", earlier, StringComparison.Ordinal);
         Assert.EndsWith($", {time}, then one point per Query Store interval.{CountsTwice}", earlier, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNone").ValueKind);
+        // Every point is an interval: there is no hourly part to name.
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNoHourly").ValueKind);
     }
 }
