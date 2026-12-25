@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, job] = process.argv.slice(-2);
 const [kind, scenario] = job.split(":");
@@ -189,14 +190,7 @@ process.on("unhandledRejection", (e) => { if (process.env.HARNESS_DEBUG) console
 globalThis.setInterval = () => 0;
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-/* One turn of the timers. An idle event loop on Windows waits a 15.6 ms clock tick for a 0 ms timer, so this keeps the loop busy. */
-const turn = () => new Promise((r) => {
-  let fired = false;
-  setTimeout(() => { fired = true; r(); }, 0);
-  const spin = () => { if (!fired) setImmediate(spin); };
-  spin();
-});
-const flush = async () => { for (let i = 0; i < 60; i++) await turn(); };
+const flush = async () => { await turns(60); };
 const button = (text) => all(main).find((n) => n.tag === "button" && n.textContent === text);
 const press = async (text) => { const b = button(text); if (!b) throw new Error("no button " + text + " in: " + main.textContent.slice(0, 400)); b.fire("click"); await flush(); };
 const box = () => all(main).find((n) => ADMIN ? ADMIN.box(n) : n.tag === "input" && /^(View|Notebook|Rule) name$/.test(n.attrs["aria-label"] || ""));

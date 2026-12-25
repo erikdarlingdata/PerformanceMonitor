@@ -4,6 +4,7 @@
    Only the DOM is a stand-in. The fake wrap clamps scrollTop to its content like a browser box does: the content is
    `rowHeight` per body row, the box is `boxHeight` tall. */
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const rowHeight = 30;
 const boxHeight = 300;
@@ -209,7 +210,7 @@ const scenarios = {
       const reply = { ok: true, status: 200, text: async () => JSON.stringify(body) };
       return hold ? new Promise((resolve) => held.push(() => resolve(reply))) : Promise.resolve(reply);
     };
-    const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const flush = async () => { await turns(20); };
     const detailText = () => {
       const found = [];
       const walk = (n) => n.children.forEach((c) => { if (c.tag === "h3" && c.textContent.startsWith("Sweep at")) found.push(c.textContent); walk(c); });
@@ -254,7 +255,7 @@ const scenarios = {
         if (signal) signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
       });
     };
-    const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const flush = async () => { await turns(20); };
     const sigOf = (prefix, n = 0) => calls.filter((c) => c.u.startsWith(prefix))[n].signal;
     const find = (pred, node = page, acc = []) => { if (pred(node)) acc.push(node); node.children.forEach((c) => find(pred, c, acc)); return acc; };
     const pane = () => page.querySelectorAll(".locking-detail")[0];

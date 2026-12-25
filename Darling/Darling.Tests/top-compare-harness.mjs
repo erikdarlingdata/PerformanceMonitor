@@ -13,6 +13,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[2];
 
@@ -135,7 +136,7 @@ async function page(tc) {
   const { slicedTagCard } = await load("pages", "server-tabs", "sql-queries.js");
   v8.setFlagsFromString("--expose-gc");
   const gc = vm.runInNewContext("gc");
-  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+  const flush = async () => { await turns(25); };
 
   const live = new FakeNode("main");
   live.isRoot = true;
@@ -223,7 +224,7 @@ async function slices() {
   const { refreshUnit } = await load("refresh-in-place.js");
   const { rankedCard } = await load("pages", "server-tabs", "shared.js");
   const { slicedTagCard } = await load("pages", "server-tabs", "sql-queries.js");
-  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+  const flush = async () => { await turns(25); };
   const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
   const answer = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -417,7 +418,7 @@ async function pickers() {
   const empty = globalThis.fetch;
   const list = { snapshots: [{ collection_time: "2026-10-21T03:00:00", row_count: 1 }], total_snapshot_times: 1 };
   globalThis.fetch = async (url) => (String(url).includes("snapshots_only=true") ? { status: 200, ok: true, text: async () => JSON.stringify(list) } : empty(url));
-  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+  const flush = async () => { await turns(25); };
   const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
   const has = (n, name) => (" " + n.className + " ").includes(" " + name + " ");
 
