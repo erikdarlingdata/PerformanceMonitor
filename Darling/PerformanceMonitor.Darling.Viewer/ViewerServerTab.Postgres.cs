@@ -978,7 +978,7 @@ public partial class ViewerServerTab
     /// <summary>The empty Instance Signals or Instance Events note of a Google server with no resource name stored (#13213), whose collector
     /// never runs. Null for any other server.</summary>
     internal static PanelNoteText? GoogleResourceNameNote(DarlingServer server, int rowCount, bool events) =>
-        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+        rowCount > 0 || !(server.IsGooglePostgres || server.IsCloudSql) || server.HasGoogleResourceName
             ? null
             : new PanelNoteText(
                 $"No {(events ? "events" : "signals")}: this server's Google resource name is not set.",
@@ -989,7 +989,7 @@ public partial class ViewerServerTab
 
     /// <summary>The empty Instance Cluster note of a Google server with no resource name stored. Null for any other server.</summary>
     internal static PanelNoteText? GoogleInstancesNameNote(DarlingServer server, int rowCount) =>
-        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+        rowCount > 0 || !(server.IsGooglePostgres || server.IsCloudSql) || server.HasGoogleResourceName
             ? null
             : new PanelNoteText(
                 "No instances: this server's Google resource name is not set.",

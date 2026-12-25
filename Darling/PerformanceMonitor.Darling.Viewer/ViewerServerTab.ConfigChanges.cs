@@ -15,7 +15,7 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Configuration Changes inner tab: server-config, database-config and trace-flag drift grids over the window.
+/// The Configuration Changes inner tab: server-config, database-config and trace-flag drift grids over the window, and the Cloud Instance sub-tab.
 /// Config is captured on connect/restart, not on a timer, so the grids' EmptyHint shows the "needs >= 2 captures" state.
 /// </summary>
 public partial class ViewerServerTab : UserControl
@@ -23,7 +23,19 @@ public partial class ViewerServerTab : UserControl
     private async Task LoadConfigChangesAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
+        try
+        {
+            await LoadConfigChangeGridsAsync(startUtc, endUtc, timer);
+        }
+        finally
+        {
+            /* A failed drift read still leaves the cloud sub-tab with its own rows (#13241). */
+            await LoadCloudInstanceAsync(startUtc, endUtc, timer);
+        }
+    }
 
+    private async Task LoadConfigChangeGridsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         /* Six reads start together: the three change histories and the three data-start probes beside them (#4966). */
         using var readFanOut = ViewerReadFanOut.Of(6);
 

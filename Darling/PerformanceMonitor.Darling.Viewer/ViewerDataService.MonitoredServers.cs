@@ -309,7 +309,7 @@ GROUP BY s.server_id";
     /// <summary>Fills <see cref="DarlingServer.HasGoogleResourceName"/> (#13213). A store older than the column and a failed read leave it false.</summary>
     private async Task AttachGoogleResourceNameAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
-        if (!servers.Any(x => x.IsGooglePostgres))
+        if (!servers.Any(x => x.IsGooglePostgres || x.IsCloudSql))
         {
             return;
         }
@@ -1115,7 +1115,7 @@ WHERE server_id = $1";
         }
 
         /* #13213: the store's check is coarser than the shared rules, so a malformed name is refused here. */
-        if (GoogleResourceSettings.Validate(GoogleResourceSettings.Normalize(row.GoogleResourceName), isPostgres: true) is { } googleRefusal)
+        if (GoogleResourceSettings.Validate(GoogleResourceSettings.Normalize(row.GoogleResourceName), row.IsPostgres) is { } googleRefusal)
         {
             throw new ArgumentException(googleRefusal, nameof(row));
         }
