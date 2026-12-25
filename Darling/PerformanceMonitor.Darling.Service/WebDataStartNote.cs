@@ -628,7 +628,7 @@ internal static class WebDataStartNote
         ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null) =>
         MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, serverAddedUtc, cancellationToken));
 
-    /// <summary>The hint of a range nobody watched that ends now (#13245): the collector is not running, which the reader can look into.</summary>
+    /// <summary>The hint of a range nobody watched that ends now (#13245): the collector may be stopped, or its next run is not due yet.</summary>
     internal const string EndsNowHint = "range_ends_now";
 
     private static string MarkEndsNow(string? asOf, string answer)
