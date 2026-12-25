@@ -447,6 +447,12 @@ INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_
 SELECT DISTINCT server_id, database_name, query_id, 'side text of ' || query_id, now()
 FROM collect.query_store_stats
 WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId));
+
+        /* #13160: an automatic ANALYZE that lands partway through this seed leaves statistics from before most of the rows, and the planner then picks a plan
+           several times slower than the right one. */
+        await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
+        await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+        await ExecAsync(connection, "ANALYZE collect.query_store_text", ct);
     }
 
     internal static QueryStoreCollector.Row MemberRow(int d, int q, int qid, int h, DateTime start, DateTime collectedAt, int snap) => new()
