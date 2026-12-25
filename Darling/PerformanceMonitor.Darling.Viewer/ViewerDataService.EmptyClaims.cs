@@ -89,14 +89,61 @@ public sealed partial class ViewerDataService
     /// rows the raw table lost.
     /// </summary>
     internal async Task<string?> EmptyRangeClaimAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken = default)
-    {
-        var verdict = await CollectorWatchReader.JudgeAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken = default) =>
+        (await JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw, cancellationToken)).Sentence;
+
+    /// <summary>The verdict behind <see cref="EmptyRangeClaimAsync"/>.</summary>
+    private Task<WatchVerdict> JudgeEmptyRangeAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
             at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
             onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"),
             heldElsewhere: !readRaw, cancellationToken: cancellationToken);
-        return verdict.Sentence;
+
+    /// <summary>
+    /// #13253: the verdict on a comparison baseline that came back with no rows, and where the data of its source starts.
+    /// <paramref name="dataStart"/> is the read the comparison started (#13201). A source that holds a part of the baseline is judged on
+    /// the runs alone. One that holds none of it is judged as raw rows are, so rows that aged out are named as gone.
+    /// </summary>
+    internal async Task<(WatchVerdict Verdict, DateTime? DataStart)> JudgeEmptyBaselineAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Task<DateTime?>? dataStart, CancellationToken cancellationToken = default)
+    {
+        DateTime? start;
+        try
+        {
+            start = (dataStart is null ? null : await dataStart)
+                ?? await ShortRollupBaselineStartAsync(serverId, collectorName, startUtc, endUtc, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Viewer", $"{collectorName} comparison baseline start read failed: {ex.Message}");
+            return (WatchVerdict.Unknown, null);
+        }
+
+        return (await JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw: !(start < endUtc), cancellationToken), start);
+    }
+
+    /// <summary>#13253: the start for a baseline too short for the comparison's own start read (<see cref="DataWindowFloor.GetForServerAsync(NpgsqlDataSource, IReadOnlyList{DataWindowFloor.Source}, int, DateTime, DateTime, int, CancellationToken)"/>)
+    /// when a rollup answered it, over the rollup's <c>(server_id, bucket)</c> index. Null for any other baseline.</summary>
+    private async Task<DateTime?> ShortRollupBaselineStartAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        if (endUtc - startUtc > DurationTrendRouting.TruncationSlack)
+        {
+            return null;
+        }
+
+        var (window, rawTable) = collectorName switch
+        {
+            "query_stats" => (await PlanQueryStatsComparisonWindowAsync(startUtc, endUtc, cancellationToken), "query_stats"),
+            "procedure_stats" => (await PlanProcedureStatsComparisonWindowAsync(startUtc, endUtc, cancellationToken), "procedure_stats"),
+            _ => (null, ""),
+        };
+        return window is { UsesRollup: true }
+            ? await DataWindowFloor.ReadForServerAsync(_dataSource, BaselineStartSources(window.FromClause!, rawTable), serverId, startUtc, endUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
+            : null;
     }
 
     /// <summary>The time one analysis pass looks back.</summary>

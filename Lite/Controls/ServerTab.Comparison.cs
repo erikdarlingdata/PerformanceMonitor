@@ -105,15 +105,44 @@ public partial class ServerTab : UserControl
             return text;
         }
 
+        return (await JudgeOrUnknownAsync(judge))?.Sentence ?? text;
+    }
+
+    private async Task<WatchVerdict?> JudgeOrUnknownAsync(Func<Task<WatchVerdict?>> judge)
+    {
         try
         {
-            return (await judge())?.Sentence ?? text;
+            return await judge();
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] the watched range read failed: {ex.Message}");
-            return WatchVerdict.Unknown.Sentence ?? text;
+            return WatchVerdict.Unknown;
         }
+    }
+
+    /// <summary>
+    /// #13253: a baseline with no rows says why on the banner, and its rows are NEW only when it was watched and is still stored
+    /// (<see cref="ComparisonBaselineNote.NoteEmpty"/>). Asks nothing when the baseline has rows.
+    /// </summary>
+    private async Task NoteEmptyBaselineAsync(
+        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, DataGrid grid, TextBlock banner,
+        (DateTime From, DateTime To) baseline, Task<DateTime?> dataStart, Func<Task<WatchVerdict?>> judge, Func<bool> superseded)
+    {
+        if (!ComparisonBaselineNote.HasNoBaselineData(items))
+        {
+            return;
+        }
+
+        var verdict = await JudgeOrUnknownAsync(judge) ?? WatchVerdict.Unknown;
+        var heldFrom = ComparisonBaselineNote.HeldFrom(true, baseline, await dataStart, (floor, from) => McpQueryTools.IsWindowTruncated(floor, from));
+        if (superseded())
+        {
+            return;
+        }
+
+        banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, heldFrom is { } start ? DisplayZone.Format(start, GetPickerZone(), BaselineTimeFormat) : null);
+        grid.Items.Refresh();
     }
 
     /// <summary>
@@ -184,8 +213,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStatsComparisonBanner.Text, items);
+        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStatsComparisonBanner.Text, items);
         QueryStatsComparisonGrid.ItemsSource = sorted;
         if (sorted.Count > 0)
         {
@@ -193,6 +221,7 @@ public partial class ServerTab : UserControl
             var start = await dataStart;
             if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
             NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
+            await NoteEmptyBaselineAsync(items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, baselineRange.Value, dataStart, () => JudgeCollectorAsync("query_stats", baselineRange.Value.From, baselineRange.Value.To), () => _loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen));
             return;
         }
 
@@ -200,6 +229,7 @@ public partial class ServerTab : UserControl
         var emptyText = await EmptyComparisonTextAsync("query_stats", () => JudgeCollectorAsync("query_stats", currentStart, currentEnd));
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
         ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, emptyText, hasRows: false);
+        await NoteEmptyBaselineAsync(items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, baselineRange.Value, dataStart, () => JudgeCollectorAsync("query_stats", baselineRange.Value.From, baselineRange.Value.To), () => _loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen));
     }
 
     private void SetProcStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
@@ -242,8 +272,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(ProcStatsComparisonBanner.Text, items);
+        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(ProcStatsComparisonBanner.Text, items);
         ProcStatsComparisonGrid.ItemsSource = sorted;
         if (sorted.Count > 0)
         {
@@ -251,6 +280,7 @@ public partial class ServerTab : UserControl
             var start = await dataStart;
             if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
             NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
+            await NoteEmptyBaselineAsync(items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, baselineRange.Value, dataStart, () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, baselineRange.Value.From, baselineRange.Value.To, overRows: false), () => _loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen));
             return;
         }
 
@@ -258,6 +288,7 @@ public partial class ServerTab : UserControl
         var emptyText = await EmptyComparisonTextAsync("procedure_stats", () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, currentStart, currentEnd, overRows: false));
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
         ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, emptyText, hasRows: false);
+        await NoteEmptyBaselineAsync(items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, baselineRange.Value, dataStart, () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, baselineRange.Value.From, baselineRange.Value.To, overRows: false), () => _loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen));
     }
 
     private void SetQueryStoreComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
@@ -300,8 +331,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
+        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);
         QueryStoreComparisonGrid.ItemsSource = sorted;
         if (sorted.Count > 0)
         {
@@ -309,6 +339,7 @@ public partial class ServerTab : UserControl
             var start = await dataStart;
             if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
             NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+            await NoteEmptyBaselineAsync(items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, baselineRange.Value, dataStart, () => JudgeCollectorAsync("query_store", baselineRange.Value.From, baselineRange.Value.To), () => _loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen));
             return;
         }
 
@@ -316,6 +347,7 @@ public partial class ServerTab : UserControl
         var emptyText = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", currentStart, currentEnd));
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, emptyText, hasRows: false);
+        await NoteEmptyBaselineAsync(items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, baselineRange.Value, dataStart, () => JudgeCollectorAsync("query_store", baselineRange.Value.From, baselineRange.Value.To), () => _loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen));
     }
 
     /// <summary>

@@ -166,6 +166,11 @@ FROM prior";
             var held = QueryWindowRelationOfCollector(collectorName) is { } relation
                 ? await GetQueryWindowFloorAsync(relation, serverId, heldFrom, heldTo, includeAlsoCovered: false)
                 : start;
+            if (range.RowsStored > 0 && QueryGridRelation(collectorName) is { } grid && !await HoldsRowAsync(grid, serverId, heldFrom, heldTo))
+            {
+                held = null;
+            }
+
             range = range with { HeldFromUtc = held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null };
         }
 
@@ -231,6 +236,37 @@ FROM prior";
         var sql = watchSql.Replace(logStart, logStartMark, StringComparison.Ordinal);
         sql = hotRuns ? sql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal) : sql;
         return sql.Replace(logStartMark, hotLogStart ? "(SELECT MIN(collection_time) FROM collection_log)" : logStart, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13253: the relation behind a Queries grid. Its floor has no collector (query_stats, query_store) or counts runs as well
+    /// (procedure_stats), so only its rows show that what the runs stored is still there. Null for any other collector.</summary>
+    private static QueryWindowRelation? QueryGridRelation(string collectorName) => collectorName switch
+    {
+        "query_stats" => QueryWindowRelation.QueryStats,
+        "procedure_stats" => QueryWindowRelation.ProcedureStats,
+        "query_store" => QueryWindowRelation.QueryStoreStats,
+        _ => null,
+    };
+
+    /// <summary>#13253: whether <paramref name="relation"/> holds a row of the server in the range, the hot table first and then the archive view.</summary>
+    private async Task<bool> HoldsRowAsync(QueryWindowRelation relation, int serverId, DateTime fromUtc, DateTime toUtc)
+    {
+        var view = QueryWindowRelationView(relation);
+        using var connection = await OpenConnectionAsync();
+        foreach (var source in new[] { view[2..], view })
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT 1 FROM {source} WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 LIMIT 1";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(toUtc, DateTimeKind.Unspecified) });
+            if (await command.ExecuteScalarAsync() is not null and not DBNull)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The window relation whose rows <paramref name="collectorName"/> stores, or null when no probe covers it.</summary>

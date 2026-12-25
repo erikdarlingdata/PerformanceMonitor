@@ -9,16 +9,17 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Compare grids (Top Queries, Top Procedures, Query Store) say when the baseline period held nothing. A store newer
-/// than the offset ("Yesterday" on a store a few hours old) has no baseline rows, so every row reads NEW with no delta.
+/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part. A row
+/// without a baseline is NEW only when the baseline was watched and is still stored (#13253).
 /// </summary>
 public static class ComparisonBaselineNote
 {
-    /// <summary>Appended to the "Comparing against baseline" banner when the baseline period has no rows.</summary>
+    /// <summary>Added to the "Comparing against baseline" banner when no run collected anything in the baseline period.</summary>
     public const string NoBaselineData = " - no data was collected in that period, so there is nothing to compare against";
 
     /// <summary>#13021: what a comparison grid says with no row in either period, when the current window was watched.</summary>
@@ -42,12 +43,52 @@ public static class ComparisonBaselineNote
     public static bool HasNoBaselineData(IEnumerable<ComparisonItemBase> items) =>
         !items.Any(i => i.BaselineExecutionCount > 0);
 
-    /// <summary>The banner text with the no-data note added when the baseline period held nothing.</summary>
-    public static string Banner(string bannerText, IEnumerable<ComparisonItemBase> items) =>
-        HasNoBaselineData(items) ? bannerText + NoBaselineData : bannerText;
+    /// <summary>#13253: added when an hourly rollup without reads answered a window, so the blank columns have a reason.</summary>
+    public const string NoReads = " - reads are blank, because the hourly history of this range has none";
 
     /// <summary>
-    /// #13201: where the held part of the baseline starts, or null when the baseline is held in full or has no rows (<see cref="Banner"/>
+    /// #13253: the banner text as the rows are bound. With no baseline row at all, no row is NEW until <see cref="NoteEmpty"/> has the
+    /// verdict on the baseline.
+    /// </summary>
+    public static string Bind(string bannerText, IReadOnlyCollection<ComparisonItemBase> items)
+    {
+        SetBaselineUnknown(items, HasNoBaselineData(items));
+        return items.Any(i => i.AvgReads is null || i.BaselineAvgReads is null) ? bannerText + NoReads : bannerText;
+    }
+
+    /// <summary>#13253: the banner note for a baseline with no rows. Marks the rows NEW when <see cref="NewStands"/>.</summary>
+    public static string NoteEmpty(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string? heldFrom = null)
+    {
+        SetBaselineUnknown(items, !NewStands(verdict, heldFrom));
+        return EmptyBaseline(verdict, heldFrom);
+    }
+
+    /// <summary>#13253: a row without a baseline is NEW only when the whole baseline was watched and is still stored.</summary>
+    public static bool NewStands(WatchVerdict verdict, string? heldFrom) => verdict.IsAllClear && heldFrom is null;
+
+    /// <summary>
+    /// #13253: why the baseline has no rows. <paramref name="heldFrom"/> is where the stored rows start inside the baseline, when only a
+    /// part of it is held and <paramref name="verdict"/> comes from the runs alone.
+    /// </summary>
+    public static string EmptyBaseline(WatchVerdict verdict, string? heldFrom) => verdict.Kind switch
+    {
+        WatchKind.AllClear when heldFrom is not null =>
+            $" - baseline data starts at {heldFrom} and has no rows for this comparison, so there is nothing to compare against",
+        WatchKind.AllClear => " - that period was watched and has no rows for this comparison, so there is nothing to compare against",
+        WatchKind.NotWatched or WatchKind.EveryRunFailed => $"{NoBaselineData}. Baseline period: {verdict.Sentence}",
+        _ => $" - this comparison has no baseline rows, so there is nothing to compare against. Baseline period: {verdict.Sentence}",
+    };
+
+    private static void SetBaselineUnknown(IEnumerable<ComparisonItemBase> items, bool unknown)
+    {
+        foreach (var item in items)
+        {
+            item.BaselineUnknown = unknown;
+        }
+    }
+
+    /// <summary>
+    /// #13201: where the held part of the baseline starts, or null when the baseline is held in full or has no rows (<see cref="NoteEmpty"/>
     /// says that, so <paramref name="hasBaselineRows"/> is false). <paramref name="dataStart"/> is the start of the source the comparison read, <paramref name="isTruncated"/> the app's
     /// own rule for a start that is late enough to report.
     /// </summary>
