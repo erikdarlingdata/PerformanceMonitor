@@ -276,6 +276,8 @@ public static class CollectorEngineCapability
             case CollectorTargetEngine.PostgreSql:
                 var isAurora = MonitoredEngineKind.IsAurora(engineKind);
                 var isAzurePostgres = MonitoredEngineKind.IsAzurePostgres(engineKind);
+                var isCloudSqlPostgres = MonitoredEngineKind.IsCloudSqlPostgres(engineKind);
+                var isAlloyDb = MonitoredEngineKind.IsAlloyDb(engineKind);
 
                 foreach (var major in PostgresMajorVersionSweep)
                 {
@@ -296,9 +298,9 @@ public static class CollectorEngineCapability
                                 /* #12056: IsAwsRds is derived from the endpoint host for a PostgreSQL target, and pg_instance_events gates on it
                                    (with IsAurora), so it varies here: the kind "postgres" covers self-hosted and RDS, and a stock server does
                                    not become RDS by a version or a setting but by where it runs, which the kind does not say.
-                                   An Azure kind is the exception (#12297): Azure Database for PostgreSQL is never an RDS endpoint, so it pins
+                                   The Azure and Google kinds are the exception (#12297, #13195): neither is ever an RDS endpoint, so they pin
                                    IsAwsRds false, and the collectors gated on IsAurora || IsAwsRds answer as not collected there. */
-                                foreach (var isAwsRds in isAzurePostgres ? new[] { false } : new[] { false, true })
+                                foreach (var isAwsRds in isAzurePostgres || isCloudSqlPostgres || isAlloyDb ? new[] { false } : new[] { false, true })
                                 {
                                     /* #12299: an Azure server reads Azure Monitor by its resource id, which an operator sets, so the id varies on the
                                        Azure kind and stays unset on every other kind. */
@@ -315,6 +317,8 @@ public static class CollectorEngineCapability
                                             Engine = CollectorTargetEngine.PostgreSql,
                                             IsAurora = isAurora,
                                             IsAzurePostgres = isAzurePostgres,
+                                            IsCloudSqlPostgres = isCloudSqlPostgres,
+                                            IsAlloyDb = isAlloyDb,
                                             IsAwsRds = isAwsRds,
                                             AzureResourceId = azureResourceId,
                                             PostgresMajorVersion = major,

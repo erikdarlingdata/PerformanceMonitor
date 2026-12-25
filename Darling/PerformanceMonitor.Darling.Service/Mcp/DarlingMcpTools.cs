@@ -971,7 +971,7 @@ public sealed class DarlingMcpTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    engine = isAurora ? MonitoredEngineKind.AuroraPostgres : MonitoredEngineKind.IsAzurePostgres(engineKind) ? MonitoredEngineKind.AzurePostgres : MonitoredEngineKind.Postgres,
+                    engine = MonitoredEngineKind.PostgresKindOf(engineKind),
                     total_physical_memory_mb = hostMemoryMb,
                     summary = new
                     {

@@ -38,10 +38,16 @@ public static class MonitoredEngineKind
     /// the read surfaces know it from the registry without a second round-trip. It rides the existing text column, so it needs no store rung.</summary>
     public const string AzurePostgres = "azure-postgres";
 
+    /// <summary>Google Cloud SQL for PostgreSQL, probed at connect from the <c>cloudsql.supported_extensions</c> setting (#13195).</summary>
+    public const string CloudSqlPostgres = "cloudsql-postgres";
+
+    /// <summary>Google AlloyDB for PostgreSQL, probed at connect from the <c>alloydb.supported_extensions</c> setting (#13195).</summary>
+    public const string AlloyDbPostgres = "alloydb-postgres";
+
     /// <summary>Every token the store may hold, for the tests that hold the vocabulary to the writers and
     /// for anything that wants to enumerate rather than switch. NULL — "not known" — is deliberately absent:
     /// it is the absence of a token, not one of them.</summary>
-    public static readonly IReadOnlyList<string> All = new[] { SqlServer, Postgres, AuroraPostgres, AzurePostgres };
+    public static readonly IReadOnlyList<string> All = new[] { SqlServer, Postgres, AuroraPostgres, AzurePostgres, CloudSqlPostgres, AlloyDbPostgres };
 
     /// <summary>
     /// The token for a live target, from the facts the connector probed. Total: every <see cref="CollectorTargetInfo"/> has a
@@ -51,20 +57,25 @@ public static class MonitoredEngineKind
     {
         ArgumentNullException.ThrowIfNull(target);
 
-        return For(target.Engine, target.IsAurora, target.IsAzurePostgres);
+        return For(target.Engine, target.IsAurora, target.IsAzurePostgres, target.IsCloudSqlPostgres, target.IsAlloyDb);
     }
 
     /// <summary>
-    /// The token for the two probed facts that decide it, for a caller without a whole <see cref="CollectorTargetInfo"/>: a
+    /// The token for the probed facts that decide it, for a caller without a whole <see cref="CollectorTargetInfo"/>: a
     /// <c>test_connect</c> result carries <c>engine</c> and <c>isAurora</c> as JSON. <see cref="For(CollectorTargetInfo)"/>
     /// delegates here so the Aurora-versus-stock decision is made in one place.
     /// </summary>
-    public static string For(CollectorTargetEngine engine, bool isAurora, bool isAzurePostgres = false) => engine switch
+    public static string For(
+        CollectorTargetEngine engine, bool isAurora, bool isAzurePostgres = false, bool isCloudSqlPostgres = false, bool isAlloyDb = false) => engine switch
     {
         /* Aurora-ness is a PostgreSQL fact only; the SQL Server side has no such flavour split (RDS for
            SQL Server runs the same T-SQL against the same DMVs, which is why it rides on
            CollectorTargetInfo.IsAwsRds and not on this axis). */
-        CollectorTargetEngine.PostgreSql => isAurora ? AuroraPostgres : isAzurePostgres ? AzurePostgres : Postgres,
+        CollectorTargetEngine.PostgreSql => isAurora ? AuroraPostgres
+            : isAzurePostgres ? AzurePostgres
+            : isAlloyDb ? AlloyDbPostgres
+            : isCloudSqlPostgres ? CloudSqlPostgres
+            : Postgres,
         _ => SqlServer,
     };
 
@@ -75,7 +86,7 @@ public static class MonitoredEngineKind
     public static CollectorTargetEngine? EngineOf(string? engineKind) => Normalize(engineKind) switch
     {
         SqlServer => CollectorTargetEngine.SqlServer,
-        Postgres or AuroraPostgres or AzurePostgres => CollectorTargetEngine.PostgreSql,
+        Postgres or AuroraPostgres or AzurePostgres or CloudSqlPostgres or AlloyDbPostgres => CollectorTargetEngine.PostgreSql,
         _ => null,
     };
 
@@ -109,6 +120,20 @@ public static class MonitoredEngineKind
     public static bool IsAzurePostgres(string? engineKind) =>
         string.Equals(Normalize(engineKind), AzurePostgres, StringComparison.Ordinal);
 
+    /// <summary>True when the store says this target is Google Cloud SQL for PostgreSQL specifically (#13195).</summary>
+    public static bool IsCloudSqlPostgres(string? engineKind) =>
+        string.Equals(Normalize(engineKind), CloudSqlPostgres, StringComparison.Ordinal);
+
+    /// <summary>True when the store says this target is Google AlloyDB for PostgreSQL specifically (#13195).</summary>
+    public static bool IsAlloyDb(string? engineKind) =>
+        string.Equals(Normalize(engineKind), AlloyDbPostgres, StringComparison.Ordinal);
+
+    /// <summary>True when the store says this target is one of Google's two managed PostgreSQL services (#13195).</summary>
+    public static bool IsGooglePostgres(string? engineKind) => IsCloudSqlPostgres(engineKind) || IsAlloyDb(engineKind);
+
+    /// <summary>The stored token of a server already known to be PostgreSQL. An absent or unrecognised token reads as <see cref="Postgres"/>.</summary>
+    public static string PostgresKindOf(string? engineKind) => IsPostgres(engineKind) ? Normalize(engineKind)! : Postgres;
+
     /// <summary>
     /// How the token reads in a sentence an operator sees. One copy, like
     /// <see cref="CollectorEngineCapability.DescribeEngineEdition"/>, so two description tables cannot drift.
@@ -119,6 +144,8 @@ public static class MonitoredEngineKind
         Postgres => "PostgreSQL",
         AuroraPostgres => "Aurora PostgreSQL",
         AzurePostgres => "Azure Database for PostgreSQL",
+        CloudSqlPostgres => "Google Cloud SQL for PostgreSQL",
+        AlloyDbPostgres => "Google AlloyDB for PostgreSQL",
         _ => "an unrecognised engine",
     };
 

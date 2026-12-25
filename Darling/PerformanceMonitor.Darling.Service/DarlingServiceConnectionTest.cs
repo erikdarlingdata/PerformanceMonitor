@@ -252,6 +252,8 @@ public static class DarlingServiceConnectionTest
                 PostgresVersionNum: TryInt(root, "postgresVersionNum"),
                 IsAurora: TryBool(root, "isAurora"),
                 IsAzurePostgres: TryBool(root, "isAzurePostgres"),
+                IsCloudSqlPostgres: TryBool(root, "isCloudSqlPostgres"),
+                IsAlloyDb: TryBool(root, "isAlloyDb"),
                 IsInRecovery: TryBool(root, "isInRecovery"),
                 ConnectedDatabase: TryString(root, "connectedDatabase"),
                 MachineIdentity: TryString(root, "machineIdentity"),

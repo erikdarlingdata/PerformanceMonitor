@@ -101,7 +101,7 @@ GROUP BY source_id, metric_name
     public static async Task<(PgAwsCostAnswer Answer, decimal Monthly)?> ReadIfAwsAsync(
         NpgsqlDataSource dataSource, int serverId, string serverName, string? engineKind, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        if (!MonitoredEngineKind.IsPostgres(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind))
+        if (!MonitoredEngineKind.IsPostgres(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind) || MonitoredEngineKind.IsGooglePostgres(engineKind))
         {
             return null;
         }
