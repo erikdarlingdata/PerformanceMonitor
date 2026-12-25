@@ -14,8 +14,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part. A row
-/// without a baseline is NEW only when the baseline was watched and is still stored (#13253).
+/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part. When no
+/// row has a baseline, the rows are NEW only when the baseline was watched and is still stored (#13253).
 /// </summary>
 public static class ComparisonBaselineNote
 {
@@ -44,7 +44,7 @@ public static class ComparisonBaselineNote
         !items.Any(i => i.BaselineExecutionCount > 0);
 
     /// <summary>#13253: added when an hourly rollup without reads answered a window, so the blank columns have a reason.</summary>
-    public const string NoReads = " - reads are blank, because the hourly history of this range has none";
+    public const string NoReads = " - reads are blank, because part or all of the hourly history read here has none";
 
     /// <summary>
     /// #13253: the banner text as the rows are bound. With no baseline row at all, no row is NEW until <see cref="NoteEmpty"/> has the
@@ -63,7 +63,7 @@ public static class ComparisonBaselineNote
         return EmptyBaseline(verdict, heldFrom);
     }
 
-    /// <summary>#13253: a row without a baseline is NEW only when the whole baseline was watched and is still stored.</summary>
+    /// <summary>#13253: for a baseline with no rows, whether the whole of it was watched and is still stored.</summary>
     public static bool NewStands(WatchVerdict verdict, string? heldFrom) => verdict.IsAllClear && heldFrom is null;
 
     /// <summary>

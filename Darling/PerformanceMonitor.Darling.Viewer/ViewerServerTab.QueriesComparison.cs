@@ -429,7 +429,7 @@ public partial class ViewerServerTab
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);
         /* #13201: a raw start inside the baseline is named by the note NoteBaselineAsync adds, so the banner never names two starts. */
         if (comparison.RawStart?.Invoke() is { } since
-            && ComparisonBaselineNote.HeldFrom(!ComparisonBaselineNote.HasNoBaselineData(items), (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)
+            && ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)
         {
             QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
         }
