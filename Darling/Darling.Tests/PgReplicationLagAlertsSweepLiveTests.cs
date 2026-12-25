@@ -275,7 +275,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             /* The standby streamed until twelve minutes ago and has no row since, while the collector kept running. */
-            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-40), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
             await h.ClockAsync(now.AddMinutes(-9));
@@ -291,6 +291,26 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
             await h.ObserveAsync(now.AddMinutes(-2), 0, 1_000);
             await h.ObserveAsync(now.AddMinutes(-1), 0, 1_000);
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    /// <summary>An AlloyDB update runs a second node for about two minutes and then removes it.</summary>
+    [Fact]
+    public async Task Lag_AStandbySeenForTwoMinutesOnly_IsNotMissedWhenItGoes()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
+            for (var minute = -9; minute <= -5; minute++)
+            {
+                await h.ClockAsync(now.AddMinutes(minute));
+                await h.Sweep();
+            }
+
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
         });
     }
 
@@ -326,7 +346,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             /* The standby streamed until twelve minutes ago. The other collector ticks every minute and the replication collector has stopped: the standby is not missing, nothing was read. */
-            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-40), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
             for (var minute = -9; minute <= -1; minute++)
