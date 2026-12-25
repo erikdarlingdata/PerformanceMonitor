@@ -933,9 +933,6 @@ public sealed class ServerSummaryItem
     /// <summary>Whether an Azure resource id is stored for this server (#12299): without one the Azure Monitor read cannot run.</summary>
     public bool HasAzureResourceId { get; set; }
 
-    /// <summary>Whether the store says this target is Cloud SQL or AlloyDB (#13213), stamped from the registry row like <see cref="IsAurora"/>.</summary>
-    public bool IsGooglePostgres { get; set; }
-
     /// <summary>Whether a Google resource name is stored for this server (#13213): without one the Google Cloud Monitoring read cannot run.</summary>
     public bool HasGoogleResourceName { get; set; }
 
