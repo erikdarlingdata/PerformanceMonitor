@@ -1522,19 +1522,9 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
 
     private static async Task<NpgsqlConnection> OpenStoreAsync(ScratchPostgres scratch, CancellationToken ct)
     {
-        /* #10634 review: a skip or a throw in the setup below returns no connection for the caller's await using to close, so the
-           setup closes it itself. */
         var connection = new NpgsqlConnection(scratch.ConnectionString);
-        try
-        {
-            await connection.OpenAsync(ct);
-            return connection;
-        }
-        catch
-        {
-            await connection.DisposeAsync();
-            throw;
-        }
+        await connection.OpenAsync(ct);
+        return connection;
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
