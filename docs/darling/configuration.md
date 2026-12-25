@@ -253,8 +253,11 @@ Give the account these roles on the project:
 
 - `roles/monitoring.viewer`, for CPU, memory, storage, I/O and connections.
 - `roles/cloudsql.viewer` for Cloud SQL or `roles/alloydb.viewer` for AlloyDB, for the events.
+- `roles/logging.viewer`, for the server log: deadlocks, log events and plans. The access scope is `https://www.googleapis.com/auth/logging.read`.
 
-Turn on these APIs in the project: Cloud Monitoring, and Cloud SQL Admin or AlloyDB.
+Turn on these APIs in the project: Cloud Monitoring, Cloud Logging, and Cloud SQL Admin or AlloyDB.
+
+Google allows 60 log reads a minute for a project. For each server, Darling uses 2 every 5 minutes and 1 more every hour.
 
 Google bills reads of Cloud Monitoring by the number of time series returned, and gives a free amount each month. See [Google's prices](https://cloud.google.com/products/observability/pricing).
 

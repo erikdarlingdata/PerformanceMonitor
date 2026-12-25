@@ -405,6 +405,17 @@ public static class PgPlanLogParser
             PlanJson: json);
     }
 
+    /// <summary>The <c>Query Identifier</c> in a parsed plan's root, which <c>auto_explain.log_verbose = on</c> writes, or null.</summary>
+    internal static long? QueryIdOf(string planJson)
+    {
+        using var document = JsonDocument.Parse(planJson, s_planDocument);
+        return document.RootElement.TryGetProperty("Query Identifier", out var id)
+            && id.ValueKind == JsonValueKind.Number
+            && id.TryGetInt64(out var value)
+                ? value
+                : null;
+    }
+
     /// <summary>Strips values from a plan tree in place. See the type header for the asymmetry.</summary>
     internal static void Redact(JsonObject node)
     {

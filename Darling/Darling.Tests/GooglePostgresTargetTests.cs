@@ -138,26 +138,72 @@ public sealed class GooglePostgresTargetTests
         Assert.DoesNotContain("shared_preload_libraries", text, StringComparison.Ordinal);
     }
 
-    /// <summary>Plan capture readiness reports the server log as the platform's limit, not as setup work.</summary>
-    [Fact]
-    public async Task PlanCaptureReadiness_ReportsTheLogAsAnEngineLimit()
+    /// <summary>#13228: the log comes from Cloud Logging, so the log row needs only the resource name, and is never an engine limit.</summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(" ", false)]
+    [InlineData("projects/my-project/instances/orders", true)]
+    public async Task PlanCaptureReadiness_TheLogRowNeedsTheResourceName(string? name, bool met)
+    {
+        var (satisfied, observed, detail) = (await ReadinessAsync(name, []))["log_capture"];
+
+        Assert.Equal(met, satisfied);
+        Assert.False(DarlingPgPlanCaptureReadinessReader.IsEngineLimitRow("log_capture", satisfied, detail));
+        Assert.Equal(!met, detail.Contains("googleResourceName", StringComparison.Ordinal));
+        Assert.DoesNotContain("my-project", observed + detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13228: the query id comes from the plan, so log_verbose and a computed id decide, never the prefix or csvlog.</summary>
+    [Theory]
+    [InlineData("on", "on", "auto_explain", true, null)]
+    [InlineData("on", "auto", "auto_explain,pg_stat_statements", true, null)]
+    [InlineData("on", "auto", "auto_explain", false, "compute_query_id")]
+    [InlineData("on", "regress", "auto_explain,pg_stat_statements", false, "compute_query_id")]
+    [InlineData("off", "on", "auto_explain", false, "auto_explain.log_verbose")]
+    [InlineData("on", "on", "pg_stat_statements", false, "library_loaded")]
+    public async Task PlanCaptureReadiness_AttributionIsJudgedByThePlansOwnQueryId(string verbose, string compute, string preload, bool met, string? step)
+    {
+        var facets = await ReadinessAsync("projects/my-project/instances/orders", new()
+        {
+            ["auto_explain.log_verbose"] = verbose, ["compute_query_id"] = compute, ["shared_preload_libraries"] = preload,
+            ["session_preload_libraries"] = "", ["server_version_num"] = "170000", ["log_destination"] = "stderr,csvlog",
+            ["log_line_prefix"] = "%m [%p]: [%l-1] db=%d,user=%u,host=%h ", ["auto_explain.log_format"] = "text",
+        });
+        var (satisfied, _, detail) = facets["plan_attribution"];
+
+        Assert.Equal(met, satisfied);
+        Assert.DoesNotContain("%Q", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("csvlog", detail, StringComparison.Ordinal);
+        Assert.Contains(step ?? "pg_stat_statements", detail, StringComparison.Ordinal);
+        Assert.True(facets["log_line_prefix_readable"].Satisfied);
+        Assert.False(facets["plan_text_setting"].Satisfied);
+        Assert.All(facets.Values, f => Assert.DoesNotContain("ALTER SYSTEM SET", f.Detail, StringComparison.Ordinal));
+    }
+
+    private static async Task<Dictionary<string, (bool Satisfied, string Observed, string Detail)>> ReadinessAsync(string? resourceName, Dictionary<string, string> settings)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var connection = await OpenAsync(ct);
-        await using var command = new NpgsqlCommand(
-            PgPlanCaptureReadinessCollector.Instance.BuildQuery(Context(new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsCloudSqlPostgres = true })).Text,
-            connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var limits = new List<bool>();
-        while (await reader.ReadAsync(ct))
+        var text = PgPlanCaptureReadinessCollector.Instance.BuildQuery(Context(new CollectorTargetInfo
         {
-            if (reader.GetString(0) == "log_capture")
-            {
-                limits.Add(DarlingPgPlanCaptureReadinessReader.IsEngineLimitRow("log_capture", reader.GetBoolean(1), reader.GetString(3)));
-            }
+            Engine = CollectorTargetEngine.PostgreSql, IsCloudSqlPostgres = true, GoogleResourceName = resourceName,
+        })).Text;
+        foreach (var (setting, value) in settings)
+        {
+            var read = $"current_setting('{setting}', true)";
+            Assert.Contains(read, text, StringComparison.Ordinal);
+            text = text.Replace(read, $"'{value}'::text", StringComparison.Ordinal);
         }
 
-        Assert.True(Assert.Single(limits));
+        await using var command = new NpgsqlCommand(text, connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var facets = new Dictionary<string, (bool, string, string)>();
+        while (await reader.ReadAsync(ct))
+        {
+            facets[reader.GetString(0)] = (reader.GetBoolean(1), reader.GetString(2), reader.GetString(3));
+        }
+
+        return facets;
     }
 
     /// <summary>On AlloyDB the platform's own loopback sender is no standby. A real standby stays, by name or by address, and other engines keep every row.</summary>

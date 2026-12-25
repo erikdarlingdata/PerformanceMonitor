@@ -1916,8 +1916,8 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
     /// <param name="engineLimited">#8912: unmet facets no setting can meet (plan_attribution on Aurora before PostgreSQL 14,
-    /// log_capture on Azure and Google Cloud), named separately from the unmet list.</param>
-    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is in Google Cloud Logging.</param>
+    /// log_capture on Azure), named separately from the unmet list.</param>
+    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is read from Google Cloud Logging.</param>
     internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false)
     {
         if (facets.Count == 0)
@@ -1930,7 +1930,7 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? (isGoogle ? "Google Cloud" : "Azure Database for PostgreSQL") + " does not let SQL read the server log. No setting or grant changes that."
+            ? "Azure Database for PostgreSQL does not let SQL read the server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
             ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
@@ -1948,7 +1948,16 @@ public partial class ViewerServerTab
                 "Every precondition for auto_explain capture is satisfied on this server, and a captured plan carries "
                 + "the query id that joins it back to pg_stat_statements. That means plans CAN be captured, not that "
                 + "this product is reading them, which is a separate thing: auto_explain writes to the server log, "
-                + "which a SQL connection cannot read.");
+                + (isGoogle ? "which Darling reads from Google Cloud Logging." : "which a SQL connection cannot read."));
+        }
+
+        if (isGoogle)
+        {
+            return new PanelNoteText(
+                "Plan capture is not ready on this server. Not met: " + string.Join(", ", unmet) + ".",
+                "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
+                + "Read the rows in order. Each names the database flag to set. Darling reads the log from Google Cloud Logging, "
+                + "which needs the server's Google resource name.");
         }
 
         return new PanelNoteText(
