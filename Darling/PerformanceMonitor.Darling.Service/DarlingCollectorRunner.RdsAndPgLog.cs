@@ -1538,7 +1538,7 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
                 && !await PgSettingExistsAsync(targetConnection, setting, cancellationToken))
             {
                 throw new PostgresException(
-                    $"extension \"{dependency.ExtensionName}\"{ExtensionNotLoadedTail}",
+                    $"extension \"{dependency.ExtensionName}\"{CollectorRuntimePrecondition.LibraryNotLoadedText}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
         }
@@ -1562,14 +1562,12 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private const string ExtensionNotLoadedTail = " is created, but its library is not loaded at server start";
-
     /// <summary>#13230: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for an
     /// extension that is created while its library is not loaded.</summary>
     internal static bool IsExtensionNotLoaded(PostgresException ex) =>
         ex.SqlState == PostgresErrorCodes.UndefinedTable
         && ex.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
-        && ex.MessageText.EndsWith(ExtensionNotLoadedTail, StringComparison.Ordinal);
+        && ex.MessageText.EndsWith(CollectorRuntimePrecondition.LibraryNotLoadedText, StringComparison.Ordinal);
 
     private const string ExtensionNotCreatedTail = " is not created in this database";
 

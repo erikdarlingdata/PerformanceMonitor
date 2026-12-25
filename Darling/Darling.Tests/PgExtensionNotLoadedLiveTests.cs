@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -73,6 +74,13 @@ public sealed class PgExtensionNotLoadedLiveTests
         var (status, stock) = DarlingWorker.PostgresFaultOutcome(fault, name, scratch.DatabaseName);
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
         Assert.Contains("shared_preload_libraries", stock, StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE EXTENSION pg_qualstats", stock, StringComparison.Ordinal);
+
+        /* The tool's answer and the web page's hint are built from the stored text, and must not say that the extension is missing. */
+        var answer = CollectorRuntimePrecondition.CollectionOutcomeMessage("srv", name, status, stock, DateTime.UtcNow);
+        Assert.DoesNotContain("not installed", answer, StringComparison.Ordinal);
+        var hints = JsonSerializer.SerializeToElement(CollectorRuntimePrecondition.StructuredReason(name, status, answer));
+        Assert.Equal("extension_not_loaded", hints.GetProperty("reason").GetString());
 
         var (googleStatus, google) = DarlingWorker.PostgresFaultOutcome(fault, name, scratch.DatabaseName, isCloudSqlPostgres: true);
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, googleStatus);

@@ -1507,7 +1507,8 @@ public partial class ViewerServerTab
                 "No predicate statistics were collected for this server in this window.",
                 "No predicate statistics for this server in this window. pg_qualstats is created PER "
                 + "DATABASE, so it may be installed in one database and not another - the Extensions "
-                + "panel says which. Note also that its sample_rate defaults to 1/max_connections, so a "
+                + "panel says which. It also needs its library in shared_preload_libraries and a restart, on a "
+                + "read replica too. Note also that its sample_rate defaults to 1/max_connections, so a "
                 + "lightly-used database can genuinely record nothing.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText(PgDisplay.PredicateStatsSummary(rows.Count, sampled) + " - these counts are a "
               + "SAMPLE, so a small number means the sampler fired rarely rather than the predicate "
