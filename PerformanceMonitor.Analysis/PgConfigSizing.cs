@@ -250,7 +250,7 @@ public static class PgConfigSizing
         mb >= 1024 ? (mb / 1024).ToString("0.#", CultureInfo.InvariantCulture) + " GB" : $"{N(mb)} MB";
 
     private static double RoundDown(double mb) =>
-        mb >= 8192 ? Math.Floor(mb / 1024) * 1024 : mb >= 1024 ? Math.Floor(mb / 256) * 256 : Math.Floor(mb / 64) * 64;
+        mb >= 1024 ? Math.Floor(mb / 1024) * 1024 : Math.Floor(mb / 64) * 64;
 
     private static string Size(double mb) =>
         mb >= 1024 && mb % 1024 == 0 ? $"{N(mb / 1024)} GB" : $"{N(mb)} MB";
