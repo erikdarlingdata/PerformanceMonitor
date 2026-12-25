@@ -232,7 +232,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                 Assert.Equal(old.ExecutionCount, row.ExecutionCount);
                 Assert.Equal(old.AvgDurationMs, row.AvgDurationMs, 6);
                 Assert.Equal(old.AvgCpuMs, row.AvgCpuMs, 6);
-                Assert.Equal(old.AvgReads!.Value, row.AvgReads!.Value, 6);
+                Assert.Equal(Convert.ToDouble(old.AvgReads), Convert.ToDouble(row.AvgReads), 6);
                 currentMatched++;
             }
 
