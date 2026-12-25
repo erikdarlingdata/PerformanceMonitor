@@ -374,6 +374,10 @@ public sealed class PgCompareWebBehaviourTests
             Assert.Equal(0, q.GetProperty("warns").GetInt32());
         });
 
+        Assert.Contains("No database activity was recorded in either period", r.GetProperty("settled").GetProperty("text").GetString());
+        Assert.All(r.GetProperty("resets").EnumerateArray(), x => Assert.DoesNotContain("No database activity", x.GetProperty("text").GetString()));
+        Assert.Contains("No changed plan", r.GetProperty("samePlan").GetProperty("text").GetString());
+
         var careful = r.GetProperty("careful").EnumerateArray().ToArray();
         Assert.All(careful, c =>
         {
@@ -407,6 +411,37 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("Both periods: ", text["vacuum"]);
         Assert.DoesNotContain("not watched in full", text["config"]);
     }
+
+    /// <summary>#13244: every section beside a period without an answer. The server was added between the periods, so the web read answers the
+    /// earlier one with that date and hands the later one's rows on.</summary>
+    [Fact]
+    public async Task EverySection_IsDrawn_WhenEitherPeriodHasNoAnswer()
+    {
+        var added = new DateTime(2026, 3, 10, 11, 30, 0, DateTimeKind.Utc);
+        var own = JsonSerializer.Serialize(new { status = "unavailable", message = "Nothing was read. " + new string('x', 200) });
+        Dictionary<string, (string None, string Rows)> replies = [];
+        foreach (var read in Strings(Run("reads").GetProperty("reads")))
+        {
+            var rows = JsonSerializer.Serialize(new Dictionary<string, string?> { ["server"] = "pg", ["status"] = WebDataStartNote.RowStatusByRead[read!] ?? "ok" });
+            replies[read!] = (
+                await WebDataStartNote.AddAsync(null!, read!, "pg", 1, "2026-03-10T11:00:00Z", own, null, TestContext.Current.CancellationToken, added),
+                await WebDataStartNote.AddAsync(null!, read!, "pg", 1, "2026-03-10T12:00:00Z", rows, null, TestContext.Current.CancellationToken, added));
+        }
+
+        var earlierMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.Rows)));
+        var laterMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.Rows, r.Value.None)));
+        var bothMissing = RunServed(replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.None)));
+
+        Assert.Equal(replies.Count, earlierMissing.Count);
+        Assert.All(earlierMissing.Concat(laterMissing).Concat(bothMissing), s => Assert.DoesNotContain("This section failed", s.Value));
+        Assert.Contains("Earlier period: This server was added", earlierMissing["writes"]);
+        Assert.Contains("Later period: This server was added", laterMissing["writes"]);
+        Assert.Contains("Both periods: This server was added", bothMissing["writes"]);
+    }
+
+    /// <summary>#13244: the coverage field describes the read, so the custom view editor makes no tile of it.</summary>
+    [Fact]
+    public void TheCoverageField_IsNoStatTile() => Assert.Equal(new[] { "total" }, Strings(Run("editorKeys").GetProperty("keys")));
 
     [Fact]
     public void TheEndBox_RedrawsOnLeaveOrEnter_OnlyWithANewValue()

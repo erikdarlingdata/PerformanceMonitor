@@ -251,6 +251,7 @@ public sealed class WebDataStartNoteLiveTests
     [Theory]
     [InlineData("held", true)]
     [InlineData("cut", false)]
+    [InlineData("late", false)]
     [InlineData("failed", false)]
     [InlineData("short", false)]
     public async Task TwoPeriodsOfZeroes_AreQuietOnThePage_OnlyWhenTheirStartWasChecked_AgainstDevPostgres(string state, bool quiet)
@@ -259,8 +260,9 @@ public sealed class WebDataStartNoteLiveTests
         await using var store = await Store.CreateAsync(ct);
         const int id = -496770;
         const string name = "web-data-start-compare";
-        var firstRow = state == "cut" ? store.End.AddHours(-9) : store.End.AddDays(-8);
-        var added = state == "cut" ? firstRow : store.End.AddDays(-30);
+        /* "late": an hour into the earlier period, which is too little for a note and too much for a proof. */
+        var firstRow = state switch { "cut" => store.End.AddHours(-9), "late" => store.End.AddHours(-11), _ => store.End.AddDays(-8) };
+        var added = state is "cut" or "late" ? firstRow : store.End.AddDays(-30);
         await store.SeedTableAsync("pg_io_stats", id, name, added, firstRow, ct);
         await store.SeedTableAsync("pg_write_stats", id, name, added, firstRow, ct);
         foreach (var sql in new[]

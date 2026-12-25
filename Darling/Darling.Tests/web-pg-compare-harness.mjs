@@ -151,6 +151,12 @@ if (scenario === "periods") {
   const ran = (autovacuum) => held({ workers: { autovacuum }, window: { samples: 60, unreadable_samples: 0, peak_workers: 2, saturated_share: 0, longest_runs: [] } });
   out.off = { both: show("vacuum", off, off), later: show("vacuum", ran("on"), off), earlierRows: show("vacuum", ran("off"), ran("on")), on: show("vacuum", ran("on"), idle) };
   out.quiet = [show("io", held(hitsOnly), held(hitsOnly)), show("vacuum", idle, idle)];
+  const resetZero = held({ databases: [{ xact_commit: 0, xact_rollback: 0, counters_were_reset: true }] });
+  const settled = held({ databases: [{ xact_commit: 0, xact_rollback: 0 }] });
+  out.resets = [show("activity", resetZero, settled), show("activity", settled, resetZero)];
+  out.settled = show("activity", settled, settled);
+  const samePlan = good({ plans: [{ queryid: "1", plan_hash: "a", query_text: "select 1", total_duration_ms: 5 }] });
+  out.samePlan = show("plans", samePlan, samePlan);
   out.careful = [
     show("io", held(hitsOnly), good({ ...hitsOnly, window_truncated: true })),
     show("io", held(hitsOnly), good(hitsOnly)),
@@ -159,6 +165,11 @@ if (scenario === "periods") {
     show("vacuum", blind, blind),
     show("vacuum", reply("No sample." + long, "not_watched", "unavailable"), idle),
   ];
+} else if (scenario === "reads") {
+  out.reads = [...model.SECTIONS, model.CONFIG_SECTION].map((s) => s.read);
+} else if (scenario === "editorKeys") {
+  const derive = await import(pathToFileURL(root + "/derive.js").href);
+  out.keys = derive.deriveStats({ total: 1, range_start_held: true }).map((s) => s.key);
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
