@@ -1148,7 +1148,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         var (status, explanation) = DarlingWorker.PostgresFaultOutcome(
-            pg, collector, CollectorFaultDatabase.For(pg, server.ConnectedDatabase), server.PgStatStatementsExtension, server.Target.IsAurora, server.Target.IsAzurePostgres, server.Target.IsAwsRds);
+            pg, collector, CollectorFaultDatabase.For(pg, server.ConnectedDatabase), server.PgStatStatementsExtension, server.Target.IsAurora, server.Target.IsAzurePostgres, server.Target.IsAwsRds, server.Target.IsCloudSqlPostgres, server.Target.IsAlloyDb);
         return status is "ERROR" or "YIELDED" ? null : $"{status}|{pg.SqlState}|{explanation}";
     }
 

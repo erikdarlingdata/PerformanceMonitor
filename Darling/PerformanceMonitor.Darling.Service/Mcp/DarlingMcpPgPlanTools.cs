@@ -688,7 +688,7 @@ public sealed class DarlingMcpPgPlanTools
                  + "facet is actually in, including, on Aurora/RDS, whether the change needs a custom "
                  + "cluster parameter group and a writer reboot rather than a SET. This is readiness only "
                  + "and never a claim that a plan was captured; get_pg_plans is that read. A facet with engine_limit true is a limit "
-                 + "of the engine (plan_attribution on Aurora before PostgreSQL 14, where log_line_prefix cannot carry %Q and the csvlog has no query id, and log_capture on Azure Database for PostgreSQL, where SQL cannot read the server log), "
+                 + "of the engine (plan_attribution on Aurora before PostgreSQL 14, where log_line_prefix cannot carry %Q and the csvlog has no query id, and log_capture on Azure Database for PostgreSQL, Cloud SQL and AlloyDB, where SQL cannot read the server log), "
                  + "not a setting to change: it is listed in engine_limited_facets and left out of unsatisfied_facets. On Aurora PostgreSQL 14 or later "
                  + "it is an ordinary unmet facet and its detail says to set log_destination to csvlog. estimated_plans says whether the service also "
                  + "stores estimated plans (EXPLAIN GENERIC_PLAN, PostgreSQL 16 or later) for the top statements that have no captured plan: offered, the "
