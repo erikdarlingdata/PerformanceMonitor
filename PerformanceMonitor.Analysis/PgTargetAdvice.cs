@@ -22,6 +22,10 @@ namespace PerformanceMonitor.Analysis;
 /// </remarks>
 public static partial class PgTargetAdvice
 {
+    /// <summary>Where a managed service changes a setting, in each provider's own word (#13195). It completes "change it ...".</summary>
+    public const string ManagedSettings =
+        "in the service's own settings (a parameter group on AWS, a server parameter on Azure, a database flag on Google Cloud)";
+
     /// <summary>Whether <paramref name="rootFactKey"/> belongs to the PostgreSQL-target vocabulary.</summary>
     public static bool IsPgKey(string? rootFactKey) => PgTargetFactKeys.IsPgKey(rootFactKey);
 

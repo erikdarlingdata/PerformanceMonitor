@@ -1013,6 +1013,8 @@ WHERE status = 'in_progress'
                 postgresVersionNum = probe.PostgresVersionNum,
                 isAurora = probe.IsAurora,
                 isAzurePostgres = probe.IsAzurePostgres,
+                isCloudSqlPostgres = probe.IsCloudSqlPostgres,
+                isAlloyDb = probe.IsAlloyDb,
                 isInRecovery = probe.IsInRecovery,
                 facts = DarlingServerConnector.DescribeProbeFacts(probe),
                 /* #6476: what the command line needs to register a server from a service-side test (the same two facts add_servers compares). */

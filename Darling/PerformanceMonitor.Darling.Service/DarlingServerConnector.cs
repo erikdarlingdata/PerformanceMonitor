@@ -432,6 +432,34 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
+    /// #13195: whether the server defines the setting that only Google Cloud SQL, or only Google AlloyDB, defines. <c>version()</c>
+    /// names neither. An unknown name answers NULL, as in <see cref="PostgresAzureProbeQueryText"/>.
+    /// </summary>
+    internal const string PostgresGoogleProbeQueryText =
+        "SELECT pg_catalog.current_setting('cloudsql.supported_extensions', true) IS NOT NULL, "
+        + "pg_catalog.current_setting('alloydb.supported_extensions', true) IS NOT NULL";
+
+    /// <summary>
+    /// Runs <see cref="PostgresGoogleProbeQueryText"/>. Fails closed to neither on any error but cancellation, as
+    /// <see cref="ProbeAzurePostgresAsync"/> does.
+    /// </summary>
+    internal static async Task<(bool IsCloudSqlPostgres, bool IsAlloyDb)> ProbeGooglePostgresAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(PerformanceMonitor.Collectors.PgOwnStatement.Mark(PostgresGoogleProbeQueryText), connection) { CommandTimeout = 15 };
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken) ? (reader.GetBoolean(0), reader.GetBoolean(1)) : (false, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug(ex, "Google PostgreSQL probe did not succeed; treating the target as neither Cloud SQL nor AlloyDB (#13195)");
+            return (false, false);
+        }
+    }
+
+    /// <summary>
     /// #6143: the quoted schema to call an Aurora built-in by, from <see cref="DarlingCollectorRunner.PgExtensionSchemasSql"/> and
     /// <see cref="CollectorContext.ChoosePgFunctionSchemas"/>: pg_catalog, or for the function the pg_stat_statements extension ships
     /// and only as a member of it, the extension's schema. Never any other schema.
@@ -648,6 +676,9 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
 
         var isAurora = await ProbeAuroraAsync(connection, cancellationToken, logger);
         var isAzurePostgres = await ProbeAzurePostgresAsync(connection, cancellationToken, logger);
+        var (isCloudSqlPostgres, isAlloyDb) = isAurora || isAzurePostgres
+            ? (false, false)
+            : await ProbeGooglePostgresAsync(connection, cancellationToken, logger);
 
         /* #6339: which cluster this is, for the add and edit tools' same-machine check. After the facts the collectors depend on,
            and on its own statement, so a role that may not read it costs nothing but the identity. */
@@ -659,8 +690,8 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         var hasWaitSampling = await ProbeWaitSamplingExtensionAsync(connection, cancellationToken, logger);
 
         logger?.LogInformation(
-            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
-            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres,
+            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, Cloud SQL: {CloudSql}, AlloyDB: {AlloyDb}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
+            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres, isCloudSqlPostgres, isAlloyDb,
             hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent (service_sampled tier)",
             statementsExtension.ExtensionVersion is { } extversion
                 ? "extension " + extversion
@@ -682,6 +713,8 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 PostgresVersionNum = versionNum,
                 IsAurora = isAurora,
                 IsAzurePostgres = isAzurePostgres,
+                IsCloudSqlPostgres = isCloudSqlPostgres,
+                IsAlloyDb = isAlloyDb,
                 /* V390 (#12299): the stored resource id, which turns the Azure Monitor read on for this server. */
                 AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
                 PgBouncerAddresses = Targets.PgBouncerSettings.Normalize(config.PgBouncer),
@@ -831,6 +864,8 @@ FROM pg_catalog.pg_control_system() AS s";
                 PostgresVersionNum: runtime.Target.PostgresVersionNum,
                 IsAurora: runtime.Target.IsAurora,
                 IsAzurePostgres: runtime.Target.IsAzurePostgres,
+                IsCloudSqlPostgres: runtime.Target.IsCloudSqlPostgres,
+                IsAlloyDb: runtime.Target.IsAlloyDb,
                 IsInRecovery: runtime.Target.IsInRecovery,
                 HasPgWaitSamplingExtension: runtime.Target.HasPgWaitSamplingExtension,
                 QueryStoreReplica: replicaHost,
@@ -1266,6 +1301,9 @@ public sealed record ConnectionProbeResult(
     string? QueryStoreReplicaErrorKind = null,
     /* #12297: Azure Database for PostgreSQL, probed at connect, so test_connect and the registry stamp the same engine kind. Trailing and defaulted, like the fields above. */
     bool IsAzurePostgres = false,
+    /* #13195: Google Cloud SQL and AlloyDB for PostgreSQL, for the same reason. */
+    bool IsCloudSqlPostgres = false,
+    bool IsAlloyDb = false,
     /* The target the connect built. It holds the settings some collectors need besides the engine (an Azure resource id, PgBouncer and Patroni
        addresses, an RDS endpoint). Null for a failure and for a result built without one. Never write it to an answer: it names addresses. */
     CollectorTargetInfo? GateTarget = null,
@@ -1289,6 +1327,8 @@ public sealed record ConnectionProbeResult(
         PostgresVersionNum = PostgresVersionNum,
         IsAurora = IsAurora,
         IsAzurePostgres = IsAzurePostgres,
+        IsCloudSqlPostgres = IsCloudSqlPostgres,
+        IsAlloyDb = IsAlloyDb,
         IsInRecovery = IsInRecovery,
         HasPgWaitSamplingExtension = HasPgWaitSamplingExtension,
     };

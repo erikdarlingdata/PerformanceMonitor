@@ -209,7 +209,7 @@ public static partial class PgTargetAdvice
 
         if (autovacuumOff)
         {
-            rem.Append("Turn autovacuum back on (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it in your provider's parameter group or server parameters, which applies it); until it is, run VACUUM (ANALYZE) on this table by hand. ");
+            rem.Append("Turn autovacuum back on (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it " + ManagedSettings + ", which applies it); until it is, run VACUUM (ANALYZE) on this table by hand. ");
         }
         else if (disabled)
         {
@@ -568,7 +568,7 @@ public static partial class PgTargetAdvice
             "refuses to let that one be disabled). A convention check on its own; when PG_AUTOVACUUM_BACKLOG " +
             "co-fires the consequence is measured.",
         Remediation:
-            "Turn it back on: autovacuum = on in postgresql.conf and SELECT pg_reload_conf(); (no restart), or on a managed service, set it in your provider's parameter group or server parameters, which applies it. If it was " +
+            "Turn it back on: autovacuum = on in postgresql.conf and SELECT pg_reload_conf(); (no restart), or on a managed service, set it " + ManagedSettings + ", which applies it. If it was " +
             "switched off because a run hurt a workload, the answer is per-table cost settings or a lower scale factor " +
             "on that table, never the global switch. Counter-objective: autovacuum's I/O returns.");
 
@@ -728,7 +728,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         if (serverOff)
-            rem.Append("Turn autovacuum back on server-wide first (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it in your provider's parameter group or server parameters, which applies it); the per-table reloption below only matters once the launcher runs. ");
+            rem.Append("Turn autovacuum back on server-wide first (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it " + ManagedSettings + ", which applies it); the per-table reloption below only matters once the launcher runs. ");
         rem.Append($"Two levers, each with its cost. (1) Re-enable autovacuum on this table: ALTER TABLE {table} SET (autovacuum_enabled = true);, no restart; the launcher picks it up at its next autovacuum_naptime pass and will vacuum it at once because it is already past its line. Counter-objective: the autovacuum I/O whoever disabled it was avoiding returns to this table; if a run was hurting the workload, pair it with ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 2); (the server default; the reloption exists so ONE table can be throttled without touching the rest) rather than leaving it off. ");
         /* #11520: the target's platform is not among the facts, so the note carries its own condition. */
         rem.Append($"On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick, 12 to 16 ms, so a 2 ms delay throttles harder there than it says. On a Windows server use ALTER TABLE {table} SET ({WindowsVacuumTick.CostDelaySetting} = {WindowsVacuumTick.CostDelayMsText}, {WindowsVacuumTick.CostLimitSetting} = {WindowsVacuumTick.CostLimitValue}); for the same nominal rate as the default. ");

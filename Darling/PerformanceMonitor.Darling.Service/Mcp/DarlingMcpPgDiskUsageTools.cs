@@ -46,7 +46,7 @@ public sealed class DarlingMcpPgDiskUsageTools
     /// <summary>The honest answer for free space: PostgreSQL has no function for it in any version (#12097).</summary>
     internal const string FreeSpaceNote =
         "Free space on the volume is not reported. Core PostgreSQL has no function that returns it in any version, so this read states what PostgreSQL itself uses and invents no free-bytes figure. " +
-        "A host agent or an extension such as system_stats would be the source.";
+        "On a self-hosted server a host agent or an extension such as system_stats would be the source. On a managed service it is the provider's own monitoring.";
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;

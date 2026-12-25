@@ -97,7 +97,8 @@ ORDER BY sort_order, lower(name)";
     /// Normalised as <see cref="MonitoredEngineKind.IsPostgres"/> does.</summary>
     internal const string SqlServerCollectedTargetSql =
         "(s.engine_kind IS NULL OR lower(btrim(s.engine_kind)) NOT IN ('"
-        + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "'))";
+        + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "', '"
+        + MonitoredEngineKind.CloudSqlPostgres + "', '" + MonitoredEngineKind.AlloyDbPostgres + "'))";
 
     /// <summary>Latest SQL and other-process CPU per server. $1 now (naive UTC), $2 freshness floor in minutes.
     /// <para>Keyed on <c>collection_time</c> because <c>sample_time</c> is the monitored server's local clock. One

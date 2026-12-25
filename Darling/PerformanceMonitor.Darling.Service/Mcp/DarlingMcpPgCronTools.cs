@@ -92,11 +92,16 @@ public sealed class DarlingMcpPgCronTools
                 var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
                 if (reported > 0 && installed == 0)
                 {
+                    var engineKind = await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    var preload = MonitoredEngineKind.IsGooglePostgres(engineKind)
+                        ? $"First set the database flag {MonitoredEngineKind.GoogleExtensionFlag(engineKind, "pg_cron")} to on in {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which restarts the server. "
+                        : "The module also has to be in shared_preload_libraries first, which takes a server restart. ";
+
                     /* A precondition, not not_collected: the collector runs and an extension the target never created is in the way, the case the status word is for. */
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
                         $"pg_cron is not installed on {resolved.DisplayName}: no database reports the extension, so there are no pg_cron jobs to read. This is the state of the target, not a monitoring fault. " +
                         "To collect them, run CREATE EXTENSION pg_cron in the one database that cron.database_name names (SHOW cron.database_name): pg_cron keeps its tables there and refuses the statement in any other database. " +
-                        "The module also has to be in shared_preload_libraries first, which takes a server restart. The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
+                        preload + "The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
                 }
 
                 var latest = await DarlingRuntimePrecondition.LatestStatusInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);

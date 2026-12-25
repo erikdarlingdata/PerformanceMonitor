@@ -69,6 +69,24 @@ public sealed class PgConfigSizingTests
     }
 
     [Fact]
+    public void AGoogleServer_IsNotToldToInstallSystemStats()
+    {
+        const string key = PgTargetFactKeys.ConfigSharedBuffers;
+        var got = Suggest(key, F(key, 1), F(PgTargetFactKeys.ServerMajorVersion, 17, (PgTargetScorer.IsGoogleKey, 1)))!;
+        Assert.Contains("Google Cloud", got.Why, StringComparison.Ordinal);
+        Assert.DoesNotContain("system_stats", got.Why, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TrackIoTimingAdvice_NamesEveryProvidersWay()
+    {
+        const string key = PgTargetFactKeys.ConfigTrackIoTiming;
+        var advice = PgTargetAdvice.Compose(key, new Dictionary<string, Fact> { [key] = F(key, 0) })!;
+        Assert.Contains("database flag", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("server parameter", advice.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheSmallestTotalInTheWindowSizesTheValue()
     {
         var memory = Memory(32);

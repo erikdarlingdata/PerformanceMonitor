@@ -818,7 +818,7 @@ public static partial class PgTargetAdvice
                 Remediation:
                     $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
                     $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
-                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
+                    "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
                     "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
         }
 
@@ -829,7 +829,7 @@ public static partial class PgTargetAdvice
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
             : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
-              "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
+              "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
         var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 
@@ -906,7 +906,7 @@ public static partial class PgTargetAdvice
                 "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
                 "The setting only takes effect at server start, so it needs a restart. " +
                 "On Windows, grant the PostgreSQL service account the \"Lock pages in memory\" user right (secpol.msc, Local Policies, User Rights Assignment), then restart. " +
-                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages in the service's parameter group if the service exposes it, because there is no host access. " +
+                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages " + ManagedSettings + " if the service exposes it, because there is no host access. " +
                 "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first, or use `try` until the reservation is proven. " +
                 "Reserved huge pages are taken from the host whether or not the server uses them, " +
                 "and a restart drops every connection and empties shared_buffers.");
@@ -930,7 +930,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SecurityPasswordEncryption => (
                 "New passwords are not stored as SCRAM",
                 "password_encryption is not scram-sha-256.",
-                "Set password_encryption to scram-sha-256 (in the parameter group on a managed service), reload, then set each password again. A stored password keeps its old form until then."),
+                "Set password_encryption to scram-sha-256 (on a managed service, " + ManagedSettings + "), reload, then set each password again. A stored password keeps its old form until then."),
             PgTargetFactKeys.SecurityUnencryptedSessions => (
                 "Client sessions are not encrypted",
                 "Sessions from other machines use neither TLS nor GSSAPI encryption." + (where is null ? "" : $" Databases: {where}."),
@@ -1035,7 +1035,7 @@ public static partial class PgTargetAdvice
                 "advisory (the PostgreSQL analogue of a Query Store that is not capturing): nothing is wrong with the server, " +
                 "something is missing from what can be seen of it.",
             Remediation:
-                "Turn `track_io_timing` on (reloadable, no restart; on a managed service it is a parameter-group change). " +
+                "Turn `track_io_timing` on (reloadable, no restart; on a managed service it is changed " + ManagedSettings + "). " +
                 "Counter-objective: each I/O then takes a clock reading, which is negligible on a host with a fast clock source " +
                 "and measurable on one without, run `pg_test_timing` first if the platform is unknown, and expect the " +
                 "per-statement I/O columns to start from zero at the moment of the change, not to backfill.");

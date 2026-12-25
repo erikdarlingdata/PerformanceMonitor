@@ -46,7 +46,7 @@ public sealed class PostgresDatabaseListScreenLivePostgresTests
 
     /// <summary>
     /// The name RDS actually uses, spelled out here rather than read from
-    /// <c>PostgresTargetProvider.ManagedMaintenanceDatabase</c> — deliberately, and it is the difference
+    /// <c>VendorControlledPostgresDatabase.Names</c> — deliberately, and it is the difference
     /// between this test proving something and proving nothing.
     ///
     /// <para>Building the fixture from the constant makes the test self-consistent under a rename: misspell

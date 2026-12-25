@@ -276,6 +276,8 @@ public static class CollectorEngineCapability
             case CollectorTargetEngine.PostgreSql:
                 var isAurora = MonitoredEngineKind.IsAurora(engineKind);
                 var isAzurePostgres = MonitoredEngineKind.IsAzurePostgres(engineKind);
+                var isCloudSqlPostgres = MonitoredEngineKind.IsCloudSqlPostgres(engineKind);
+                var isAlloyDb = MonitoredEngineKind.IsAlloyDb(engineKind);
 
                 foreach (var major in PostgresMajorVersionSweep)
                 {
@@ -296,9 +298,9 @@ public static class CollectorEngineCapability
                                 /* #12056: IsAwsRds is derived from the endpoint host for a PostgreSQL target, and pg_instance_events gates on it
                                    (with IsAurora), so it varies here: the kind "postgres" covers self-hosted and RDS, and a stock server does
                                    not become RDS by a version or a setting but by where it runs, which the kind does not say.
-                                   An Azure kind is the exception (#12297): Azure Database for PostgreSQL is never an RDS endpoint, so it pins
+                                   The Azure and Google kinds are the exception (#12297, #13195): neither is ever an RDS endpoint, so they pin
                                    IsAwsRds false, and the collectors gated on IsAurora || IsAwsRds answer as not collected there. */
-                                foreach (var isAwsRds in isAzurePostgres ? new[] { false } : new[] { false, true })
+                                foreach (var isAwsRds in isAzurePostgres || isCloudSqlPostgres || isAlloyDb ? new[] { false } : new[] { false, true })
                                 {
                                     /* #12299: an Azure server reads Azure Monitor by its resource id, which an operator sets, so the id varies on the
                                        Azure kind and stays unset on every other kind. */
@@ -315,6 +317,8 @@ public static class CollectorEngineCapability
                                             Engine = CollectorTargetEngine.PostgreSql,
                                             IsAurora = isAurora,
                                             IsAzurePostgres = isAzurePostgres,
+                                            IsCloudSqlPostgres = isCloudSqlPostgres,
+                                            IsAlloyDb = isAlloyDb,
                                             IsAwsRds = isAwsRds,
                                             AzureResourceId = azureResourceId,
                                             PostgresMajorVersion = major,
@@ -760,11 +764,20 @@ public static class CollectorEngineCapability
 
             /* #12297: the three server-log readers on Azure Database for PostgreSQL. The generic sentence says only that the collector "does not run
                on this engine"; the operator needs to know the log is not a missing grant and where it IS reachable. */
-            if (MonitoredEngineKind.IsAzurePostgres(engineKind) && AzureServerLogCollectors.Contains(collectorName))
+            if (MonitoredEngineKind.IsAzurePostgres(engineKind) && ManagedServerLogCollectors.Contains(collectorName))
             {
                 return engine +
                        "Azure keeps logging_collector off and owns pg_read_file, so SQL cannot read the server log, and no grant changes that. " +
                        "The server log is reached only through Azure's diagnostic settings or the server logs download. " +
+                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
+                       CoveredInsteadSuffix(collectorName);
+            }
+
+            /* #13195: the same three readers on Cloud SQL and AlloyDB. */
+            if (MonitoredEngineKind.IsGooglePostgres(engineKind) && ManagedServerLogCollectors.Contains(collectorName))
+            {
+                return engine +
+                       "Google sends the server log to Cloud Logging and closes pg_read_file, so SQL cannot read the log, and no grant changes that. " +
                        $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
                        CoveredInsteadSuffix(collectorName);
             }
@@ -838,8 +851,8 @@ public static class CollectorEngineCapability
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
 
-    /// <summary>#12297: the collectors that read the server log, which Azure Database for PostgreSQL does not expose to SQL. Each one's AppliesTo is false on that engine kind.</summary>
-    internal static readonly IReadOnlySet<string> AzureServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>#12297, #13195: the collectors that read the server log, which Azure and Google do not expose to SQL. Each one's AppliesTo is false on those engine kinds.</summary>
+    internal static readonly IReadOnlySet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
         "pg_deadlocks",
         "pg_plan_capture",
@@ -890,9 +903,7 @@ public static class CollectorEngineCapability
     private static string? ManagedExtensionNotOfferedMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition, AwsRdsKind awsRdsKind)
     {
         var isRds = awsRdsKind != AwsRdsKind.None;
-        if (!MonitoredEngineKind.IsPostgres(engineKind)
-            || !(MonitoredEngineKind.IsAzurePostgres(engineKind) || MonitoredEngineKind.IsAurora(engineKind) || isRds)
-            || !ManagedPostgresExtensions.HasNoSourceOnManaged(definition))
+        if (!ManagedPostgresExtensions.HasNoSourceOn(definition, engineKind, isRds))
         {
             return null;
         }
@@ -901,7 +912,7 @@ public static class CollectorEngineCapability
         var why = MonitoredEngineKind.IsAzurePostgres(engineKind)
             ? "it is not in azure.extensions and CREATE EXTENSION answers that it is not available"
             : "the extension is not in pg_available_extensions";
-        return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition))} extension " +
+        return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition, engineKind, isRds))} extension " +
                $"({why}), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
                $"There is no setup step that adds it, and no grant changes it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
     }

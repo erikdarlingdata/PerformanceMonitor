@@ -83,6 +83,53 @@ public sealed class PgRdsPerformanceInsightsGateTests
         });
     }
 
+    [Theory]
+    [InlineData("cloudsql-postgres")]
+    [InlineData("alloydb-postgres")]
+    public async Task AGoogleServersCpuAndEvents_AreNotCollected_AndNameGoogleOnly(string kind)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Google gate test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, kind);
+
+            foreach (var answer in new[]
+            {
+                Parse(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, ServerName, cancellationToken: ct)),
+                Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)),
+            })
+            {
+                var message = answer.GetProperty("message").GetString();
+                Assert.Equal("not_collected", answer.GetProperty("status").GetString());
+                Assert.Contains("Google Cloud", message, StringComparison.Ordinal);
+                Assert.DoesNotContain("AWS", message, StringComparison.Ordinal);
+                Assert.DoesNotContain("RDS", message, StringComparison.Ordinal);
+                Assert.DoesNotContain("Azure", message, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>The Viewer's Overview grid says the same fact for every collector that reads a provider's own service.</summary>
+    [Fact]
+    public void TheViewersRows_OfAGoogleServer_NameNoOtherProvider()
+    {
+        var names = new[] { "pg_cpu_utilization", "pg_instance_metrics", "pg_instance_events", "pg_instance_cluster", "pg_wait_insights" };
+        var server = new PerformanceMonitor.Darling.Viewer.DarlingServer(1, "g", "g", true, null, engineKind: MonitoredEngineKind.CloudSqlPostgres);
+        var rows = PerformanceMonitor.Darling.Viewer.ViewerDataService.BuildPostgresCollectorHealth(
+            server, names.Select(n => CollectorCatalog.Find(n)!).ToList(), []);
+
+        Assert.Equal(names.Length, rows.Count);
+        Assert.All(rows, r =>
+        {
+            Assert.True(r.IsPermanentGap);
+            Assert.Contains("Google Cloud", r.Explanation, StringComparison.Ordinal);
+            Assert.DoesNotContain("AWS", r.Explanation, StringComparison.Ordinal);
+            Assert.DoesNotContain("Azure", r.Explanation, StringComparison.Ordinal);
+        });
+    }
+
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private static Task InsertRunAsync(NpgsqlConnection connection, CancellationToken ct, string status) =>

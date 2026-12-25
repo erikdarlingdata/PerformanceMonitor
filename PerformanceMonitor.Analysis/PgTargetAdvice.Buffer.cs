@@ -104,7 +104,7 @@ public static partial class PgTargetAdvice
             case PgTargetBufferCompositionStatus.ExtensionAbsent:
                 return CompositionSentenceMarker +
                        "what the cache holds cannot be shown: pg_buffercache is not offered by this server (pg_extension_availability reports it absent), so pg_buffer_usage has nothing to capture; " +
-                       "the pressure counters above stand on their own. On a managed service it is a parameter-group or a menu question, not a CREATE EXTENSION.";
+                       "the pressure counters above stand on their own. On a managed service it is a question of what the service offers and of its settings (a parameter group on AWS, a server parameter on Azure, a database flag on Google Cloud), not a CREATE EXTENSION.";
             case PgTargetBufferCompositionStatus.ExtensionAvailable:
                 return CompositionSentenceMarker +
                        "what the cache holds cannot be shown yet: pg_buffercache is offered by this server but not installed (pg_extension_availability reports it available), " +
@@ -388,7 +388,7 @@ public static partial class PgTargetAdvice
               .Append(noMemory is null ? string.Empty : " " + noMemory)
               .Append(" Then re-check the buffer cache pressure finding on the next pass. " +
                       "It is a postmaster setting: the change takes a restart, and on Linux a large value may need huge_pages " +
-                      "and kernel shared-memory limits set with it; on a managed service it is a parameter-group change. ");
+                      "and kernel shared-memory limits set with it; on a managed service it is changed " + ManagedSettings + ". ");
         }
         else
         {

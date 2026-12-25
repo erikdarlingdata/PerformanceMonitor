@@ -222,38 +222,32 @@ public class TargetProviderTests
     /// principal a customer can hold. Without this the five per-database collectors attempted it once per
     /// database-cycle on every managed target and failed every time — fleet-measured at
     /// <c>note_count == total_runs</c> on 250 of 250 collector-instances.
-    /// <para>Asserted against the constant rather than a retyped literal: a test that spells the name out
-    /// again passes when the constant is misspelled, which is the one mistake the screen can actually make.</para>
     /// </summary>
     [Fact]
     public void PostgresDatabaseList_SkipsTheManagedMaintenanceDatabase()
     {
         var (_, query) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=aurora;Database=postgres", null, null);
 
-        Assert.Equal("rdsadmin", PostgresTargetProvider.ManagedMaintenanceDatabase);
-        Assert.Contains(
-            $"datname <> '{PostgresTargetProvider.ManagedMaintenanceDatabase}'", query.Text, StringComparison.Ordinal);
+        Assert.Contains("'rdsadmin'", query.Text, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// The other half of #2995, and the half worth more than the fix: the screen has to be EXACTLY one
-    /// name. #2623 built the survivors note to mean "this cycle's rows are partial — read this", and the
+    /// The other half of #2995, and the half worth more than the fix: the screen names the
+    /// platforms' own databases and nothing else. #2623 built the survivors note to mean "this cycle's rows are partial — read this", and the
     /// cheap ways to silence the rdsadmin noise all destroy it — suppressing the note, or dropping every
     /// database that fails to connect, would take a genuinely-broken customer database with them and
     /// leave the same silent partial collection #2623 was filed for.
-    /// <para>So: one hardcoded name in the query, and none of the databases that legitimately enumerate.
+    /// <para>So: only the platforms' names in the query, and none of the databases that legitimately enumerate.
     /// <c>postgres</c> in particular is a real collection target on RDS — <c>pg_extension_availability</c>
     /// returns rows there — and is the obvious casualty of a "screen the system-looking ones" fix.</para>
     /// </summary>
     [Fact]
-    public void PostgresDatabaseList_ScreensExactlyOneNameAndNoLegitimateDatabase()
+    public void PostgresDatabaseList_ScreensOnlyThePlatformsDatabases()
     {
         var (_, query) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=aurora;Database=postgres", null, null);
 
-        /* One quoted literal in the whole enumeration: the managed maintenance database and nothing else.
-           Counts quotes rather than listing names, so a name added here without field evidence fails this
-           even though nobody thought to assert against that particular name. */
-        Assert.Equal(2, query.Text.Count(c => c == '\''));
+        /* The four measured names and nothing else: counting quotes catches a name added without evidence. */
+        Assert.Equal(8, query.Text.Count(c => c == '\''));
 
         foreach (var legitimate in new[] { "postgres", "template1", "appdb" })
         {

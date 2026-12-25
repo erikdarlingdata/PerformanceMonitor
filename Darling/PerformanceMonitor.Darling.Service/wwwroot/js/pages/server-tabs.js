@@ -1285,7 +1285,7 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: "from AWS Performance Insights or Azure Monitor",
+          subtitle: "from the cloud provider's own metrics",
           format: "pct",
           unit: "%",
           emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role.",

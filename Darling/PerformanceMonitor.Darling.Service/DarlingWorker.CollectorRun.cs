@@ -1125,7 +1125,9 @@ public sealed partial class DarlingWorker
                 runtime.PgStatStatementsExtension,
                 runtime.Target.IsAurora,
                 runtime.Target.IsAzurePostgres,
-                runtime.Target.IsAwsRds)
+                runtime.Target.IsAwsRds,
+                runtime.Target.IsCloudSqlPostgres,
+                runtime.Target.IsAlloyDb)
                 is { Status: not "ERROR" } outcome)
         {
             /* PostgreSQL faults classified by SQLSTATE through the same ITargetProvider.Classify the

@@ -166,6 +166,35 @@ Two analysis findings watch the sessions of a PostgreSQL 14 or later server.
 
 Once a day the service stores the result for each PostgreSQL server. The fleet card shows the soonest stored date. It does not change the server's health band. The daily report lists dates within 90 days. The finding `PG_DISK_FULL_FORECAST` warns at 30 days before a volume is full and is critical at 7. It stays silent when the volume is already low, because another finding covers that. An Azure server has no such finding, so there it warns until the storage reaches its read-only point.
 
+## Google Cloud SQL and AlloyDB for PostgreSQL
+
+Darling recognizes both services when it connects. The monitoring login needs `pg_monitor`: `GRANT pg_monitor TO <login>;`.
+
+Darling collects what the server shows through SQL: sessions, waits, blocking, statements, tables, indexes, vacuum, replication and settings.
+
+It does not collect:
+
+- The server log, which is in Cloud Logging. So there is no deadlock detail and no plan capture.
+- CPU, memory and disk figures, which are in Google Cloud Monitoring.
+- Restarts, failovers and maintenance, which are in the Google Cloud operations list.
+- Host statistics. Google does not offer the `system_stats` extension.
+
+Change a setting as a database flag on the instance, in the console, with gcloud or through the API. `ALTER SYSTEM` is refused. Some flags restart the instance.
+
+### The certificate
+
+With the default full check, the connection to Cloud SQL fails. There are two causes, and both apply:
+
+- The certificate comes from Google's own authority, which your machine does not trust.
+- The certificate is issued to a name that ends in `.sql.goog`, not to the IP address. Google publishes no public DNS record for that name on a public address.
+
+Choose one way out:
+
+- Set `trustServerCertificate` to `true`. The connection is still encrypted, but any certificate is accepted.
+- Add the instance's server CA to the system trust store, and connect by the name in the certificate. Point that name at the instance with your own DNS or a hosts entry. You need both steps.
+
+AlloyDB also needs one of these two.
+
 ## What it does not do yet
 
 Plan capture shipped (`collect.pg_plan_capture` — `auto_explain` output read from the server log on self-hosted targets and through the AWS log API on Aurora/RDS; #2566, #2538, #2692), closing the largest gap this section used to open with. Scheduled analysis now runs for a PostgreSQL target too: the pass routes by the registry's `engine_kind` inside the analysis service, measures its 24-hour history on `pg_database_stats` and scores the PostgreSQL-target fact vocabulary (`PG_*` / `CONFIG_PG_*` / `ANOMALY_PG_*`, sources `pg_*`), and the v1 detector families (#3542) have landed, so a PostgreSQL pass can return findings. The Darling viewer charts four PostgreSQL trends and shows deadlock graphs (#6385, #6387). The other PostgreSQL panels on both UIs are tables over the window, and there is no correlated timeline and no drill-down from a blocking root to the sessions behind it. **The three Tier 0 outage predictors DO alert.** Wraparound risk, a blocked vacuum horizon and replication-slot retention are evaluated on the alert cadence and delivered through the same deliverer, history and mute rules as every SQL Server alert, so they land in the same places and obey the same suppression. They ride alongside the shared engine rather than inside it, via a separate `IPostgresAlertReadAdapter` consulted only for PostgreSQL targets — Lite has no PostgreSQL target, and extending the shared adapter would have left it implementing three methods that can only return empty. Their thresholds are derived from the server's own settings (wraparound grades against that cluster's `autovacuum_freeze_max_age`, not a constant) and carry no knob by decision — see [`docs/design/postgres-alerting-design-note.md`](../design/postgres-alerting-design-note.md) — but do not read that as "PostgreSQL alerting is not configurable": five more alert families fire on a PostgreSQL target under the SAME names and the same `alerts` switches as SQL Server (`Deadlocks Detected`, `Blocking Detected`, `Long-Running Query`, `Poison Wait`, `High CPU`; #2711, #2719), and the two count alerts have PostgreSQL-specific thresholds — `pgDeadlockCountThreshold` and `pgBlockingCountThreshold` in the table above, `deadlocks.pg_count_threshold` / `blocking.pg_count_threshold` on `get_alert_settings` (#3444, V122). The [first-target runbook](../postgres-first-target-runbook.md#9-alerting)'s step 9 lays all eight out.

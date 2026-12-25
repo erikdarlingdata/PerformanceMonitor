@@ -323,7 +323,8 @@ WHERE server_id = ANY($1)";
         string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind,
         System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
-        var message = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+        var message = GooglePostgresCloudGap.Message(serverName, engineKind, collectorName)
+            ?? CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
         return message is not null && MonitoredEngineKind.IsPostgres(engineKind) && PostgresReadFor.TryGetValue(collectorName, out var read)
             ? $"{message} For a PostgreSQL target, {read.Read} reads {read.Answers}."
             : message;

@@ -59,6 +59,9 @@ public static partial class PgTargetScorer
     /// <summary>1 on the registry fact for any Azure server, with or without a stored resource id.</summary>
     public const string IsAzureKey = "is_azure";
 
+    /// <summary>1 when the server is Google Cloud SQL or AlloyDB (#13195).</summary>
+    public const string IsGoogleKey = "is_google";
+
     /// <summary>1 on an Azure Monitor fact whose window carries no <c>pg_cpu_utilization</c> row: the source exists and gave nothing, which is
     /// different from a target that has no source at all.</summary>
     public const string UnavailableKey = "unavailable";
