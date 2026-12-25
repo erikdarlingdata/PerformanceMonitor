@@ -1460,10 +1460,44 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
                     $"extension \"{dependency.ExtensionName}\"{ExtensionNotCreatedTail}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
+
+            if (dependency.LoadedSetting is { } setting
+                && definition.ReadsPgExtension(dependency, context)
+                && !await PgSettingExistsAsync(targetConnection, setting, cancellationToken))
+            {
+                throw new PostgresException(
+                    $"extension \"{dependency.ExtensionName}\"{ExtensionNotLoadedTail}",
+                    "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
+            }
         }
 
         return true;
     }
+
+    /// <summary>#13230: whether the server knows a setting. A name that is only written in postgresql.conf is not listed.</summary>
+    internal const string PgSettingExistsSql =
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS s WHERE s.name OPERATOR(pg_catalog.=) @setting)";
+
+    private static async Task<bool> PgSettingExistsAsync(DbConnection connection, string setting, CancellationToken cancellationToken)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = PgExtensionSchemasTimeoutSeconds;
+        command.CommandText = PerformanceMonitor.Collectors.PgOwnStatement.Mark(PgSettingExistsSql);
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "setting";
+        parameter.Value = setting;
+        command.Parameters.Add(parameter);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private const string ExtensionNotLoadedTail = " is created, but its library is not loaded at server start";
+
+    /// <summary>#13230: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for an
+    /// extension that is created while its library is not loaded.</summary>
+    internal static bool IsExtensionNotLoaded(PostgresException ex) =>
+        ex.SqlState == PostgresErrorCodes.UndefinedTable
+        && ex.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
+        && ex.MessageText.EndsWith(ExtensionNotLoadedTail, StringComparison.Ordinal);
 
     private const string ExtensionNotCreatedTail = " is not created in this database";
 

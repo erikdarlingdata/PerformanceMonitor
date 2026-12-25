@@ -184,6 +184,26 @@ public sealed partial class DarlingWorker
             + $"{noun} exists.";
     }
 
+    /// <summary>#13230: the sentence for an extension that is created while its library is not loaded: how to load it on this platform.</summary>
+    private static string ExtensionNotLoadedExplanation(
+        PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string engineKind)
+    {
+        var preloaded = required.Where(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries).Select(r => r.ExtensionName).ToList();
+        var names = string.Join(", ", preloaded);
+        var load = MonitoredEngineKind.IsGooglePostgres(engineKind)
+            ? $"set the database flag {string.Join(" and ", preloaded.Select(n => MonitoredEngineKind.GoogleExtensionFlag(engineKind, n)))} to on in {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which restarts the server. "
+            : $"add {names} to shared_preload_libraries ("
+              + (MonitoredEngineKind.IsAzurePostgres(engineKind)
+                  ? "in the server parameters, or on HorizonDB in the parameter group attached to the cluster"
+                  : "in postgresql.conf, or in the parameter group on Aurora/RDS")
+              + ") and restart the server. ";
+
+        return $"{ex.MessageText}, so it records nothing. This is NOT a missing grant, and CREATE EXTENSION is already done. To load it, "
+            + load
+            + "A read replica needs the setting on the replica itself. "
+            + "Recorded as a named non-fatal skip; the collector retries every cycle and starts collecting after the restart.";
+    }
+
     /// <summary>
     /// The object a 42P01 / 42883 names, as its bare last segment (#3818): <c>relation "public.pg_stat_statements_info" does not
     /// exist</c> yields <c>pg_stat_statements_info</c>. Null when the message has neither shape (a non-English <c>lc_messages</c>).
@@ -524,6 +544,10 @@ public sealed partial class DarlingWorker
                the error text, because lc_messages is not always English. */
             CollectorTargetFault.ObjectMissing when ExtensionsNotOfferedOf(collectorName, engineKind, isAwsRds) is { Count: > 0 } notOffered => (CollectorRuntimePrecondition.DegradedStatus,
                     ManagedExtensionNotOfferedExplanation(ex, notOffered, engineKind == MonitoredEngineKind.Postgres ? "Amazon RDS for PostgreSQL" : MonitoredEngineKind.DescribeEngineKind(engineKind))),
+
+            CollectorTargetFault.ObjectMissing when DarlingCollectorRunner.IsExtensionNotLoaded(ex) =>
+                (CollectorRuntimePrecondition.ExtensionMissingStatus,
+                    ExtensionNotLoadedExplanation(ex, RequiredExtensionsOf(collectorName), engineKind)),
 
             /* #12298: an extension Azure does offer but the server has not allow-listed: azure.extensions comes first, because CREATE EXTENSION is
                refused until the name is on it. */

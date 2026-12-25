@@ -1398,7 +1398,7 @@ public partial class ViewerServerTab
         var waitSamplingEmptyShort = "No wait samples were taken for this server in this window.";
         var waitSamplingEmptyFull = serviceTier
                     ? "No wait samples for this server in this window. This server is on the service-sampled "
-                      + "tier (pg_wait_sampling is not installed), so the service polled pg_stat_activity once a "
+                      + "tier (pg_wait_sampling is not installed or not loaded at server start), so the service polled pg_stat_activity once a "
                       + "second for a 30-second window each cycle and found nothing worth counting, the healthy "
                       + "answer at that grain. " + PgWaitInstrument.ServiceSampledCaveat
                     : "No wait samples for this server in this window. The usual cause is that "
