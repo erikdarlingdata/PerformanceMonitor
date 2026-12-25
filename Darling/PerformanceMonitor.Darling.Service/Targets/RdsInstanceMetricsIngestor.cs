@@ -124,7 +124,7 @@ public sealed class RdsInstanceMetricsIngestor
 
         /* A cluster's volume window starts at the newest stored point, so it is read before CloudWatch; an instance needs it only after. */
         var stored = parsed.Kind == RdsEndpointKind.ClusterWriter
-            ? await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken))
+            ? await store.TimeAsync(() => GetNewestStoredAsync(_postgres, serverId, cancellationToken))
             : null;
 
         IReadOnlyList<RdsMetricPoint> points;
@@ -169,7 +169,7 @@ public sealed class RdsInstanceMetricsIngestor
                 ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
         }
 
-        stored ??= await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
+        stored ??= await store.TimeAsync(() => GetNewestStoredAsync(_postgres, serverId, cancellationToken));
 
         /* #12274: the allocated size the endpoint check already received is stored as synthetic rows, so a percent free exists for RDS storage. No extra AWS call is made, and a check that was switched off
            or did not describe a stand-alone instance leaves the GB floor as the only bar. The row is stamped with the time AWS was asked, so a cached answer is written once. */
@@ -206,11 +206,12 @@ public sealed class RdsInstanceMetricsIngestor
     }
 
     /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).</summary>
-    private async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(int serverId, CancellationToken cancellationToken)
+    internal static async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
         var newest = new Dictionary<(string, string), DateTime>();
 
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
             "SELECT source_id, metric_name, MAX(metric_time) FROM collect.pg_instance_metrics WHERE server_id = $1 GROUP BY source_id, metric_name", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;

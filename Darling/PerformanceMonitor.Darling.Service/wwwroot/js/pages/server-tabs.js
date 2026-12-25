@@ -1730,11 +1730,11 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Instance Signals",
-          subtitle: "newest CloudWatch reading",
+          subtitle: "newest reading of each metric",
           viz: "table",
           rowsKey: "instance_signals",
           columns: PG_INSTANCE_SIGNAL_COLUMNS,
-          emptyText: "No CloudWatch signal to show in this window.",
+          emptyText: "No instance signal to show in this window.",
           ownCollector: true,
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,

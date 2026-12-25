@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The CloudWatch instance signals of an Aurora or RDS PostgreSQL instance (#12056). Free local storage is the twin of tempdb
+/// The instance signals of an Aurora or RDS PostgreSQL instance from CloudWatch (#12056), and of an Azure flexible server from Azure Monitor. Free local storage is the twin of tempdb
 /// filling up: sorts and temp files live on the instance, and running out fails statements.
 /// <para>No SQL: the worker dispatches this name to <c>DarlingCollectorRunner.IngestPgInstanceMetricsAsync</c>, so
 /// <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.</para>
@@ -29,11 +29,11 @@ public sealed class PgInstanceMetricsCollector : PostgresCollectorDefinitionBase
     {
     }
 
-    /// <param name="MetricTime">The time CloudWatch stamped the datapoint, UTC.</param>
-    /// <param name="SourceId">The instance or cluster identifier the metric was asked for.</param>
-    /// <param name="MetricName">The CloudWatch metric name, for example <c>FreeLocalStorage</c>.</param>
+    /// <param name="MetricTime">The time the cloud provider stamped the datapoint, UTC.</param>
+    /// <param name="SourceId">The instance, cluster or Azure server name the metric was asked for.</param>
+    /// <param name="MetricName">The provider's own metric name, for example <c>FreeLocalStorage</c> or <c>storage_free</c>.</param>
     /// <param name="MetricValue">The datapoint's average over its period.</param>
-    /// <param name="Unit">The unit this product reads the metric in (bytes, count, milliseconds, seconds, ACUs).</param>
+    /// <param name="Unit">The unit this product reads the metric in (bytes, percent, count, milliseconds, seconds, ACUs).</param>
     public readonly record struct Row(
         System.DateTime MetricTime,
         string SourceId,
@@ -51,8 +51,9 @@ public sealed class PgInstanceMetricsCollector : PostgresCollectorDefinitionBase
 
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Aurora and RDS PostgreSQL, the same gate as <see cref="PgInstanceEventsCollector"/>.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
+    /// <summary>Aurora and RDS PostgreSQL, and an Azure flexible server with a resource id: the same gate as <see cref="PgCpuUtilizationCollector"/>.</summary>
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
@@ -67,7 +68,7 @@ public sealed class PgInstanceMetricsCollector : PostgresCollectorDefinitionBase
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
         throw new System.NotSupportedException(
-            $"{Name} has no SQL route. It is always dispatched through the CloudWatch reader "
+            $"{Name} has no SQL route. It is always dispatched through the cloud metrics readers "
             + "(DarlingCollectorRunner.IngestPgInstanceMetricsAsync). This method exists only to satisfy "
             + "ICollectorDefinition<TRow> and PgSchemaGenerator's DDL generation.");
 
