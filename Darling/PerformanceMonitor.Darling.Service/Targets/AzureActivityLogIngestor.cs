@@ -82,7 +82,8 @@ internal sealed class AzureActivityLogIngestor
         var (pages, note) = await client.GetActivityLogAsync(token, id, from, now, cancellationToken);
         var rows = isPostgres
             ? pages.SelectMany(page => Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id))).ToList()
-            : AzureSqlEvents.RowsOf(pages.SelectMany(FinishedActionsOf).ToList(), id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database));
+            : AzureSqlEvents.RowsOf(
+                pages.SelectMany(FinishedActionsOf).ToList(), id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database), from, now);
 
         if (rows.Count > 0)
         {

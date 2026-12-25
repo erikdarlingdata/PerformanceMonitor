@@ -15,6 +15,7 @@ using Amazon.CloudWatch;
 using Amazon.RDS;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
@@ -205,17 +206,23 @@ public sealed class RdsInstanceMetricsIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).</summary>
+    /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).
+    /// With <paramref name="sinceUtc"/> only the rows stored from then on are read, for a caller that has no older point.</summary>
     internal static async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(
-        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken, DateTime? sinceUtc = null)
     {
         var newest = new Dictionary<(string, string), DateTime>();
 
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT source_id, metric_name, MAX(metric_time) FROM collect.{collector.TargetTable} WHERE server_id = $1 GROUP BY source_id, metric_name", connection);
+            $"SELECT source_id, metric_name, MAX(metric_time) FROM collect.{collector.TargetTable} WHERE server_id = $1"
+            + (sinceUtc is null ? "" : " AND collection_time >= $2") + " GROUP BY source_id, metric_name", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
+        if (sinceUtc is { } since)
+        {
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(since, DateTimeKind.Unspecified));
+        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

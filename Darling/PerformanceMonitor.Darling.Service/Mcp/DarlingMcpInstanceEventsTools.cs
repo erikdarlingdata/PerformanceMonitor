@@ -223,6 +223,12 @@ public sealed class DarlingMcpInstanceEventsTools
                 member.Remove("pending_reboot");
             }
 
+            if (responseByteBudget is int whole)
+            {
+                CapPerDatabase(payload, "instance_signals", "signals_note", "source_id", whole / 4);
+                CapPerDatabase(payload, "cluster_members", "cluster_note", "member_id", whole / 4);
+            }
+
             var json = responseByteBudget is not int budget ? payload.ToJsonString(McpHelpers.JsonOptions) : McpResponseBudget.CapArray(
                 payload, "events", "newest first", "events",
                 _ => "Lower limit, set event_kind, or narrow hours_back, or move as_of back to the oldest_returned_at to read the older events.",
@@ -241,6 +247,22 @@ public sealed class DarlingMcpInstanceEventsTools
         {
             return McpHelpers.FormatError("get_instance_events", ex);
         }
+    }
+
+    /// <summary>Holds a list that grows with the databases of a server to its part of the reply, so the events keep theirs. The note says what was left off.</summary>
+    private static void CapPerDatabase(JsonObject payload, string arrayKey, string noteKey, string sortKey, int budgetBytes)
+    {
+        var rows = payload[arrayKey]!.AsArray().ToList();
+        JsonArray First(int n) => new(rows.Take(n).Select(r => r?.DeepClone()).ToArray());
+        var (kept, _) = McpResponseBudget.FitPrefix(rows.Count, n => First(n).ToJsonString(McpHelpers.JsonOptions), budgetBytes);
+        if (kept == rows.Count)
+        {
+            return;
+        }
+
+        payload[arrayKey] = First(kept);
+        payload[noteKey] = $"{payload[noteKey]?.GetValue<string>()} Only the first {kept} of {rows.Count} are here, sorted by {sortKey}, to leave room for "
+            + "the events. A server entry with its database set answers for that database alone.";
     }
 
     /// <summary>The setting to fill in, for a server on Cloud SQL or Azure SQL without its resource name or id. Null for any other server.</summary>

@@ -237,7 +237,7 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
                 SqlEvent("failoverGroups/failover/action", "Failed", "2026-12-25T07:30:00Z", "/failoverGroups/fg"),
                 SqlEvent("firewallRules/write", "Succeeded", "2026-12-25T07:40:00Z", "/firewallRules/office"),
                 Copy("firewallRules/write", "Succeeded", "2026-12-25T07:40:10Z"),
-                Copy("write", "Succeeded", "2026-12-25T07:50:00Z")));
+                Copy("write", "Succeeded", "2026-12-25T06:50:00Z")));
 
             async Task<List<(string Source, string Kind, string Operation)>> RunSqlAsync(int serverId, string? database)
             {
@@ -258,16 +258,31 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
 
             (string, string, string)[] expected =
             [
+                ("azure-sql-server:orders-sql", "other", "servers/write"),
                 ("azure-sql-server:orders", "other", "servers/databases/write"),
                 ("azure-sql-server:orders-sql", "other", "servers/write"),
                 ("azure-sql-server:billing", "failover", "servers/databases/failover/action"),
                 ("azure-sql-server:orders-sql", "other", "servers/failoverGroups/failover/action"),
                 ("azure-sql-server:orders-sql", "other", "servers/firewallRules/write"),
-                ("azure-sql-server:orders-sql", "other", "servers/write"),
             ];
             Assert.Equal(expected, await RunSqlAsync(ServerId, null));
             Assert.Equal(expected, await RunSqlAsync(ServerId, null));
             Assert.Equal(expected.Where(e => !e.Item1.EndsWith("billing", StringComparison.Ordinal)), await RunSqlAsync(ServerId + 1, "orders"));
+
+            /* The copy is published before its original, then the window of a later run starts between the two. */
+            const string Changed = "2026-12-25T07:59:01Z", CopiedAt = "2026-12-25T07:59:05Z";
+            var original = SqlEvent("databases/write", "Succeeded", Changed, "/databases/orders");
+            var copy = Copy("databases/write", "Succeeded", CopiedAt, "/databases/orders");
+            var published = new[] { copy };
+            var late = new Fakes.FakeHandler(_ => Answer(null, published));
+            async Task<int> RunLateAsync(DateTime now) => (await Ingestor(store, late, now).IngestAsync(
+                ServerId + 2, ServerName, Fakes.SqlHost, Fakes.SqlServerId, ct, InstanceCloudEventsCollector.Instance)).Rows;
+            Assert.Equal(0, await RunLateAsync(Now));
+            published = [copy, original];
+            Assert.Equal(1, await RunLateAsync(Now.AddMinutes(15)));
+            published = [copy];
+            Assert.Equal(0, await RunLateAsync(new DateTime(2026, 12, 26, 7, 59, 3, DateTimeKind.Utc)));
+            Assert.Equal(1, await RunLateAsync(Now.AddMinutes(45)));
         });
     }
 
