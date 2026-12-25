@@ -31,3 +31,16 @@ public static class VendorControlledDatabase
     /// <summary>True when <paramref name="name"/> is exactly a vendor-controlled database's name.</summary>
     public static bool IsName(string? name) => name is not null && Names.Contains(name, StringComparer.Ordinal);
 }
+
+/// <summary>
+/// The databases a managed PostgreSQL service keeps for itself. <c>datallowconn</c> is true for each, but pg_hba.conf refuses a customer
+/// login or the operator cannot tune what runs there (#2995, #8970, #13195). Size and wraparound reads keep them: their storage and age are real.
+/// </summary>
+public static class VendorControlledPostgresDatabase
+{
+    /// <summary>The names, in the services' own lower case: Amazon RDS and Aurora, Google Cloud SQL, then Google AlloyDB's two.</summary>
+    public static IReadOnlyList<string> Names { get; } = ["rdsadmin", "cloudsqladmin", "alloydbadmin", "alloydbmetadata"];
+
+    /// <summary><see cref="Names"/> as SQL string literals, to splice inside a list.</summary>
+    public static string SqlLiterals { get; } = string.Join(", ", Names.Select(n => "'" + n + "'"));
+}

@@ -48,7 +48,7 @@ public static class DarlingPgSecurityChecksReader
         ORDER BY array_position(ARRAY['warning', 'review', 'not_visible', 'ok', 'not_applicable'], state), check_name, database_name
         """;
 
-    /* $1 server_id, $2 the managed maintenance database. The hourly database list holds what the login cannot connect to. The rules are those of
+    /* $1 server_id, $2 the managed platforms' own databases. The hourly database list holds what the login cannot connect to. The rules are those of
        the collector's own list: connectable, no template, in the schedule's scope (the server's own before the fleet's) and not excluded. */
     public const string NotReadSql = """
         WITH newest AS (
@@ -65,7 +65,7 @@ public static class DarlingPgSecurityChecksReader
         WHERE d.server_id = $1
         AND   d.collection_time = (SELECT max(l.collection_time) FROM pg_database_size_stats AS l WHERE l.server_id = $1)
         AND   d.collection_time >= newest.at - interval '1 day'
-        AND   d.allows_connections AND NOT d.is_template AND d.database_name <> $2
+        AND   d.allows_connections AND NOT d.is_template AND d.database_name <> ALL ($2)
         AND   NOT EXISTS (SELECT 1 FROM scope WHERE cardinality(scope.databases) > 0 AND NOT d.database_name = ANY (scope.databases))
         AND   NOT EXISTS (SELECT 1 FROM config.config_monitored_servers AS m
                           WHERE m.server_id = $1 AND d.database_name = ANY (m.excluded_databases))
@@ -82,7 +82,7 @@ public static class DarlingPgSecurityChecksReader
         await using var command = postgres.CreateCommand(NotReadSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = serverId });
-        command.Parameters.Add(new NpgsqlParameter { Value = DarlingPgSessionStatesReader.ManagedMaintenanceDatabase });
+        command.Parameters.Add(new NpgsqlParameter { Value = (string[])[.. PerformanceMonitor.Common.VendorControlledPostgresDatabase.Names] });
 
         var names = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

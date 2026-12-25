@@ -178,7 +178,7 @@ public static class CollectorCatalog
     public static bool AppliesTo(ICollectorSchemaInfo definition, CollectorTargetInfo target) =>
         EngineMatches(definition, target) && definition.AppliesTo(target)
         /* #12551: a managed service that does not offer the extension a collector reads has nothing to send it. */
-        && !(ManagedPostgresExtensions.IsManaged(target) && ManagedPostgresExtensions.HasNoSourceOnManaged(definition));
+        && !ManagedPostgresExtensions.HasNoSourceOn(definition, MonitoredEngineKind.For(target), target.IsAwsRds);
 
     /// <summary>
     /// The engine half of the gate by name, used before dispatch so a wrong-engine collector writes no fake SUCCESS

@@ -283,7 +283,7 @@ public sealed class PgSecurityChecksLiveTests
         await InsertCheckAsync(connection, ct, now.AddHours(-6), "locked", "public_schema_create", "database", "ok");
         await InsertCheckAsync(connection, ct, now, "app", "public_schema_create", "database", "ok");
         foreach (var (name, template, connectable) in new[]
-            { ("app", false, true), ("locked", false, true), ("left_out", false, true), ("template1", true, true), ("template0", true, false), ("rdsadmin", false, true) })
+            { ("app", false, true), ("locked", false, true), ("left_out", false, true), ("template1", true, true), ("template0", true, false), ("rdsadmin", false, true), ("cloudsqladmin", false, true), ("alloydbadmin", false, true) })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, is_template, allows_connections) VALUES ($1, $2, 912816, 'sec-srv', $3, $4, $5)",
