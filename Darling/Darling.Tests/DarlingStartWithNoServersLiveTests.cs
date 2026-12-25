@@ -468,12 +468,6 @@ public sealed class DarlingStartWithNoServersLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
-        {
-            await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-        }
-
         var root = Directory.CreateTempSubdirectory("darling-validate-no-servers-");
         try
         {
@@ -516,7 +510,7 @@ public sealed class DarlingStartWithNoServersLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live stop-during-a-pass test.");
 
         var ct = TestContext.Current.CancellationToken;
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var configFolder = Directory.CreateTempSubdirectory("darling-stop-pass-").FullName;
         var previousConfig = Environment.GetEnvironmentVariable("DARLING_CONFIG");
         var bodySucceeded = false;

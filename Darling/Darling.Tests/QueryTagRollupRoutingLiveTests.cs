@@ -565,22 +565,6 @@ public sealed class QueryTagRollupRoutingLiveTests
         /* #8083: the roll-up reads no section on a store that defines no tag, so the store defines one. It maps nothing, so no test's rows change. */
         await ExecAsync(connection, ct, "INSERT INTO config.query_tags (name) VALUES ('fixture')");
 
-        var bodySucceeded = false;
-        try
-        {
-            await body(scratch, connection, ct);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
-            {
-                await using var probe = new NpgsqlCommand(
-                    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
-                    "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", cleanup);
-                var schedulers = Convert.ToInt64(await probe.ExecuteScalarAsync(cleanupCt), CultureInfo.InvariantCulture);
-                Assert.Equal(0L, schedulers);
-            });
-        }
+        await body(scratch, connection, ct);
     }
 }

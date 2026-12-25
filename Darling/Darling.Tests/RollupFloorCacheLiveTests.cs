@@ -43,21 +43,9 @@ public sealed class RollupFloorCacheLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
-        Assert.True(timescaleEnabled, "TimescaleDB must be available on CI for the live rollup floor cache test");
-
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-
-        /* No background worker racing the fixture's own refresh/compress calls below. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
 
         var now = LiveClock.Now();
         /* #5905: the start is a fixed hour inside a one-day chunk (SeedStart), not "now minus three days". A refresh window
@@ -70,7 +58,6 @@ public sealed class RollupFloorCacheLiveTests
         /* ── 1. Plant three days of collect.query_store_stats and materialize the interval-honest hourly
                rollup over all of it. ── */
         await SeedHourlyQueryStoreStatsAsync(connection, oldest, now, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         /* Narrow the materialization to ONE-DAY chunks (TimescaleDB defaults a fresh aggregate's chunk
            interval far wider than that) BEFORE the refresh below creates any — set_chunk_time_interval only
@@ -210,8 +197,8 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
-        await using var storeA = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var storeB = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var storeA = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
+        await using var storeB = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(storeA.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: false, ct);
         await PopulateStoreAsync(storeB.ConnectionString, SeedStart(now), now, deleteRawBefore: SeedStart(now).AddHours(7), oneDayChunks: false, ct);
 
@@ -254,7 +241,9 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
+        /* Both incarnations are built here, not cloned: a clone's hypertable ids are not promised to match a fresh build's. */
         await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await BuildStoreAsync(store.ConnectionString, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: false, ct);
         var truthBefore = await TruthAsync(store.ConnectionString, ct);
         var oldestChunkBefore = await OldestChunkAsync(store.ConnectionString, ct);
@@ -276,6 +265,7 @@ public sealed class RollupFloorCacheLiveTests
         /* The first incarnation had TimescaleDB from CreateAsync (#6317), before its migrations ran; the second gets it the same way, so the
            hypertable ids, and so the chunk names, come out identical. */
         Assert.True(await LiveTimescaleProbe.TryEnableAsync(store.ConnectionString, ct), "TimescaleDB must be available on CI for the live #4957 floor cache tests");
+        await BuildStoreAsync(store.ConnectionString, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: SeedStart(now).AddHours(5), oneDayChunks: false, ct);
         var truthAfter = await TruthAsync(store.ConnectionString, ct);
         Assert.True(truthAfter > truthBefore, "the recreated store's floor must be later, or a stale floor would go unnoticed");
@@ -304,7 +294,7 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: true, ct);
 
         var factory = new CommandCountingLoggerFactory();
@@ -394,7 +384,7 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: true, ct);
 
         var factory = new CommandCountingLoggerFactory();
@@ -453,7 +443,7 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: true, ct);
 
         var factory = new CommandCountingLoggerFactory();
@@ -503,7 +493,7 @@ public sealed class RollupFloorCacheLiveTests
         var from = DateTime.SpecifyKind(now.Date.AddDays(-3), DateTimeKind.Unspecified);
         var planted = TimescaleSupport.QueryStatsIoHourlyView;
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, from, now, deleteRawBefore: null, oneDayChunks: true, ct);
         await using (var connection = new NpgsqlConnection(store.ConnectionString))
         {
@@ -577,7 +567,7 @@ public sealed class RollupFloorCacheLiveTests
         var now = SeedEnd();
         var from = DateTime.SpecifyKind(now.Date.AddDays(-3), DateTimeKind.Unspecified);
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, from, now, deleteRawBefore: null, oneDayChunks: true, ct);
         await using var connection = new NpgsqlConnection(store.ConnectionString);
         await connection.OpenAsync(ct);
@@ -641,7 +631,7 @@ public sealed class RollupFloorCacheLiveTests
         var now = SeedEnd();
         var planted = TimescaleSupport.QueryStatsIoHourlyView;
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: false, ct);
         await using (var connection = new NpgsqlConnection(store.ConnectionString))
         {
@@ -687,7 +677,7 @@ public sealed class RollupFloorCacheLiveTests
         var ct = TestContext.Current.CancellationToken;
         var now = SeedEnd();
 
-        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await PreparedStore.Aggregates.CloneAsync(BaseConnectionString!, ct);
         await PopulateStoreAsync(store.ConnectionString, SeedStart(now), now, deleteRawBefore: null, oneDayChunks: false, ct);
         var truth = await TruthAsync(store.ConnectionString, ct);
 
@@ -704,8 +694,24 @@ public sealed class RollupFloorCacheLiveTests
         Assert.Equal(0, factory.Provider.CountContaining(MinBucketStatement));
     }
 
-    /// <summary>Builds a TimescaleDB store in the database <paramref name="connectionString"/> names: migrated, hypertables,
-    /// the continuous aggregates, and the hourly Query Store rollup materialized over <paramref name="from"/>..<paramref name="to"/>
+    /// <summary>Builds a TimescaleDB store in the empty database <paramref name="connectionString"/> names: migrated, hypertables and
+    /// the continuous aggregates, with the scheduler stopped.</summary>
+    private static async Task BuildStoreAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await LiveTimescaleProbe.TryEnableAsync(connectionString, ct), "TimescaleDB must be available on CI for the live #4957 floor cache tests");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+    }
+
+    /// <summary>Seeds a store that has its aggregates and materializes the hourly Query Store rollup over <paramref name="from"/>..<paramref name="to"/>
     /// — less any raw rows older than <paramref name="deleteRawBefore"/>, which is how a second incarnation of the same
     /// layout gets a later floor.</summary>
     private static async Task PopulateStoreAsync(
@@ -713,19 +719,6 @@ public sealed class RollupFloorCacheLiveTests
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await LiveTimescaleProbe.TryEnableAsync(connectionString, ct);
-        Assert.True(timescaleEnabled, "TimescaleDB must be available on CI for the live #4957 floor cache tests");
-
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-
-        /* No background worker racing the fixture's own refresh calls below. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
         await SeedHourlyQueryStoreStatsAsync(connection, from, to, ct);
         if (deleteRawBefore is DateTime cut)
         {
@@ -733,8 +726,6 @@ public sealed class RollupFloorCacheLiveTests
             trim.Parameters.AddWithValue(cut);
             await trim.ExecuteNonQueryAsync(ct);
         }
-
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         if (oneDayChunks)
         {

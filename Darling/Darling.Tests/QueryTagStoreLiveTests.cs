@@ -35,15 +35,18 @@ public sealed class QueryTagStoreLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static async Task WithStoreAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body)
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body, bool emptyStore = false)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the query-tag store pins.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: emptyStore);
         var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         await using var store = new NpgsqlConnection(connectionString);
         await store.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(store, ct);
+        if (emptyStore)
+        {
+            await PgMigrations.MigrateAsync(store, ct);
+        }
 
         var bodySucceeded = false;
         try
@@ -116,7 +119,7 @@ public sealed class QueryTagStoreLiveTests
             await ExecAsync(store, QueryTagSchema.CreateSql, ct);
             Assert.Equal(before, await RulesVersionAsync(store, ct));
             Assert.Equal("1|1", await ScalarAsync(store, "SELECT (SELECT count(*) FROM config.query_tags) || '|' || (SELECT count(*) FROM config.query_tag_assignments)", ct));
-        });
+        }, emptyStore: true);
     }
 
     [Fact]
@@ -426,7 +429,6 @@ public sealed class QueryTagStoreGrantLiveTests
         {
             await using var owner = new NpgsqlConnection(scratch.ConnectionString);
             await owner.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(owner, ct);
             var exist = await ScalarAsync(owner, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp'))", ct) == "True";
             Assert.SkipWhen(exist, "A cluster-wide admin/viewer/web/mcp role already exists on this rig; the grants would adopt it.");
 

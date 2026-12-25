@@ -212,11 +212,12 @@ internal static partial class DarlingSpeedBudgetStore
     /// Creates a database on the cluster <paramref name="adminConnectionString"/> names, builds the product's store in it, registers the five
     /// servers and writes the 7 days ending at <paramref name="endUtc"/>, oldest day first. <paramref name="scale"/> multiplies every server's
     /// volume except the daily event counts of the blocking tables, which are the plan's own small numbers. The phases, when given, run
-    /// before the first day, after each day and at the end.
+    /// before the first day, after each day and at the end. A <paramref name="subset"/> writes less, for a test that reads only part of the store.
     /// </summary>
     internal static async Task<DarlingSeeded> SeedAsync(
-        string adminConnectionString, DateTime endUtc, double scale, IDarlingSeedPhases? phases, CancellationToken ct)
+        string adminConnectionString, DateTime endUtc, double scale, IDarlingSeedPhases? phases, CancellationToken ct, DarlingSeedSubset? subset = null)
     {
+        subset ??= new DarlingSeedSubset();
         var timings = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
         var rows = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
 
@@ -261,6 +262,26 @@ internal static partial class DarlingSpeedBudgetStore
                 tables = tables.Where(t => named.Contains(t.Name)).ToList();
             }
 
+            var allFamilies = subset.Tables is null;
+            if (subset.Tables is { } wanted)
+            {
+                var missing = wanted.Except(tables.Select(t => t.Name), StringComparer.Ordinal).ToList();
+                if (missing.Count > 0)
+                {
+                    throw new ArgumentException("The seed writes no day rows for: " + string.Join(", ", missing), nameof(subset));
+                }
+
+                tables = tables.Where(t => wanted.Contains(t.Name, StringComparer.Ordinal)).ToList();
+            }
+
+            var unknown = (subset.ServerNames ?? []).Except(servers.Select(s => s.ServerName), StringComparer.Ordinal).ToList();
+            if (unknown.Count > 0)
+            {
+                throw new ArgumentException("The seed registers no server named: " + string.Join(", ", unknown), nameof(subset));
+            }
+
+            var dayServers = subset.ServerNames is { } names ? servers.Where(s => names.Contains(s.ServerName, StringComparer.Ordinal)).ToList() : servers;
+
             var cadences = await ReadCadencesAsync(dataSource, ct);
 
             if (phases is not null)
@@ -271,10 +292,13 @@ internal static partial class DarlingSpeedBudgetStore
             var filledByService = phases is not null;
 
             await WriteDimensionsAsync(dataSource, servers, end, rows, ct);
-            await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
-            await WriteStoreAndServiceFamiliesAsync(dataSource, servers, start, end, rows, ct);
-            await WriteSqlServerStateAsync(dataSource, servers, start, end, rows, ct);
-            await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
+            if (allFamilies)
+            {
+                await WriteInventoryAsync(dataSource, servers, start, end, rows, ct);
+                await WriteStoreAndServiceFamiliesAsync(dataSource, servers, start, end, rows, ct);
+                await WriteSqlServerStateAsync(dataSource, servers, start, end, rows, ct);
+                await WriteSqlServerEventsAsync(dataSource, servers, start, end, scale, rows, ct);
+            }
 
             var insertWatch = Stopwatch.StartNew();
             var collectorNames = cadences.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
@@ -282,11 +306,11 @@ internal static partial class DarlingSpeedBudgetStore
 
             /* #11715: the Query Store history before the week, written first and closed by the same day steps, so the wide table is filled and the chunks
                compressed as they would be. Their day index is 0 (BuildDayStatements), so the week's rows keep the counters they had without them. */
-            for (var day = -QueryStoreExtraDays; day < 0; day++)
+            for (var day = -QueryStoreExtraDays; day < 0 && subset.Days == Days; day++)
             {
                 var dayStart = start.AddDays(day);
                 var dayEnd = dayStart.AddDays(1);
-                var statements = BuildDayStatements(queryStoreTables, servers, cadences, scale, dayStart, day, collectorNames, filledByService);
+                var statements = BuildDayStatements(queryStoreTables, dayServers, cadences, scale, dayStart, day, collectorNames, filledByService);
                 await RunStatementsAsync(dataSource, statements, rows, ct);
 
                 if (phases is not null)
@@ -297,11 +321,11 @@ internal static partial class DarlingSpeedBudgetStore
                 }
             }
 
-            for (var day = 0; day < Days; day++)
+            for (var day = Days - subset.Days; day < Days; day++)
             {
                 var dayStart = start.AddDays(day);
                 var dayEnd = dayStart.AddDays(1);
-                var statements = BuildDayStatements(tables, servers, cadences, scale, dayStart, day, collectorNames, filledByService);
+                var statements = BuildDayStatements(tables, dayServers, cadences, scale, dayStart, day, collectorNames, filledByService);
                 await RunStatementsAsync(dataSource, statements, rows, ct);
 
                 if (phases is not null)
@@ -312,12 +336,22 @@ internal static partial class DarlingSpeedBudgetStore
                 }
             }
 
-            await WritePgTargetFamiliesAsync(dataSource, servers, end, rows, ct);
+            if (allFamilies)
+            {
+                await WritePgTargetFamiliesAsync(dataSource, servers, end, rows, ct);
+            }
+
             insertWatch.Stop();
             timings["inserts"] = insertWatch.Elapsed;
-            await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
-            await WriteSqlServerAgentAsync(dataSource, servers, end, scale, rows, ct);
-            await WriteSqlServerObjectsAsync(dataSource, servers, end, scale, rows, ct);
+            if (allFamilies)
+            {
+                await WriteSqlServerChangesAsync(dataSource, servers, end, rows, ct);
+                await WriteSqlServerAgentAsync(dataSource, servers, end, scale, rows, ct);
+                if (subset.TagsAndSchemaVersions)
+                {
+                    await WriteSqlServerObjectsAsync(dataSource, servers, end, scale, rows, ct);
+                }
+            }
 
             if (phases is not null)
             {

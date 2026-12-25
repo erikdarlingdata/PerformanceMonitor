@@ -43,6 +43,10 @@ internal sealed class PreparedStore(PreparedStore? parent, Func<NpgsqlConnection
         }
     });
 
+    /// <summary><see cref="Aggregates"/> with every aggregate's materialization at one-day chunks, as a store's start leaves it.</summary>
+    internal static readonly PreparedStore OneDayAggregates = new(Aggregates, async (connection, _, ct) =>
+        Assert.True(await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, ct) > 0));
+
     private sealed record Built(string DatabaseName, int[] ScheduledJobs);
 
     private readonly ConcurrentDictionary<string, Lazy<Task<Built>>> _built = new();
@@ -68,7 +72,7 @@ internal sealed class PreparedStore(PreparedStore? parent, Func<NpgsqlConnection
         try
         {
             await using var connection = await OpenAsync(Unpooled(clone.ConnectionString), ct);
-            await ScratchPostgres.StopSchedulerAsync(connection, ct);
+            Assert.True(await ScratchPostgres.StopSchedulerAsync(connection, ct), $"No TimescaleDB launcher took the stop for {clone.DatabaseName}.");
             await using var schedule = new NpgsqlCommand("SELECT alter_job(id, scheduled => true) FROM unnest($1::int[]) AS id", connection);
             schedule.Parameters.AddWithValue(built.ScheduledJobs);
             await schedule.ExecuteNonQueryAsync(ct);

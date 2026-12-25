@@ -116,15 +116,10 @@ DELETE FROM collect.query_store_interval_wide WHERE server_id = 2 AND query_id =
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct, build: false);
+        var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct, build: false, store: PreparedStore.Aggregates);
         var bodySucceeded = false;
         try
         {
-            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await ComposeStampLiveSupport.ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-
             var collected = hourNow.AddHours(-hoursAgo);
             await ComposeStampLiveSupport.ExecAsync(connection,
                 $"UPDATE collect.query_store_interval_wide_coverage SET filled_since = TIMESTAMP '{ComposeStampLiveSupport.At(hourNow.AddDays(-20))}'", ct);

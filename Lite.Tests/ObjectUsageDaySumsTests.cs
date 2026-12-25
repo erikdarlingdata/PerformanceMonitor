@@ -119,8 +119,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         using (var c = _store.CreateConnection())
         {
             c.Open();
+            /* One commit for the seed's rows, not one a row. */
+            Run(c, "BEGIN TRANSACTION");
             SeedDays(c);
             extra?.Invoke(c);
+            Run(c, "COMMIT");
         }
 
         await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);

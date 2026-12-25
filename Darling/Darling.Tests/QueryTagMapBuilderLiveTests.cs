@@ -42,7 +42,7 @@ public sealed class QueryTagMapBuilderLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the query-tag map pins.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
 
         var bodySucceeded = false;
@@ -52,7 +52,6 @@ public sealed class QueryTagMapBuilderLiveTests
             await using (var source = NpgsqlDataSource.Create(connectionString))
             {
                 await store.OpenAsync(ct);
-                await PgMigrations.MigrateAsync(store, ct);
                 await body(new Env(store, source, ct));
             }
 

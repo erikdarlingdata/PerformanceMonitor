@@ -108,7 +108,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -148,7 +148,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -240,7 +240,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -345,7 +345,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var bodySucceeded = false;
         try
@@ -393,7 +393,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var bodySucceeded = false;
         try
@@ -537,7 +537,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var bodySucceeded = false;
         try
@@ -660,7 +660,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var bodySucceeded = false;
         try
@@ -701,7 +701,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var bodySucceeded = false;
         try
@@ -743,7 +743,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -797,7 +797,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         var ct = TestContext.Current.CancellationToken;
         var table = WideTable;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -833,7 +833,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
             using var cancelled = new CancellationTokenSource();
@@ -872,7 +871,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
             /* #10251: seeded from the real clock, not LiveClock. DarlingRetention.PurgeAsync reads DateTime.UtcNow and takes no
@@ -925,7 +923,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
 
@@ -944,7 +941,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     /* ---- helpers -------------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Migrates the scratch store, registers <see cref="ServerIds"/>, turns autovacuum off on the table, seeds each
+    /// Registers <see cref="ServerIds"/>, turns autovacuum off on the table, seeds each
     /// server with expired rows (older than the horizon) and kept rows (yesterday), then vacuums once by hand so the
     /// visibility map is set: that is what makes a dead entry cost a heap fetch after the drain, as on a real store.
     /// </summary>
@@ -958,8 +955,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
            and deletes, so VACUUM finds each commit flushed and sets the visibility map the premise relies on. */
         await ExecuteAsync(connection, $"ALTER DATABASE \"{scratch.DatabaseName}\" SET synchronous_commit = on", ct);
         await ExecuteAsync(connection, "SET synchronous_commit = on", ct);
-
-        await PgMigrations.MigrateAsync(connection, ct);
 
         foreach (var serverId in ServerIds)
         {
