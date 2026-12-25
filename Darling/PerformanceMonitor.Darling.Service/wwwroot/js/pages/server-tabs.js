@@ -101,6 +101,8 @@ let longQueriesIncludeMonitor = false;
 /* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
    both take it from here, so the box that holds the place is as tall as the one that replaces it. */
 const QUERIES_TREND_NOTE = "summed";
+/* The short system_cpu_note of the system_health CPU chart and its grid. */
+const SYSTEM_CPU_NOT_SHOWN_TEXT = "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.";
 /* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
    so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it.
    #11981: so do the Query Store clutter, Long Query Completions and Plan Corrections tables, which fill the same scroll area on a busy server,
@@ -1059,7 +1061,7 @@ export const SERVER_TABS = [
           unit: "%",
           /* #7416 item 1: on SQL Server on Linux the read leaves System CPU out and says why here. */
           noteKey: "system_cpu_note",
-          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           /* #7593: the note says System CPU is not shown, so the legend does not list it either. */
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
@@ -1074,7 +1076,7 @@ export const SERVER_TABS = [
           rowsKey: "entries",
           columns: HEALTH_ENTRY_COLUMNS,
           noteKey: "system_cpu_note",
-          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
         },

@@ -302,7 +302,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     [Fact]
     public void AnEmptySequenceGrid_CountsTheSequencesTheLoginCannotRead()
     {
-        Assert.Contains("cannot read 2 sequences", Run().GetProperty("sequencesNotReadable").GetProperty("text").GetString()!, StringComparison.Ordinal);
+        var text = Run().GetProperty("sequencesNotReadable").GetProperty("text").GetString()!;
+        Assert.Contains("cannot read 2 sequences", text, StringComparison.Ordinal);
+        Assert.Contains("GRANT SELECT", text, StringComparison.Ordinal);
     }
 
     [Fact]
