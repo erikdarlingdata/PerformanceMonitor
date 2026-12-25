@@ -10,7 +10,7 @@
    and it and the Markdown show the same section objects, so both have the same rows in the same order.
    A note is a string, or {text, detail, quiet} (a reason with the whole of it, `quiet` when it is no warning).
    A cell is a string, {v, from, change} (a later value and the earlier one) or {v, more} (cut text and the whole of it). */
-import { fmtBytes, fmtInt, fmtMs, fmtNum, localizeIsoText } from "../util.js";
+import { fmtBytes, fmtInt, fmtMs, fmtNum, localTime, localizeIsoText, parseUtc } from "../util.js";
 import { plainText } from "../plain-text.js";
 
 const HOUR = 3600000;
@@ -75,20 +75,40 @@ function asEmpty(res) {
   return nothing ? { ...res, kind: "empty", status: d.status, message: d.finding, hints: d.hints } : res;
 }
 
-/* One side of a section: the read's result as ok / partly / why not. */
-export function sideOf(reply) {
+/* #13250: how much of `period` ({startMs, endMs}) a reply's figures cover: `{partial, from, hours}`. `from` is where the data of a period held in
+   part starts, and `hours` the held length. Both are null when the reply names no usable start. get_pg_write_stats ends at its last sample, `window_end`. */
+function heldOf(res, period) {
+  const asked = period ? (period.endMs - period.startMs) / HOUR : null;
+  const d = res.data;
+  if (d.window_truncated !== true) {
+    if (res.keptHours) return { partial: true, from: null, hours: null };
+    const first = parseUtc(d.window_start);
+    const last = parseUtc(d.window_end);
+    const sampled = first && last ? (last.getTime() - first.getTime()) / HOUR : 0;
+    return { partial: false, from: null, hours: sampled > 0 ? sampled : asked };
+  }
+  const start = parseUtc(d.effective_start);
+  const end = parseUtc(d.effective_end || d.window_end || d.window_end_utc);
+  const endMs = end ? end.getTime() : period ? period.endMs : null;
+  const hours = start && endMs != null ? (endMs - start.getTime()) / HOUR : 0;
+  return hours > 0 ? { partial: true, from: start.toISOString(), hours } : { partial: true, from: null, hours: null };
+}
+
+/* One side of a section: the read's result as ok / partly / why not. `period` is the one it was asked for. */
+export function sideOf(reply, period) {
   const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
     /* #13244: the web read sends range_start_held only when its coverage check ran and the data starts at or before the period's start. It is absent for
        90 minutes or less and after a failed check. A cut list may hide a row. The period's end and gaps in it are not checked. */
-    return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
+    return { ok: true, data: d, ...heldOf(res, period), whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
   const watched = watchedAndEmpty(res);
   const line = res && res.hints && res.hints.range_line;
   const rangeLine = typeof line === "string" && line ? localizeIsoText(plainText(line)) : null;
-  return { ok: false, why, rangeLine, body: res && res.data, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
+  const hours = period ? (period.endMs - period.startMs) / HOUR : null;
+  return { ok: false, why, rangeLine, hours, body: res && res.data, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
 }
 
 /* An empty get_pg_autovacuum_workers reply says only in its text that the login could not read some samples. */
@@ -126,13 +146,30 @@ export function changeWord(from, to, sayNew = true) {
   return (pct > 0 ? "+" : "") + pct.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%";
 }
 
+/* #13250: the held hours of the two periods, or null when both are held in full and totals compare as they are. */
+const heldHours = (e, l) => (e.partial || l.partial ? { earlier: e.hours, later: l.hours } : null);
+
+/* A total's two values per held hour, null where the hours are not known. */
+function perHour(p, held) {
+  if (!held) return p;
+  const rate = (v, hours) => (v == null || !held.earlier || !held.later ? null : v / hours);
+  return { from: rate(p.from, held.earlier), to: rate(p.to, held.later) };
+}
+
+/* The change of a total. Equal rates are only "about the same" when the totals beside them differ. */
+function totalChange(p, held, sayNew) {
+  const r = perHour(p, held);
+  const word = changeWord(r.from, r.to, sayNew);
+  return word === "same" && p.from !== p.to ? "about the same" : word;
+}
+
 const emptyPair = (p) => !p.from && !p.to;
 const size = (p) => (p ? Math.abs((p.to ?? 0) - (p.from ?? 0)) : 0);
 
 /* Matches the two periods' rows on `keyOf`. `sums` are added per key, and a column with `of` is made from the sums. A row missing
-   from a whole list is 0, but unknown where `cutList` says the list was cut, in a made column, or in one that period did not measure.
-   A row with nothing in both periods is left out. Biggest difference first. */
-export function matchRows(earlierRows, laterRows, spec, cutList = {}) {
+   from a whole list is 0, but unknown where `cutList` says the list was cut or `part` that the period is held in part, in a made column, or in
+   one that period did not measure. A row with nothing in both periods is left out. Biggest difference first, per held hour when `held` is given. */
+export function matchRows(earlierRows, laterRows, spec, cutList = {}, part = {}, held = null) {
   const gather = (rows) => {
     const map = new Map();
     for (const r of Array.isArray(rows) ? rows : []) {
@@ -158,25 +195,32 @@ export function matchRows(earlierRows, laterRows, spec, cutList = {}) {
         if (side) return valueOf(side, c);
         return c.of || wasCut || !known || valueOf(other, c) == null ? null : 0;
       };
-      return { from: read(b, a, cutList.earlier, measured.before[i]), to: read(a, b, cutList.later, measured.after[i]) };
+      return { from: read(b, a, cutList.earlier || part.earlier, measured.before[i]), to: read(a, b, cutList.later || part.later, measured.after[i]) };
     });
     if (figures.every(emptyPair)) continue;
     const below = "below top " + spec.limit;
-    const mark = !b ? (cutList.earlier ? below : "new") : !a ? (cutList.later ? below : "gone") : "";
+    const mark = !b ? (cutList.earlier ? below : part.earlier ? "no full history before" : "new")
+      : !a ? (cutList.later ? below : part.later ? "no full history now" : "gone") : "";
     out.push({ label: (a || b).label, mark, figures });
   }
-  return out.sort((x, y) => size(y.figures[0]) - size(x.figures[0]));
+  const known = held && held.earlier && held.later ? held : null;
+  const difference = (r) => size(perHour(r.figures[0], known));
+  return out.sort((x, y) => difference(y) - difference(x));
 }
 
-/* A section of metric rows: each measure's two values, the biggest percent change first ("new" before every percent). */
-export function measureRows(measures) {
-  const weight = (m) => (m.from === 0 ? (m.to ? Infinity : 0) : m.from == null || m.to == null ? -1 : Math.abs((m.to - m.from) / m.from));
+/* A section of metric rows: each measure's two values, the biggest percent change first ("new" before every percent). A measure with `total` is a
+   total over the period. A 0 in an earlier period held in part does not make a later figure "new". */
+export function measureRows(measures, e = {}, l = {}) {
+  const held = heldHours(e, l);
+  const compared = (m) => (m.total ? perHour(m, held) : m);
+  const weightOf = ({ from, to }) => (from === 0 ? (to ? Infinity : 0) : from == null || to == null ? -1 : Math.abs((to - from) / from));
+  const weight = (m) => weightOf(compared(m));
   return measures
     .filter((m) => !emptyPair(m))
     .sort((x, y) => (weight(x) === weight(y) ? 0 : weight(y) > weight(x) ? 1 : -1))
     .map((m) => {
       const format = m.format || fmtInt;
-      return [m.label, format(m.from), format(m.to), changeWord(m.from, m.to) || dash];
+      return [m.label, format(m.from), format(m.to), (m.total ? totalChange(m, held, !e.partial) : changeWord(m.from, m.to, !e.partial)) || dash];
     });
 }
 
@@ -256,7 +300,7 @@ const walReason = (e, l) => String((noWal(l.data) ? l : e).data.wal_availability
 const drawnFields = (e, l) => (auroraNote(e, l) ? WRITE_FIELDS.filter(([, f]) => !CHECKPOINT_FIELDS.has(f)) : WRITE_FIELDS);
 
 function writeRows(e, l) {
-  return measureRows(drawnFields(e, l).map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format })));
+  return measureRows(drawnFields(e, l).map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format, total: true })), e, l);
 }
 
 /* Why figures of the section are left out or a dash. */
@@ -294,14 +338,16 @@ const longestRuns = (side) => side.data.window?.longest_runs || [];
 const runsMayBeCut = (side) => longestRuns(side).length >= LONGEST_RUNS;
 const runLabel = (r) => "Longest run: " + (r.database ?? "?") + "." + (r.relation ?? "?");
 
-/* One line per period where a run of the other period may rank below the ones read. */
+/* One line per period where a run of the other period may rank below the ones read, or lie in the part that is not held. */
 function runNotes(e, l) {
   const lacks = (side, other) => {
-    const held = new Set(longestRuns(side).map(runLabel));
-    return runsMayBeCut(side) && longestRuns(other).some((r) => !held.has(runLabel(r)));
+    const listed = new Set(longestRuns(side).map(runLabel));
+    return longestRuns(other).some((r) => !listed.has(runLabel(r)));
   };
-  return [["Earlier", e, l], ["Later", l, e]]
-    .map(([name, side, other]) => (lacks(side, other) ? name + " period: only the " + LONGEST_RUNS + " longest runs are read, a dash is a run not among them." : null));
+  return [["Earlier", e, l], ["Later", l, e]].map(([name, side, other]) => {
+    if (!(runsMayBeCut(side) || side.partial) || !lacks(side, other)) return null;
+    return name + " period: " + (runsMayBeCut(side) ? "only the " + LONGEST_RUNS + " longest runs are read, a dash is a run not among them." : "a dash is a run that its held part does not show.");
+  });
 }
 
 const unreadNotes = (e, l) => [["Earlier", e], ["Later", l]].map(([name, side]) => {
@@ -327,11 +373,15 @@ function vacuumTotals(d) {
 const FORMATS = { "Temp files written": fmtBytes, "Cache hit": percent, "All workers busy, share of samples": percent };
 const formatOf = (label) => (label.startsWith("Longest run") ? seconds : FORMATS[label] || fmtInt);
 
+/* A share, a peak or a longest run is no total over the period (#13250). */
+const NO_TOTAL = new Set(["Cache hit", "Peak workers", "All workers busy, share of samples"]);
+const isTotal = (label) => !NO_TOTAL.has(label) && !label.startsWith("Longest run");
+
 /* Two {label: value} objects as measures. A label that only one side has is `absent.earlier` or `absent.later` on the other. */
 function pair(before, after, absent = {}) {
   const gap = (side, label, none) => (label in side ? side[label] : none ?? null);
   return [...new Set([...Object.keys(after), ...Object.keys(before)])]
-    .map((label) => ({ label, from: gap(before, label, absent.earlier), to: gap(after, label, absent.later), format: formatOf(label) }));
+    .map((label) => ({ label, from: gap(before, label, absent.earlier), to: gap(after, label, absent.later), format: formatOf(label), total: isTotal(label) }));
 }
 
 /* One line per period whose list was cut, so the row count under the table does not read as every row. */
@@ -351,16 +401,20 @@ function queryCell(r, prefix = "") {
 }
 const queryLabel = (r) => queryCell(r, (r.database_name ?? "") + ": ");
 
-/* A matched figure: the later value, and the earlier one with the change. */
-function figureCell(f, format) {
+/* A matched figure: the later value, and the earlier one with the change. A total whose held hours are not known has a dash for its change. */
+function figureCell(f, column, held) {
   if (f.from == null && f.to == null) return dash;
-  return { v: format(f.to), from: format(f.from), change: changeWord(f.from, f.to, false) };
+  const format = column.format || fmtInt;
+  const total = !column.of;
+  const unknown = total && held && !(held.earlier && held.later) && f.from != null && f.to != null;
+  return { v: format(f.to), from: format(f.from), change: unknown ? dash : total ? totalChange(f, held, false) : changeWord(f.from, f.to, false) };
 }
 
 function matched(earlierRows, laterRows, earlier, later, spec) {
   const cutList = { earlier: earlier.data.truncated === true, later: later.data.truncated === true };
-  return matchRows(earlierRows, laterRows, spec, cutList)
-    .map((r) => [r.label, r.mark, ...r.figures.map((f, i) => figureCell(f, spec.columns[i].format || fmtInt))]);
+  const held = heldHours(earlier, later);
+  return matchRows(earlierRows, laterRows, spec, cutList, { earlier: earlier.partial, later: later.partial }, held)
+    .map((r) => [r.label, r.mark, ...r.figures.map((f, i) => figureCell(f, spec.columns[i], held))]);
 }
 
 /* The queryids the top query lists hold under more than one database. A captured plan carries no database, so these mix. */
@@ -408,13 +462,14 @@ const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
    watched and nothing happened: words that "in either period." or "." ends, or a function of the two sides that gives the sentence.
    `emptyText` gives the words for an empty table when that is not proven, null for none. It is asked only with two good sides.
    `unsure` is true when the replies themselves say that a zero may hide activity, so nothing is called quiet.
+   `totals` is false where no measure is a total over the period.
    `finding` is a warning read from the two replies as they came, with or without rows. `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
     id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity was recorded", unsure: (e, l) => wasReset(e) || wasReset(l),
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { databases: [{ xact_commit: 0, xact_rollback: 0, blks_hit: 0, blks_read: 0 }], total_temp_bytes: 0, total_deadlocks: 0 },
-    rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data))),
+    rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data)), e, l),
     note: (e, l) => [...cutNotes(1000)(e, l), ...resetNotes(e, l), ...activityGaps(e, l)],
   },
   {
@@ -447,15 +502,15 @@ export const SECTIONS = [
     rows: writeRows, note: writeNotes, emptyText: (e, l) => (auroraNote(e, l) ? null : NO_FIGURES),
   },
   {
-    id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers", quiet: "No autovacuum worker ran", none: "The workers were not watched in full",
+    id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers", totals: false, quiet: "No autovacuum worker ran", none: "The workers were not watched in full",
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { window: { peak_workers: 0, saturated_share: 0, longest_runs: [] } },
-    rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), { earlier: runsMayBeCut(e) ? null : 0, later: runsMayBeCut(l) ? null : 0 })),
+    rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), { earlier: runsMayBeCut(e) || e.partial ? null : 0, later: runsMayBeCut(l) || l.partial ? null : 0 }), e, l),
     note: (e, l) => [...runNotes(e, l), ...unreadNotes(e, l)],
     finding: (e, l) => periodNote(autovacuumOff(e), autovacuumOff(l), "Autovacuum was off in the newest sample. Workers then start only to prevent wraparound."),
   },
   {
-    id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
+    id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, totals: false, none: "No plan was captured",
     quiet: (e, l, mixed) => (!e.ok && !l.ok ? "No plan was captured in either period." : mixed && mixed.size ? null : "No changed plan was captured."),
     headers: ["Query", "Earlier plans", "Later plans"],
     rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed), emptyText: () => "No changed plan was found among the plans that were read.",
@@ -463,6 +518,8 @@ export const SECTIONS = [
       mixed && mixed.size ? "Queries in more than one database are left out." : null,
       e.data.truncated ? "Earlier period: only the top 100 plans were read, so a later plan may not be new." : null,
       l.data.truncated ? "Later period: only the top 100 plans were read, so a changed plan can be missing." : null,
+      e.partial ? "Earlier period: held in part, so a later plan may not be new." : null,
+      l.partial ? "Later period: held in part, so a changed plan can be missing." : null,
     ],
   },
 ];
@@ -496,11 +553,12 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
   const orZero = (name, side, other) => {
     if (!side.watched || !other.ok || !def.zero) return side;
     notes.push({ text: name + " period: watched, with nothing recorded.", detail: side.why, quiet: true });
-    return { ok: true, data: def.zero, whole: side.whole, zeroed: true };
+    return { ok: true, data: def.zero, partial: false, hours: side.hours, whole: side.whole, zeroed: true };
   };
   const earlier = orZero("Earlier", earlierSide, laterSide);
   const later = orZero("Later", laterSide, earlierSide);
   const quiet = quietText(def, earlier, later, mixed);
+  const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
   if (!earlier.ok && !later.ok && quiet) {
     notes.push({ text: quiet, detail: earlier.why === later.why ? later.why : "Earlier period: " + earlier.why + " Later period: " + later.why, quiet: true });
   } else if (sameReason(earlier, later) && earlier.rangeLine === later.rangeLine) {
@@ -512,16 +570,31 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
     for (const [name, side] of [["Earlier", earlier], ["Later", later]]) {
       if (!side.ok && side.whole && typeof def.quiet === "string") notes.push({ text: name + " period: " + def.quiet + ".", detail: side.why, quiet: true });
       else if (!side.ok) notes.push(whyNote(name + " period: ", def, side));
-      else if (side.partial) notes.push(name + " period: partly collected.");
     }
+    const part = partNote(earlier, later, rows, def.totals !== false && !!rows && rows.length > 0);
+    if (part) notes.push(part);
   }
-  const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
   if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
   return finish(def, notes, rows, quiet, rows && def.emptyText ? def.emptyText(earlier, later) : NO_FIGURES);
 }
 
 /* #13244: for two replies that hold no figure to show, where nothing proves that both periods were watched. It speaks of the figures only. */
 const NO_FIGURES = "Every figure is 0 or missing in both periods.";
+
+/* #13250: the sentence for a period held in part, or null. `compares`: the section shows the change of a total in `rows`. The words are those of the SQL Server
+   Compare grids (top-compare.js). */
+function partNote(earlier, later, rows, compares) {
+  const parts = [["the earlier period", earlier], ["the later period", later]].filter(([, side]) => side.ok && side.partial);
+  if (!parts.length) return null;
+  const two = parts.length === 2;
+  const starts = parts.map(([name, side]) => (two ? "the data of " + name : "its data") + " starts at " + (side.from ? localTime(side.from) : "a time the reply does not name"));
+  const fromZero = earlier.partial && (rows || []).some((r) => r.length === 4 && r[3] === dash && r[1] !== dash && r[2] !== dash);
+  const change = !compares ? "" : ", and the change of a total " +
+    (heldHoursKnown(earlier, later) ? "compares hourly rates" + (fromZero ? " (" + dash + " from 0, which may not be new)" : "") : "shows " + dash + ", because the held hours are not known");
+  return "The store holds only part of " + (two ? "each period" : parts[0][0]) + ": " + starts.join(" and ") +
+    ", so " + (two ? "each period's figures cover only the part after its start" : "its figures cover only the part after it") + change + ".";
+}
+const heldHoursKnown = (e, l) => !!(e.hours && l.hours);
 
 /* The section's sentence for two periods that were both watched whole, or null. */
 function quietText(def, earlier, later, mixed) {
@@ -563,7 +636,7 @@ export function configReads(p) {
 }
 
 /* `parts` holds {name, side} per read of configReads, in its order. An empty side is no finding unless its span was watched. */
-export function buildConfigSection(parts, localTime) {
+export function buildConfigSection(parts, timeText) {
   const notes = [];
   const say = (name, text) => notes.push(name ? name + ": " + text : text[0].toUpperCase() + text.slice(1));
   const missing = parts.filter(({ side }) => !side.ok && !side.watched);
@@ -581,7 +654,7 @@ export function buildConfigSection(parts, localTime) {
     for (const c of list) changes.set(JSON.stringify(c), c);
   }
   const rows = [...changes.values()].map((c) => [
-    localTime(c.changed_at),
+    timeText(c.changed_at),
     [c.database_name, c.role_name, c.name].filter(Boolean).join(" "),
     c.old_value ?? dash,
     c.new_value ?? dash,
@@ -610,8 +683,8 @@ function finish(def, notes, rows, quiet, emptyText = "No rows.") {
   return { id: def.id, title: def.title, headers, textColumns, notes, rows: shown };
 }
 
-export function periodText(p, localTime, zone) {
-  return localTime(new Date(p.startMs).toISOString()) + " to " + localTime(new Date(p.endMs).toISOString()) + " (" + zone + ")";
+export function periodText(p, timeText, zone) {
+  return timeText(new Date(p.startMs).toISOString()) + " to " + timeText(new Date(p.endMs).toISOString()) + " (" + zone + ")";
 }
 
 /* The line under a later value: "was 60,000 (+8%)". */

@@ -1,6 +1,6 @@
 /* #12810: runs the shipped wwwroot/js/pages/pg-compare-model.js, and pg-compare.js on a stand-in DOM with a stand-in fetch, and prints the
    result of one scenario as one line of JSON. PgCompareWebBehaviourTests starts it as
-       node web-pg-compare-harness.mjs <path to the js folder> <scenario> [<file of replies>]
+       node web-pg-compare-harness.mjs <path to the js folder> <scenario> [<file of replies> [<hours>]]
    "served" draws the page over replies the service made: {read: {earlier, later}}, each the text of one answer. */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -49,6 +49,31 @@ if (scenario === "periods") {
   out.failed = { notes: failed.notes, rows: failed.rows.length };
   out.none = { notes: none.notes, rows: none.rows.length };
   out.partly = { notes: partly.notes, rows: partly.rows.length };
+} else if (scenario === "heldInPart") {
+  /* #13250: periods of 24 hours, the earlier one held for its last 6. `load` makes a reply of `hours` at one rate. */
+  const end = Date.parse("2026-03-10T12:00:00Z");
+  const p = model.periods(end, 24, "previous");
+  const start = new Date(p.earlier.endMs - 6 * 3600000).toISOString();
+  const cut = { window_truncated: true, effective_start: start };
+  const show = (id, before, after) => {
+    const s = model.buildSection(def(id), model.sideOf({ kind: "data", data: before }, p.earlier), model.sideOf({ kind: "data", data: after }, p.later));
+    return { notes: s.notes.map((n) => n.text || n), rows: s.rows };
+  };
+  const activity = (hours, hit) => ({ databases: [{ xact_commit: 100 * hours, blks_hit: hit * hours, blks_read: (100 - hit) * hours }] });
+  const writes = (hours) => ({ checkpoints_timed: 12 * hours, wal_bytes: 1000 * hours });
+  const vacuum = (peak, ...runs) => ({ window: { peak_workers: peak, saturated_share: 0.5, longest_runs: runs.map((relation) => ({ database: "app", relation, running_seconds: 60 })) } });
+  const top = (hours, ...more) => ({ queries: [query("1", 1000 * hours, 5000 * hours), ...more] });
+  const both = (id, before, after) => ({ part: show(id, { ...before, ...cut }, after), noStart: show(id, { ...before, window_truncated: true, effective_start: null }, after), whole: show(id, before, after) });
+  out.activity = both("activity", activity(6, 50), activity(24, 75));
+  out.writes = both("writes", writes(6), writes(24));
+  const at = (hour) => new Date(p.later.startMs + hour * 3600000).toISOString();
+  out.stopped = show("writes", { ...writes(6), ...cut }, { ...writes(12), window_start: at(0), window_end: at(12) }); // the samples end halfway
+  out.sameHours = show("activity", { ...activity(6, 50), ...cut, total_deadlocks: 0 }, { ...activity(6, 50), window_truncated: true, effective_start: at(18), total_deadlocks: 2 });
+  out.vacuum = both("vacuum", vacuum(2, "seen"), vacuum(3, "seen", "late"));
+  out.queries = both("queries", top(6, query("2", 6, 60), query("4", 6, 6)), top(24, query("2", 48, 480), query("3", 1, 1)));
+  out.laterPart = show("queries", top(24, query("2", 5, 5)), { ...top(6), window_truncated: true, effective_start: new Date(end - 6 * 3600000).toISOString() });
+  const plan = (plan_hash) => ({ plans: [{ queryid: "1", plan_hash, query_text: "q" }] });
+  out.plans = both("plans", plan("h1"), plan("h2"));
 } else if (scenario === "cut") {
   const lists = (truncated) => model.buildSection(def("queries"), good({ truncated, queries: [] }), good({ queries: [query("1", 2, 8)] })).rows;
   out.whole = lists(false);
@@ -236,7 +261,7 @@ if (scenario === "periods") {
   };
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
   const main = new FakeNode("main");
-  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:00.000Z", hours: 1, with: lastWeek ? "lastweek" : "previous" });
+  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:00.000Z", hours: Number(process.argv[5] || 1), with: lastWeek ? "lastweek" : "previous" });
   const all = (n, tag, found = []) => { if (n.tag === tag) found.push(n); n.children.forEach((c) => all(c, tag, found)); return found; };
   out.sections = all(main, "section").map((s) => ({ id: s.attrs["data-section"], text: s.textContent, cells: all(s, "td").map((c) => c.textContent) }));
   out.asked = asked;

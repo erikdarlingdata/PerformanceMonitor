@@ -309,6 +309,54 @@ public sealed class WebDataStartNoteLiveTests
         Assert.All(text.Where(s => s.Key is "io" or "writes"), s => Assert.DoesNotContain("No rows.", s.Value, StringComparison.Ordinal));
     }
 
+    /// <summary>#13250: one steady rate, with the earlier period held for its last 3 of 6 hours, over the tools' real replies through the web read's wrapper.</summary>
+    [Fact]
+    public async Task ASteadyLoad_IsAboutTheSameOnTheComparePage_WhenTheEarlierPeriodIsHeldInPart_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496772;
+        const string name = "web-data-start-compare-part";
+        var firstRow = store.End.AddHours(-9);
+        foreach (var (table, set) in new[]
+        {
+            ("pg_io_stats", "reads = extract(epoch FROM collection_time)::bigint"),
+            ("pg_write_stats", "buffers_clean = extract(epoch FROM collection_time)::bigint"),
+        })
+        {
+            await store.SeedTableAsync(table, id, name, firstRow, firstRow, ct);
+            await using var update = store.DataSource.CreateCommand("UPDATE collect." + table + " SET " + set + " WHERE server_id = $1");
+            update.Parameters.AddWithValue(id);
+            await update.ExecuteNonQueryAsync(ct);
+        }
+
+        async Task<string> Ask(string read, DateTime end)
+        {
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var reply = read == "get_pg_io_stats"
+                ? await DarlingMcpPgIoTools.GetPgIoStats(store.DataSource, name, 6, 100, asOf, cancellationToken: ct)
+                : await DarlingMcpPgServerStateTools.GetPgWriteStats(store.DataSource, name, 6, asOf, cancellationToken: ct);
+            return await WebDataStartNote.AddAsync(store.DataSource, read, name, 6, asOf, reply, null, ct);
+        }
+
+        var replies = new Dictionary<string, (string Earlier, string Later)>();
+        foreach (var read in new[] { "get_pg_io_stats", "get_pg_write_stats" })
+        {
+            replies[read] = (await Ask(read, store.End.AddHours(-6)), await Ask(read, store.End));
+        }
+
+        var text = PgCompareWebBehaviourTests.RunServed(replies, hours: 6);
+
+        foreach (var section in new[] { "io", "writes" })
+        {
+            Assert.Contains("21,600", text[section], StringComparison.Ordinal);
+            Assert.Contains("10,800", text[section], StringComparison.Ordinal);
+            Assert.Contains("about the same", text[section], StringComparison.Ordinal);
+            Assert.DoesNotContain("+100%", text[section], StringComparison.Ordinal);
+            Assert.Contains("only part of the earlier period: its data starts at", text[section], StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>#13244: a period that ends before the panel's data starts is dated on the compare page, over the tool's own long answer.</summary>
     [Fact]
     public async Task APeriodBeforeTheWorkersData_IsDatedOnTheComparePage_AgainstDevPostgres()
