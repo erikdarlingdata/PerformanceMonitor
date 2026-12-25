@@ -124,7 +124,7 @@ public sealed class DarlingMcpPgLogEventTools
                    reason a log has nothing for a family and nothing else on this surface says so. */
                 var answer = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
-                    ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
                 if (answer is null)
@@ -215,7 +215,7 @@ public sealed class DarlingMcpPgLogEventTools
                 note = "occurred_at is when PostgreSQL wrote the line, not when the collector found it. "
                      + "times_seen counts sightings of the SAME entry, never occurrences: a target read with "
                      + "pg_read_file re-reads an overlapping log tail every cycle, so the count climbs while "
-                     + "the entry stays in the window; on RDS, Aurora, Cloud SQL and AlloyDB each line is read once and it "
+                     + "the entry stays in the window; on RDS, Aurora, Azure, Cloud SQL and AlloyDB each line is read once and it "
                      + "is normally 1. message, detail and context are as PostgreSQL wrote them, with the SQL "
                      + "in them normalized; a STATEMENT companion is never stored, only fingerprinted, and a slow_statement "
                      + "event's SQL is stored with every literal masked (bound parameter values are never stored). min_severity "
@@ -392,7 +392,7 @@ public sealed class DarlingMcpPgLogEventTools
             {
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
-                    ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await EmptyAnswerAsync(

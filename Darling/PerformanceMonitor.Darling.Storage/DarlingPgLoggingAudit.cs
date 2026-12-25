@@ -186,12 +186,11 @@ public static class DarlingPgLoggingAudit
             Disconnections(byName, hosting),
         };
 
-        /* #13195: Azure lets no SQL read the server log. #13228: Google's is read from Cloud Logging, by the server's resource
-           name, which this snapshot does not carry. */
+        /* #13228, #13238: Google and Azure hand out the log by the server's resource name or id, which this snapshot does not carry. */
         facets = hosting switch
         {
             Hosting.Azure => facets
-                .Select(f => f with { Consumer = "NOT READ - Darling cannot read this server's log. The lines go to the Azure server logs, where you can read them." })
+                .Select(f => f with { Consumer = f.Consumer.TrimEnd() + " Darling reads this server's lines from the Azure server log files when its Azure resource id is set and logfiles.download_enable is on. Not on Azure HorizonDB." })
                 .ToList(),
             Hosting.Google => facets
                 .Select(f => f with { Consumer = f.Consumer.TrimEnd() + " Darling reads this server's lines from Google Cloud Logging when its Google resource name is set." })

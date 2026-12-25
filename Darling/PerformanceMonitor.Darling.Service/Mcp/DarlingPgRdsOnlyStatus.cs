@@ -69,7 +69,7 @@ internal static class DarlingPgRdsOnlyStatus
     /// </summary>
     internal static async Task<string?> AzureResourceIdMissingAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken,
-        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Azure Monitor")
+        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Azure Monitor", string? alsoNeeds = null)
     {
         try
         {
@@ -100,7 +100,7 @@ internal static class DarlingPgRdsOnlyStatus
             var service = AzureResourceSettings.IsHorizonDbHost(host) ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
             return $"{serverName} is an {service} with no Azure resource id stored, so its {lacking}. "
                 + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collectors read them from the next run. "
-                + "Nothing else is missing: the engine does support this read.";
+                + (alsoNeeds ?? "Nothing else is missing: the engine does support this read.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -149,6 +149,52 @@ internal static class DarlingPgRdsOnlyStatus
         => await GoogleResourceNameMissingAsync(postgres, serverId, serverName, cancellationToken, "server log is not read from Google Cloud Logging") is { } missing
             ? McpHelpers.Status("precondition", missing)
             : null;
+
+    /// <summary>
+    /// #13238: the answer of a server-log read for an Azure server: <c>not_collected</c> for a HorizonDB cluster, <c>precondition</c> for a flexible
+    /// server with no resource id stored, else null. A failed read makes no claim.
+    /// </summary>
+    internal static async Task<string?> AzureLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (!MonitoredEngineKind.IsAzurePostgres(engineKind))
+            {
+                return null;
+            }
+
+            await using var command = postgres.CreateCommand("SELECT azure_resource_id, host FROM config_monitored_servers WHERE server_id = $1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await reader.ReadAsync(cancellationToken)
+                    && (AzureResourceSettings.IsHorizonDbId(reader.IsDBNull(0) ? null : reader.GetString(0))
+                        || AzureResourceSettings.IsHorizonDbHost(reader.IsDBNull(1) ? null : reader.GetString(1)))
+                    && CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName) is { } gap)
+                {
+                    return McpHelpers.Status("not_collected", gap);
+                }
+            }
+
+            return await AzureResourceIdMissingAsync(postgres, serverId, serverName, cancellationToken, "server log is not read through Azure",
+                "The server parameter logfiles.download_enable must be on too.") is { } missing
+                ? McpHelpers.Status("precondition", missing)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The answer of a server-log read for a Google or Azure server whose log cannot be read as it is set up, else null.</summary>
+    internal static async Task<string?> CloudLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+        => await GoogleLogStatusAsync(postgres, serverId, serverName, cancellationToken)
+            ?? await AzureLogStatusAsync(postgres, serverId, serverName, collectorName, cancellationToken);
 
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>

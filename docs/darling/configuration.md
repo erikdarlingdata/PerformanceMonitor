@@ -224,7 +224,7 @@ How the service signs in to Azure for the servers that carry an `azureResourceId
 | `secret` | *(none)* | `servicePrincipal` only: an `env:NAME` or `file:/path` reference to the client secret, never the secret itself. A secret written into the file is refused at load, and the message does not repeat it |
 | `allowedAzureSubscriptions` | `[]` | The Azure subscriptions (guids) the web and MCP may point a server's `azureResourceId` at. A `servers[]` entry in this file that names an `azureResourceId` counts as listed, as a role in `awsRoleArn` does. An id from the web or MCP whose subscription is not listed is refused at add and edit, and with an empty list every id is refused. Example: `[ "11111111-2222-3333-4444-555555555555" ]` |
 
-The identity the credential signs in as needs the **Monitoring Reader** role on the flexible server (or on its resource group or subscription). Nothing else in Azure is required.
+The identity the credential signs in as needs the **Monitoring Reader** role on the flexible server (or on its resource group or subscription). The role also covers the server log files. For those, set the server parameter `logfiles.download_enable` to `on` as well. See [the server log](postgresql-targets.md#the-server-log-of-an-azure-flexible-server).
 
 For an Azure HorizonDB cluster, give the identity **Monitoring Reader** on the cluster's resource group. CPU and memory are those of the read-write node. Azure reports no storage limit for a cluster, so Darling gives no disk-full date.
 

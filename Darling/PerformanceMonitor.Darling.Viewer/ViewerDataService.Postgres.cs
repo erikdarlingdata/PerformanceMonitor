@@ -198,6 +198,7 @@ public sealed partial class ViewerDataService
             /* #12033: the stored role gates a read replica's writer-only collectors, which run on no replica and so write no log row. The
                PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
             var engineGap = GooglePostgresCloudGap.Message(server.DisplayName, server.EngineKind, definition.Name)
+                ?? (server.IsHorizonDb ? CollectorEngineCapability.HorizonDbServerLogGapMessage(server.DisplayName, definition.Name) : null)
                 ?? CollectorEngineCapability.NotCollectedMessage(
                 server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, server.AwsRdsKind, extensionsNotOffered,
                 postgresIsInRecovery: postgresIsInRecovery)
@@ -772,7 +773,7 @@ LIMIT 1";
         try
         {
             await using var command = _dataSource.CreateCommand(
-                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses, m.google_resource_name, s.is_cloud_sql FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
+                $"SELECT s.is_in_recovery, {CollectorAddresses.Columns} FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
