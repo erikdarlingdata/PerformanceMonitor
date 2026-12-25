@@ -310,7 +310,7 @@ public sealed class PgLogSummaryLiveTests
         }
     }
 
-    /// <summary>Log entries through the shipped classifier into the store, all at one time inside the window. A second line is the entry's companion.</summary>
+    /// <summary>Log entries through the shipped classifier into the store, all at one time inside the window. A CONTEXT line is the entry's companion.</summary>
     private static async Task StoreAsync(NpgsqlConnection connection, DateTime at, string[] messages, CancellationToken ct)
     {
         var stamp = at.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
