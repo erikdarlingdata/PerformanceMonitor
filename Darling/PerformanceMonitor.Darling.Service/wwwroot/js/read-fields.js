@@ -571,7 +571,7 @@ export const READ_FIELDS = {
       emptyText: "No PgBouncer pool is stored for this server.",
       columns: [
         { key: "database", label: "Database" },
-        { key: "user", label: "User" },
+        { key: "user_name", label: "User" },
         { key: "pool_mode", label: "Mode" },
         { key: "clients_active", label: "Active", format: "int" },
         { key: "clients_waiting", label: "Waiting", format: "int" },

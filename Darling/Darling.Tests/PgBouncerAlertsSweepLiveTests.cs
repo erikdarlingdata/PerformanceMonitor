@@ -56,7 +56,7 @@ VALUES ($1, $2, $3, 'pgbouncer', $4, TRUE, $5)",
 
             await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
 INSERT INTO collect.pg_pgbouncer_pools (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_total, database_name, username, clients_waiting, max_wait_us, servers_active, servers_used, servers_tested, servers_login, pool_size, paused)
-VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 20, 0, 0, 0, 20, FALSE)",
+VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 14, 3, 1, 2, 20, FALSE)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, address,
                 waitSeconds is null ? 0L : 1L, (waitSeconds ?? 0L) * 1_000_000);
         }
@@ -139,6 +139,9 @@ VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 20, 0, 0, 0, 2
             await h.ObserveAsync(now.AddMinutes(-6), 20);
             await h.ObserveAsync(now.AddMinutes(-5), 20);
             Assert.Equal(1, await h.RowsAsync(Waiting));
+            /* Active, tested and login connections count. The 3 that PgBouncer calls used are idle. */
+            var read = await new DarlingPostgresAlertReadAdapter(h.Source).GetPgBouncerPoolsAsync(ServerId, 1, false, h.Ct);
+            Assert.Equal(17, Assert.Single(read.Pools).ServersInUse);
 
             await h.ObserveAsync(now.AddMinutes(-4), null);
             await h.ObserveAsync(now.AddMinutes(-3), null, answered: false);

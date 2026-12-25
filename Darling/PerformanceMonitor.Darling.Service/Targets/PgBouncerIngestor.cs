@@ -278,7 +278,8 @@ internal sealed class PgBouncerIngestor
         _ => "unreachable",
     };
 
-    private static string? Clean(string? text) => DarlingServerConnector.CleanServerText(text, MaxNameLength);
+    private static string? Clean(string? text) =>
+        DarlingServerConnector.CleanServerText(text, MaxNameLength) is { Length: > 0 } cleaned ? cleaned : null;
 
     private static long? Number(string? text) =>
         long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;

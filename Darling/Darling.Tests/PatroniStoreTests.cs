@@ -210,6 +210,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, postgres, null!);
 
         Assert.Equal("pg1", JsonDocument.Parse(json).RootElement.GetProperty("leader").GetString());
+        Assert.Empty(AlertNotebookTableCatalogTests.TableKeysNotOn("get_pg_patroni", JsonDocument.Parse(json).RootElement.GetProperty("members")[0]));
     });
 
     [Fact]

@@ -1166,7 +1166,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal const string PgBouncerPoolsSql = """
         WITH recent AS (
             SELECT collection_time, pgbouncer_address, is_total, console_status, database_name, username, clients_waiting, max_wait_us,
-                   servers_active, servers_used, servers_tested, servers_login, pool_size, paused
+                   servers_active, servers_tested, servers_login, pool_size, paused
             FROM pg_pgbouncer_pools
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -1195,7 +1195,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             b.username,
             b.clients_waiting,
             b.max_wait_us,
-            b.servers_active + b.servers_used + b.servers_tested + b.servers_login AS servers_in_use,
+            b.servers_active + b.servers_tested + b.servers_login AS servers_in_use,
             b.pool_size,
             b.paused
         FROM (SELECT MAX(collection_time) AS newest FROM recent) AS h

@@ -72,13 +72,18 @@ public sealed class PgBouncerIngestorTests
         await using var __ = postgres;
         using var first = Console();
         using var second = Console();
+        /* PgBouncer gives no host for a database it reaches over a Unix socket. */
+        second.Replies["SHOW DATABASES"] = FakePgBouncer.Table(
+            ["name", "host", "port", "pool_size", "paused"], ["app", null, "5432", "20", "0"]);
 
         var outcome = await new PgBouncerIngestor(postgres).IngestPoolsAsync(
             ServerId, Name, [PgBouncerConsoleTests.Options(first), PgBouncerConsoleTests.Options(second)], Ct);
 
         Assert.Equal((4, (string?)null), (outcome.Rows, outcome.Note));
         Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(DISTINCT collection_time) FROM collect.pg_pgbouncer_pools"));
-        Assert.Equal(2, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE max_wait_us = 12345678 AND backend_host = 'db-backend' AND pool_size = 20 AND servers_idle IS NULL"));
+        Assert.Equal(2, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE max_wait_us = 12345678 AND pool_size = 20 AND servers_idle IS NULL"));
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE backend_host = 'db-backend'"));
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE NOT is_total AND backend_host IS NULL AND backend_port = 5432"));
         Assert.Equal(2, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE is_total AND console_status = 'ok' AND default_pool_size = 20"));
         Assert.Equal(0, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_pools WHERE database_name = 'pgbouncer'"));
     }
