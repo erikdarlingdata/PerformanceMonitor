@@ -23,8 +23,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10227, split out of <see cref="LegacyQueryStoreHourlyFreezeTests"/> by #10583 so the CI packer can put it on another leg: the
-/// pending ANALYZE cut by the finish budget during a lock wait, in the first chunk and in the last. Each cut waits out the finish
-/// budget, which is most of the time these tests take. The fixed anchor, the store each test arranges and the helpers are the parent
+/// pending ANALYZE cut by the finish budget during a lock wait, in the first chunk and in the last. A cut by the
+/// budget waits it out, which is most of the time these tests take. The fixed anchor, the store each test arranges and the helpers are the parent
 /// class's.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every live test here goes through ScratchPostgres.CreateAsync,
