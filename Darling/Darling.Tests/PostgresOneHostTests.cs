@@ -92,9 +92,11 @@ public sealed class PostgresOneHostTests
         config.Servers.Add(new MonitoredServer { Name = "bad", Host = "pg1,pg2", Engine = "postgres", Auth = "sql", Username = "m", Password = "p" });
         config.Servers.Add(new MonitoredServer { Name = "good", Host = "pg3", Engine = "postgres", Auth = "sql", Username = "m", Password = "p" });
         config.Servers.Add(new MonitoredServer { Name = "sql", Host = "sql1,1433" });
+        config.Servers.Add(new MonitoredServer { Name = "sql-again", Host = "sql1,1433" });
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await new StoreConfigProvider(dataSource).SeedIfEmptyAsync(config, ct);
+        var logger = new CapturingTestLogger();
+        await new StoreConfigProvider(dataSource, logger).SeedIfEmptyAsync(config, ct);
 
         await using var command = dataSource.CreateCommand("SELECT name FROM config_monitored_servers ORDER BY name");
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -105,5 +107,6 @@ public sealed class PostgresOneHostTests
         }
 
         Assert.Equal(new[] { "good", "sql" }, names.ToArray());
+        Assert.Contains("sql-again", logger.Joined);
     }
 }
