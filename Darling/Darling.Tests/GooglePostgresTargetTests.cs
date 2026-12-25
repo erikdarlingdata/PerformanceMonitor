@@ -32,7 +32,8 @@ public sealed class GooglePostgresTargetTests
         Assert.SkipWhen(string.IsNullOrEmpty(admin), "Set DARLING_TEST_PG to a Postgres connection string to run the Google probe test.");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var connection = new NpgsqlConnection(admin);
+        /* Unpooled: PostgreSQL resets a custom setting to an empty string and not to NULL, so a reused session would still look like Google's. */
+        await using var connection = new NpgsqlConnection(ScratchPostgres.UnpooledAdminConnectionString(admin!));
         await connection.OpenAsync(ct);
         if (setting is not null)
         {
