@@ -631,11 +631,14 @@ ORDER BY 1", connection);
         await ExecAsync(c, "SET pg_stat_statements.track = 'all'", ct);
         await ExecAsync(c, "SET pg_stat_statements.track_utility = off", ct);
         await ExecAsync(c, "CREATE FUNCTION public.pgss_nested() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'SELECT 12866 AS pgss_twice_marker, 2, 3'; END $$", ct);
-        await ExecAsync(c, "SELECT public.pgss_nested()", ct);
-        await ExecAsync(c, "SELECT 12866 AS pgss_twice_marker, 2, 3", ct);
-        await ExecAsync(c, "SELECT 12866 AS pgss_twice_marker, 2, 3", ct);
-        await ExecAsync(c, "SELECT /* password = 'x' */ 12866 AS pgss_withheld_marker, 2, 3, 4", ct);
-        await ExecAsync(c, $"SELECT 12866 AS pgss_long_marker, 1 AS {new string('l', 63)}, 2 AS {new string('m', 63)}, 3 AS {new string('n', 63)}, 4 AS {new string('o', 63)}", ct);
+        /* Other tests share the cluster's pg_stat_statements, and once it is full it drops the ones with the fewest calls. */
+        for (var run = 0; run < 50; run++)
+        {
+            await ExecAsync(c, "SELECT public.pgss_nested()", ct);
+            await ExecAsync(c, "SELECT 12866 AS pgss_twice_marker, 2, 3", ct);
+            await ExecAsync(c, "SELECT /* password = 'x' */ 12866 AS pgss_withheld_marker, 2, 3, 4", ct);
+            await ExecAsync(c, $"SELECT 12866 AS pgss_long_marker, 1 AS {new string('l', 63)}, 2 AS {new string('m', 63)}, 3 AS {new string('n', 63)}, 4 AS {new string('o', 63)}", ct);
+        }
 
         var ids = new List<string>();
         await using (var find = new NpgsqlCommand(
