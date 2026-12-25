@@ -589,7 +589,8 @@ public static class DataWindowFloor
         int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
         ReadForServerAsync(postgres, [source], serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
 
-    private static async Task<DateTime?> ReadForServerAsync(
+    /// <summary>The same over more than one relation: the earliest start (#13253).</summary>
+    public static async Task<DateTime?> ReadForServerAsync(
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, int serverId, DateTime startUtc, DateTime endUtc,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {

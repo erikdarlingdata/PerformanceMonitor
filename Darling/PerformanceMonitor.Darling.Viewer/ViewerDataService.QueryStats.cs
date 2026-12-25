@@ -1234,6 +1234,9 @@ public sealed partial class ViewerDataService
     {
         internal bool UsesRollup => Whole is not null;
 
+        /// <summary>#13253: false when hourly rows without reads answer a part of the window, so its average reads are blank.</summary>
+        internal bool HasReads { get; init; } = true;
+
         /// <summary>The window in the words the slow-load line carries.</summary>
         internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h + raw edges" : "raw";
     }
@@ -1243,18 +1246,23 @@ public sealed partial class ViewerDataService
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage, tier) = await ResolveQueryStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.QueryStatsIoHourlyView, startUtc, endUtc);
+        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsHourlyView, startUtc, endUtc);
     }
 
     /// <summary>
     /// Routes one comparison window over the io hourly rollup <paramref name="ioView"/> (#11952). Uses it when it reaches the start
     /// and holds enough whole hours (#10434), else raw. Past raw retention the start hour is taken whole, adding up to 59 minutes (#11963).
+    /// There raw holds none of the window, so one that starts before the io rollup reads the hourly rows the grid reads
+    /// (<see cref="RollupCoverage.IoServedHourlyFor"/> over <paramref name="hourlyView"/>), which may have no reads (#13253).
     /// </summary>
     internal static ComparisonWindow PlanComparisonWindow(
-        RollupAvailability rollups, RollupCoverage coverage, RetentionTier tier, string ioView, DateTime startUtc, DateTime endUtc)
+        RollupAvailability rollups, RollupCoverage coverage, RetentionTier tier, string ioView, string hourlyView, DateTime startUtc, DateTime endUtc)
     {
-        if (IoHourlyCoversWindow(rollups, coverage, ioView, startUtc)
-            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(ioView, startUtc)) is { } whole
+        var view = IoHourlyCoversWindow(rollups, coverage, ioView, startUtc) ? ioView
+            : tier == RetentionTier.Hourly ? coverage.IoServedHourlyFor(hourlyView, startUtc)
+            : null;
+        if (view is not null
+            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(view, startUtc)) is { } whole
             && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
         {
             if (tier == RetentionTier.Hourly)
@@ -1262,8 +1270,11 @@ public sealed partial class ViewerDataService
                 whole = (SlicerBuckets.Floor(startUtc, SlicerHourlyMinutes), whole.End);
             }
 
-            return new ComparisonWindow(startUtc, endUtc,
-                coverage.StitchedRelationSql(ioView, "f", startUtc, RollupCoverage.StitchTier.Hourly), whole);
+            var fromClause = coverage.StitchedRelationSql(view, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+            return new ComparisonWindow(startUtc, endUtc, fromClause, whole)
+            {
+                HasReads = string.Equals(fromClause, $"collect.{ioView} AS f", StringComparison.Ordinal),
+            };
         }
 
         return new ComparisonWindow(startUtc, endUtc, null, null);
@@ -1404,7 +1415,7 @@ public sealed partial class ViewerDataService
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 AND   delta_execution_count > 0
                 UNION ALL
-                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, physical_reads_sum
+                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, {(window.HasReads ? "physical_reads_sum" : "NULL::numeric")}
                 FROM {window.FromClause}
                 WHERE server_id = $1
                 AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
@@ -1495,11 +1506,11 @@ public sealed partial class ViewerDataService
                     ExecutionCount = reader.IsDBNull(m) ? 0 : Convert.ToInt64(reader.GetValue(m)),
                     AvgDurationMs = reader.IsDBNull(m + 1) ? 0 : Convert.ToDouble(reader.GetValue(m + 1)),
                     AvgCpuMs = reader.IsDBNull(m + 2) ? 0 : Convert.ToDouble(reader.GetValue(m + 2)),
-                    AvgReads = reader.IsDBNull(m + 3) ? 0 : Convert.ToDouble(reader.GetValue(m + 3)),
+                    AvgReads = !current.HasReads ? null : reader.IsDBNull(m + 3) ? 0 : Convert.ToDouble(reader.GetValue(m + 3)),
                     BaselineExecutionCount = reader.IsDBNull(m + 4) ? 0 : Convert.ToInt64(reader.GetValue(m + 4)),
                     BaselineAvgDurationMs = reader.IsDBNull(m + 5) ? 0 : Convert.ToDouble(reader.GetValue(m + 5)),
                     BaselineAvgCpuMs = reader.IsDBNull(m + 6) ? 0 : Convert.ToDouble(reader.GetValue(m + 6)),
-                    BaselineAvgReads = reader.IsDBNull(m + 7) ? 0 : Convert.ToDouble(reader.GetValue(m + 7)),
+                    BaselineAvgReads = !baseline.HasReads ? null : reader.IsDBNull(m + 7) ? 0 : Convert.ToDouble(reader.GetValue(m + 7)),
                 });
             }
         }

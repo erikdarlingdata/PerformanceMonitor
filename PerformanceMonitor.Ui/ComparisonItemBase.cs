@@ -20,13 +20,14 @@ public abstract class ComparisonItemBase
     public long ExecutionCount { get; set; }
     public double AvgDurationMs { get; set; }
     public double AvgCpuMs { get; set; }
-    public double AvgReads { get; set; }
+    /// <summary>Null when the source of the window holds no reads (an hourly rollup without them, #13253).</summary>
+    public double? AvgReads { get; set; }
 
     // Baseline period
     public long BaselineExecutionCount { get; set; }
     public double BaselineAvgDurationMs { get; set; }
     public double BaselineAvgCpuMs { get; set; }
-    public double BaselineAvgReads { get; set; }
+    public double? BaselineAvgReads { get; set; }
 
     /// <summary>
     /// #11995: hours the current and the baseline window were really read over (the baseline after <c>ShiftComparisonRange</c>
@@ -55,8 +56,11 @@ public abstract class ComparisonItemBase
         }
     }
 
+    /// <summary>#13253: true while nothing shows that the baseline was watched and is still stored, so a row without one is not NEW.</summary>
+    public bool BaselineUnknown { get; set; }
+
     // Flags
-    public bool IsNew => ExecutionCount > 0 && BaselineExecutionCount == 0;
+    public bool IsNew => ExecutionCount > 0 && BaselineExecutionCount == 0 && !BaselineUnknown;
     public bool IsGone => ExecutionCount == 0 && BaselineExecutionCount > 0;
 
     // Delta percentages (null when baseline is zero or item is new/gone)
@@ -106,9 +110,9 @@ public abstract class ComparisonItemBase
         return NeutralBrush;
     }
 
-    private static double? ComputeDelta(double current, double baseline)
+    private static double? ComputeDelta(double? current, double? baseline)
     {
-        if (baseline == 0) return null;
+        if (baseline is null or 0) return null;
         return (current - baseline) / baseline * 100.0;
     }
 

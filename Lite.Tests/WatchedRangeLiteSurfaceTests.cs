@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
@@ -93,6 +94,49 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     private Task SeedDeadlockAsync(DateTime at) => _seed.ExecuteAsync(
         "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, $5)",
         _nextId, Naive(at), _serverId, ServerName, $"<deadlock id=\"{_nextId++}\"/>");
+
+    /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>
+    [Theory]
+    [InlineData("query_stats", "query_stats", "query_hash", "delta_execution_count")]
+    [InlineData("procedure_stats", "procedure_stats", "object_name", "delta_execution_count")]
+    [InlineData("query_store", "query_store_stats", "query_id, plan_id, query_hash", "execution_count")]
+    public async Task AnEmptyBaseline_SaysWhy_AndLetsARowBeNewOnlyWhenWatchedAndHeld(string collector, string table, string key, string count)
+    {
+        await _duckDb.InitializeAsync();
+        /* Runs that stored rows over one day, an older run that starts the history, and failed runs over another day. */
+        async Task RunAsync(DateTime at, string status, int rows) => await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, collector, Naive(at), status, rows);
+        await RunAsync(_end.AddDays(-20), "SUCCESS", 0);
+        for (var minutes = 0; minutes <= 25 * 60; minutes += 15)
+        {
+            await RunAsync(_end.AddDays(-1).AddMinutes(-minutes), "SUCCESS", 5);
+            await RunAsync(_end.AddDays(-5).AddMinutes(-minutes), "ERROR", 0);
+        }
+
+        DateTime? added = null;
+        async Task CheckAsync(int daysBack, string says, bool collectedNothing, bool isNew)
+        {
+            var service = Service();
+            service.RegisteredAtUtcLookup = _ => added;
+            var verdict = await service.JudgeWatchedRangeAsync(_serverId, collector, Naive(_end.AddDays(-daysBack - 1)), Naive(_end.AddDays(-daysBack)), needsGridRow: true);
+            var text = PerformanceMonitor.Ui.ComparisonBaselineNote.EmptyBaseline(verdict, null);
+            Assert.Contains(says, text, StringComparison.Ordinal);
+            Assert.Equal((collectedNothing, isNew), (text.Contains("no data was collected", StringComparison.Ordinal), PerformanceMonitor.Ui.ComparisonBaselineNote.NewStands(verdict, null)));
+        }
+
+        await CheckAsync(1, "no longer stored", collectedNothing: false, isNew: false);
+        await CheckAsync(5, "no run succeeded", collectedNothing: true, isNew: false);
+        await CheckAsync(10, "did not run", collectedNothing: true, isNew: false);
+        await CheckAsync(30, "run history no longer covers", collectedNothing: false, isNew: false);
+        added = _end.AddDays(-9);
+        await CheckAsync(10, "was added on", collectedNothing: true, isNew: false);
+
+        /* The day still holds a row, of another database than the comparison asks for. */
+        await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(collector == "query_store" ? "1, 1, " : "")}'k', 1)",
+            _nextId++, Naive(_end.AddDays(-1).AddHours(-6)), _serverId, ServerName);
+        await CheckAsync(1, "was watched", collectedNothing: false, isNew: true);
+    }
 
     private static void AssertSentence(string shape, string text)
     {
@@ -368,6 +412,17 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
                 Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
                 Assert.NotEqual("", stripMessage.Text);
                 Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
+
+                /* #13253: one row in the window only, against a day that was not watched to its start: the banner says why, and the row is not NEW. */
+                await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(1), _serverId);
+                _seed.Flush();
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                var row = Assert.IsAssignableFrom<PerformanceMonitor.Ui.ComparisonItemBase>(
+                    Assert.Single(Find<System.Windows.Controls.DataGrid>(name + "ComparisonGrid").ItemsSource.Cast<object>()));
+                Assert.Equal("", row.StatusBadge);
+                Assert.Contains("Baseline period: ", Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text, StringComparison.Ordinal);
+                await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(-6), _serverId);
+                _seed.Flush();
 
                 compare.SelectedIndex = 0;
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));

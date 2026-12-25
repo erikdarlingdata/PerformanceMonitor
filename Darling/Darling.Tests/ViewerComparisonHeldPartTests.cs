@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -62,5 +63,18 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.Contains(baseline.From.AddHours(16).ToString("O", CultureInfo.InvariantCulture), Note(baseline.From.AddHours(16)), StringComparison.Ordinal);
         Assert.Equal(0.0, items[0].ExecutionDeltaPct!.Value, 6);
         Assert.True(items[1].IsNew);
+
+        /* #13253: with no baseline row at all, NEW waits for the verdict and stands only for a baseline that was watched and is held. */
+        QueryStatsComparisonItem[] alone = [new() { ExecutionCount = 5, AvgReads = 1, BaselineAvgReads = 0 }];
+        Assert.Equal("banner", ComparisonBaselineNote.Bind("banner", alone));
+        Assert.Equal("", alone[0].StatusBadge);
+        foreach (var kind in Enum.GetValues<WatchKind>())
+        {
+            ComparisonBaselineNote.NoteEmpty(alone, new WatchVerdict(kind, "why"));
+            Assert.Equal(kind == WatchKind.AllClear ? "NEW" : "", alone[0].StatusBadge);
+        }
+
+        ComparisonBaselineNote.NoteEmpty(alone, new WatchVerdict(WatchKind.AllClear, null), "later");
+        Assert.False(alone[0].IsNew);
     }
 }

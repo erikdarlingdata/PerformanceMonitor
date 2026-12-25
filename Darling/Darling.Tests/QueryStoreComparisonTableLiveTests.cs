@@ -48,8 +48,8 @@ public sealed class QueryStoreComparisonTableLiveTests
     internal static readonly string[] Databases = ["dbA", "dbB"];
 
     internal sealed record Item(
-        string Db, string Hash, string Text, long Exec, double Dur, double Cpu, double Reads,
-        long BExec, double BDur, double BCpu, double BReads);
+        string Db, string Hash, string Text, long Exec, double Dur, double Cpu, double? Reads,
+        long BExec, double BDur, double BCpu, double? BReads);
 
     internal static Item Of(QueryStatsComparisonItem i) => new(
         i.DatabaseName, i.QueryHash, i.QueryText, i.ExecutionCount, i.AvgDurationMs, i.AvgCpuMs, i.AvgReads,
@@ -232,7 +232,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                 Assert.Equal(old.ExecutionCount, row.ExecutionCount);
                 Assert.Equal(old.AvgDurationMs, row.AvgDurationMs, 6);
                 Assert.Equal(old.AvgCpuMs, row.AvgCpuMs, 6);
-                Assert.Equal(old.AvgReads, row.AvgReads, 6);
+                Assert.Equal(Convert.ToDouble(old.AvgReads), Convert.ToDouble(row.AvgReads), 6);
                 currentMatched++;
             }
 
