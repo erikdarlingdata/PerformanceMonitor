@@ -161,15 +161,17 @@ public sealed class WebhookPostTimeoutTests
 
     /// <summary>
     /// The public path is bounded too: with no token at all, the fan-out's post to an endpoint that never
-    /// answers gives up on its own at <see cref="WebhookAlertService.WebhookPostTimeout"/> and records the
-    /// channel failed with the timeout as the reason. Takes the timeout's full length, so it is the one slow
-    /// test here.
+    /// answers gives up on its own at the service's post timeout and records the channel failed with the timeout
+    /// as the reason. The service starts with <see cref="WebhookAlertService.WebhookPostTimeout"/>, and the test
+    /// then shortens it.
     /// </summary>
     [Fact]
     public async Task AHungEndpoint_GivesUpAtTheWebhookPostTimeout_ThroughTheFanout()
     {
         using var endpoint = new HungWebhookEndpoint();
         var webhooks = GenericOnlyService(endpoint.Url);
+        Assert.Equal(WebhookAlertService.WebhookPostTimeout, webhooks.PostTimeout);
+        webhooks.PostTimeout = TimeSpan.FromSeconds(1);
         var stopwatch = Stopwatch.StartNew();
 
         var result = await webhooks

@@ -151,6 +151,20 @@ public sealed class NpgsqlRootCertificateValidationTests
 #pragma warning restore CA2022
         }, cts.Token);
 
+        /* A later connection of the same open would wait unanswered for the connect timeout, so it is closed. */
+        _ = serverTask.ContinueWith(async _ =>
+        {
+            try
+            {
+                while (true)
+                    (await listener.AcceptTcpClientAsync(cts.Token)).Dispose();
+            }
+            catch (Exception)
+            {
+                /* The test ended. */
+            }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = "localhost",

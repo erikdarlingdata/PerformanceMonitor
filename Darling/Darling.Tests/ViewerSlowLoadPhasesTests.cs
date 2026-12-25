@@ -115,12 +115,11 @@ public sealed class ViewerSlowLoadPhasesTests
     public void ALoadOfTheTab_BooksItsStoreReadsByName(string header, string expectedPhases)
     {
         var expected = expectedPhases.Split(',');
-        var port = FreePort();
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new ViewerServerTab(
-                new ViewerDataService(ClosedStore(port)),
+                new ViewerDataService(FailingStore),
                 new DarlingServer(1, "slow-load-phases", "slow-load-phases", true, null));
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
@@ -515,6 +514,9 @@ public sealed class ViewerSlowLoadPhasesTests
     /// when its watcher has not booked it as the load ends (#9249).</summary>
     private static string FailsAtOnceStore() => "Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5";
 
+    /// <summary>A store whose every connection fails at once, for a load that only has to name its reads.</summary>
+    private static readonly string FailingStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
+
     private static string ClosedStore(int port) => $"Host=127.0.0.1;Port={port};Database=darling;Username=darling;Timeout=5";
 
     /// <summary>Runs <paramref name="body"/> on the STA thread with the Viewer's theme resources in the application, as the tabs' cell styles need them.</summary>
@@ -635,13 +637,12 @@ public sealed class ViewerSlowLoadPhasesTests
     private static void FinOpsSubTabLoad(string header, string expectedPhases, int? drill)
     {
         var expected = expectedPhases.Split(',');
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new FinOpsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)), serverStore: null);
+            tab.Initialize(new ViewerDataService(FailingStore), serverStore: null);
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
             try

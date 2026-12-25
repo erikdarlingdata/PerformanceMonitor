@@ -162,10 +162,16 @@ public sealed class StrictConnectionHintTests : IDisposable
 
     private static readonly string ClosedHost = "127.0.0.1," + ClosedLocalPort();
 
-    /* SqlClient retries a failed connect until the product's 15 s connect timeout, so each mode is dialled once for the class. */
-    private static readonly Lazy<Task<ConnectionProbeResult[]>> ClosedPortProbes = new(() => Task.WhenAll(
-        DarlingServerConnector.ProbeAsync(ClosedPortServer("Strict"), null, CancellationToken.None),
-        DarlingServerConnector.ProbeAsync(ClosedPortServer("Mandatory"), null, CancellationToken.None)));
+    /* SqlClient retries a failed connect until the connect timeout, so the timeout is short and each mode is dialled once for the class. */
+    private static readonly Lazy<Task<ConnectionProbeResult[]>> ClosedPortProbes = new(DialClosedPortAsync);
+
+    private static async Task<ConnectionProbeResult[]> DialClosedPortAsync()
+    {
+        MonitoredServerConnection.SqlConnectTimeoutSeam.Value = 3;
+        return await Task.WhenAll(
+            DarlingServerConnector.ProbeAsync(ClosedPortServer("Strict"), null, CancellationToken.None),
+            DarlingServerConnector.ProbeAsync(ClosedPortServer("Mandatory"), null, CancellationToken.None));
+    }
 
     /// <summary>The real failed probe of the closed port in <paramref name="config"/>'s own mode.</summary>
     private static async Task<ConnectionProbeResult> ProbeClosedPortAsync(MonitoredServer config)

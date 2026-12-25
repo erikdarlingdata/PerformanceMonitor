@@ -920,7 +920,7 @@ public sealed class RepeatDeliveryBudgetTests
 
         var settings = new DarlingAlertSettings(config);
         var webhooks = new WebhookAlertService(
-            settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
+            settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history).OnAPacingClock();
         return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
     }
 
@@ -938,7 +938,7 @@ public sealed class RepeatDeliveryBudgetTests
 
         var settings = new DarlingAlertSettings(config);
         var webhooks = new WebhookAlertService(
-            settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
+            settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history).OnAPacingClock();
         return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
     }
 
