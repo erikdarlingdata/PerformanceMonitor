@@ -186,6 +186,7 @@ public sealed class DarlingMcpSchemaTools
             var resolution = await SchemaHistoryKeyResolver.ResolveAsync(connection, resolved.ServerId, database_name.Trim(), windowEnd, cancellationToken);
             if (!resolution.Collected)
             {
+                await connection.CloseAsync(); // #13139: the next reads take their own connection
                 return (await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, false, cancellationToken))!;
             }
 
@@ -215,6 +216,7 @@ public sealed class DarlingMcpSchemaTools
 
             if (lines.Count == 0)
             {
+                await connection.CloseAsync(); // #13139: the next reads take their own connection
                 return await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, false, cancellationToken)
                     ?? McpHelpers.Status("empty", $"The schema history of {database} holds no table or view named {object_name!.Trim()}. Only user tables and views of a tracked database are kept, and a version older than the retention is gone.");
             }
@@ -240,8 +242,9 @@ public sealed class DarlingMcpSchemaTools
             var (page, hasMoreByLimit) = McpHelpers.BoundPage(columns, column_limit);
             var totalColumns = definition.Columns.Count;
             var agName = version.AgName ?? key.AgName;
+            await connection.CloseAsync(); // #13139: the next reads take their own connection
             var selectivity = await ColumnSelectivity.ReadOrUnavailableAsync(
-                postgres, connection, resolved.ServerId, database_name.Trim(), database, resolution.Keys, definition, at, cancellationToken);
+                postgres, resolved.ServerId, database_name.Trim(), database, resolution.Keys, definition, at, cancellationToken);
             var combinations = selectivity.View?.Combinations ?? [];
 
             /* A view's text is not paged like its columns: past a quarter of the response budget, as JSON, it is cut on a text element, and
@@ -455,6 +458,7 @@ public sealed class DarlingMcpSchemaTools
             var resolution = await SchemaHistoryKeyResolver.ResolveAsync(connection, resolved.ServerId, database, windowEnd, cancellationToken);
             if (!resolution.Collected)
             {
+                await connection.CloseAsync(); // #13139: the next reads take their own connection
                 return (await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, true, cancellationToken))!;
             }
 
@@ -463,6 +467,7 @@ public sealed class DarlingMcpSchemaTools
 
             /* #6984: where the store's coverage of the window starts, on the schema passes' own log (collect.schema_capture_passes), so a
                window that reaches back before the first pass says so (window_truncated) instead of reading as a quiet one. */
+            await connection.CloseAsync(); // #13139: the next reads take their own connection
             var notice = await DarlingMcpWindowNotice.ReadForCollectorTableAsync(
                 postgres, SchemaObjectsCollector.Instance.TargetTable, resolved.ServerName, windowStart, windowEnd, emptyAnswer: fetched.Count == 0, logger: null, cancellationToken);
             if (fetched.Count == 0)
@@ -483,6 +488,7 @@ public sealed class DarlingMcpSchemaTools
 
             var (rows, hasMore) = McpHelpers.BoundPage(fetched, limit);
             var ids = rows.Select(r => r.VersionId).Concat(rows.Where(r => r.PreviousVersionId.HasValue).Select(r => r.PreviousVersionId!.Value)).ToList();
+            await connection.OpenAsync(cancellationToken);
             var versions = await SchemaHistoryReader.LoadVersionsAsync(connection, ids, cancellationToken);
             var shapedRows = rows.Select(r => ShapeChange(r, versions)).ToList();
 
@@ -739,6 +745,7 @@ public sealed class DarlingMcpSchemaTools
             var resolution = await SchemaHistoryKeyResolver.ResolveAsync(connection, resolved.ServerId, Blank(database_name), nowUtc, cancellationToken);
             if (!resolution.Collected)
             {
+                await connection.CloseAsync(); // #13139: the next reads take their own connection
                 return (await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, false, cancellationToken))!;
             }
 
@@ -775,6 +782,7 @@ public sealed class DarlingMcpSchemaTools
             var (rows, hasMore) = McpHelpers.BoundPage(fetched, limit);
             if (rows.Count == 0)
             {
+                await connection.CloseAsync(); // #13139: the next reads take their own connection
                 return await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, false, cancellationToken)
                     ?? McpHelpers.Status("empty", "No current table or view matches. Only the objects of tracked databases that exist now are searched.");
             }

@@ -2208,6 +2208,26 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
         });
     }
 
+    /// <summary>#13139: the schedule read never waits for the check's own connection: the check answers on a pool of one.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_TheStartTimeCheckAnswers()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-65);
+            var windowEnd = change.AddHours(1);
+            await PropertiesAsync(h.Connection, windowEnd.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
+            var watch = (await h.Store.DueAsync(ct)).Single();
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(h.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+
+            var check = await new ChangeWatchEvaluator(one, 30).CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(windowEnd.AddMinutes(10), DateTimeKind.Utc), ct);
+
+            Assert.Equal("Checked", check.Readiness.ToString());
+        });
+    }
+
     /// <summary>
     /// A snapshot whose start time is later than its own capture (read through that snapshot's clock) shows a wrong clock. It is no restart and it does not raise the
     /// mark, so the real restart after it is still found. A start only seconds ahead of its capture is skew between the two clocks and counts as a start.
