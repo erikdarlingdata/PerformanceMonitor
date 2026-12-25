@@ -987,6 +987,16 @@ public partial class ViewerServerTab
                     : "Its storage, I/O and connection figures are not read from Google Cloud Monitoring. ")
                 + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
 
+    /// <summary>The empty Deadlocks, Log Events or Captured Plans note of a Google server with no resource name stored (#13228), whose server
+    /// log is not read. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleLogNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                "Not collected: this server's Google resource name is not set.",
+                "Its server log is not read from Google Cloud Logging. "
+                + "Set the Google resource name on the server's settings and the collector reads it from the next run.");
+
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
@@ -1165,7 +1175,7 @@ public partial class ViewerServerTab
             + "also needs log_autoanalyze_min_duration for automatic analyze runs). "
             + "It is also what an unreadable log, a log_timezone that is neither UTC nor a named zone, or a non-English lc_messages looks "
             + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those.");
-        ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
+        ShowNote(PgLogEventsNote, GoogleLogNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
@@ -1544,14 +1554,14 @@ public partial class ViewerServerTab
         var orphans = rows.Count(r => r.QueryId == 0);
 
         ShowNote(PgCapturedPlansNote, rows.Count == 0
-            ? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
+            ? GoogleLogNote(_server, rows.Count) ?? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
                 "No plans have been captured. The Plan Capture Readiness panel says what is missing.",
                 "No captured plans. The Plan Capture Readiness panel says which precondition is missing - "
                 + "usually auto_explain is not loaded, or the monitoring login cannot read the server log. "
                 + "That read needs an explicit GRANT EXECUTE on pg_read_file(text, bigint, bigint) on top of "
                 + "pg_monitor. pg_read_server_files is not needed: EXECUTE reads files under the data "
-                + "directory and under an absolute log_directory. On Aurora and RDS there is no filesystem to read, so this "
-                + "panel stays empty by design.", startUtc, endUtc, timer, setupInText: true)
+                + "directory and under an absolute log_directory. Aurora, RDS, Cloud SQL and AlloyDB need no "
+                + "such grant: their log is read through the cloud provider.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by total time. "
               + "Captures counts how often a plan was seen, which is not how often it ran."
               + (orphans > 0
@@ -1642,7 +1652,7 @@ public partial class ViewerServerTab
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
             + "lc_messages leaves the messages in English.");
-        ShowNote(PgDeadlocksNote, PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
+        ShowNote(PgDeadlocksNote, GoogleLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
                 : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");
@@ -1916,8 +1926,8 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
     /// <param name="engineLimited">#8912: unmet facets no setting can meet (plan_attribution on Aurora before PostgreSQL 14,
-    /// log_capture on Azure and Google Cloud), named separately from the unmet list.</param>
-    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is in Google Cloud Logging.</param>
+    /// log_capture on Azure), named separately from the unmet list.</param>
+    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is read from Google Cloud Logging.</param>
     internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false)
     {
         if (facets.Count == 0)
@@ -1930,7 +1940,7 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? (isGoogle ? "Google Cloud" : "Azure Database for PostgreSQL") + " does not let SQL read the server log. No setting or grant changes that."
+            ? "Azure Database for PostgreSQL does not let SQL read the server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
             ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
@@ -1948,7 +1958,16 @@ public partial class ViewerServerTab
                 "Every precondition for auto_explain capture is satisfied on this server, and a captured plan carries "
                 + "the query id that joins it back to pg_stat_statements. That means plans CAN be captured, not that "
                 + "this product is reading them, which is a separate thing: auto_explain writes to the server log, "
-                + "which a SQL connection cannot read.");
+                + (isGoogle ? "which Darling reads from Google Cloud Logging." : "which a SQL connection cannot read."));
+        }
+
+        if (isGoogle)
+        {
+            return new PanelNoteText(
+                "Plan capture is not ready on this server. Not met: " + string.Join(", ", unmet) + ".",
+                "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
+                + "Read the rows in order. Each names the database flag to set. Darling reads the log from Google Cloud Logging, "
+                + "which needs the server's Google resource name.");
         }
 
         return new PanelNoteText(

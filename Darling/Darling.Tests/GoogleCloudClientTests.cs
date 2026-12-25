@@ -59,12 +59,16 @@ public sealed class GoogleCloudClientTests : IDisposable
         /// <summary>The address of every request, unescaped.</summary>
         public readonly List<string> Urls = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        /// <summary>The body of every request, empty for a GET.</summary>
+        public readonly List<string> Bodies = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("Bearer " + TokenText, request.Headers.Authorization!.ToString());
             var url = Uri.UnescapeDataString(request.RequestUri!.AbsoluteUri);
             Urls.Add(url);
-            return Task.FromResult(answer(url));
+            Bodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+            return answer(url);
         }
     }
 
