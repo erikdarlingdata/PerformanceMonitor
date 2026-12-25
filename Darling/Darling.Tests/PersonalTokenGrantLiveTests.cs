@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// in the <c>pg-cluster-roles</c> collection.
 /// </summary>
 [Collection("pg-cluster-roles")]
-public sealed class PersonalTokenGrantLiveTests
+public sealed class PersonalTokenGrantLiveTests(PersonalTokenGrantLiveTests.ProvisionedStore provisioned) : IClassFixture<PersonalTokenGrantLiveTests.ProvisionedStore>
 {
     private static readonly string[] s_cleanupRoles = ["admin", "viewer", "web", "mcp", StrayRole];
 
@@ -71,35 +71,88 @@ public sealed class PersonalTokenGrantLiveTests
         _ => ProvisioningTestSecrets.McpPassword,
     };
 
-    /// <summary>Runs the body on a migrated, provisioned scratch store with the owner connection open, then drops the roles.</summary>
-    private static async Task WithProvisionedStoreAsync(Func<NpgsqlConnection, ScratchPostgres, CancellationToken, Task> body)
+    /// <summary>One migrated, provisioned store for the tests that leave it as it is. The roles are cluster-wide, so only one exists at a time.</summary>
+    public sealed class ProvisionedStore : IAsyncDisposable
+    {
+        private ScratchPostgres? _scratch;
+
+        internal async Task<ScratchPostgres> GetAsync(CancellationToken ct)
+        {
+            if (_scratch is not null)
+            {
+                return _scratch;
+            }
+
+            _scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+            try
+            {
+                await using var owner = new NpgsqlConnection(_scratch.ConnectionString);
+                await owner.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(owner, ct);
+                var exist = await ScalarAsync(owner, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp'))", ct) == "True";
+                Assert.SkipWhen(exist, "A cluster-wide admin/viewer/web/mcp role already exists on this cluster; the grants would adopt it.");
+                await ProvisionAsync(owner, _scratch, ct);
+                return _scratch;
+            }
+            catch
+            {
+                await DropAsync(succeeded: false);
+                throw;
+            }
+        }
+
+        /// <summary>Drops the roles and the store. The next test gets new ones.</summary>
+        internal async Task DropAsync(bool succeeded)
+        {
+            if (_scratch is not { } scratch)
+            {
+                return;
+            }
+
+            _scratch = null;
+            await using (scratch)
+            {
+                await LiveStoreCleanup.RunAsync(scratch.ConnectionString, succeeded, async (cleanup, cleanupCt) =>
+                    await new LiveCleanupBatch(cleanup).RemoveRolesAsync(s_cleanupRoles, "personaltoken8737none", cleanupCt));
+            }
+        }
+
+        public async ValueTask DisposeAsync() => await DropAsync(succeeded: true);
+    }
+
+    private static Task ProvisionAsync(NpgsqlConnection owner, ScratchPostgres scratch, CancellationToken ct)
+    {
+        var ownerRole = new NpgsqlConnectionStringBuilder(owner.ConnectionString).Username ?? "darling";
+        return ExecAsync(owner,
+            DarlingManagedRoles.BuildProvisioningSql(
+                ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp,
+                15, PasswordReassert.All, ProvisioningTarget.ComposeStore(ownerRole, scratch.DatabaseName), ProvisioningTestSecrets.Web), ct);
+    }
+
+    /// <summary>Runs the body on the provisioned store with the owner connection open. A body that changes the store, or fails, costs the next
+    /// test a new one.</summary>
+    private async Task WithProvisionedStoreAsync(Func<NpgsqlConnection, ScratchPostgres, CancellationToken, Task> body, bool changesStore = false)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        var scratch = await provisioned.GetAsync(ct);
         var bodySucceeded = false;
         try
         {
             await using var owner = new NpgsqlConnection(scratch.ConnectionString);
             await owner.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(owner, ct);
-            var exist = await ScalarAsync(owner, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp'))", ct) == "True";
-            Assert.SkipWhen(exist, "A cluster-wide admin/viewer/web/mcp role already exists on this cluster; the grants would adopt it.");
-            var ownerRole = new NpgsqlConnectionStringBuilder(owner.ConnectionString).Username ?? "darling";
-            await ExecAsync(owner,
-                DarlingManagedRoles.BuildProvisioningSql(
-                    ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp,
-                    15, PasswordReassert.All, ProvisioningTarget.ComposeStore(ownerRole, scratch.DatabaseName), ProvisioningTestSecrets.Web), ct);
             await body(owner, scratch, ct);
             bodySucceeded = true;
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
-                await new LiveCleanupBatch(cleanup).RemoveRolesAsync(s_cleanupRoles, "personaltoken8737none", cleanupCt));
+            if (changesStore || !bodySucceeded)
+            {
+                await provisioned.DropAsync(bodySucceeded);
+            }
         }
     }
 
-    private static Task AssertCannotSelectAsync(string role) => WithProvisionedStoreAsync(async (owner, scratch, ct) =>
+    private Task AssertCannotSelectAsync(string role) => WithProvisionedStoreAsync(async (owner, scratch, ct) =>
     {
         await using var login = await LoginAsync(scratch, role, ct);
         await AssertDeniedAsync(login, "SELECT token_id FROM config.mcp_personal_token", ct);
@@ -157,15 +210,10 @@ public sealed class PersonalTokenGrantLiveTests
     public Task StrayRoleGrant_IsRevokedByTheManagedBatch() => WithProvisionedStoreAsync(async (owner, scratch, ct) =>
     {
         await GrantStrayAsync(owner, ct);
-        var ownerRole = new NpgsqlConnectionStringBuilder(owner.ConnectionString).Username ?? "darling";
-
-        await ExecAsync(owner,
-            DarlingManagedRoles.BuildProvisioningSql(
-                ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp,
-                15, PasswordReassert.All, ProvisioningTarget.ComposeStore(ownerRole, scratch.DatabaseName), ProvisioningTestSecrets.Web), ct);
+        await ProvisionAsync(owner, scratch, ct);
 
         await AssertStrayLostEverythingAsync(owner, ct);
-    });
+    }, changesStore: true);
 
     /// <summary>The same, when the rung's own SQL runs (a store migrated with such a grant already in place).</summary>
     [Fact]
@@ -176,7 +224,7 @@ public sealed class PersonalTokenGrantLiveTests
         await ExecAsync(owner, PersonalTokenSchema.CreateSql, ct);
 
         await AssertStrayLostEverythingAsync(owner, ct);
-    });
+    }, changesStore: true);
 
     /// <summary>E3: a GRANT of every write made by mistake still leaves each write refused by the owner-only trigger.</summary>
     [Fact]
@@ -190,7 +238,7 @@ public sealed class PersonalTokenGrantLiveTests
         await AssertDeniedAsync(login, "DELETE FROM config.mcp_personal_token", ct);
         await AssertDeniedAsync(login, "TRUNCATE config.mcp_personal_token", ct);
         Assert.Equal("1", await ScalarAsync(owner, "SELECT count(*) FROM config.mcp_personal_token", ct));
-    });
+    }, changesStore: true);
 
     /// <summary>E2: no login but the owner writes a token event to the journal. The web login has no INSERT on it; the mcp and admin logins hold the
     /// writer columns, so the journal's owner-only rule refuses them. Each refusal is 42501.</summary>
