@@ -940,6 +940,7 @@ internal static class WebDataStartNote
 
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
            tool's keys from that. */
+        var toolSaysCut = payload?["window_truncated"] is JsonValue own && own.TryGetValue<bool>(out var ownCut) && ownCut;
         StripToolWindowFloor(payload);
 
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
@@ -1021,7 +1022,16 @@ internal static class WebDataStartNote
 
             if (!RawWindowFloor.IsTruncated(start, windowStart))
             {
-                return result;
+                /* #13244: a null start is no proof, and an event's own time can reach before the collection, so only the store's start counts,
+                   without the 90-minute slack, which keeps the note quiet and proves nothing. A tool that
+                   dates its own first sample sees a gap over the start, which the store's start does not. */
+                if (toolSaysCut || dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
+                {
+                    return result;
+                }
+
+                payload[RangeStartHeldField] = true;
+                return payload.ToJsonString(McpHelpers.JsonOptions);
             }
 
             payload["window_truncated"] = true;
@@ -1182,6 +1192,12 @@ internal static class WebDataStartNote
         logger?.LogDebug(exception, "The data-start probe for {Tool} failed; the grid is answered without a partial-window notice.", tool);
         return result;
     }
+
+    /// <summary>
+    /// #13244: true on an answer with rows when the coverage check ran and the data starts at or before the window's start. Absent when the
+    /// check was skipped (90 minutes or less), failed, or found no start or a later one, and when the tool said that its range was cut. It says nothing of the window's end.
+    /// </summary>
+    internal const string RangeStartHeldField = "range_start_held";
 
     /// <summary>Where the data starts, as a UTC instant: the coverage note's first field (<see cref="AddAsync"/>).</summary>
     internal const string DataStartField = "data_start_utc";

@@ -8,9 +8,13 @@
 
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -19,12 +23,32 @@ namespace Darling.Tests;
 /// <summary>#12810: the period comparison page, run in Node from the shipped scripts.</summary>
 public sealed class PgCompareWebBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    /// <summary>#13244: the text of each section when the page reads these replies of the service.</summary>
+    internal static Dictionary<string, string> RunServed(Dictionary<string, (string Earlier, string Later)> replies)
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, JsonSerializer.Serialize(replies.ToDictionary(r => r.Key, r => new { earlier = r.Value.Earlier, later = r.Value.Later })));
+            return Run("served", file).GetProperty("sections").EnumerateArray()
+                .ToDictionary(s => s.GetProperty("id").GetString()!, s => s.GetProperty("text").GetString()!);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    private static JsonElement Run(string scenario, string? replies = null)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-compare-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add(scenario);
+        if (replies is not null)
+        {
+            psi.ArgumentList.Add(replies);
+        }
 
         Process proc;
         try
@@ -350,6 +374,10 @@ public sealed class PgCompareWebBehaviourTests
             Assert.Equal(0, q.GetProperty("warns").GetInt32());
         });
 
+        Assert.Contains("No database activity was recorded in either period", r.GetProperty("settled").GetProperty("text").GetString());
+        Assert.All(r.GetProperty("resets").EnumerateArray(), x => Assert.DoesNotContain("No database activity", x.GetProperty("text").GetString()));
+        Assert.Contains("No changed plan", r.GetProperty("samePlan").GetProperty("text").GetString());
+
         var careful = r.GetProperty("careful").EnumerateArray().ToArray();
         Assert.All(careful, c =>
         {
@@ -362,6 +390,64 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Equal(1, careful[2].GetProperty("warns").GetInt32());
         Assert.Contains("Earlier period: The workers were not watched", careful[5].GetProperty("text").GetString());
     }
+
+    /// <summary>#13244: two periods before the server was added, over the answers the web read makes of the tool's long text.</summary>
+    [Fact]
+    public async Task PeriodsBeforeTheServerWasAdded_SayThat_AndNotTheSectionsFixedText()
+    {
+        var added = new DateTime(2026, 3, 11, 0, 0, 0, DateTimeKind.Utc);
+        var own = JsonSerializer.Serialize(new { status = "unavailable", message = "Nothing was read. " + new string('x', 200) });
+        async Task<(string, string)> Asked(string read) => (
+            await WebDataStartNote.AddAsync(null!, read, "pg", 1, "2026-03-10T11:00:00Z", own, null, TestContext.Current.CancellationToken, added),
+            await WebDataStartNote.AddAsync(null!, read, "pg", 1, "2026-03-10T12:00:00Z", own, null, TestContext.Current.CancellationToken, added));
+
+        var text = RunServed(new()
+        {
+            ["get_pg_autovacuum_workers"] = await Asked("get_pg_autovacuum_workers"),
+            ["get_pg_server_config_changes"] = await Asked("get_pg_server_config_changes"),
+        });
+
+        Assert.DoesNotContain("not watched in full", text["vacuum"]);
+        Assert.Contains("Both periods: ", text["vacuum"]);
+        Assert.DoesNotContain("not watched in full", text["config"]);
+    }
+
+    /// <summary>#13244: every section beside a period without an answer. The server was added between the periods, so the web read answers the
+    /// earlier one with that date and hands the later one's rows on.</summary>
+    [Fact]
+    public async Task EverySection_IsDrawn_WhenEitherPeriodHasNoAnswer()
+    {
+        var added = new DateTime(2026, 3, 10, 11, 30, 0, DateTimeKind.Utc);
+        var own = JsonSerializer.Serialize(new { status = "unavailable", message = "Nothing was read. " + new string('x', 200) });
+        Dictionary<string, (string None, string Rows)> replies = [];
+        foreach (var read in Strings(Run("reads").GetProperty("reads")))
+        {
+            var rows = JsonSerializer.Serialize(new Dictionary<string, string?> { ["server"] = "pg", ["status"] = WebDataStartNote.RowStatusByRead[read!] ?? "ok" });
+            replies[read!] = (
+                await WebDataStartNote.AddAsync(null!, read!, "pg", 1, "2026-03-10T11:00:00Z", own, null, TestContext.Current.CancellationToken, added),
+                await WebDataStartNote.AddAsync(null!, read!, "pg", 1, "2026-03-10T12:00:00Z", rows, null, TestContext.Current.CancellationToken, added));
+        }
+
+        var earlier = replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.Rows));
+        var later = replies.ToDictionary(r => r.Key, r => (r.Value.Rows, r.Value.None));
+        var both = replies.ToDictionary(r => r.Key, r => (r.Value.None, r.Value.None));
+        var earlierMissing = RunServed(earlier);
+        var laterMissing = RunServed(later);
+        var bothMissing = RunServed(both);
+        /* A server without measured waits: the sampled read fills the Waits section. */
+        const string NotMeasured = "{\"status\":\"not_collected\",\"message\":\"not this engine\"}";
+        var sampled = new[] { earlier, later, both }.SelectMany(r => RunServed(new(r) { ["get_pg_wait_stats"] = (NotMeasured, NotMeasured) }));
+
+        Assert.Equal(replies.Count - 1, earlierMissing.Count);
+        Assert.All(earlierMissing.Concat(laterMissing).Concat(bothMissing).Concat(sampled), s => Assert.DoesNotContain("This section failed", s.Value));
+        Assert.Contains("Earlier period: This server was added", earlierMissing["writes"]);
+        Assert.Contains("Later period: This server was added", laterMissing["writes"]);
+        Assert.Contains("Both periods: This server was added", bothMissing["writes"]);
+    }
+
+    /// <summary>#13244: the coverage field describes the read, so the custom view editor makes no tile of it.</summary>
+    [Fact]
+    public void TheCoverageField_IsNoStatTile() => Assert.Equal(new[] { "total" }, Strings(Run("editorKeys").GetProperty("keys")));
 
     [Fact]
     public void TheEndBox_RedrawsOnLeaveOrEnter_OnlyWithANewValue()
