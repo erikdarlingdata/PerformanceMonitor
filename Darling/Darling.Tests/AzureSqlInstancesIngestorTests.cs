@@ -34,10 +34,19 @@ public sealed class AzureSqlInstancesIngestorTests : IDisposable
     private const string ServerName = "az-sql";
 
     private readonly AzureSubscriptionAllowlist _saved = AzureSubscriptionAllowlist.Current;
+    private readonly GoogleProjectAllowlist _savedProjects = GoogleProjectAllowlist.Current;
 
-    public AzureSqlInstancesIngestorTests() => Fakes.Allow();
+    public AzureSqlInstancesIngestorTests()
+    {
+        Fakes.Allow();
+        GoogleCloudClientTests.Allow();
+    }
 
-    public void Dispose() => AzureSubscriptionAllowlist.Current = _saved;
+    public void Dispose()
+    {
+        AzureSubscriptionAllowlist.Current = _saved;
+        GoogleProjectAllowlist.Current = _savedProjects;
+    }
 
     private static string Database(string name, string extra = "")
         => "{\"name\":\"" + name + "\",\"sku\":{\"name\":\"Standard\"},\"properties\":{\"status\":\"Online\",\"currentServiceObjectiveName\":\"S1\",\"zoneRedundant\":false" + extra + "}}";
@@ -98,7 +107,7 @@ public sealed class AzureSqlInstancesIngestorTests : IDisposable
     {
         var azure = new Fakes.FakeHandler(url => url.Contains("/databases?", StringComparison.Ordinal)
             ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"value\":[" + Database("orders") + "]}") } : Fakes.Json());
-        var google = new GoogleCloudClientTests.FakeHandler(_ => GoogleCloudClientTests.Json("{}"));
+        var google = new GoogleCloudClientTests.FakeHandler(_ => GoogleCloudClientTests.Json("{\"unit\":\"1\"}"));
         var http = new HttpClient(azure);
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(),
