@@ -49,9 +49,9 @@ public sealed class NoDatabaseAccessNoteTests
     [Fact]
     public void ACloudSqlServer_NamesItsOwnServiceInTheFix_AndAPlainServerHasNone()
     {
-        var google = new CollectorTargetInfo { IsCloudSql = true }.ServiceWithoutConnectAnyDatabase;
+        var google = CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(new CollectorTargetInfo { IsCloudSql = true });
         Assert.Contains("Google Cloud SQL", EnumeratedCollectorDriver.BuildNote(false, new[] { NoAccess("Sales") }, google)!, StringComparison.Ordinal);
-        Assert.Null(new CollectorTargetInfo().ServiceWithoutConnectAnyDatabase);
+        Assert.Null(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(new CollectorTargetInfo()));
     }
 
     [Fact]
