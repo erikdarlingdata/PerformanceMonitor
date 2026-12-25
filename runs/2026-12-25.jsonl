@@ -165,3 +165,4 @@
 {"kind":"classes","run_id":51787620495,"attempt":1,"created_at":"2026-12-25T12:49:11Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":51788686136,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"8882c11f5ef95a04e8c9fd16ad847c82326488c4","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-25T12:58:17Z","finished_at":"2026-12-25T13:07:45Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":51788686136,"attempt":1,"created_at":"2026-12-25T12:58:17Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":51789639660,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13088-slow-load-store","head_sha":"876713dac2defe6063390a48307435e00e997c63","pr":13176,"fork":false,"conclusion":"success","created_at":"2026-12-25T13:05:52Z","finished_at":"2026-12-25T13:16:40Z","failed_jobs":[],"failed":[],"logs":"none"}
