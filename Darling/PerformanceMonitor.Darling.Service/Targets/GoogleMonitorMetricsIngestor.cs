@@ -112,6 +112,7 @@ internal sealed class GoogleMonitorMetricsIngestor
             if (into.TargetEngine == CollectorTargetEngine.SqlServer)
             {
                 Add("memory_percent", "percent", await ReadAsync(Sql + "memory/utilization"));
+                Add("memory_quota", "bytes", await ReadAsync(Sql + "memory/quota"));
                 Add("read_throughput", "bytes_per_second", await ReadAsync(Sql + "disk/read_bytes_count", perSecond: true));
                 Add("write_throughput", "bytes_per_second", await ReadAsync(Sql + "disk/write_bytes_count", perSecond: true));
             }

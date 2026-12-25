@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -48,16 +49,23 @@ public sealed partial class ViewerDataService
             physicalMemoryMb = reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
         }
 
-        return ConfigAuditRowsFrom(facts, engineEdition, physicalMemoryMb);
+        var totalMemoryMb = AuditMemoryMb(facts.ToFactLookup(), engineEdition, physicalMemoryMb);
+        var providerMemoryMb = totalMemoryMb == 0
+            ? await DarlingPgInstanceEventsReader.ReadInstanceMemoryMbAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token)
+            : null;
+        return ConfigAuditRowsFrom(facts, engineEdition, physicalMemoryMb, providerMemoryMb);
     }
 
-    internal static List<ConfigAuditGridRow> ConfigAuditRowsFrom(IReadOnlyList<Fact> facts, int? engineEdition, long? physicalMemoryMb)
+    internal static List<ConfigAuditGridRow> ConfigAuditRowsFrom(IReadOnlyList<Fact> facts, int? engineEdition, long? physicalMemoryMb, double? providerMemoryMb = null)
     {
         var factsByKey = facts.ToFactLookup();
-        var factMb = factsByKey.TryGetValue("MEMORY_TOTAL_PHYSICAL_MB", out var memFact) ? memFact.Value : 0;
-        var totalMemoryMb = ServerHardwareScope.AuditPhysicalMemoryMb(factMb, engineEdition, physicalMemoryMb);
-        return ConfigAudit.Build(factsByKey, totalMemoryMb).Select(r => new ConfigAuditGridRow(r)).ToList();
+        var totalMemoryMb = AuditMemoryMb(factsByKey, engineEdition, physicalMemoryMb);
+        return ConfigAudit.Build(factsByKey, totalMemoryMb == 0 ? providerMemoryMb ?? 0 : totalMemoryMb).Select(r => new ConfigAuditGridRow(r)).ToList();
     }
+
+    private static double AuditMemoryMb(IReadOnlyDictionary<string, Fact> factsByKey, int? engineEdition, long? physicalMemoryMb) =>
+        ServerHardwareScope.AuditPhysicalMemoryMb(
+            factsByKey.TryGetValue("MEMORY_TOTAL_PHYSICAL_MB", out var memFact) ? memFact.Value : 0, engineEdition, physicalMemoryMb);
 
     /// <summary>A PostgreSQL target's audit rows.</summary>
     internal async Task<List<PgConfigRecommendation>> GetPgConfigAuditAsync(int serverId, string serverName, bool isAurora, CancellationToken cancellationToken = default)

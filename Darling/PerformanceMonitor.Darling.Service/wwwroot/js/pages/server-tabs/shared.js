@@ -238,7 +238,10 @@ export function fanout(read, params, specs, intro = null) {
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
-        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
+        const noted = typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null;
+        /* #13270: with `noteForEmpty`, the note of an empty list takes the place of the panel's empty sentence. */
+        const drawnRows = noted && spec.noteForEmpty && isEmptyLine(rendered) ? null : rendered;
+        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), noted, leftOutStrip(res.data, spec), drawnRows, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
       }

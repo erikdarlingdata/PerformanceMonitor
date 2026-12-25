@@ -293,6 +293,28 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.DoesNotContain("pending_maintenance", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("pendingNone", "strip source")]
+    [InlineData("pendingRefused", "strip notice")]
+    [InlineData("pendingNoNote", "strip empty")]
+    [InlineData("cloudQueueNone", "strip source")]
+    [InlineData("cloudQueueAzure", "strip source")]
+    [InlineData("cloudQueueRefused", "strip notice")]
+    [InlineData("cloudQueueNoNote", "strip empty")]
+    public void AnEmptyMaintenanceList_IsOneStrip_TheNoteWhenThereIsOne(string name, string strip)
+    {
+        var panel = Run().GetProperty(name);
+        Assert.Equal(1, panel.GetProperty("strips").GetInt32());
+        Assert.StartsWith(strip, panel.GetProperty("strip").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("pgSignals", "strip source")]
+    [InlineData("cloudMetrics", "strip source")]
+    [InlineData("cloudMetricsNone", "strip notice")]
+    public void AMetricsNote_IsQuietOverRows_AndYellowWhenItSaysWhyThereAreNone(string name, string strip)
+        => Assert.StartsWith(strip, Run().GetProperty(name).GetProperty("strip").GetString(), StringComparison.Ordinal);
+
     [Fact]
     public void AutovacuumWorkers_SayNoneRan_OnlyForAWatchedReadableWindow()
     {

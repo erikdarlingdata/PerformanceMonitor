@@ -89,6 +89,27 @@ public sealed class DatabaseStateReadingsLiveTests
         });
 
     [Fact]
+    public Task AStatusChangeWithoutASettingChange_IsAnEmptyAnswer_ThatKeepsTheStatusChange() =>
+        WindowFloorLiveHarness.RunAsync(ConnectionString, ["database_config"], [Name("status")], Tables, async (c, ds, end) =>
+        {
+            var name = Name("status");
+            var ct = TestContext.Current.CancellationToken;
+            await WindowFloorLiveHarness.SeedServerAsync(c, name, end.AddDays(-5), "database_config", end.AddDays(-4), 60, end.AddMinutes(-30), Tables, ct);
+            foreach (var (hoursAgo, wait) in new[] { (40, "NOTHING"), (2, "LOG_BACKUP") })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, log_reuse_wait_desc) VALUES ($1,$2,$3,$4,'Sales',$5)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hoursAgo)), ServerIdHelper.GetDeterministicHashCode(name), name, wait);
+            }
+
+            using var doc = JsonDocument.Parse(await DarlingMcpConfigHistoryTools.GetDatabaseConfigChanges(ds, name, 168, WebDataStartNote.FormatWindowEnd(end)));
+
+            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.True(doc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+            Assert.Equal("log_reuse_wait_desc", Assert.Single(doc.RootElement.GetProperty("status_changes").EnumerateArray()).GetProperty("setting_name").GetString());
+        });
+
+    [Fact]
     public Task TheTool_DropsAStateChangeSeenBeforeTheWindow_AndKeepsOneSeenInside() =>
         RunAsync("narrow", async (ds, end, name) =>
         {

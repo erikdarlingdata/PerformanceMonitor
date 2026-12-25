@@ -1008,6 +1008,12 @@ public sealed class DarlingMcpTools
             var propertiesRow = await DarlingDataReader.GetLatestServerPropertiesAsync(postgres, resolved.ServerId, cancellationToken);
             var (editionName, editionNote) = AuditEditionLabel(propertiesRow?.Edition, edition);
             totalMemoryMb = AuditPhysicalMemoryMb(totalMemoryMb, propertiesRow);
+            if (totalMemoryMb == 0)
+            {
+                totalMemoryMb = await DarlingPgInstanceEventsReader.ReadInstanceMemoryMbAsync(
+                    postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken) ?? 0;
+            }
+
             var recommendations = ConfigAudit.Build(factsByKey, totalMemoryMb);
 
             if (recommendations.Count == 0)

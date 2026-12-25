@@ -1071,8 +1071,11 @@ public static partial class PgTargetAdvice
                 "WAL on a write-heavy server; it is stated beside a checkpoint-pressure finding because fewer WAL bytes per " +
                 "checkpoint interval is one of the two ways to reach max_wal_size less often. It is context: no card roots on it.",
             Remediation:
-                "Consider enabling it (lz4 or zstd on PostgreSQL 15+, pglz before) when the checkpoint pressure finding shows a " +
-                "high full-page-image share. Counter-objective: CPU per WAL record, on the backends writing it.");
+                (fact is not null && fact.Value != 0
+                    ? "It is on, so nothing needs to change. "
+                    : "Consider enabling it (lz4 or zstd on PostgreSQL 15+, pglz before) when the checkpoint pressure finding shows a " +
+                      "high full-page-image share. ") +
+                "Counter-objective: CPU per WAL record, on the backends writing it.");
     }
 
     /* ── helpers shared by the knob family's advice partials (Config / Write / Buffer) ── */

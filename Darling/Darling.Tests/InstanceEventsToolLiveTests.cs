@@ -43,6 +43,24 @@ public sealed class InstanceEventsToolLiveTests
     });
 
     [Fact]
+    public Task TheConfigurationAudit_TakesTheMemorySize_FromTheProvidersMetric() => WithStoreAsync(isCloudSql: true, "projects/orders-project/instances/orders-db", async (connection, store, ct) =>
+    {
+        var at = DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+              VALUES ($1, $2, $3, $4, 'max server memory (MB)', 6000, 6000, true, true)",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+              VALUES ($1, $2, $3, $4, $2, 'orders-db', 'memory_quota', 8589934592, 'bytes')",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpTools.AuditConfig(new PerformanceMonitor.Darling.Analysis.DarlingAnalysisService(store), store, ServerName, ct));
+
+        Assert.Equal(8192, doc.RootElement.GetProperty("total_physical_memory_mb").GetDouble());
+    });
+
+    [Fact]
     public Task AServerNotOnCloudSql_IsNotCollected() => WithStoreAsync(isCloudSql: false, null, async (_, store, ct) =>
         Assert.Equal("not_collected", Text(await ReadAsync(store, ct), "status")));
 

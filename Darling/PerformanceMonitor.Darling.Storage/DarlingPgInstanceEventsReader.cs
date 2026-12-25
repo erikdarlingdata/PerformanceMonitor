@@ -24,6 +24,34 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class DarlingPgInstanceEventsReader
 {
+    /// <summary>The memory size in MB that the cloud provider last reported for a SQL Server instance in the past day, or null (#13270).</summary>
+    public static async Task<double?> ReadInstanceMemoryMbAsync(
+        NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand("""
+            SELECT metric_value
+            FROM collect.instance_cloud_metrics
+            WHERE server_id = $1
+              AND collection_time >= $2
+              AND metric_name = 'memory_quota'
+              AND metric_value > 0
+            ORDER BY metric_time DESC
+            LIMIT 1
+            """);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-1), DateTimeKind.Unspecified) });
+        try
+        {
+            return await command.ExecuteScalarAsync(cancellationToken) is double bytes ? bytes / (1024 * 1024) : null;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            /* A Viewer can open a store that the service has not upgraded yet. */
+            return null;
+        }
+    }
+
     public readonly record struct PgInstanceEventRow(
         DateTime EventTimeUtc,
         string SourceType,
