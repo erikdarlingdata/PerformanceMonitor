@@ -98,7 +98,10 @@ public sealed class DarlingMcpPgCronTools
                 }
 
                 var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
-                if (reported > 0 && installed == 0)
+                var latest = await DarlingRuntimePrecondition.LatestStatusInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                /* A refused run proves the cron schema exists. The extension list is read once a day, so it can still say pg_cron is missing. */
+                var refused = string.Equals(latest, CollectorRuntimePrecondition.DegradedStatus, StringComparison.OrdinalIgnoreCase);
+                if (reported > 0 && installed == 0 && !refused)
                 {
                     var engineKind = await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     var preload = MonitoredEngineKind.IsGooglePostgres(engineKind)
@@ -112,8 +115,7 @@ public sealed class DarlingMcpPgCronTools
                         preload + "The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
                 }
 
-                var latest = await DarlingRuntimePrecondition.LatestStatusInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
-                if (installed > 0 && string.Equals(latest, CollectorRuntimePrecondition.DegradedStatus, StringComparison.OrdinalIgnoreCase))
+                if (refused)
                 {
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
                         $"pg_cron is installed on {resolved.DisplayName} but the monitoring login cannot read it: pg_monitor does not cover the cron schema. " +

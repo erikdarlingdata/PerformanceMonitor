@@ -452,13 +452,15 @@ public sealed class PgCronJobLiveTests
             Assert.Contains("cron.database_name", json, StringComparison.Ordinal);
         }
 
-        await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))
-        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        /* The extension list is read once a day, so after CREATE EXTENSION it can still say "available" while the read is refused. */
+        foreach (var listed in new[] { "installed", "available" })
         {
+            await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
             {
-                await CensusAsync(connection, ct, "installed");
+                await CensusAsync(connection, ct, listed);
                 await LogAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus);
             });
             Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
