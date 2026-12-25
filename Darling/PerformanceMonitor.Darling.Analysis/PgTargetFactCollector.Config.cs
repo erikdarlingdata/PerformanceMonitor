@@ -133,9 +133,9 @@ AND   c.name IN (
                 if (TryNumber(settings, "bgwriter_lru_maxpages", out var lruMaxPages))
                     fact.Metadata["bgwriter_lru_maxpages"] = lruMaxPages;
 
-                /* #8322: on aurora-postgres the service sets shared_buffers from the instance's capacity (a parameter-group
-                   formula over the instance class's memory, or the current capacity units on Serverless, which moves it as
-                   the capacity moves), so a value at the initdb figure is not "nobody sized this". The fact is still
+                /* #8322: on aurora-postgres the parameter group sets shared_buffers, by default with a formula over the
+                   instance class's memory, and Serverless moves it with the capacity, so a value at the initdb figure is not
+                   "nobody sized this". The fact is still
                    emitted (the buffer composite reads bytes and the bgwriter knobs off it) but stamped not_applicable, the
                    stamp max_wal_size takes below for the same engine, and PgTargetScorer.Config.cs scores it 0 off the flag
                    so no advisory card roots and no co-fire can lift it. Engine off the registry fact emitted before this
@@ -227,7 +227,7 @@ AND   c.name IN (
                    all fifty measured clusters). audit_config already rendered the pair not_applicable through an
                    engine-side arm (#3867, rider 1 of Erik's ruling); this is the fact saying it too, so
                    get_analysis_facts and every other reader agree with the tool. The value is still emitted —
-                   it is what the parameter group holds, and the write partial reads it off max_wal_size's
+                   the write partial reads it off max_wal_size's
                    metadata. Engine off the registry fact emitted before this method, through
                    MonitoredEngineKind — never a column's presence (#2530). */
                 var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);

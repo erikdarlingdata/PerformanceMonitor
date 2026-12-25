@@ -109,6 +109,25 @@ public sealed class PgConfigSizingTests
         Assert.Contains("max_connections", row.Recommendation, StringComparison.Ordinal);
     }
 
+    /* #13183: at a peak of 10 of 500 sessions the graded sum does not count max_connections, so lowering it clears nothing. */
+    [Theory]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 1.0, 10, false)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 1.0, 500, true)]
+    [InlineData(PgTargetFactKeys.ConfigSharedBuffers, 0.0, 10, true)]
+    [InlineData(PgTargetFactKeys.ConfigMaintWorkMem, 1.0, 10, false)]
+    [InlineData(PgTargetFactKeys.ConfigMaintWorkMem, 0.0, 10, true)]
+    public void ABlockedRaise_NamesMaxConnections_OnlyWhenTheGradedSumCountsIt(string key, double basis, double peak, bool named)
+    {
+        var terms = Overcommit(1.0, peak: peak);
+        terms.Metadata[PgTargetScorer.MemoryOvercommitBasisKey] = basis;
+        terms.Metadata[PgTargetScorer.MemoryMaxConnectionsKey] = 500;
+
+        var why = Suggest(key, F(key, 64), Memory(64), terms)!.Why;
+
+        Assert.Contains("Lower work_mem", why, StringComparison.Ordinal);
+        Assert.Equal(named, why.Contains("max_connections", StringComparison.Ordinal));
+    }
+
     /* 0.95 of 64 GB is committed: 3.2 GB is free, about 1.1 GB for each of three workers. With autovacuum_work_mem set, no worker
        takes maintenance_work_mem. */
     [Theory]

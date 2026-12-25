@@ -54,6 +54,9 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public bool IsCloudSql { get; init; }
 
+    /// <summary>The service that refuses CONNECT ANY DATABASE here, so a user in each database is the only way in. Null elsewhere.</summary>
+    public static string? ServiceWithoutConnectAnyDatabase(CollectorTargetInfo target) => target.IsAwsRds ? "Amazon RDS" : target.IsCloudSql ? "Google Cloud SQL" : null;
+
     /// <summary>False on an Amazon RDS for SQL Server Web or Express instance, where no Extended Events session can be created (#6893).</summary>
     public static bool XeSessionSupported(CollectorTargetInfo target) => !(target.IsAwsRds && target.IsAwsRdsWebOrExpress);
 

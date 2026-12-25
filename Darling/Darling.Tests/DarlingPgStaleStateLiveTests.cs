@@ -273,6 +273,42 @@ public sealed class DarlingPgStaleStateLiveTests
         });
     }
 
+    // ------------------------------------------------------------------ offline after the clear (#13180)
+
+    [Fact]
+    public async Task AClearedTableAndADroppedSlot_OnAServerThatThenWentOffline_AreStillNamed_AgainstDevPostgres()
+    {
+        const string Name = "pg13180-offline";
+        await RunAsync(Name, "pg_autovacuum_stats", "pg_autovacuum_stats", async (c, ds, end) =>
+        {
+            await SeedTable(c, Name, end.AddHours(-9), "big", 50000);
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-9));
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-8));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(ds, Name, 24, as_of: AsOf(end)));
+            Assert.Equal(["public.big"], Names(root, "cleared_tables", "table"));
+            AssertOfflineAfter(root);
+        });
+        await RunAsync(Name, "pg_replication_slots", "pg_replication_slot_stats", async (c, ds, end) =>
+        {
+            await SeedSlot(c, Name, end.AddHours(-9), "abandoned", 50_000_000_000);
+            await Run(c, Name, "pg_replication_slots", end.AddHours(-9));
+            await Run(c, Name, "pg_replication_slots", end.AddHours(-8));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgSlotTools.GetPgReplicationSlots(ds, Name, 24, as_of: AsOf(end)));
+            Assert.Equal(["abandoned"], root.GetProperty("omitted_slots").EnumerateArray().Select(e => e.GetString()!).ToArray());
+            AssertOfflineAfter(root);
+        });
+    }
+
+    private static void AssertOfflineAfter(JsonElement root)
+    {
+        Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+        var finding = root.GetProperty("finding").GetString();
+        Assert.Contains("The server is offline, and nothing after its last collection at ", finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("nothing was found", finding, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ wraparound (#7910)
 
     [Fact]

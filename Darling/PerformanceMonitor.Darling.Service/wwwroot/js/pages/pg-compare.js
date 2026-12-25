@@ -35,7 +35,7 @@ function cellNode(c, numeric) {
 
 function sectionNode(s) {
   const children = [el("h3", { text: s.title })];
-  for (const n of s.notes) children.push(typeof n === "string" ? noticeStrip(n) : noticeStripWithDetail(n.text, n.detail));
+  for (const n of s.notes) children.push(typeof n === "string" ? noticeStrip(n) : noticeStripWithDetail(n.text, n.detail, n.quiet));
   if (s.rows.length) {
     children.push(el("div", { class: "table-wrap" }, [el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, s.headers.map((h, i) => el("th", { class: i < s.textColumns ? null : "num", text: h })))]),

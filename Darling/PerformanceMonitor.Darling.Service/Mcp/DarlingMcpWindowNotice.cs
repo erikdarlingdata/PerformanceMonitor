@@ -111,6 +111,39 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     }
 
     /// <summary>
+    /// #13180: this notice for an <c>empty</c> answer that names what was recorded earlier in the window and has cleared since. It does not say
+    /// that nothing was found, and for an offline server it says that nothing after the last collection is known. The answer must not go
+    /// through <see cref="DarlingServerOfflineNote.EmptyAsync"/>, which would drop what it names.
+    /// </summary>
+    internal async Task<McpWindowNotice> OverClearedAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
+    {
+        const string NothingFound = ", and nothing was found in it";
+        var notice = this with
+        {
+            TruncationNote = TruncationNote?.Replace(NothingFound, "", StringComparison.Ordinal),
+            WatchSentence = WatchSentence?.Replace(NothingFound, "", StringComparison.Ordinal),
+        };
+        var (sentence, newest) = await DarlingServerOfflineNote.NothingAfterAsync(postgres, serverId, displayName, windowEnd, cancellationToken);
+        if (sentence is null)
+        {
+            return notice;
+        }
+
+        var note = notice.WindowTruncated && notice.TruncationNote is { } cut ? cut + " " + sentence : sentence;
+        return notice with
+        {
+            IsUnavailable = false,
+            EffectiveStart = notice.WindowTruncated ? notice.EffectiveStart : notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(windowStart),
+            EffectiveEnd = notice.EffectiveEnd ?? (newest is { } at ? McpHelpers.FormatEffectiveStart(at) : null),
+            WindowTruncated = true,
+            WindowState = notice.WindowState is null or "all_clear" ? "partly_watched" : notice.WindowState,
+            TruncationNote = note,
+            WatchSentence = note,
+        };
+    }
+
+    /// <summary>
     /// The three keys for an <c>empty</c> status, carried under <c>hints</c>: an empty answer over a window the store does not
     /// reach back to is not a true negative. <c>not_collected</c> does not carry them. Null for a failed probe.
     /// </summary>

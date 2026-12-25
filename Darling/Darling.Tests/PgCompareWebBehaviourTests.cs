@@ -260,7 +260,7 @@ public sealed class PgCompareWebBehaviourTests
     }
 
     [Fact]
-    public void AnEmptyCutEarlierSettingsRead_IsNamedBesideTheLaterRows_AndAWatchedOneIsNoRows()
+    public void AnEmptyCutEarlierSettingsRead_IsNamedBesideTheLaterRows_AndAWatchedOneIsQuiet()
     {
         var cut = Config(Run("configCut"));
         Assert.Contains("work_mem", Strings(cut.GetProperty("cells")));
@@ -268,8 +268,99 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("EMPTY-REPLY", cut.GetProperty("text").GetString());
 
         var watched = Config(Run("configWatched")).GetProperty("text").GetString();
-        Assert.Contains("No rows.", watched);
+        Assert.Contains("No setting changed", watched);
+        Assert.DoesNotContain("No rows.", watched);
         Assert.DoesNotContain("EMPTY-REPLY", watched);
+    }
+
+    [Fact]
+    public void AnAuroraCheckpointNote_IsShown_AndTakesTheCheckpointRowsAway_OnlyWhereTheReplyHasIt()
+    {
+        var r = Run("reasons");
+
+        var aurora = r.GetProperty("aurora");
+        Assert.Contains("CLOCK-NOTE", aurora.GetProperty("detail").GetString());
+        Assert.Contains("NO-WAL", aurora.GetProperty("detail").GetString());
+        Assert.Equal(new[] { "Background writer buffers" }, Strings(aurora.GetProperty("labels")));
+        /* A reset of the checkpointer's counters touches only rows that are not drawn. */
+        var reset = r.GetProperty("auroraReset");
+        Assert.Equal(new[] { "Background writer buffers" }, Strings(reset.GetProperty("labels")));
+        Assert.Equal(0, reset.GetProperty("warns").GetInt32());
+        var stock = r.GetProperty("stock");
+        Assert.Contains("Timed checkpoints", Strings(stock.GetProperty("labels")));
+        Assert.Contains("Requested checkpoints", Strings(stock.GetProperty("labels")));
+        Assert.Equal("", stock.GetProperty("text").GetString());
+        Assert.Contains("Later period", r.GetProperty("restarted").GetProperty("text").GetString());
+        Assert.Contains("restarted", r.GetProperty("restarted").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void RowCountsThatOnePeriodLacks_AreNamedWithThatPeriod()
+    {
+        var r = Run("reasons");
+
+        var text = r.GetProperty("uncounted").GetProperty("text").GetString();
+        Assert.Contains("Earlier period", text);
+        Assert.Contains("row counts", text);
+        Assert.DoesNotContain("Later period", text);
+        Assert.Equal("", r.GetProperty("counted").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void AutovacuumTurnedOff_IsAWarning_WithThePeriodItIsTrueOf()
+    {
+        var off = Run("reasons").GetProperty("off");
+        string Text(string id) => off.GetProperty(id).GetProperty("text").GetString()!;
+        int Warns(string id) => off.GetProperty(id).GetProperty("warns").GetInt32();
+
+        Assert.Contains("Autovacuum was off", Text("both"));
+        Assert.Contains("No autovacuum worker ran", Text("both"));
+        Assert.DoesNotContain("period: Autovacuum", Text("both"));
+        Assert.Equal(1, Warns("both"));
+        Assert.Contains("Later period: Autovacuum was off", Text("later"));
+        Assert.Equal(1, Warns("later"));
+        Assert.Contains("Peak workers", Strings(off.GetProperty("later").GetProperty("labels")));
+        Assert.Contains("Earlier period: Autovacuum was off", Text("earlierRows"));
+        Assert.DoesNotContain("Autovacuum was off", Text("on"));
+        Assert.Equal(0, Warns("on"));
+    }
+
+    [Fact]
+    public void AMissingReadTime_NamesTheSetting_OnlyWhenTheSettingWasCollected()
+    {
+        var timing = Run("reasons").GetProperty("timing");
+
+        var guessed = timing.GetProperty("guessed").GetProperty("text").GetString();
+        Assert.Contains("read time", guessed);
+        Assert.DoesNotContain("track_io_timing", guessed);
+        Assert.Contains("track_io_timing", timing.GetProperty("known").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void AQuietSentence_NeedsBothPeriodsWatched_AndIsNoWarning()
+    {
+        var r = Run("reasons");
+
+        var quiet = r.GetProperty("quiet").EnumerateArray().ToArray();
+        Assert.Contains("No reads from storage", quiet[0].GetProperty("text").GetString());
+        Assert.Contains("No autovacuum worker ran", quiet[1].GetProperty("text").GetString());
+        Assert.All(quiet, q =>
+        {
+            Assert.Contains("in either period", q.GetProperty("text").GetString());
+            Assert.Equal(0, q.GetProperty("warns").GetInt32());
+        });
+
+        var careful = r.GetProperty("careful").EnumerateArray().ToArray();
+        Assert.All(careful, c =>
+        {
+            Assert.DoesNotContain("No reads from storage", c.GetProperty("text").GetString());
+            Assert.DoesNotContain("No autovacuum worker ran in either period", c.GetProperty("text").GetString());
+            Assert.True(c.GetProperty("warns").GetInt32() > 0);
+        });
+        /* One period watched and idle beside one that was not: the one without data is named, and only that one warns. */
+        Assert.Contains("Later period: The workers were not watched", careful[2].GetProperty("text").GetString());
+        Assert.Equal(1, careful[2].GetProperty("warns").GetInt32());
+        Assert.Contains("Earlier period: The workers were not watched", careful[5].GetProperty("text").GetString());
     }
 
     [Fact]

@@ -24,7 +24,11 @@ const section = (title, body) => el("div", { class: "plan-section" }, [el("h4", 
 function summaryLine(s) {
   const parts = ["Cost " + fmt(s.cost), "DOP " + fmt(s.dop)];
   const g = s.memoryGrant;
-  if (g) parts.push("Memory grant KB: requested " + fmt(g.requestedKb) + ", granted " + fmt(g.grantedKb) + ", used " + fmt(g.maxUsedKb) + ", desired " + fmt(g.desiredKb));
+  if (g) {
+    /* #13187: an estimated plan names only the figures it carries. */
+    const figures = [["requested", g.requestedKb], ["granted", g.grantedKb], ["used", g.maxUsedKb], ["desired", g.desiredKb]].filter(([, v]) => s.actual || typeof v === "number");
+    if (figures.length > 0) parts.push("Memory grant KB: " + figures.map(([name, v]) => name + " " + fmt(v)).join(", "));
+  }
   return el("div", { class: "muted", text: parts.join(" · ") });
 }
 

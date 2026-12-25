@@ -201,7 +201,12 @@ public sealed class DarlingMcpPgXminTools
                     }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
+                if (clearedHolders.Count > 0)
+                {
+                    emptyNotice = await emptyNotice.OverClearedAsync(postgres, resolved.ServerId, resolved.DisplayName, now.AddHours(-hours_back), now, cancellationToken);
+                }
+
+                var answer = DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -211,7 +216,7 @@ public sealed class DarlingMcpPgXminTools
                     cleared_holders = clearedHolders,
                     finding = emptyNotice.QuietUnlessCut(
                         factual: clearedHolders.Count > 0
-                            ? "Nothing is holding back the xmin horizon now: the collector's newest capture found no holder, and "
+                            ? "The collector's newest capture in this window found nothing holding back the xmin horizon, and "
                                 + "the sources in cleared_holders held it earlier in the window and have cleared since"
                             : (emptyNotice.WindowTruncated
                                 ? "Nothing is holding back the xmin horizon in the captures the store holds"
@@ -221,7 +226,10 @@ public sealed class DarlingMcpPgXminTools
                             + "reclaim dead rows, so bloat growth has a different cause: look at whether "
                             + "autovacuum is being triggered at all (per-table thresholds and dead-tuple "
                             + "counts) rather than at whether it is being blocked."),
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+                }, McpHelpers.JsonOptions), emptyNotice);
+                return clearedHolders.Count > 0
+                    ? McpHelpers.WatchedStatus(answer)
+                    : await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, now.AddHours(-hours_back));
             }
 
             /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the

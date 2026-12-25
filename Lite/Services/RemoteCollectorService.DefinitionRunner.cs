@@ -367,7 +367,7 @@ public partial class RemoteCollectorService
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
-            var cycleProbeFailures = new CycleProbeFailures(context.Target.IsAwsRds);
+            var cycleProbeFailures = new CycleProbeFailures(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
             /* One DuckDB connection for the whole body; one appender per database on it (disposing an
                appender flushes that database — commit-1..N-1 semantics on abort). */
@@ -583,7 +583,7 @@ public partial class RemoteCollectorService
                         if (definition.EmitsProbeFailures)
                         {
                             cycleProbeFailures.Add(
-                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, context.Target.IsAwsRds));
+                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target)));
                         }
                     }
                     /* Read ONCE: the stopwatch is still running, so a second read a few statements later
@@ -822,7 +822,7 @@ public partial class RemoteCollectorService
                     /* Shared read (#1837): the item list, then the OPTIONAL second result set of items the
                        enumeration could not probe. Both hosts route through it so the item read, the
                        failure read, and the note wording cannot drift. */
-                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds);
+                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
                     /* #6254: the third result set (each database's flush interval), present only with a replica set. */
                     if (replicaConfigured)
@@ -1472,7 +1472,7 @@ public partial class RemoteCollectorService
                        exactly what they were. */
                     if (definition.EmitsProbeFailures)
                     {
-                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, context.Target.IsAwsRds);
+                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
                         telemetry.HostNote = EnumeratedCollectorDriver.MergeNotes(telemetry.HostNote, probes.Note);
                         LogEnumerationProbeFailures(definition, server, probes.ProbeFailures);
                     }

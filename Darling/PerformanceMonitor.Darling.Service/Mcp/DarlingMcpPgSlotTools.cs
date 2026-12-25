@@ -141,7 +141,12 @@ public sealed class DarlingMcpPgSlotTools
                    no row, "not collected" is no run. The all-clear is an empty answer and carries the window floor under hints. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_replication_slots", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
+                if (omittedSlots.Count > 0)
+                {
+                    emptyNotice = await emptyNotice.OverClearedAsync(postgres, resolved.ServerId, resolved.DisplayName, now.AddHours(-hours_back), now, cancellationToken);
+                }
+
+                var answer = DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -157,7 +162,10 @@ public sealed class DarlingMcpPgSlotTools
                         coveredClaim: ", so it is not itself retaining WAL or pinning vacuum through one."),
                     scope = "Per-instance. Slots live on the writer, so if this target is a replica, check "
                           + "the cluster's writer before concluding the cluster has no abandoned slot.",
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+                }, McpHelpers.JsonOptions), emptyNotice);
+                return omittedSlots.Count > 0
+                    ? McpHelpers.WatchedStatus(answer)
+                    : await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, now.AddHours(-hours_back));
             }
 
             var slots = rows.Select(r =>

@@ -638,7 +638,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
         ConfigHugePages => "huge_pages_status",
-        ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
+        ConfigMemoryOvercommit => "worst-case memory (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
     };

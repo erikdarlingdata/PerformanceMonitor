@@ -102,6 +102,16 @@ public sealed class PlanViewerBehaviourTests
         Assert.StartsWith("<ShowPlanXML", Str(r, "xml"));
     }
 
+    /* #13187 */
+    [Fact]
+    public void AnEstimatedPlansGrantLine_NamesOnlyTheFiguresItHas()
+    {
+        var r = Run("grantLine");
+        Assert.Equal("Memory grant KB: desired 512", Str(r, "estimated"));
+        Assert.Equal("", Str(r, "estimatedEmpty"));
+        Assert.Equal("Memory grant KB: requested --, granted --, used 0, desired --", Str(r, "actual"));
+    }
+
     [Fact]
     public void ThePrettyPrint_IsText_NotMarkup()
     {

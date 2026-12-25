@@ -83,7 +83,7 @@ public sealed partial class ViewerDataService
             (serverId, collector) => GetCollectorLastRunAsync(serverId, collector, cancellationToken), null,
             server.ServerId, server.DisplayName, server.EngineEdition, server.EngineKind, "database_protection", 0,
             (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, cancellationToken), awsRdsKind: AwsRdsKind.None,
-            () => GetServiceStartedAsync(cancellationToken));
+            () => GetServiceStartedAsync(cancellationToken), isCloudSql: server.IsCloudSql);
         if (!string.IsNullOrEmpty(text))
         {
             /* #12900: a server with no collection at all stays unavailable, as on the web. */

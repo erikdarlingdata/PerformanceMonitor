@@ -586,7 +586,7 @@ public static class DarlingSchemaCapture
                 Add(string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(names.Count, "database")} not read ({reason.TrimEnd('.').ToLowerInvariant()}): {NoDatabaseAccessNote.NamedList(names)}"));
             }
 
-            Add(NoDatabaseAccessNote.Sentence(_noAccess, _server.Target.IsAwsRds));
+            Add(NoDatabaseAccessNote.Sentence(_noAccess, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(_server.Target)));
             if (_overCap.Count > 0)
             {
                 Add(string.Create(CultureInfo.InvariantCulture, $"more than {SchemaCatalogQueries.MaxObjectsPerRead} tables and views in {NoDatabaseAccessNote.NamedList(_overCap)}: only the first were read and no drops are recorded there"));

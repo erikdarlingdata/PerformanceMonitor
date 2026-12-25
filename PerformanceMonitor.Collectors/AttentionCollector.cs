@@ -153,7 +153,8 @@ public sealed class AttentionCollector : CollectorDefinitionBase<AttentionCollec
     /// <summary>
     /// The batch. <c>{0}</c> = the session name, <c>{1}</c> = <see cref="RingBufferXml.ResolveAddressSql"/>, <c>{2}</c> and
     /// <c>{8}</c> = <see cref="RingBufferXml.TargetFromSql"/> for the ring_buffer and event_counter targets, <c>{3}</c> =
-    /// <see cref="EventCountExpression"/>, <c>{9}</c> = the session DMV, <c>{10}</c> = <see cref="XeShredGate.UnchangedSql"/>.
+    /// <see cref="EventCountExpression"/>, <c>{9}</c> = the session DMV, <c>{10}</c> = <see cref="XeShredGate.UnchangedSql"/>,
+    /// <c>{11}</c> and <c>{12}</c> = the cut-buffer read (<see cref="RingBufferXml.TruncationSql"/>).
     /// The session is found once (#9517) and all three target reads use its address.
     /// </summary>
     private const string QueryTemplate = @"
@@ -219,6 +220,8 @@ BEGIN
 
     {5}
 
+    {11}
+
     INSERT
         @PerformanceMonitor_Attention
     (
@@ -276,7 +279,8 @@ SELECT
     shred_gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END,
     session_created = @ring_created,
     /* #12812: a read the target gave no text for stores no count. */
-    text_missing = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN CONVERT(bit, 1) ELSE CONVERT(bit, 0) END;";
+    text_missing = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN CONVERT(bit, 1) ELSE CONVERT(bit, 0) END,
+    {12};";
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
@@ -310,7 +314,9 @@ SELECT
             .Replace("{6}", KindSample, StringComparison.Ordinal)
             .Replace("{7}", KindAborted, StringComparison.Ordinal)
             .Replace("{9}", isAzureSqlDb ? "sys.dm_xe_database_sessions" : "sys.dm_xe_sessions", StringComparison.Ordinal)
-            .Replace("{10}", XeShredGate.UnchangedSql, StringComparison.Ordinal);
+            .Replace("{10}", XeShredGate.UnchangedSql, StringComparison.Ordinal)
+            .Replace("{11}", RingBufferXml.TruncationSql, StringComparison.Ordinal)
+            .Replace("{12}", RingBufferXml.TruncationColumnsSql, StringComparison.Ordinal);
 
     /// <summary>The stored prior event_counter count, or null on a first run, a restarted host or an unreadable value.</summary>
     public static long? ReadLastCount(IReadOnlyDictionary<string, string> state, string? databaseName) =>
@@ -413,6 +419,7 @@ SELECT
             }
 
             context.Measure(ShredGatedMeasurement, !reader.IsDBNull(2) && reader.GetBoolean(2) ? 1 : 0);
+            RingBufferXml.MeasureTruncation(reader, 5, context);
         }
 
         return rows;

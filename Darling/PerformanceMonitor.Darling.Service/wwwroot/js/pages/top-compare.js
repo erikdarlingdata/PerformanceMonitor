@@ -17,10 +17,15 @@
  * procedure name (Top Procedures); a key with more than one row in a window is one row, executions summed and the
  * averages weighted by executions. NEW is executions in this window and none in the earlier one, GONE is the reverse.
  * A delta is (now - before) / before, nothing when `before` is 0. Deltas are on executions, average duration and average
- * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, GONE last.
+ * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, then the
+ * rows one window has no figures for, GONE last.
  *
- * The grids are the top 100 of each window (the Viewer's own cut), so a row ranked past 100 in the earlier window reads
- * NEW here though it ran. When the earlier window holds nothing, or either read fails, the page says so above the plain
+ * #13190: each read answers with its window's top rows only, so a row missing from a cut list may still have run. It shows "—" and
+ * "Not in top 100 before" (or "now"), never 0 and NEW (or GONE). A row missing from a list that was not cut shows 0: the store
+ * holds no execution of it, as far as the reply can tell (`window_truncated` looks at the window's start only, not at a gap inside).
+ * The Viewer and Lite measure every ranked key over both windows in SQL, so a 0 there means the store holds no execution.
+ *
+ * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
 import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime } from "../util.js";
@@ -38,7 +43,7 @@ export const COMPARE_OPTIONS = [
 /** The pick, at MODULE scope so the 60 s rebuild of a tab keeps it, and the three grids share it. */
 export const comparePick = { value: "off" };
 
-/** How many rows each window's read asks for: the Viewer unions the top 100 of both windows. */
+/** How many rows each window's read asks for. */
 export const COMPARE_TOP = 100;
 
 export const NO_COMPARISON_DATA = "No data for the comparison window";
@@ -54,11 +59,11 @@ export function comparisonAsOf(pick, endMs) {
   return new Date(endMs - compareShiftMs(pick)).toISOString();
 }
 
-/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. */
+/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. `split`: why one key can have several rows. */
 const KINDS = {
-  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
+  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "one for each procedure that runs it", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
+  procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", noun: "procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
+  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "such as one for each plan", duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
 };
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -102,6 +107,37 @@ export function formatDelta(pct) {
   return (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
 }
 
+/**
+ * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the store holds no
+ * execution of it (0). `cut`: the list stops at its top `cut` rows, 0 when it does not. `part`: the store holds only part of the
+ * window. Both can be true. `perKey`: the rows come from the hourly summary, which holds one row for each query.
+ */
+export function missingFrom(data, rows) {
+  const cut = data && data.truncated === true ? rows.length : 0;
+  const part = !!data && data.window_truncated === true;
+  return cut || part ? { cut, part, perKey: data.tier_used === "hourly" } : null;
+}
+
+const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
+
+/* The sentences for what the two lists leave out, "" when both are whole. */
+function listNote(kind, noNow, noBefore) {
+  const { noun, split } = KINDS[kind];
+  const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
+  const cuts = sides.filter(([, missing]) => missing.cut);
+  const parts = sides.filter(([, missing]) => missing.part);
+  const out = [];
+  if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
+  else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
+  if (cuts.length) out.push("A " + noun + " with no row in such a list shows — for that window.");
+  if (split && cuts.some(([, missing]) => !missing.perKey)) out.push("A query can have several rows, " + split + ", and its figures add up only the rows in the list.");
+  if (parts.length) {
+    out.push("The store holds only part of " + (parts.length === 2 ? "each window" : parts[0][0]) +
+      ", so its figures cover less time and the changes do not compare equal windows.");
+  }
+  return out.map((sentence) => " " + sentence).join("");
+}
+
 /* Red above `red`, green below -`green`, else nothing: the Viewer's brushes (duration and CPU 25 / 25, executions 100 / 50). */
 function band(pct, red, green) {
   if (pct == null) return null;
@@ -113,9 +149,11 @@ function band(pct, red, green) {
 /**
  * The delta rows for a grid: the union of the two windows' keys, each with this window's figures, the earlier window's,
  * the deltas, and `status` NEW / GONE / "". Sorted NEW first, then duration delta descending (a row with no duration delta
- * last in its group), GONE last; equal rows keep the order the reads gave.
+ * last in its group), then the rows one window has no figures for, GONE last; equal rows keep the order the reads gave.
+ * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is 0, anything else
+ * leaves its figures and every delta null.
  */
-export function compareRows(kind, currentRows, baselineRows) {
+export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null) {
   const cur = aggregateByKey(kind, currentRows);
   const base = aggregateByKey(kind, baselineRows);
   const rows = [];
@@ -123,33 +161,36 @@ export function compareRows(kind, currentRows, baselineRows) {
   for (const id of ids) {
     const c = cur.get(id);
     const b = base.get(id);
-    const execs = c ? c.execs : 0;
-    const bExecs = b ? b.execs : 0;
-    const isNew = execs > 0 && bExecs === 0;
-    const isGone = execs === 0 && bExecs > 0;
-    const durationPct = deltaPct(c ? c.avgDuration : 0, b ? b.avgDuration : 0);
-    const cpuPct = deltaPct(c ? c.avgCpu : 0, b ? b.avgCpu : 0);
-    const execPct = deltaPct(execs, bExecs);
+    const noNow = !c && currentMissing;
+    const noBefore = !b && baselineMissing;
+    const unknown = noNow || noBefore;
+    const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    const isNew = !unknown && now.execs > 0 && before.execs === 0;
+    const isGone = !unknown && now.execs === 0 && before.execs > 0;
+    const durationPct = unknown ? null : deltaPct(now.avgDuration, before.avgDuration);
+    const cpuPct = unknown ? null : deltaPct(now.avgCpu, before.avgCpu);
+    const execPct = unknown ? null : deltaPct(now.execs, before.execs);
     const src = c || b;
     rows.push({
       database_name: src.database_name,
       name: src.name,
       query_text: src.query_text,
       module: src.module,
-      status: isNew ? "NEW" : isGone ? "GONE" : "",
-      execution_count: execs,
-      baseline_execution_count: bExecs,
+      status: noBefore ? missingStatus(noBefore, "before") : noNow ? missingStatus(noNow, "now") : isNew ? "NEW" : isGone ? "GONE" : "",
+      execution_count: now.execs,
+      baseline_execution_count: before.execs,
       execution_delta_pct: execPct,
-      avg_duration_ms: c ? c.avgDuration : 0,
-      baseline_avg_duration_ms: b ? b.avgDuration : 0,
+      avg_duration_ms: now.avgDuration,
+      baseline_avg_duration_ms: before.avgDuration,
       duration_delta_pct: durationPct,
-      avg_cpu_ms: c ? c.avgCpu : 0,
-      baseline_avg_cpu_ms: b ? b.avgCpu : 0,
+      avg_cpu_ms: now.avgCpu,
+      baseline_avg_cpu_ms: before.avgCpu,
       cpu_delta_pct: cpuPct,
       duration_delta_sev: band(durationPct, 25, 25),
       cpu_delta_sev: band(cpuPct, 25, 25),
       execution_delta_sev: band(execPct, 100, 50),
-      _group: isNew ? 0 : isGone ? 2 : 1,
+      _group: isNew ? 0 : noBefore ? 2 : noNow ? 3 : isGone ? 4 : 1,
       _sort: durationPct != null ? durationPct : isNew ? Infinity : -Infinity,
     });
   }
@@ -166,9 +207,10 @@ export function hasExecutions(kind, rows) {
 }
 
 /**
- * What to draw for the two answers. `{ mode: "delta", rows }` when both reads answered with rows and the earlier window ran
- * something; otherwise `{ mode: "plain", notice }`: the plain grid under a sentence saying why there is no comparison. The
- * earlier window's answer being empty or an error is "no data for the comparison window", never every row NEW.
+ * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what the lists leave out, "" for two whole lists) when
+ * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice }`: the plain grid under a
+ * sentence saying why there is no comparison. The earlier window's answer being empty or an error is "no data for the comparison
+ * window", never every row NEW.
  */
 export function planComparison(kind, currentRes, baselineRes) {
   const k = KINDS[kind];
@@ -181,7 +223,11 @@ export function planComparison(kind, currentRes, baselineRes) {
     return { mode: "plain", notice: currentHasRows ? NO_COMPARISON_DATA + why + "." : null };
   }
   if (!currentRes || currentRes.kind !== "data") return { mode: "plain", notice: null };
-  return { mode: "delta", rows: compareRows(kind, rowsOf(currentRes), rowsOf(baselineRes)) };
+  const now = rowsOf(currentRes);
+  const before = rowsOf(baselineRes);
+  const noNow = missingFrom(currentRes.data, now);
+  const noBefore = missingFrom(baselineRes.data, before);
+  return { mode: "delta", rows: compareRows(kind, now, before, noNow, noBefore), note: listNote(kind, noNow, noBefore) };
 }
 
 /* ─────────── the picker ─────────── */
@@ -227,7 +273,7 @@ function deltaColumns(kind) {
     {
       key: "status",
       label: "Status",
-      render: (r) => (r.status ? el("span", { class: "badge band-" + (r.status === "NEW" ? "Warning" : "Offline"), text: r.status }) : document.createTextNode("")),
+      render: (r) => (r.status ? el("span", { class: "badge band-" + (r.status === "NEW" ? "Warning" : r.status === "GONE" ? "Offline" : "Unknown"), text: r.status }) : document.createTextNode("")),
       sortValue: (r) => r._group,
     },
     { key: "database_name", label: "Database", name: true },
@@ -286,7 +332,7 @@ export function compareCard(o) {
     const hours = Number(o.params.hours) || 0;
     const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind), emptyText: NO_COMPARISON_DATA + "." });
     mount(body, [
-      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + ". Rows are matched within the top " + COMPARE_TOP + " of each window." }),
+      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
       grid,
     ]);
   })();

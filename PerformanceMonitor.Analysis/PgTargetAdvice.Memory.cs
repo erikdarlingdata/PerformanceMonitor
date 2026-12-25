@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Analysis;
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_memoryOvercommitStatic = new(
-        Headline: "The configured memory worst case exceeds this host's memory",
+        Headline: "The worst-case memory exceeds this host's memory",
         Investigation:
             "PostgreSQL's per-backend allocation model, summed from the latest pg_server_config snapshot: shared_buffers " +
             "once, plus max_connections × work_mem × (1 + max_parallel_workers_per_gather), where every backend may run one sort " +
@@ -44,11 +44,11 @@ public static partial class PgTargetAdvice
             "get_analysis_facts source=pg_memory carries every term in bytes.",
         Remediation:
             "Decide which term to shrink, and name what it costs. Raising work_mem globally is the classic overcommit path: " +
-            "it multiplies by max_connections and by parallel workers, so set it per role or per session for the sorts " +
+            "it multiplies by the open sessions and by parallel workers, so set it per role or per session for the sorts " +
             "that need it and keep the global value modest, the counter-objective is that a smaller global work_mem spills " +
-            "more sorts and hashes to temp files (pg_temp). Fewer max_connections behind a pooler shrinks the same term " +
+            "more sorts and hashes to temp files (pg_temp). Fewer open sessions behind a pooler shrink the same term " +
             "directly: the counter-objective is that arrivals above the pool queue in the application. A smaller " +
-            "shared_buffers shrinks the fixed term: the counter-objective is cache hits handed to the OS page cache. On a " +
+            "shared_buffers shrinks the fixed term: outside Aurora, the counter-objective is cache hits handed to the OS page cache. On a " +
             "Serverless instance size the sum to the MINIMUM capacity it scales down to, because that is the box the " +
             "configuration must fit when the instance is smallest.");
 
@@ -62,9 +62,9 @@ public static partial class PgTargetAdvice
             "bars are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bar sits in the measured empty interval (threshold_lineage = 1). On Aurora the storage tier makes the OS page cache matter less than on stock PostgreSQL, but this fact is " +
             "about the INSTANCE's memory, which is what shared_buffers and every work_mem allocation come out of.",
         Remediation:
-            "Read CONFIG_PG_MEMORY_OVERCOMMIT beside this: if the configured worst case exceeds the host, the shortage was " +
-            "predicted and the terms to shrink are named there. If it does not, the memory is going to something the " +
-            "configuration did not budget: a long-running statement holding a large hash (get_pg_top_queries), or " +
+            "Read CONFIG_PG_MEMORY_OVERCOMMIT beside this: if the worst case it states exceeds the host, the shortage was " +
+            "predicted and the terms to shrink are named there. If it does not, the memory is going to something that " +
+            "sum did not budget: a long-running statement holding a large hash (get_pg_top_queries), or " +
             "maintenance running with many autovacuum workers at once. A larger instance class or a higher minimum " +
             "Serverless capacity buys memory at cost and leaves the allocation that needs it in place.");
 
@@ -129,7 +129,7 @@ public static partial class PgTargetAdvice
         {
             Headline = headline,
             Investigation =
-                $"{TermsSentence(sum)} " + (observed ? ObservedSentence(sum, ratio, graded, hostClause) : ConfiguredOnlySentence(worst, ratio, hostClause)) +
+                $"{TermsSentence(sum)} " + (observed ? ObservedSentence(sum, ratio, graded, hostClause) : ConfiguredOnlySentence(worst, ratio, hostClause, sum.Metadata.ContainsKey(PgTargetScorer.MemoryOvercommitBasisKey))) +
                 (exceeds
                     ? (observed ? " At or past 1.0× the backends this window actually ran CAN exceed physical memory if each spills once" : " At or past 1.0× the configuration CAN exceed physical memory if every backend spills once")
                       + ": PostgreSQL's own per-backend allocation model, arithmetic rather than a judgment (engine-defined)."
@@ -139,7 +139,7 @@ public static partial class PgTargetAdvice
                 + coFire
                 + EffectiveCacheSentence(sum, totalMin)
                 + SamplesSentence(sum),
-            Remediation = RemediationFor(sum, serverless, pressureFired, spillFired),
+            Remediation = RemediationFor(sum, factsByKey, observed, serverless, pressureFired, spillFired),
         };
     }
 
@@ -164,11 +164,14 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>Basis 0: no backend level was sampled in the window, so the configured permission is what was graded,
-    /// and the card says so rather than letting the reader assume the concurrency was measured.</summary>
-    private static string ConfiguredOnlySentence(double worst, double ratio, string hostClause)
+    /// and the card says so rather than letting the reader assume the concurrency was measured. A fact without the basis
+    /// key does not say whether backends were sampled, so neither does the card.</summary>
+    private static string ConfiguredOnlySentence(double worst, double ratio, string hostClause, bool basisKnown)
     {
         return $"The sum, {KnobBytes(worst)}, is {Ratio(ratio)} of {hostClause}." +
-               " No backend count was sampled in the window (pg_database_stats.numbackends carried no value), so this is the configured permission (every max_connections slot sorting at once), and that is what was graded, not the concurrency this server actually reached.";
+               (basisKnown
+                   ? " No backend count was sampled in the window (pg_database_stats.numbackends carried no value), so this is the configured permission (every max_connections slot sorting at once), and that is what was graded, not the concurrency this server actually reached."
+                   : string.Empty);
     }
 
     private static string TermsSentence(Fact sum)
@@ -213,7 +216,7 @@ public static partial class PgTargetAdvice
         return $" ({Num(withMemory)} of {Num(samples)} pg_cpu_utilization samples in the window carried memory columns{ageClause}.)";
     }
 
-    private static string RemediationFor(Fact sum, bool serverless, bool pressureFired, bool spillFired)
+    private static string RemediationFor(Fact sum, IReadOnlyDictionary<string, Fact> factsByKey, bool observed, bool serverless, bool pressureFired, bool spillFired)
     {
         var wm = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryWorkMemBytesKey);
         var mc = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryMaxConnectionsKey);
@@ -228,10 +231,25 @@ public static partial class PgTargetAdvice
             ? " On this Serverless instance size the sum to the MINIMUM capacity it scales down to (the box the configuration must fit when the instance is smallest), or raise the minimum capacity, at cost for every hour it is provisioned."
             : string.Empty;
 
-        return $"Raising work_mem globally is the classic overcommit path: at {KnobBytes(wm)} it multiplies by max_connections {Num(mc)} and by parallel workers. " +
+        /* #13198: a sum graded at the sessions seen moves with max_connections only when the peak reached it. */
+        var peak = sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryPeakBackendsKey);
+        var bySessions = observed && peak < mc;
+        var isAurora = (KnobMeta(KnobFact(factsByKey, PgTargetFactKeys.ConfigSharedBuffers), "not_applicable_on_aurora") ?? 0) > 0;
+
+        return $"Raising work_mem globally is the classic overcommit path: at {KnobBytes(wm)} it multiplies by " +
+               (bySessions ? $"the {Num(peak)} sessions seen" : $"max_connections {Num(mc)}") + " and by parallel workers. " +
                "Set it per role or per session for the sorts that need it and keep the global value modest: the counter-objective is that a smaller global work_mem spills more sorts and hashes to temp files (pg_temp). " +
-               $"Fewer max_connections behind a pooler shrinks the same term directly: the counter-objective is that arrivals above the pool queue in the application. " +
-               $"A smaller shared_buffers ({KnobBytes(sb)} now) shrinks the fixed term: the counter-objective is cache hits handed to the OS page cache." +
+               (bySessions
+                   ? "A pooler that lowers the number of open sessions shrinks the same term: the counter-objective is that arrivals above the pool queue in the application. " +
+                     $"Lowering max_connections alone does not change this figure unless it goes below the {Num(peak)} sessions seen. "
+                   : "Fewer max_connections behind a pooler shrinks the same term directly: the counter-objective is that arrivals above the pool queue in the application. ") +
+               /* Aurora Serverless ignores a custom shared_buffers. A provisioned instance uses it. */
+               (serverless
+                   ? $"Aurora Serverless sets shared_buffers ({KnobBytes(sb)} now) from its capacity and ignores a custom value, so that term is not one to shrink."
+                   : $"A smaller shared_buffers ({KnobBytes(sb)} now) shrinks the fixed term: the counter-objective is " +
+                     (isAurora
+                         ? "more reads from storage, because Aurora does not cache table data in the operating system."
+                         : "cache hits handed to the OS page cache.")) +
                spillCaveat + pressureCaveat + serverlessClause;
     }
 
@@ -320,9 +338,20 @@ public static partial class PgTargetAdvice
         var activeClause = active is { } act ? $" memory_active_bytes peaked at {Share(act)} of total." : string.Empty;
         var rangeClause = totalMax > totalMin ? $" (the instance scaled between {KnobBytes(totalMin)} and {KnobBytes(totalMax)})" : $" ({KnobBytes(totalMin)} total)";
         var hostSourced = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostSourceKey) >= 1.0;
+        /* #13183: the graded sum is the one at the window's peak sessions when they were sampled, so "fits" is said of that sum only. */
         var overcommitClause = overcommitFired
-            ? " CONFIG_PG_MEMORY_OVERCOMMIT fired in the same window: the configured worst case exceeds this host, and the arithmetic predicted the shortage, the terms to shrink are named on that card."
-            : " CONFIG_PG_MEMORY_OVERCOMMIT did not fire: the configured worst case fits this host, so the memory is going to something the configuration did not budget.";
+            ? " CONFIG_PG_MEMORY_OVERCOMMIT fired in the same window: the worst-case memory exceeds this host, and the arithmetic predicted the shortage, the terms to shrink are named on that card."
+            : sum is null
+                ? " CONFIG_PG_MEMORY_OVERCOMMIT was not computed for this window, so whether the settings fit this host is not known."
+                : " CONFIG_PG_MEMORY_OVERCOMMIT did not fire: the worst-case memory"
+                  + (sum.Metadata.TryGetValue(PgTargetScorer.MemoryOvercommitBasisKey, out var basis)
+                      ? basis > 0 ? " at the window's peak backends" : " at max_connections"
+                      : string.Empty)
+                  + " fits this host, so the memory is going to something that sum did not budget."
+                  + (basis > 0 && sum.Metadata.GetValueOrDefault(PgTargetScorer.MemoryConfiguredOvercommitRatioKey) is var permitted
+                               && permitted >= PgTargetScorer.OvercommitRatioLine
+                      ? $" At max_connections it would not fit: {Ratio(permitted)} the host's memory."
+                      : string.Empty);
 
         return s_hostMemoryPressureStatic with
         {

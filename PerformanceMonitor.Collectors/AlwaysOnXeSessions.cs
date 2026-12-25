@@ -475,6 +475,10 @@ public static class AlwaysOnXeSessions
     /* #13192: Google Cloud SQL refuses a max_memory outside 4 MB to 8 MB. */
     private const string CloudSqlMaxMemoryKb = "4096";
 
+    /* SQL Server cuts a ring buffer's XML at about 4 MB and keeps the oldest events (#6441), so the bigger buffer holds fewer events.
+       The collector reads it every minute, and event_counter still counts every timeout. */
+    private const string CloudSqlMaxEvents = "250";
+
     /// <summary>
     /// The create and start of the client-timeout session on a server, box, VM, managed instance, RDS or read replica (#5640):
     /// <c>ON SERVER</c>, <c>MEMORY_PARTITION_MODE = NONE</c> (AWS RDS requires it), <c>STARTUP_STATE = ON</c>. Both products build
@@ -485,7 +489,7 @@ public static class AlwaysOnXeSessions
         "\nCREATE EVENT SESSION [" + RequireOwnAttention(sessionName) + "]\n"
         + "ON SERVER\n"
         + AttentionEventClause(azure: false)
-        + (cloudSql ? AttentionTargetsBeforeSize + CloudSqlMaxMemoryKb + AttentionTargetsAfterSize : AttentionTargets)
+        + (cloudSql ? AttentionTargetsBeforeSize + CloudSqlMaxMemoryKb + ", max_events_limit = " + CloudSqlMaxEvents + AttentionTargetsAfterSize : AttentionTargets)
         + "WITH\n"
         + "(\n"
         + (cloudSql ? "    MAX_MEMORY = " + CloudSqlMaxMemoryKb + " KB,\n" : string.Empty)
