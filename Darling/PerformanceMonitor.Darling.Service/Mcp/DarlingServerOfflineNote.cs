@@ -240,8 +240,9 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>
+    /* The hint tells the web page that the reason holds for every panel of the read, not for one collector's (#13143). */
     internal static string OfflineInsteadOfEmpty(string lead) =>
-        McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", null);
+        McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", new { server_offline = true });
 
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>
     internal static bool IsEmptyAnswer(string answer)

@@ -63,7 +63,7 @@ public static class CardWatchReader
             .Replace("$4", "p.end_at", StringComparison.Ordinal)
             .Replace("$5", "p.gap", StringComparison.Ordinal)}
         ) AS w(ok_runs, other_runs, lost_runs, first_ok, last_ok, next_ok, rows_stored, hole_count, hole_from, hole_to, typical_minutes, last_other_status, last_other,
-               first_ok_fresh, next_ok_fresh, fresh_hole_count, fresh_hole_from, fresh_hole_to)
+               first_ok_fresh, next_ok_fresh, fresh_hole_count, fresh_hole_from, fresh_hole_to, refused_rows_stored)
         """;
 
     /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per span, its position first: $1 server ids, $2 collectors, $3 starts,
@@ -268,7 +268,7 @@ public static class CardWatchReader
             DateTime? At(int ordinal) => runs.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(runs.GetDateTime(ordinal), DateTimeKind.Utc);
             while (await runs.ReadAsync(cancellationToken))
             {
-                var (key, start, interval) = asked[(int)runs.GetInt64(18) - 1];
+                var (key, start, interval) = asked[(int)runs.GetInt64(19) - 1];
                 /* The purge check of a range past 24 hours is deadlock_source's, so the rows count as held from the start here (#12948). */
                 ranges[key] = new WatchedRange(
                     key.Collector, start, key.EndUtc, interval, CollectorWatchRules.CatchesUp(key.Collector),
@@ -288,6 +288,7 @@ public static class CardWatchReader
                         RowsStored = runs.IsDBNull(6) ? null : runs.GetInt64(6),
                         LastOtherStatus = runs.IsDBNull(11) ? null : runs.GetString(11),
                         LastOtherUtc = At(12),
+                        RefusedRowsStored = runs.GetInt64(18),
                     };
                 }
             }
@@ -335,7 +336,7 @@ public static class CardWatchReader
                 {
                     verdicts[key] = (range with { HeldFromUtc = range.StartUtc }).Judge(formatTime, overRows);
                 }
-                else if (range is { RowsStored: 0 } || (range.LastOkUtc ?? range.PriorOkUtc) is null)
+                else if (!range.CanHaveLostRows)
                 {
                     verdicts[key] = range.Judge(formatTime, overRows);
                 }

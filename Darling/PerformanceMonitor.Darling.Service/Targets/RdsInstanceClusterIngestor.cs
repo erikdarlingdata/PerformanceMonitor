@@ -149,6 +149,7 @@ public sealed class RdsInstanceClusterIngestor
                 "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
                 storageName, maintenanceFailure.Message);
 
+            maintenanceFailure.RowsStored = written;
             throw maintenanceFailure;
         }
 

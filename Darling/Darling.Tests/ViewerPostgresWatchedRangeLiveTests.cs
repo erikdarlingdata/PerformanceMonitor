@@ -166,11 +166,32 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
         }
     }
 
-    /// <summary>#13135: the members are stored though AWS refused the maintenance call, and the note does not count an unread list as none.</summary>
+    /// <summary>#13143: refused runs that stored members which are purged by now do not read as a range with no snapshot.</summary>
+    [Fact]
+    public async Task PurgedMembersOfRefusedRuns_DoNotReadAsNeverStored()
+    {
+        var end = DateTime.UtcNow.AddDays(-40);
+        await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                    ServerId, DarlingMcpTestData.Naive(end.AddDays(-3)));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, 'PERMISSIONS', 1, 'refused')", DarlingMcpTestData.Naive(end.AddMinutes(-5)), ServerId, ServerName);
+            },
+            note => Assert.DoesNotContain("No cluster snapshot was stored", note("PgInstanceClusterNote").Text, StringComparison.Ordinal));
+    }
+
+    /// <summary>#13135, #13143: the members are stored though the maintenance call failed, and the note goes by the run that stored them, not by a
+    /// newer one.</summary>
     [Theory]
-    [InlineData("PERMISSIONS")]
-    [InlineData("SUCCESS")]
-    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status)
+    [InlineData("PERMISSIONS", null)]
+    [InlineData("SUCCESS", null)]
+    [InlineData("ERROR", null)]
+    [InlineData("SUCCESS", "PERMISSIONS")]
+    [InlineData("PERMISSIONS", "SUCCESS")]
+    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status, string? newerStatus)
     {
         var end = DateTime.UtcNow;
         await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
@@ -184,6 +205,12 @@ VALUES (1, $1, $2, $3, 'member', 'solo', 'writer')", at, ServerId, ServerName);
                     @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
 VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, $5)", at, ServerId, ServerName, status,
                     status == "SUCCESS" ? "" : "The role is not authorized to perform rds:DescribePendingMaintenanceActions.");
+                if (newerStatus is not null)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (2, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, '')", DarlingMcpTestData.Naive(end.AddMinutes(-1)), ServerId, ServerName, newerStatus);
+                }
             },
             note =>
             {

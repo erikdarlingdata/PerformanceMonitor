@@ -177,6 +177,9 @@ out.fanoutEmptyWinsFirst = await runFanout([table("A", { emptyWins: true }), tab
 out.fanoutEmptyWinsBetween = await runFanout([table("A"), table("B", { emptyWins: true }), table("C")], emptyReply);
 /* A reply that is not a true negative keeps the read's message even on an emptyWins panel, so that panel is the one that says it. */
 out.fanoutNotEmptyStatus = await runFanout([table("A", { emptyWins: true }), table("B")], { status: "unavailable", message: fanoutMessage, hints: null });
+/* #13143: a panel fed by its own collector takes an offline server's reason, and not a reason that is another collector's. */
+out.fanoutOwnCollectorOffline = await runFanout([table("A"), table("B", { ownCollector: true })], { status: "unavailable", message: fanoutMessage, hints: { server_offline: true } });
+out.fanoutOwnCollectorFailed = await runFanout([table("A"), table("B", { ownCollector: true })], { status: "unavailable", message: fanoutMessage, hints: null });
 out.fanoutMessage = fanoutMessage;
 
 /* #7410: the real PostgreSQL trend specs. A true negative says the panel's plain sentence with the tool's text behind "More detail"; an

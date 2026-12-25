@@ -193,8 +193,9 @@ export function fanout(read, params, specs, intro = null) {
         if (!saidEmpty && emptyHeadline(spec, res) === res.message) saidBy = spec.title;
         saidEmpty = saidEmpty || emptyHeadline(spec, res) === res.message;
         /* #7552: the pointer names the panel that says why. */
-        /* #13135: a panel fed by its own collector (`ownCollector`) does not take over the reason another collector was refused or failed. */
-        const strip = repeats && spec.ownCollector && res.status !== "empty" ? emptyStrip(spec.emptyText) : repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
+        /* #13135: a panel fed by its own collector (`ownCollector`) does not take over the reason another collector was refused or failed.
+           #13143: an offline server is the reason for all of them. */
+        const strip = repeats && spec.ownCollector && res.status !== "empty" && res.data?.hints?.server_offline !== true ? emptyStrip(spec.emptyText) : repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
         return mount(body, [keptWindowStrip(res), floorOf(spec, strip), leftOutStrip(res.data, spec), strip]);
       }
       try {

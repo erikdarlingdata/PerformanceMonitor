@@ -227,16 +227,15 @@ public sealed class RegressedFromProductiveTests
     }
 
     /// <summary>
-    /// Productivity INSIDE the streak is not productivity before it. The predicate turns on the ORDER of
-    /// the two instants, so this moves only that — same counts, same skip, same rows.
+    /// A refused run can store part of its rows (#13143), so rows inside the streak do not end the regression.
     /// </summary>
     [Fact]
-    public void ProductivityAfterTheStreakBegan_IsNotARegression()
+    public void ProductivityAfterTheStreakBegan_IsStillARegression()
     {
         var row = Regressed();
         row.LastProductiveTime = Now.AddSeconds(-30);
 
-        Assert.False(row.RegressedFromProductive);
+        Assert.True(row.RegressedFromProductive);
     }
 
     /// <summary>
