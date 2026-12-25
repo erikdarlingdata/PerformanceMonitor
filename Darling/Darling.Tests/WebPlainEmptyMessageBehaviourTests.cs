@@ -280,7 +280,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     [Fact]
     public void AnEmptySequenceGrid_CountsTheSequencesTheLoginCannotRead()
     {
-        Assert.Contains("cannot read 2 other sequences", Run().GetProperty("sequencesNotReadable").GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("cannot read 2 sequences", Run().GetProperty("sequencesNotReadable").GetProperty("text").GetString()!, StringComparison.Ordinal);
     }
 
     [Fact]

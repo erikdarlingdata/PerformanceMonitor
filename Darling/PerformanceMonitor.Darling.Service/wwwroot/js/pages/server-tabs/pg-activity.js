@@ -404,7 +404,7 @@ export function pgPendingMaintenanceNoteShort(data) {
 export function pgSequencesNotReadableText(data) {
   const n = Number(data && data.summary && data.summary.not_readable) || 0;
   return n > 0
-    ? "No sequence that the monitoring login can read is at or above 10 percent used in this window. It cannot read " + n + (n === 1 ? " other sequence." : " other sequences.")
+    ? "No sequence that the monitoring login can read is at or above 10 percent used in this window. It cannot read " + n + (n === 1 ? " sequence." : " sequences.")
     : null;
 }
 
