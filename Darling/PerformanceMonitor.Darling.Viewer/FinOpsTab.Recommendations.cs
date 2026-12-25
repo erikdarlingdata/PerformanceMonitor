@@ -18,6 +18,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class FinOpsTab
 {
+    private readonly FinOpsLoadSequence _finopsRecommendationsLoads = new();
+
     /// <summary>Reads the collected recommendations for this server and repaints the grid + count indicator.</summary>
     private async Task LoadFinOpsRecommendationsAsync() => await LoadFinOpsRecommendationsAsync(null);
 
@@ -26,21 +28,23 @@ public partial class FinOpsTab
     {
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
-        FinOpsRecommendationsNoCostNote.Visibility = _server.MonthlyCostUsd > 0 ? Visibility.Collapsed : Visibility.Visible;
+        FinOpsRecommendationsNoCostNote.Visibility = _server.MonthlyCostUsd > 0 || _server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
         try
         {
-            var (data, skippedNote) = await ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsWithNoteAsync(_server.ServerId, _server.MonthlyCostUsd));
-
-            ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
+            await _finopsRecommendationsLoads.RunAsync(
+                () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(_server)),
+                view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
-                FinOpsRecommendationsSecondaryNote.Text = skippedNote ?? "";
-                FinOpsRecommendationsSecondaryNote.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
-                _finopsRecommendationsFilterMgr!.UpdateData(data);
-                FinOpsRecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.For(data.Count);
-            });
+                FinOpsRecommendationsSecondaryNote.Text = view.Note ?? "";
+                FinOpsRecommendationsSecondaryNote.Visibility = view.Note is null ? Visibility.Collapsed : Visibility.Visible;
+                FinOpsRecommendationsDataGrid.Tag = view.NoEstimateText;
+                _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
+                PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsRecommendationsNoDataMessage, view.EmptyText);
+                FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsRecommendationsCountIndicator.Text = view.NotCollected ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
+            }));
         }
         catch
         {

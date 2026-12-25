@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Stores an Aurora or RDS PostgreSQL target's cluster shape and pending maintenance (#12056). Members come from the
-/// ownership check's describe answer (<see cref="RdsEndpointVerifier.ShapeOf"/>), at no new AWS call.
+/// ownership check's describe answers (<see cref="RdsEndpointVerifier.ShapeOf"/>), so this ingestor adds no AWS call.
 /// <para>A run's rows share one collection time (<see cref="RdsCopyWriter"/>) and the read takes the newest, so departed
 /// members disappear. <c>observed_time</c> shows the cached verdict's age.</para>
 /// <para>A refused <see cref="RdsPendingMaintenanceReader"/> call is raised after the members are stored. A refused
@@ -168,6 +168,7 @@ public sealed class RdsInstanceClusterIngestor
         => (shape?.Members ?? [])
             .Select(member => new PgInstanceClusterCollector.Row(
                 PgInstanceClusterCollector.MemberKind, member.MemberId, member.Role, member.ParameterGroupStatus, shape!.ObservedUtc,
-                null, null, null, null, null))
+                null, null, null, null, null,
+                member.InstanceClass, member.StorageType, member.MinAcu, member.MaxAcu))
             .ToList();
 }

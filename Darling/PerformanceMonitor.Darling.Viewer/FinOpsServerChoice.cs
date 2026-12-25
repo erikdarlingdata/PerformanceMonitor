@@ -64,8 +64,15 @@ internal static class FinOpsServerChoice
     /// The line to show in place of a sub-tab's data, or null when its reads run. A sub-tab that reads the whole fleet
     /// (<paramref name="crossServer"/>, Server Inventory) always runs.
     /// </summary>
-    internal static string? NotCollectedLine(DarlingServer? server, bool crossServer)
+    /// <param name="recommendations">The Recommendations sub-tab has AWS cost checks (#12842), so it reads for a PostgreSQL target that can be
+    /// on Aurora or RDS. Its own read says <see cref="PostgresNotCollected"/> when the target turns out not to be.</param>
+    internal static string? NotCollectedLine(DarlingServer? server, bool crossServer, bool recommendations = false)
     {
+        if (recommendations && server is { IsAzurePostgres: false })
+        {
+            return null;
+        }
+
         return !crossServer && server != null && server.IsPostgres ? PostgresNotCollected : null;
     }
 

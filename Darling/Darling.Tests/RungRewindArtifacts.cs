@@ -1343,6 +1343,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V404 (#13117): the Query Store trend table and its ledger column, no probe sentinel. The rewind drops both.
         new(404, null,
             "DROP TABLE IF EXISTS collect.query_store_trend_hourly; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS trend_built_seq;"),
+        // V405: the cost columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
+        new(405, null,
+            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS instance_class, DROP COLUMN IF EXISTS storage_type, DROP COLUMN IF EXISTS min_acu, DROP COLUMN IF EXISTS max_acu;"),
     ];
 
     /// <summary>
