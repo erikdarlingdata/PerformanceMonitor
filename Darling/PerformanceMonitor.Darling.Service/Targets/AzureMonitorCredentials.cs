@@ -24,7 +24,7 @@ internal sealed class AzureMonitorPreconditionException : Exception
     }
 }
 
-/// <summary>A run's token or metrics requests used up the run's time limit. The worker records ERROR and tries the collector less often while it
+/// <summary>A run's token or metrics request used up the run's time limit. The worker records ERROR and tries the collector less often while it
 /// repeats. Not a <see cref="TimeoutException"/>: that type is read as a fault of the monitored server's connection.</summary>
 internal sealed class AzureMonitorTimeoutException : Exception
 {

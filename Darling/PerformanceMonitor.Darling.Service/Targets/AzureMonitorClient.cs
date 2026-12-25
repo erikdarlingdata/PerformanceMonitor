@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// The token request and the metrics GET of the Azure Monitor readers, with their limits and refusals (#12299).
 /// A caller asks <see cref="Recheck"/> before any token or HTTP call.
-/// One client serves one run: the time limit covers the run's token and all its requests, because a run holds a sweep slot that
+/// One client serves one run: the time limit covers the run's token and its request, because a run holds a sweep slot that
 /// the other servers need.
 /// </summary>
 internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> credential, TimeSpan timeout)
@@ -74,10 +74,9 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         return null;
     }
 
-    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span.
-    /// With <paramref name="nullOnBadRequest"/>, an HTTP 400 is null. Every other failure throws and quotes no body.</summary>
-    internal async Task<string?> GetMetricsAsync(
-        string token, string resourceId, string metricNames, DateTime from, DateTime until, bool nullOnBadRequest, CancellationToken cancellationToken)
+    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span. Every failure throws and quotes no body.</summary>
+    internal async Task<string> GetMetricsAsync(
+        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken)
     {
         var url = ManagementHost + resourceId + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=" + metricNames
             + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until);
@@ -99,11 +98,6 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
                 {
                     throw new AzureMonitorPreconditionException(
                         "Azure Monitor found no server for the stored Azure resource id. Check the id on the server's settings.");
-                }
-
-                if (nullOnBadRequest && response.StatusCode == HttpStatusCode.BadRequest)
-                {
-                    return null;
                 }
 
                 if (!response.IsSuccessStatusCode)

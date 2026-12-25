@@ -45,7 +45,7 @@ internal sealed class AzureMonitorCpuIngestor
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>The time limit of one run's token and metrics requests together, replaced by a test with a short one.</summary>
+    /// <summary>The time limit of one run's token and metrics request together, replaced by a test with a short one.</summary>
     internal TimeSpan Timeout { get; init; } = AzureMonitorClient.RequestTimeout;
 
     public AzureMonitorCpuIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
@@ -76,7 +76,7 @@ internal sealed class AzureMonitorCpuIngestor
 
         var client = new AzureMonitorClient(_http, _credential, Timeout);
         var token = await client.GetTokenAsync(cancellationToken);
-        var body = (await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, nullOnBadRequest: false, cancellationToken))!;
+        var body = await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, cancellationToken);
 
         var rows = Parse(body, from, now);
         if (rows.Count == 0)

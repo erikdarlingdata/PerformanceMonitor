@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -30,8 +31,9 @@ internal sealed class AzureMonitorMetricsIngestor
     /// <summary>How far back each read looks. Azure can publish some of these metrics minutes late.</summary>
     internal static readonly TimeSpan ReadWindow = TimeSpan.FromMinutes(15);
 
-    /// <summary>The metrics every flexible server has, and their units.</summary>
-    internal static readonly IReadOnlyList<(string Name, string Unit)> CommonMetrics =
+    /// <summary>The metrics asked for, and their units. For one that a server lacks (CPU credits outside the Burstable tier, replica lag
+    /// without a replica) Azure answers 200 with points that have no average, so one request asks for all of them.</summary>
+    internal static readonly IReadOnlyList<(string Name, string Unit)> Metrics =
     [
         ("storage_free", "bytes"),
         ("storage_used", "bytes"),
@@ -44,15 +46,12 @@ internal sealed class AzureMonitorMetricsIngestor
         ("write_iops", "count"),
         ("disk_queue_depth", "count"),
         ("active_connections", "count"),
+        ("cpu_credits_remaining", "count"),
+        ("cpu_credits_consumed", "count"),
+        ("physical_replication_delay_in_seconds", "seconds"),
     ];
 
-    /// <summary>The metrics only some servers have: Burstable tier credits, and read replica lag. Each group is a call of its own,
-    /// so a failure costs only that group.</summary>
-    internal static readonly IReadOnlyList<(string Label, IReadOnlyList<(string Name, string Unit)> Metrics)> OptionalGroups =
-    [
-        ("CPU credit", [("cpu_credits_remaining", "count"), ("cpu_credits_consumed", "count")]),
-        ("replication lag", [("physical_replication_delay_in_seconds", "seconds")]),
-    ];
+    private static readonly string MetricNames = string.Join(",", Metrics.Select(m => m.Name));
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
@@ -61,9 +60,6 @@ internal sealed class AzureMonitorMetricsIngestor
 
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
-
-    /// <summary>The time limit of one run's requests, replaced by a test with a short one.</summary>
-    internal TimeSpan Timeout { get; init; } = AzureMonitorClient.RequestTimeout;
 
     public AzureMonitorMetricsIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
     {
@@ -85,60 +81,26 @@ internal sealed class AzureMonitorMetricsIngestor
         var sourceId = id[(id.LastIndexOf('/') + 1)..];
         var now = UtcNow();
         var from = now - ReadWindow;
-        var client = new AzureMonitorClient(_http, _credential, Timeout);
+        var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
         var token = await client.GetTokenAsync(cancellationToken);
-
-        async Task<string?> ReadAsync(IReadOnlyList<(string Name, string Unit)> metrics, bool nullOnBadRequest)
-        {
-            var names = new List<string>(metrics.Count);
-            foreach (var (name, _) in metrics)
-            {
-                names.Add(name);
-            }
-
-            return await client.GetMetricsAsync(token, id, string.Join(",", names), from, now, nullOnBadRequest, cancellationToken);
-        }
-
-        var rows = Parse((await ReadAsync(CommonMetrics, nullOnBadRequest: false))!, CommonMetrics, sourceId, now);
-        var gaps = new List<string>();
-        foreach (var (label, metrics) in OptionalGroups)
-        {
-            try
-            {
-                if (await ReadAsync(metrics, nullOnBadRequest: true) is { } answer)
-                {
-                    rows.AddRange(Parse(answer, metrics, sourceId, now));
-                }
-                else
-                {
-                    gaps.Add($"Azure Monitor does not offer the {label} metrics for this server");
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or AzureMonitorTimeoutException or AzureMonitorPreconditionException)
-            {
-                /* The storage figures are already read, and the low storage alert needs them. */
-                gaps.Add($"the {label} metrics were not read: {ex.Message}");
-            }
-        }
-
-        var note = gaps.Count == 0 ? null : string.Join("; ", gaps);
+        var rows = Parse(await client.GetMetricsAsync(token, id, MetricNames, from, now, cancellationToken), sourceId, now);
         var store = new RdsStorePhase(null);
         var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);
         if (rows.Count == 0)
         {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
         }
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
             PgInstanceMetricsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "Azure Monitor", cancellationToken));
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
     /// <summary>The newest usable point of each asked metric, not after <paramref name="until"/>. A metric with an error code or no
     /// usable point has no row. A malformed answer throws without quoting it.</summary>
     internal static List<PgInstanceMetricsCollector.Row> Parse(
-        string json, IReadOnlyList<(string Name, string Unit)> asked, string sourceId, DateTime until)
+        string json, string sourceId, DateTime until)
     {
         var newest = new Dictionary<string, (DateTime Minute, double Value)>(StringComparer.Ordinal);
         try
@@ -153,7 +115,7 @@ internal sealed class AzureMonitorMetricsIngestor
                     continue;
                 }
 
-                var unit = UnitOf(asked, name);
+                var unit = UnitOf(name);
                 if (unit is null)
                 {
                     continue;
@@ -184,7 +146,7 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var rows = new List<PgInstanceMetricsCollector.Row>(newest.Count);
-        foreach (var (name, unit) in asked)
+        foreach (var (name, unit) in Metrics)
         {
             if (newest.TryGetValue(name, out var point))
             {
@@ -195,9 +157,9 @@ internal sealed class AzureMonitorMetricsIngestor
         return rows;
     }
 
-    private static string? UnitOf(IReadOnlyList<(string Name, string Unit)> asked, string name)
+    private static string? UnitOf(string name)
     {
-        foreach (var metric in asked)
+        foreach (var metric in Metrics)
         {
             if (metric.Name == name)
             {
