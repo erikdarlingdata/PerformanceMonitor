@@ -81,6 +81,9 @@ const scenarios = {
     out.text = apps.textContent;
     out.elements = apps.all((n) => n.tag === "img").length;
     out.users = !!card(page, "users");
+    const users = [{ user_name: "carol", in_log_line: true, count: 1, errors: 0 }];
+    const withUser = parts.buildSummary({ kind: "data", data: { ...summary, users } }, route, deps);
+    out.userLinks = links(card(withUser, "users")).map((a) => a.textContent);
   },
   unwatched() {
     const filtered = { ...route, user: "app" };
