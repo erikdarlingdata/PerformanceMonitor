@@ -96,16 +96,26 @@ const scenarios = {
   scale() {
     const chart = (extra) => card(parts.buildSummary({ kind: "data", data: { ...summary, ...extra } }, route, deps), "chart");
     const part = (c, name) => c.all((x) => x.attrs["data-part"] === name)[0];
-    const at = (s, seconds) => util.axisTime(new Date(s), false, seconds);
+    const at = (s, seconds, date = false) => util.axisTime(new Date(s), date, seconds);
+    const axisOf = (c) => part(c, "time-axis").children.map((x) => x.textContent);
+    /* A window as the service answers it: every step from the start, one event in the first. */
+    const range = (start, step, count) => ({
+      step_seconds: step, window_start: start, window_end: new Date(Date.parse(start) + step * count * 1000).toISOString(),
+      buckets: Array.from({ length: count }, (_, i) => ({ time: new Date(Date.parse(start) + i * step * 1000).toISOString(), counts: i ? {} : { error: 1 } })),
+    });
     const plain = chart({});
     out.highest = part(plain, "highest").textContent;
-    out.axis = part(plain, "time-axis").children.map((c) => c.textContent);
+    out.axis = axisOf(plain);
     out.expected = ["2026-12-19T01:00:00Z", "2026-12-19T02:15:00Z", "2026-12-19T03:30:00Z"].map((s) => at(s, false));
-    const short = chart({ step_seconds: 30, window_start: "2026-12-19T02:00:00Z", window_end: "2026-12-19T02:00:30Z", buckets: [{ time: "2026-12-19T02:00:00Z", counts: { error: 1 } }] });
-    out.shortAxis = part(short, "time-axis").children.map((c) => c.textContent);
+    out.shortAxis = axisOf(chart(range("2026-12-19T02:00:00Z", 1, 30)));
     out.shortExpected = ["2026-12-19T02:00:00Z", "2026-12-19T02:00:15Z", "2026-12-19T02:00:30Z"].map((s) => at(s, true));
-    out.one = part(short, "highest").textContent;
-    out.oneName = links(short)[0].attrs["aria-label"];
+    out.dayAxis = axisOf(chart(range("2026-12-19T12:00:00Z", 900, 96)));
+    out.dayExpected = ["2026-12-19T12:00:00Z", "2026-12-20T00:00:00Z", "2026-12-20T12:00:00Z"].map((s) => at(s, false, true));
+    const oneBar = chart(range("2026-12-19T02:00:00Z", 1, 1));
+    out.oneAxis = axisOf(oneBar);
+    out.oneExpected = [at("2026-12-19T02:00:00Z", true), "", at("2026-12-19T02:00:01Z", true)];
+    out.one = part(oneBar, "highest").textContent;
+    out.oneName = links(oneBar)[0].attrs["aria-label"];
     out.noEvents = !!chart({ buckets: [{ time: "2026-12-19T02:00:00Z", counts: {} }] });
   },
   lists() {

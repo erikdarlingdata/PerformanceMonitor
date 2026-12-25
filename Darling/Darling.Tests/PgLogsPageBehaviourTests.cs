@@ -29,6 +29,7 @@ public sealed class PgLogsPageBehaviourTests
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-logs-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add(scenario);
+        psi.Environment["TZ"] = "UTC";
 
         Process proc;
         try
@@ -126,6 +127,8 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Contains("3 events", Str(r, "highest"));
         Assert.Equal(Strings(r, "expected"), Strings(r, "axis"));
         Assert.Equal(Strings(r, "shortExpected"), Strings(r, "shortAxis"));
+        Assert.Equal(Strings(r, "dayExpected"), Strings(r, "dayAxis"));
+        Assert.Equal(Strings(r, "oneExpected"), Strings(r, "oneAxis"));
         Assert.EndsWith("1 event", Str(r, "one"));
         Assert.DoesNotContain("1 events", Str(r, "oneName"));
         Assert.False(r.GetProperty("noEvents").GetBoolean());

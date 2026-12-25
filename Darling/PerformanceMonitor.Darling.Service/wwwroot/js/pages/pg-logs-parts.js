@@ -48,11 +48,13 @@ function timeAxis(start, end) {
   const withDate = start.toDateString() !== end.toDateString();
   /* A window under two minutes would repeat a minute, and one across a clock change an hour. */
   const label = (t) => axisTime(new Date(t), withDate, span < 120000, start.getTimezoneOffset() !== end.getTimezoneOffset());
-  const cell = (t, align) => el("span", { style: "text-align:" + align, text: label(t) });
+  /* A window of a second or two can give two places the same label, which then shows once. */
+  const labels = [from, from + span / 2, from + span].map(label);
+  const cell = (i, align) => el("span", { style: "text-align:" + align, text: labels.indexOf(labels[i]) === i ? labels[i] : "" });
   return el("div", { class: "muted", "data-part": "time-axis", style: "display:grid;grid-template-columns:1fr auto 1fr;gap:0.5rem;margin:0.25rem 0 0.5rem" }, [
-    cell(from, "left"),
-    cell(from + span / 2, "center"),
-    cell(from + span, "right"),
+    cell(0, "left"),
+    cell(1, "center"),
+    cell(2, "right"),
   ]);
 }
 
@@ -80,7 +82,7 @@ export function buildChart(d, route, deps) {
         href: pgLogsHref({ ...route, from: start ? start.toISOString() : null, to }),
         "aria-label": name,
         title: name,
-        style: "flex:1 1 0;min-width:2px;height:120px;display:flex;flex-direction:column-reverse",
+        style: "flex:1 1 0;min-width:1px;height:120px;display:flex;flex-direction:column-reverse",
       },
       counted.map((f) => el("span", { style: "display:block;height:" + ((100 * b.counts[f]) / top).toFixed(2) + "%;background:" + deps.color(families.indexOf(f)) }))
     );

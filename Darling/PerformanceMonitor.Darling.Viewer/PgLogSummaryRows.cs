@@ -85,7 +85,7 @@ internal static class PgLogSummaryRows
         Add(rows, "Failed sign-in", summary.FailedSignIns, s =>
         {
             var name = s.User is null && s.Database is null ? DarlingPgLogSummaryReader.NotRecorded : $"{s.User ?? DarlingPgLogSummaryReader.NotRecorded} on {s.Database ?? DarlingPgLogSummaryReader.NotRecorded}";
-            name = s.Client is null ? name : $"{name} from {s.Client}";
+            name = s.Client is null ? $"{name}, client {DarlingPgLogSummaryReader.NotRecorded}" : $"{name} from {s.Client}";
             return new PgLogSummaryRow("Failed sign-in", name, name, s.Count, null, s.Last,
                 s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client ?? PgLogFilters.NoClient));
         });

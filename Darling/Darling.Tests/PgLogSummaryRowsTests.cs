@@ -56,7 +56,7 @@ public sealed class PgLogSummaryRowsTests
         Assert.Equal(
             new[]
             {
-                "23505: duplicate key", "api", "app_user", "shop", "bob on shop", "orders",
+                "23505: duplicate key", "api", "app_user", "shop", $"bob on shop, client {Reader.NotRecorded}", "orders",
                 $"Statement in shop, {PgDisplay.Bytes(2048)}",
             },
             rows.Select(r => r.Name));
