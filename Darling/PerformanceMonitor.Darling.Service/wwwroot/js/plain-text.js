@@ -678,6 +678,7 @@ export function shortEmptyLine(res, extensionLine) {
     return names.join(" and ") + (many ? " are" : " is") + " not installed on this server, so this panel has nothing to show. Install " +
       (many ? "them" : "the extension") + (h.restart_required === true ? " (it needs shared_preload_libraries and a restart)" : "") + " to fill this panel.";
   }
+  if (h.reason === "pg_cron_jobs_hidden") return "Jobs of other logins may be hidden.";
   if (h.reason === "source_unreadable") {
     return "The monitoring login could not read the source for this panel on this server. It needs a grant, or this server does not have that feature.";
   }

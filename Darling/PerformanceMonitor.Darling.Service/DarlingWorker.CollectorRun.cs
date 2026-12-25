@@ -481,6 +481,8 @@ public sealed partial class DarlingWorker
                issue beside it, on the same HostNote channel, following the ForgedCapture pattern above. */
             result = DarlingCollectorRunner.WithRaiseShapedDeadlocksSkippedNote(result);
 
+            result = DarlingCollectorRunner.WithCronJobsHiddenNote(result);
+
             /* #4046: the once-a-day nudge for a self-hosted target still on the text route, BEFORE it ever
                hits the 22021 byte — gated to pg_log_events alone so a target with all three log-tail
                collectors scheduled gets one note a day, not whichever of the three wins the 24-hour gate.
