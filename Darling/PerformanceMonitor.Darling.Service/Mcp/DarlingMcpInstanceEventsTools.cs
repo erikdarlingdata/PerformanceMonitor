@@ -203,7 +203,8 @@ public sealed class DarlingMcpInstanceEventsTools
                 events_note = eventsNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
-                signals_note = Shared.SignalsNote(signals.Count, signalsReason, cloud.MetricSource),
+                signals_note = Shared.SignalsNote(signals.Count, signalsReason, cloud.MetricSource)
+                    + (isAzure && signals.Count > 0 ? " The connection and firewall counts are totals for the minute instead." : ""),
                 cluster_members = Shared.MemberRows(cluster, windowEnd, isGoogle: true),
                 cluster_status = clusterStatus,
                 cluster_note = isAzure && cluster is not null
