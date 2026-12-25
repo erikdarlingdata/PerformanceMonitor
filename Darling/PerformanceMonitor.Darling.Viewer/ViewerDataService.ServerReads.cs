@@ -56,6 +56,7 @@ public sealed partial class ViewerDataService
 
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
+        await AttachCloudSqlAsync(servers, cancellationToken);
         return servers;
     }
 

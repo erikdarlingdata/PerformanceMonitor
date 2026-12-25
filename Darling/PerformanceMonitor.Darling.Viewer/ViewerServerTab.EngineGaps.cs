@@ -127,7 +127,7 @@ public partial class ViewerServerTab
     internal static async Task<(string Text, Visibility Visibility)> ReadEngineGapStateAsync(
         CollectorLastRunReader readLastRun, ISet<string>? collectorsSeenToRun, int serverId, string serverName,
         int engineEdition, string? engineKind, string collectorName, int rowCount,
-        CollectorOutcomeReader readLatestOutcome, AwsRdsKind awsRdsKind, ServiceStartReader? readServiceStarted = null, int sqlMajorVersion = 0)
+        CollectorOutcomeReader readLatestOutcome, AwsRdsKind awsRdsKind, ServiceStartReader? readServiceStarted = null, int sqlMajorVersion = 0, bool isCloudSql = false)
     {
         DateTime? collectorLastRunUtc = null;
         DateTime? serverLastCollectedUtc = null;
@@ -182,7 +182,7 @@ public partial class ViewerServerTab
             try
             {
                 var (status, errorMessage, observedUtc) = await readLatestOutcome(serverId, collectorName);
-                outcomeNote = CollectorOutcomeNote(serverName, collectorName, status, errorMessage, observedUtc);
+                outcomeNote = CollectorOutcomeNote(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -209,9 +209,9 @@ public partial class ViewerServerTab
     /// (<see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>, #6861). Null for every other status.
     /// </summary>
     internal static string? CollectorOutcomeNote(
-        string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc) =>
+        string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc, bool isCloudSql = false) =>
         CollectorRuntimePrecondition.IsNamedSkip(status)
-            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql)
             : null;
 
     /// <summary>
@@ -260,7 +260,7 @@ public partial class ViewerServerTab
             (serverId, collector) => _dataService.GetCollectorLastRunAsync(serverId, collector), _collectorsSeenToRun,
             _server.ServerId, _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, rowCount,
             (serverId, collector) => _dataService.GetLatestCollectorOutcomeAsync(serverId, collector), _server.AwsRdsKind,
-            () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
+            () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0, _server.IsCloudSql);
 
     /// <summary>
     /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of

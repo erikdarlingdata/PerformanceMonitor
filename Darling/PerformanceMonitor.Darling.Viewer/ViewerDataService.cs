@@ -84,6 +84,9 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// <see cref="AwsRdsKind.None"/>. Filled by a second read after the registry rows are built, like <see cref="SameMachineAs"/>.</summary>
     public AwsRdsKind AwsRdsKind { get; set; } = AwsRdsKind.None;
 
+    /// <summary>Google Cloud SQL for SQL Server, from <c>servers.is_cloud_sql</c> (V411, #13192). NULL, an older store and a failed read are false.</summary>
+    public bool IsCloudSql { get; set; }
+
     /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
     /// the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
     public string SidebarDetail => SameMachineAs.Count == 0

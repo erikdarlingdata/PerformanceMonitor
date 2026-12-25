@@ -38,6 +38,11 @@ public static class BlockedProcessThresholdOffNote
         + "Blocking is still answered from DMV snapshots. "
         + "To turn reports on, set the threshold with sp_configure, or in the DB parameter group on RDS.";
 
+    /// <summary><see cref="Hint"/> on Google Cloud SQL, where nobody can change the setting (#13192).</summary>
+    public const string CloudSqlHint =
+        "Blocked process reports are off on this server because '" + SettingName + "' is 0, and Google Cloud SQL does not let it be changed. "
+        + "Blocking is still answered from DMV snapshots.";
+
     /// <summary>
     /// What the count means, for the collection health note of the two desktop apps (<c>CollectorHealthClassifier.CountMeaning</c>).
     /// The web page words it the same way in plain-text.js COUNT_MEANINGS.
@@ -82,7 +87,7 @@ public static class BlockedProcessThresholdOffNote
     /// answer already carries there. <paramref name="hints"/> may be null (a failed window probe). Returns it untouched when
     /// <paramref name="reportsOff"/> is false.
     /// </summary>
-    public static object? WithHint(object? hints, bool reportsOff)
+    public static object? WithHint(object? hints, bool reportsOff, bool isCloudSql = false)
     {
         if (!reportsOff)
         {
@@ -92,7 +97,7 @@ public static class BlockedProcessThresholdOffNote
         var node = hints is null
             ? new JsonObject()
             : JsonSerializer.SerializeToNode(hints, McpHelpers.JsonOptions)!.AsObject();
-        node[HintKey] = Hint;
+        node[HintKey] = isCloudSql ? CloudSqlHint : Hint;
         return node;
     }
 }

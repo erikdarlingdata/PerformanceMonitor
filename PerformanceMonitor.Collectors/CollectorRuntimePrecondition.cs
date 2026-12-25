@@ -139,13 +139,15 @@ public static class CollectorRuntimePrecondition
     /// <param name="status">The <c>collection_log</c> status of that collector's most recent run.</param>
     /// <param name="errorMessage">That run's stored explanation, the sentence the runner already wrote.</param>
     /// <param name="observedUtc">When that run happened, so the reader can judge how current this is.</param>
+    /// <param name="isCloudSql">The server is Google Cloud SQL, where no msdb right can be granted (#13192).</param>
     public static string? CollectionOutcomeMessage(
         string serverName,
         string collectorName,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc) =>
-        BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: false);
+        DateTime? observedUtc,
+        bool isCloudSql = false) =>
+        BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: false, isCloudSql);
 
     /// <summary>
     /// Closing sentence of the DEGRADED answer for MCP clients only (#6869). The reader variant and
@@ -162,7 +164,8 @@ public static class CollectorRuntimePrecondition
         string? status,
         string? errorMessage,
         DateTime? observedUtc,
-        bool forReader)
+        bool forReader,
+        bool isCloudSql)
     {
         if (string.IsNullOrWhiteSpace(status))
         {
@@ -214,7 +217,7 @@ public static class CollectorRuntimePrecondition
             return $"The {collectorName} collector is running against {serverName} but cannot read its " +
                    $"source: its last run{observed} was recorded as a non-fatal skip rather than a failure, " +
                    $"so nothing from {CapturePathOf(collectorName)} is being stored.{said} " +
-                   MsdbGrantSentence(collectorName) +
+                   MsdbGrantSentence(collectorName, isCloudSql) +
                    (forReader ? "" : DegradedClientSentence + " ") +
                    PreconditionEpilogue;
         }
@@ -231,9 +234,10 @@ public static class CollectorRuntimePrecondition
         string collectorName,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc)
+        DateTime? observedUtc,
+        bool isCloudSql = false)
     {
-        var message = BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: true);
+        var message = BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: true, isCloudSql);
 
         return message is not null && message.EndsWith(PreconditionEpilogue, StringComparison.Ordinal)
             ? message[..^PreconditionEpilogue.Length].TrimEnd()
@@ -990,11 +994,16 @@ public static class CollectorRuntimePrecondition
     /// The sentence naming the grants a refused msdb collector needs, else empty (#6932). Lists every object it
     /// reads, since a login missing one often misses the others.
     /// </summary>
-    internal static string MsdbGrantSentence(string collectorName)
+    internal static string MsdbGrantSentence(string collectorName, bool isCloudSql = false)
     {
         if (!MsdbGrantsByCollector.TryGetValue(collectorName, out var grants))
         {
             return string.Empty;
+        }
+
+        if (isCloudSql)
+        {
+            return "If that is a permission denial, it stays: Google Cloud SQL does not let the monitoring login be given more msdb rights. ";
         }
 
         var parts = new List<string>();

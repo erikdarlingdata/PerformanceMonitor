@@ -106,6 +106,33 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             Assert.Equal(12, hints.GetProperty("ring_buffer_loss").GetProperty("evicted_events").GetInt64());
         });
 
+    /// <summary>#13192: Google Cloud SQL lets nobody set the threshold or grant msdb rights, so neither answer asks for it.</summary>
+    [Fact]
+    public async Task OnCloudSql_TheAnswersAskForNothingGoogleRefuses_AgainstDevPostgres() =>
+        await RunAsync("cloud-sql", async (c, ds, name, end) =>
+        {
+            const string refusal = "The SELECT permission was denied on the object 'syssessions'.";
+            var ct = TestContext.Current.CancellationToken;
+            var id = ServerIdHelper.GetDeterministicHashCode(name);
+            await SeedRunAsync(ReportCollector, end.AddMinutes(-2), "SUCCESS", OffNote, c, name);
+            await SeedRunAsync(SnapshotCollector, end.AddMinutes(-1), "SUCCESS", null, c, name);
+            await SeedRunAsync("running_jobs", end.AddMinutes(-1), "PERMISSIONS", refusal, c, name);
+
+            Assert.Contains("sp_configure", (await GetBlockingAsync(ds, name, end)).GetProperty("hints").GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString(), StringComparison.Ordinal);
+            Assert.Contains("msdb.dbo.syssessions", await DarlingRuntimePrecondition.MessageAsync(ds, id, name, "running_jobs", ct), StringComparison.Ordinal);
+
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET is_cloud_sql = true WHERE server_id = $1", id);
+
+            var hint = (await GetBlockingAsync(ds, name, end)).GetProperty("hints").GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString();
+            Assert.Contains("Google Cloud SQL", hint, StringComparison.Ordinal);
+            Assert.DoesNotContain("sp_configure", hint, StringComparison.Ordinal);
+
+            var jobs = await DarlingRuntimePrecondition.MessageAsync(ds, id, name, "running_jobs", ct);
+            Assert.Contains(refusal, jobs, StringComparison.Ordinal);
+            Assert.Contains("Google Cloud SQL", jobs, StringComparison.Ordinal);
+            Assert.DoesNotContain("msdb.dbo.", jobs, StringComparison.Ordinal);
+        });
+
     [Fact]
     public async Task GetBlocking_TheNewestReportRunInTheWindowDecides_AgainstDevPostgres() =>
         await RunAsync("newest-run", async (c, ds, name, end) =>
