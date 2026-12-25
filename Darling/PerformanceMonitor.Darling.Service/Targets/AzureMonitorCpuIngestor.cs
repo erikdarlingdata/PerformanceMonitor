@@ -45,7 +45,7 @@ internal sealed class AzureMonitorCpuIngestor
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>The time limit of the token request and of the metrics request, replaced by a test with a short one.</summary>
+    /// <summary>The time limit of one run's token and metrics requests together, replaced by a test with a short one.</summary>
     internal TimeSpan Timeout { get; init; } = AzureMonitorClient.RequestTimeout;
 
     public AzureMonitorCpuIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
@@ -123,8 +123,8 @@ internal sealed class AzureMonitorCpuIngestor
                             continue;
                         }
 
-                        var minute = DateTime.Parse(ts.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-                        if (minute <= after || minute > until)
+                        if (!DateTime.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var minute)
+                            || minute <= after || minute > until)
                         {
                             continue;
                         }

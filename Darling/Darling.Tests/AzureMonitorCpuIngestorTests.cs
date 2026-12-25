@@ -212,7 +212,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         };
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct));
+        var fault = await Assert.ThrowsAsync<AzureMonitorTimeoutException>(() => ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct));
         watch.Stop();
 
         Assert.StartsWith("the credential did not return a token within", fault.Message, StringComparison.Ordinal);

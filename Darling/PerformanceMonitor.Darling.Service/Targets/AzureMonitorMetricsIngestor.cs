@@ -47,7 +47,7 @@ internal sealed class AzureMonitorMetricsIngestor
     ];
 
     /// <summary>The metrics only some servers have: Burstable tier credits, and read replica lag. Each group is a call of its own,
-    /// so an HTTP 400 costs only that group.</summary>
+    /// so a failure costs only that group.</summary>
     internal static readonly IReadOnlyList<(string Label, IReadOnlyList<(string Name, string Unit)> Metrics)> OptionalGroups =
     [
         ("CPU credit", [("cpu_credits_remaining", "count"), ("cpu_credits_consumed", "count")]),
@@ -61,6 +61,9 @@ internal sealed class AzureMonitorMetricsIngestor
 
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
+
+    /// <summary>The time limit of one run's requests, replaced by a test with a short one.</summary>
+    internal TimeSpan Timeout { get; init; } = AzureMonitorClient.RequestTimeout;
 
     public AzureMonitorMetricsIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
     {
@@ -82,7 +85,7 @@ internal sealed class AzureMonitorMetricsIngestor
         var sourceId = id[(id.LastIndexOf('/') + 1)..];
         var now = UtcNow();
         var from = now - ReadWindow;
-        var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
+        var client = new AzureMonitorClient(_http, _credential, Timeout);
         var token = await client.GetTokenAsync(cancellationToken);
 
         async Task<string?> ReadAsync(IReadOnlyList<(string Name, string Unit)> metrics, bool nullOnBadRequest)
@@ -97,20 +100,28 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var rows = Parse((await ReadAsync(CommonMetrics, nullOnBadRequest: false))!, CommonMetrics, sourceId, now);
-        var refused = new List<string>();
+        var gaps = new List<string>();
         foreach (var (label, metrics) in OptionalGroups)
         {
-            if (await ReadAsync(metrics, nullOnBadRequest: true) is { } answer)
+            try
             {
-                rows.AddRange(Parse(answer, metrics, sourceId, now));
+                if (await ReadAsync(metrics, nullOnBadRequest: true) is { } answer)
+                {
+                    rows.AddRange(Parse(answer, metrics, sourceId, now));
+                }
+                else
+                {
+                    gaps.Add($"Azure Monitor does not offer the {label} metrics for this server");
+                }
             }
-            else
+            catch (Exception ex) when (ex is InvalidOperationException or AzureMonitorTimeoutException or AzureMonitorPreconditionException)
             {
-                refused.Add(label);
+                /* The storage figures are already read, and the low storage alert needs them. */
+                gaps.Add($"the {label} metrics were not read: {ex.Message}");
             }
         }
 
-        var note = refused.Count == 0 ? null : $"Azure Monitor does not offer the {string.Join(" and ", refused)} metrics for this server";
+        var note = gaps.Count == 0 ? null : string.Join("; ", gaps);
         var store = new RdsStorePhase(null);
         var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);

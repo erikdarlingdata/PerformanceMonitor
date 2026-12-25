@@ -62,15 +62,22 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
             => new(GetToken(requestContext, cancellationToken));
     }
 
-    internal sealed class FakeHandler(Func<string, HttpResponseMessage> answer) : HttpMessageHandler
+    /// <summary>A null answer never comes: the request waits until it is cancelled.</summary>
+    internal sealed class FakeHandler(Func<string, HttpResponseMessage?> answer) : HttpMessageHandler
     {
         public readonly List<string> Urls = new();
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
             Urls.Add(url);
-            return Task.FromResult(answer(url));
+            if (answer(url) is { } response)
+            {
+                return response;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
         }
     }
 
@@ -219,18 +226,15 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     }
 
     [Fact]
-    public async Task ARefusal_OnEitherCall_FailsTheRun_AndNeverCarriesTheBody()
+    public async Task ARefusal_OfTheCommonCall_FailsTheRun_AndNeverCarriesTheBody()
     {
         await using var unused = NpgsqlDataSource.Create("Host=localhost;Port=1;Database=unused");
-        foreach (var (optionalCall, status, precondition) in new[]
+        foreach (var (status, precondition) in new[]
         {
-            (false, HttpStatusCode.BadRequest, false), (false, HttpStatusCode.Forbidden, true),
-            (true, HttpStatusCode.Forbidden, true), (true, HttpStatusCode.TooManyRequests, false),
+            (HttpStatusCode.BadRequest, false), (HttpStatusCode.TooManyRequests, false), (HttpStatusCode.Forbidden, true),
         })
         {
-            var handler = new FakeHandler(url => IsOptionalCall(url) == optionalCall
-                ? new HttpResponseMessage(status) { Content = new StringContent(TokenText) }
-                : Json(Metric("storage_free", (At(3), "900"))));
+            var handler = new FakeHandler(_ => new HttpResponseMessage(status) { Content = new StringContent(TokenText) });
 
             var fault = await Assert.ThrowsAnyAsync<Exception>(() => Ingestor(unused, handler, new FakeCredential(), Now)
                 .IngestAsync(912393, "orders-db", Host, ResourceId, TestContext.Current.CancellationToken));
@@ -238,6 +242,36 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
             Assert.Equal(precondition ? typeof(AzureMonitorPreconditionException) : typeof(InvalidOperationException), fault.GetType());
             Assert.DoesNotContain(TokenText, fault.ToString(), StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task AFailedOptionalCall_KeepsTheStorageRows_AndTheNoteNeverCarriesTheBody()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            /* Null: Azure never answers the optional calls. */
+            foreach (var (serverId, status) in new (int, HttpStatusCode?)[]
+            {
+                (912393, HttpStatusCode.TooManyRequests), (912395, HttpStatusCode.Forbidden), (912396, HttpStatusCode.ServiceUnavailable), (912397, null),
+            })
+            {
+                var handler = new FakeHandler(url => !IsOptionalCall(url)
+                    ? Json(Metric("storage_free", (At(3), "900")))
+                    : status is { } code ? new HttpResponseMessage(code) { Content = new StringContent(TokenText) } : null);
+                var ingestor = new AzureMonitorMetricsIngestor(store, new HttpClient(handler), () => new FakeCredential())
+                {
+                    UtcNow = () => Now,
+                    Timeout = TimeSpan.FromSeconds(2),
+                };
+
+                var outcome = await ingestor.IngestAsync(serverId, "orders-db", Host, ResourceId, ct);
+
+                Assert.Equal(["storage_free"], (await StoredAsync(store, serverId, ct)).Select(r => r.Metric));
+                Assert.Contains("credit", outcome.ReadGapNote, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("replication lag", outcome.ReadGapNote, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(TokenText, outcome.ReadGapNote, StringComparison.Ordinal);
+            }
+        });
     }
 
     [Fact]

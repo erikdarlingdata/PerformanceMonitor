@@ -24,6 +24,15 @@ internal sealed class AzureMonitorPreconditionException : Exception
     }
 }
 
+/// <summary>A run's token or metrics requests used up the run's time limit. The worker records ERROR and tries the collector less often while it
+/// repeats. Not a <see cref="TimeoutException"/>: that type is read as a fault of the monitored server's connection.</summary>
+internal sealed class AzureMonitorTimeoutException : Exception
+{
+    public AzureMonitorTimeoutException(string message) : base(message)
+    {
+    }
+}
+
 /// <summary>
 /// The one credential the service reads Azure Monitor with (#12299 part B), built from the <c>azureMonitor</c> block of darling.json on the
 /// first read and kept, since Azure.Identity caches tokens inside it. A service principal secret is resolved from its <c>env:</c> or

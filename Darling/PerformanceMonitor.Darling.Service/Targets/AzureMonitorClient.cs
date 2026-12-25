@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -21,6 +22,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// The token request and the metrics GET of the Azure Monitor readers, with their limits and refusals (#12299).
 /// A caller asks <see cref="Recheck"/> before any token or HTTP call.
+/// One client serves one run: the time limit covers the run's token and all its requests, because a run holds a sweep slot that
+/// the other servers need.
 /// </summary>
 internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> credential, TimeSpan timeout)
 {
@@ -29,7 +32,7 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
 
     internal const string Scope = "https://management.azure.com/.default";
 
-    /// <summary>Per-request time limit.</summary>
+    /// <summary>The time limit of one run's token request and metrics requests together.</summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
@@ -41,7 +44,18 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
     private readonly Func<TokenCredential> _credential = credential ?? throw new ArgumentNullException(nameof(credential));
 
+    private readonly long _started = Stopwatch.GetTimestamp();
+
     private TimeSpan Timeout { get; } = timeout;
+
+    private TimeSpan Remaining
+    {
+        get
+        {
+            var left = Timeout - Stopwatch.GetElapsedTime(_started);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+    }
 
     /// <summary>The checks that run before any token or HTTP call. Null when the stored id may be read, else the sentence that names the failed check.</summary>
     internal static string? Recheck(string? resourceId, string host)
@@ -72,7 +86,7 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(Timeout);
+            limit.CancelAfter(Remaining);
             try
             {
                 using var response = await _http.SendAsync(request, limit.Token);
@@ -96,14 +110,14 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
                 {
                     /* 429 and 5xx: this run's error, the next run retries. The body is not quoted. */
                     throw new InvalidOperationException(
-                        $"Azure Monitor answered {(int)response.StatusCode} {response.ReasonPhrase}. The next run retries.");
+                        $"Azure Monitor answered HTTP {(int)response.StatusCode}. The next run retries.");
                 }
 
                 return await response.Content.ReadAsStringAsync(limit.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new TimeoutException($"Azure Monitor did not answer within {Timeout.TotalSeconds:0} seconds. The next run retries.");
+                throw new AzureMonitorTimeoutException($"Azure Monitor did not answer within {Timeout.TotalSeconds:0} seconds. The next run retries.");
             }
             catch (HttpRequestException ex)
             {
@@ -117,7 +131,7 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     {
         /* WaitAsync bounds the wait even for a credential that ignores its cancellation token. */
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
+        limit.CancelAfter(Remaining);
         try
         {
             var token = await _credential().GetTokenAsync(new TokenRequestContext(new[] { Scope }), limit.Token).AsTask().WaitAsync(limit.Token);
@@ -129,7 +143,7 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"the credential did not return a token within {Timeout.TotalSeconds:0} s");
+            throw new AzureMonitorTimeoutException($"the credential did not return a token within {Timeout.TotalSeconds:0} s");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
