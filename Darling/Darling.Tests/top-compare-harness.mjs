@@ -114,6 +114,7 @@ try {
     bothEmpty: plan({ kind: "empty", message: "x" }, { kind: "empty", message: "y" }),
   };
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
+  out.lists = await lists(tc, q);
   out.page = await page(tc);
   out.slices = await slices();
   out.live = await liveBars();
@@ -121,6 +122,51 @@ try {
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+/* #13190: the drawn grid when a row is missing from one window's list: cells as text, for a list that is whole, cut, or of a window the
+   store holds in part. The earlier list is cut at 2 rows, so the text must name the rows the reply holds, not the 100 asked for. */
+async function lists(tc, q) {
+  const { VIZ } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  const both = q("0xBoth", "d", 10, 100, 10);
+  const slower = q("0xBoth", "d", 10, 150, 10);
+  const only = q("0xOnly", "d", 20, 40, 5);
+  const walk = (n, tag, acc = []) => { if (n.tag === tag) acc.push(n); n.children.forEach((c) => walk(c, tag, acc)); return acc; };
+  const answer = globalThis.fetch;
+  const draw = async (kind, current, baseline) => {
+    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(String(url).includes("as_of") ? baseline : current) });
+    const body = new FakeNode("div");
+    const panel = new FakeNode("div");
+    panel.appendChild(body);
+    tc.compareCard({ kind, params: { server: "a", hours: 24, top: 100 }, pick: "yesterday", server: "a", endMs: end, title: "t", shell: () => ({ panel, body }), viz: VIZ, plain: () => new FakeNode("div") });
+    await turns(25);
+    const rows = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)).filter((c) => c.length > 0);
+    return { rows, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
+  };
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const whole = (rows) => ({ queries: rows, truncated: false, window_truncated: false });
+  const cut = (rows) => ({ queries: rows, truncated: true, window_truncated: false });
+  const part = (rows) => ({ queries: rows, truncated: false, window_truncated: true });
+  const procs = (reply) => ({ ...reply, queries: undefined, procedures: reply.queries.map((r) => ({ ...r, full_name: r.query_hash })) });
+  const store = (reply) => ({ ...reply, queries: reply.queries.map((r) => ({ ...r, avg_duration_ms: r.avg_elapsed_ms })) });
+  const other = q("0xOther", "d", 30, 10, 1);
+  const r = {};
+  try {
+    r.beforeWhole = await draw("queries", whole([only, slower]), whole([both]));
+    r.beforeCut = await draw("queries", whole([only, slower, other]), cut([both, other]));
+    r.beforePart = await draw("queries", whole([only, slower]), part([both]));
+    r.nowWhole = await draw("queries", whole([slower]), whole([only, both]));
+    r.nowCut = await draw("queries", cut([slower]), whole([only, both]));
+    r.nowPart = await draw("queries", part([slower]), whole([only, both]));
+    r.proceduresCut = await draw("procedures", procs(whole([only, slower])), procs(cut([both])));
+    r.storeCut = await draw("querystore", store(whole([only, slower])), store(cut([both])));
+  } finally {
+    globalThis.fetch = answer;
+  }
+  /* A row the cut earlier list lacks, a NEW-free grid, a GONE-free grid: the order of the groups. */
+  const order = tc.compareRows("queries", [only, slower, q("0xZero", "d", 0, 0, 0)], [both, q("0xZero", "d", 5, 1, 1), q("0xLeft", "d", 9, 9, 9)], { cut: 3 }, { cut: 3 });
+  r.order = order.map((x) => x.query_text.slice(7) + ":" + x.status);
+  return r;
 }
 
 /* Three grids on one page: `near` (a ranked card) and `store` (a tag card under a slicer) are read again on every refresh, `far` (a ranked card)

@@ -17,10 +17,12 @@
  * procedure name (Top Procedures); a key with more than one row in a window is one row, executions summed and the
  * averages weighted by executions. NEW is executions in this window and none in the earlier one, GONE is the reverse.
  * A delta is (now - before) / before, nothing when `before` is 0. Deltas are on executions, average duration and average
- * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, GONE last.
+ * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, then the
+ * rows one window has no figures for, GONE last.
  *
- * The grids are the top 100 of each window (the Viewer's own cut), so a row ranked past 100 in the earlier window reads
- * NEW here though it ran. When the earlier window holds nothing, or either read fails, the page says so above the plain
+ * #13190: each read answers with its window's top rows only, so a row missing from a cut list may still have run. It shows "—" and
+ * "Not in top 100 before" (or "now"), never 0 and NEW (or GONE). A list that was not cut gives a real 0. The Viewer and Lite
+ * measure every ranked key over both whole windows in SQL, so a 0 there is always real. When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
 import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime } from "../util.js";
@@ -38,7 +40,7 @@ export const COMPARE_OPTIONS = [
 /** The pick, at MODULE scope so the 60 s rebuild of a tab keeps it, and the three grids share it. */
 export const comparePick = { value: "off" };
 
-/** How many rows each window's read asks for: the Viewer unions the top 100 of both windows. */
+/** How many rows each window's read asks for. */
 export const COMPARE_TOP = 100;
 
 export const NO_COMPARISON_DATA = "No data for the comparison window";
@@ -102,6 +104,26 @@ export function formatDelta(pct) {
   return (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
 }
 
+/**
+ * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the row did not run (0).
+ * `{ cut: n }`: the list stops at its top n rows. `{ part: true }`: the store holds only part of the window.
+ */
+export function missingFrom(data, rows) {
+  if (data && data.truncated === true) return { cut: rows.length };
+  if (data && data.window_truncated === true) return { part: true };
+  return null;
+}
+
+const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
+
+/* The sentence for one window's list, "" when it is whole. */
+function listNote(missing, windowName) {
+  if (!missing) return "";
+  return missing.cut
+    ? " The list of " + windowName + " stops at its top " + missing.cut + " rows, and a row outside them shows — for it."
+    : " The store holds only part of " + windowName + ", and a row not seen in that part shows — for it.";
+}
+
 /* Red above `red`, green below -`green`, else nothing: the Viewer's brushes (duration and CPU 25 / 25, executions 100 / 50). */
 function band(pct, red, green) {
   if (pct == null) return null;
@@ -113,9 +135,11 @@ function band(pct, red, green) {
 /**
  * The delta rows for a grid: the union of the two windows' keys, each with this window's figures, the earlier window's,
  * the deltas, and `status` NEW / GONE / "". Sorted NEW first, then duration delta descending (a row with no duration delta
- * last in its group), GONE last; equal rows keep the order the reads gave.
+ * last in its group), then the rows one window has no figures for, GONE last; equal rows keep the order the reads gave.
+ * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is a real 0, anything else
+ * leaves its figures and every delta null.
  */
-export function compareRows(kind, currentRows, baselineRows) {
+export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null) {
   const cur = aggregateByKey(kind, currentRows);
   const base = aggregateByKey(kind, baselineRows);
   const rows = [];
@@ -123,33 +147,36 @@ export function compareRows(kind, currentRows, baselineRows) {
   for (const id of ids) {
     const c = cur.get(id);
     const b = base.get(id);
-    const execs = c ? c.execs : 0;
-    const bExecs = b ? b.execs : 0;
-    const isNew = execs > 0 && bExecs === 0;
-    const isGone = execs === 0 && bExecs > 0;
-    const durationPct = deltaPct(c ? c.avgDuration : 0, b ? b.avgDuration : 0);
-    const cpuPct = deltaPct(c ? c.avgCpu : 0, b ? b.avgCpu : 0);
-    const execPct = deltaPct(execs, bExecs);
+    const noNow = !c && currentMissing;
+    const noBefore = !b && baselineMissing;
+    const unknown = noNow || noBefore;
+    const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    const isNew = !unknown && now.execs > 0 && before.execs === 0;
+    const isGone = !unknown && now.execs === 0 && before.execs > 0;
+    const durationPct = unknown ? null : deltaPct(now.avgDuration, before.avgDuration);
+    const cpuPct = unknown ? null : deltaPct(now.avgCpu, before.avgCpu);
+    const execPct = unknown ? null : deltaPct(now.execs, before.execs);
     const src = c || b;
     rows.push({
       database_name: src.database_name,
       name: src.name,
       query_text: src.query_text,
       module: src.module,
-      status: isNew ? "NEW" : isGone ? "GONE" : "",
-      execution_count: execs,
-      baseline_execution_count: bExecs,
+      status: noBefore ? missingStatus(noBefore, "before") : noNow ? missingStatus(noNow, "now") : isNew ? "NEW" : isGone ? "GONE" : "",
+      execution_count: now.execs,
+      baseline_execution_count: before.execs,
       execution_delta_pct: execPct,
-      avg_duration_ms: c ? c.avgDuration : 0,
-      baseline_avg_duration_ms: b ? b.avgDuration : 0,
+      avg_duration_ms: now.avgDuration,
+      baseline_avg_duration_ms: before.avgDuration,
       duration_delta_pct: durationPct,
-      avg_cpu_ms: c ? c.avgCpu : 0,
-      baseline_avg_cpu_ms: b ? b.avgCpu : 0,
+      avg_cpu_ms: now.avgCpu,
+      baseline_avg_cpu_ms: before.avgCpu,
       cpu_delta_pct: cpuPct,
       duration_delta_sev: band(durationPct, 25, 25),
       cpu_delta_sev: band(cpuPct, 25, 25),
       execution_delta_sev: band(execPct, 100, 50),
-      _group: isNew ? 0 : isGone ? 2 : 1,
+      _group: isNew ? 0 : noBefore ? 2 : noNow ? 3 : isGone ? 4 : 1,
       _sort: durationPct != null ? durationPct : isNew ? Infinity : -Infinity,
     });
   }
@@ -166,7 +193,7 @@ export function hasExecutions(kind, rows) {
 }
 
 /**
- * What to draw for the two answers. `{ mode: "delta", rows }` when both reads answered with rows and the earlier window ran
+ * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what a missing row means, "" for two whole lists) when both reads answered with rows and the earlier window ran
  * something; otherwise `{ mode: "plain", notice }`: the plain grid under a sentence saying why there is no comparison. The
  * earlier window's answer being empty or an error is "no data for the comparison window", never every row NEW.
  */
@@ -181,7 +208,11 @@ export function planComparison(kind, currentRes, baselineRes) {
     return { mode: "plain", notice: currentHasRows ? NO_COMPARISON_DATA + why + "." : null };
   }
   if (!currentRes || currentRes.kind !== "data") return { mode: "plain", notice: null };
-  return { mode: "delta", rows: compareRows(kind, rowsOf(currentRes), rowsOf(baselineRes)) };
+  const now = rowsOf(currentRes);
+  const before = rowsOf(baselineRes);
+  const noNow = missingFrom(currentRes.data, now);
+  const noBefore = missingFrom(baselineRes.data, before);
+  return { mode: "delta", rows: compareRows(kind, now, before, noNow, noBefore), note: listNote(noNow, "this window") + listNote(noBefore, "the earlier window") };
 }
 
 /* ─────────── the picker ─────────── */
@@ -227,7 +258,7 @@ function deltaColumns(kind) {
     {
       key: "status",
       label: "Status",
-      render: (r) => (r.status ? el("span", { class: "badge band-" + (r.status === "NEW" ? "Warning" : "Offline"), text: r.status }) : document.createTextNode("")),
+      render: (r) => (r.status ? el("span", { class: "badge band-" + (r.status === "NEW" ? "Warning" : r.status === "GONE" ? "Offline" : "Unknown"), text: r.status }) : document.createTextNode("")),
       sortValue: (r) => r._group,
     },
     { key: "database_name", label: "Database", name: true },
@@ -286,7 +317,7 @@ export function compareCard(o) {
     const hours = Number(o.params.hours) || 0;
     const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind), emptyText: NO_COMPARISON_DATA + "." });
     mount(body, [
-      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + ". Rows are matched within the top " + COMPARE_TOP + " of each window." }),
+      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
       grid,
     ]);
   })();

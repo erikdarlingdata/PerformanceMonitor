@@ -95,6 +95,72 @@ public sealed class WebTopCompareBehaviourTests
         Assert.True(r.GetProperty("noReads").GetBoolean());
     }
 
+    /* A drawn row's figures as the grid shows them, and its status. */
+    private static (string Status, string[] Figures) DrawnRow(string list, string name)
+    {
+        var cells = Run().GetProperty("lists").GetProperty(list).GetProperty("rows").EnumerateArray()
+            .Select(r => r.EnumerateArray().Select(c => c.GetString()!).ToArray())
+            .Single(c => c.Any(x => x.Contains(name, System.StringComparison.Ordinal)));
+        return (cells[0], cells[3..]);
+    }
+
+    /* #13190: columns are executions, duration and CPU, each as now, before, delta. */
+    [Theory]
+    [InlineData("beforeCut", "Not in top 2 before")]
+    [InlineData("beforePart", "No full history before")]
+    [InlineData("proceduresCut", "Not in top 1 before")]
+    [InlineData("storeCut", "Not in top 1 before")]
+    [InlineData("beforeWhole", "NEW")]
+    public void ARowMissingFromTheEarlierList_IsNewWithZero_OnlyWhenThatListIsWhole(string list, string status)
+    {
+        var row = DrawnRow(list, "0xOnly");
+
+        Assert.Equal(status, row.Status);
+        Assert.Equal(9, row.Figures.Length);
+        foreach (var i in new[] { 0, 3, 6 })
+        {
+            Assert.NotEqual("—", row.Figures[i]);
+            Assert.Equal(status != "NEW", row.Figures[i + 1] == "—");
+            Assert.Equal("—", row.Figures[i + 2]);
+        }
+
+        Assert.Equal("+50.0%", DrawnRow(list, "0xBoth").Figures[5]);
+    }
+
+    [Theory]
+    [InlineData("nowCut", "Not in top 1 now")]
+    [InlineData("nowPart", "No full history now")]
+    [InlineData("nowWhole", "GONE")]
+    public void ARowMissingFromThisWindowsList_IsGoneWithZero_OnlyWhenThatListIsWhole(string list, string status)
+    {
+        var row = DrawnRow(list, "0xOnly");
+
+        Assert.Equal(status, row.Status);
+        foreach (var i in new[] { 0, 3, 6 })
+        {
+            Assert.Equal(status != "GONE", row.Figures[i] == "—");
+            Assert.NotEqual("—", row.Figures[i + 1]);
+            Assert.Equal(status == "GONE" ? "-100.0%" : "—", row.Figures[i + 2]);
+        }
+    }
+
+    [Fact]
+    public void TheLineAboveTheGrid_NamesOnlyTheListThatIsNotWhole_AndRowsWithNoFiguresNeverSortFirst()
+    {
+        var lists = Run().GetProperty("lists");
+        string Note(string list) => lists.GetProperty(list).GetProperty("note").GetString()!;
+
+        Assert.Equal("", Note("beforeWhole"));
+        Assert.Contains("the earlier window", Note("beforeCut"));
+        Assert.Contains("top 2", Note("beforeCut"));
+        Assert.DoesNotContain("this window", Note("beforeCut"));
+        Assert.Contains("this window", Note("nowPart"));
+        Assert.DoesNotContain("the earlier window", Note("nowPart"));
+        Assert.Equal(
+            new[] { "0xBoth:", "0xOnly:Not in top 3 before", "0xLeft:Not in top 3 now", "0xZero:GONE" },
+            lists.GetProperty("order").EnumerateArray().Select(x => x.GetString()!).ToArray());
+    }
+
     [Fact]
     public void ManyRowsOfOneKey_BecomeOneRow_WithExecutionWeightedAverages()
     {
