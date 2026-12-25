@@ -81,7 +81,7 @@ export function sideOf(reply) {
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
     /* #13244: the web read sends range_start_held only when its coverage check ran and the data starts at or before the period's start. It is absent for
-       90 minutes or less and after a failed check. A cut list may hide a row. The period's end is not checked. */
+       90 minutes or less and after a failed check. A cut list may hide a row. The period's end and gaps in it are not checked. */
     return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
@@ -282,6 +282,7 @@ function writeNotes(e, l) {
 
 /* A reply with rows does not prove that the period was watched to its end, so these say "recorded". A null is no zero, so each sentence needs its own counters measured in both periods. */
 function quietWrites(e, l) {
+  if (!e.ok || !l.ok) return null;
   const zero = (...fields) => fields.every((f) => e.data[f] === 0 && l.data[f] === 0);
   if (auroraNote(e, l)) return zero("buffers_clean") ? "No buffers written by the background writer were recorded in either period." : null;
   return zero("checkpoints_timed", "checkpoints_requested") ? "No checkpoint was recorded in either period." : null;
@@ -467,7 +468,7 @@ export const SECTIONS = [
 ];
 
 /* The waits of a server without measured wait totals: the sampled read, one row per wait and query, added up per wait. */
-const sampledMs = (rows) => (rows || []).map((r) => {
+const sampledMs = (rows) => (rows || []).filter(Boolean).map((r) => {
   const s = num(r.session_seconds);
   return { ...r, ms: num(r.estimated_wait_ms) ?? (s == null ? null : s * 1000) };
 });

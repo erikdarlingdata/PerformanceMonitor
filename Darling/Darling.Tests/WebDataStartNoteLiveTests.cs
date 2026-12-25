@@ -252,6 +252,7 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("held", true)]
     [InlineData("cut", false)]
     [InlineData("late", false)]
+    [InlineData("gap", false)]
     [InlineData("failed", false)]
     [InlineData("short", false)]
     public async Task TwoPeriodsOfZeroes_AreQuietOnThePage_OnlyWhenTheirStartWasChecked_AgainstDevPostgres(string state, bool quiet)
@@ -277,6 +278,12 @@ public sealed class WebDataStartNoteLiveTests
             await set.ExecuteNonQueryAsync(ct);
         }
 
+        if (state == "gap")
+        {
+            /* Old samples exist, but the earlier period's first four hours have none, and the write read says so itself. */
+            await store.CutAsync("pg_write_stats", id, store.End.AddHours(-13), store.End.AddHours(-8), ct);
+        }
+
         await using var broken = NpgsqlDataSource.Create("Host=127.0.0.1;Port=9;Username=x;Database=x;Timeout=15;Pooling=false");
         async Task<string> Ask(string read, DateTime end)
         {
@@ -296,7 +303,7 @@ public sealed class WebDataStartNoteLiveTests
         Assert.NotEmpty(JsonNode.Parse(replies["get_pg_io_stats"].Earlier)!["combinations"]!.AsArray());
         var text = PgCompareWebBehaviourTests.RunServed(replies);
 
-        Assert.Equal(quiet, text["io"].Contains("No reads from storage were recorded in either period.", StringComparison.Ordinal));
+        Assert.Equal(quiet || state == "gap", text["io"].Contains("No reads from storage were recorded in either period.", StringComparison.Ordinal));
         Assert.Equal(quiet, text["writes"].Contains("No buffers written by the background writer were recorded in either period.", StringComparison.Ordinal));
         Assert.Contains("On Aurora", text["writes"], StringComparison.Ordinal);
         Assert.All(text.Where(s => s.Key is "io" or "writes"), s => Assert.DoesNotContain("No rows.", s.Value, StringComparison.Ordinal));
