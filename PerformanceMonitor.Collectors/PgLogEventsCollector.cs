@@ -157,11 +157,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override string TargetTable => "pg_log_events";
 
     /// <summary>
-    /// Every PostgreSQL target except Azure. Gating on the engine would report a permanent gap on Aurora and RDS, which fill the same table
-    /// through the RDS log API (<c>RdsLogEventIngestor</c>), or on Cloud SQL and AlloyDB, which fill it from Google Cloud Logging (#13228). On Azure, <c>logging_collector</c> is off and <c>pg_read_file</c> is closed
-    /// (#12297), so false is reported as not_collected.
+    /// Every PostgreSQL target except an Azure one without log files. Gating on the engine would report a permanent gap on Aurora and RDS, which fill the same table
+    /// through the RDS log API (<c>RdsLogEventIngestor</c>), or on Cloud SQL and AlloyDB, which fill it from Google Cloud Logging (#13228). SQL cannot reach the log on Azure
+    /// (#12297), so a flexible server with a resource id is read through its server log files (#13238), and false is reported as not_collected.
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        !target.IsAzurePostgres || AzureLogText.HasLogFiles(target.AzureResourceId);
 
     /// <summary>Server-wide: one log holds every database's events.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
