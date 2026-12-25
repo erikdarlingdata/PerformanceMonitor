@@ -57,6 +57,7 @@ public static class PgConfigSizing
             Major = registry is null ? 0 : (int)registry.Value;
             IsAurora = Meta(registry, "is_aurora") > 0;
             IsAzure = Meta(registry, PgTargetScorer.IsAzureKey) > 0;
+            IsGoogle = Meta(registry, PgTargetScorer.IsGoogleKey) > 0;
             Overcommit = Find(PgTargetFactKeys.ConfigMemoryOvercommit);
             /* Both facts carry the smallest total in the window. */
             Terms = Overcommit ?? Find(PgTargetFactKeys.HostMemoryPressure);
@@ -69,6 +70,7 @@ public static class PgConfigSizing
         public int Major { get; }
         public bool IsAurora { get; }
         public bool IsAzure { get; }
+        public bool IsGoogle { get; }
         public Fact? Overcommit { get; }
         public Fact? Terms { get; }
         public double? MemoryMb { get; }
@@ -82,6 +84,7 @@ public static class PgConfigSizing
     /* The facts do not tell an RDS instance from a self-hosted server, and RDS cannot install system_stats: the second text names both ways. */
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
         host.IsAzure ? "Azure Monitor gives host memory as a percent only, so no value can be sized from it."
+            : host.IsGoogle ? "This server's memory size is in Google Cloud, and Darling does not read it, so no value can be sized."
             : host.IsAurora ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
             : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");
@@ -94,7 +97,8 @@ public static class PgConfigSizing
     {
         var text = Size(mb);
         var group = host.IsAurora ? " On Aurora, set it in the parameter group."
-            : host.IsAzure ? " On Azure, set it in the server parameters." : string.Empty;
+            : host.IsAzure ? " On Azure, set it in the server parameters."
+            : host.IsGoogle ? " On Google Cloud, set it as a database flag." : string.Empty;
         return new(text, mb, why + group, true);
     }
 

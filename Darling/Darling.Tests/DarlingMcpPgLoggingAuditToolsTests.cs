@@ -292,6 +292,23 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Contains("SET log_autoanalyze_min_duration = 0", facet.Remedy, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("cloudsql.supported_extensions", "database flag")]
+    [InlineData("alloydb.supported_extensions", "database flag")]
+    [InlineData("azure.extensions", "server parameter")]
+    public void AProvidersOwnSetting_MakesTheServerManaged_WithThatProvidersRemedy(string setting, string where)
+    {
+        var rows = Pg19(Recommended());
+        rows.Add(Row(setting, "pg_stat_statements", context: "postmaster"));
+        var audit = DarlingPgLoggingAudit.Audit(rows);
+        var remedy = FacetOf(audit, "log_autovacuum_min_duration").Remedy;
+
+        Assert.True(audit.Managed);
+        Assert.Contains(where, remedy, StringComparison.Ordinal);
+        Assert.DoesNotContain("parameter group", remedy, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SYSTEM SET", remedy, StringComparison.Ordinal);
+    }
+
     /// <summary>On a managed 19 the remedy is the parameter-group form for the analyze setting.</summary>
     [Fact]
     public void OnPostgres19_ManagedRemedy_NamesTheAnalyzeSettingInTheParameterGroup()

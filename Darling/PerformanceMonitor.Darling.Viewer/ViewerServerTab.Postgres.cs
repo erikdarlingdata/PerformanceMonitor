@@ -274,7 +274,8 @@ public partial class ViewerServerTab
     /// <summary>The sentence for a collector this target can never run: the engine's gap, else (#8918) the PostgreSQL version's, else null.
     /// The server's role is left out (#12033).</summary>
     private string? PgCollectorEngineGap(string collectorName) =>
-        CollectorEngineCapability.NotCollectedMessage(
+        GooglePostgresCloudGap.Message(_server.DisplayName, _server.EngineKind, collectorName)
+        ?? CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered)
         ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);

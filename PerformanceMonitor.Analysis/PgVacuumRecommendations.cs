@@ -524,7 +524,7 @@ public static class PgVacuumRecommendations
             yield return new Recommendation("workers", "server", null, "autovacuum_max_workers",
                 string.Create(CultureInfo.InvariantCulture,
                     $"Every autovacuum worker was busy in {s.SaturatedSamples:N0} of {s.MeasuredSamples:N0} samples. Raise autovacuum_max_workers from {workers} to {raised}. It needs a restart (before PostgreSQL 18). Cost: more concurrent vacuum I/O and memory, and the cost limit is shared across workers, so see the cost limit item.")
-                + (managed ? " Set it in the parameter group / server parameters." : string.Empty),
+                + (managed ? " Set it " + PgTargetAdvice.ManagedSettings + "." : string.Empty),
                 managed ? null : string.Create(CultureInfo.InvariantCulture, $"ALTER SYSTEM SET autovacuum_max_workers = {raised};"),
                 basis, new Dictionary<string, double>(numbers, StringComparer.Ordinal));
         }
@@ -539,7 +539,7 @@ public static class PgVacuumRecommendations
             yield return new Recommendation("cost_limit", "server", null, "autovacuum_vacuum_cost_limit",
                 string.Create(CultureInfo.InvariantCulture,
                     $"autovacuum_vacuum_cost_limit is {cost} ({(cost == -1 ? "it follows vacuum_cost_limit" : "low")}) and the workers shared it while saturated. Set it to {CostLimitTarget}. A reload applies it. Cost: vacuum runs faster and uses more I/O while it runs.")
-                + (managed ? " Set it in the parameter group / server parameters." : string.Empty),
+                + (managed ? " Set it " + PgTargetAdvice.ManagedSettings + "." : string.Empty),
                 managed ? null : string.Create(CultureInfo.InvariantCulture, $"ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {CostLimitTarget}; SELECT pg_reload_conf();"),
                 basis, costNumbers);
         }

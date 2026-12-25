@@ -495,6 +495,14 @@ VALUES ($1, $2, $3, $4, 4242, 'appdb', 16400, 'public.orders', false, 'scanning 
             Assert.Equal(2, selfManaged.Count);
             Assert.All(selfManaged, i => Assert.Contains("ALTER SYSTEM", i.GetProperty("sql").GetString(), StringComparison.Ordinal));
 
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'cloudsql-postgres' WHERE server_id = $1", ServerId);
+            var google = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var googleItems = google.GetProperty("items").EnumerateArray().Where(i => i.GetProperty("scope").GetString() == "server").ToList();
+            Assert.Equal(2, googleItems.Count);
+            Assert.All(googleItems, i => Assert.Equal(JsonValueKind.Null, i.GetProperty("sql").ValueKind));
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+
             await SeedConfigAsync(connection, ct, snapshot, "rds.extensions", "pg_stat_statements");
 
             var rds = JsonDocument.Parse(
