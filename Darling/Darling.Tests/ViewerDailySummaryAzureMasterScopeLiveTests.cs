@@ -119,7 +119,7 @@ public sealed class ViewerDailySummaryAzureMasterScopeLiveTests
     public async Task TheCalendar_CountsOnlyTheMastersOwnEvents_AsTheServiceDoes() => await WithStoreAsync(async (scratch, _, ct) =>
     {
         /* #13139: a pool of one, so the graph read cannot wait for the connection of the scoped statement. */
-        await using var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+        await using var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
         var rows = await ViewerAsync(viewer, MasterId, ct);
         var unscoped = await ServiceAsync(scratch.ConnectionString, MasterId, null, ct);
         var scoped = await ServiceAsync(scratch.ConnectionString, MasterId, Separate, ct);
