@@ -76,7 +76,9 @@ public class PgBouncerConsoleLiveTests
             Assert.Null(reading.Results[command].Error);
             Assert.NotEmpty(reading.Results[command].Rows);
         });
-        Assert.Equal(3, reading.Results[PgBouncerCommand.Config].Rows.Count);
+        Assert.Equal(
+            ["default_pool_size", "max_client_conn", "query_wait_timeout", "so_reuseport"],
+            reading.Results[PgBouncerCommand.Config].Rows.Select(r => r.GetText("key")).Order(StringComparer.Ordinal));
         var database = Assert.Single(reading.Results[PgBouncerCommand.Databases].Rows, r => r.GetText("name") == target.Database);
         Assert.Equal(1, database.GetLong("pool_size"));
         Assert.Contains(reading.Results[PgBouncerCommand.Stats].Rows, r => r.GetText("database") == target.Database && r.GetLong("total_query_count") is not null);
