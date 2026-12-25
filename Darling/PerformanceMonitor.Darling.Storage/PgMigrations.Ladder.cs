@@ -1447,5 +1447,7 @@ END $$;";
         new Migration(PgBouncerTables.Version, "pg-pgbouncer", PgBouncerTables.MigrationSql),
         /* V411 (#13192): collect.servers.is_cloud_sql, one nullable column with no default and no backfill, a catalog change only. */
         new Migration(CloudSqlServerColumn.Version, "servers-is-cloud-sql", CloudSqlServerColumn.MigrationSql),
+        /* V412 (#13196): the azure_resource_id CHECK also accepts an Azure HorizonDB cluster's id. Every id that V390's CHECK accepts still passes. */
+        new Migration(HorizonDbResourceIdCheck.Version, "horizondb-resource-id", HorizonDbResourceIdCheck.MigrationSql),
     };
 }

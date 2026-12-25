@@ -111,6 +111,12 @@ internal static class PgDisplay
         return delta == 0 ? "flat" : (delta > 0 ? "+" : "") + delta.ToString("N0", CultureInfo.CurrentCulture);
     }
 
+    /// <summary>A duration in microseconds: whole µs under a millisecond, then as <see cref="Milliseconds"/>. Zero reads "0 ms".</summary>
+    internal static string Microseconds(double us) =>
+        us > 0 && Math.Round(us) < 1000
+            ? $"{Math.Max(1, Math.Round(us)):N0} µs"
+            : Milliseconds((long)Math.Round(us / 1000));
+
     /// <summary>A duration in milliseconds, or the not-applicable dash for the <c>-1</c> sentinel.</summary>
     internal static string Milliseconds(long ms)
     {
@@ -2077,10 +2083,15 @@ internal static class PgDisplay
         public double Value { get; init; }
         public string Unit { get; init; } = "";
         private bool IsBytes => string.Equals(Unit, "bytes", StringComparison.OrdinalIgnoreCase);
-        /// <summary><see cref="Value"/> as the grid draws it: a readable size for bytes, two decimals for the rest. The column sorts by the number.</summary>
-        public string ValueText => IsBytes ? Bytes((long)Value) : Value.ToString("N2", CultureInfo.CurrentCulture);
-        /// <summary>Blank for bytes, whose <see cref="ValueText"/> carries its own unit.</summary>
-        public string UnitText => IsBytes ? "" : Unit;
+        private bool IsByteRate => string.Equals(Unit, "bytes_per_second", StringComparison.OrdinalIgnoreCase);
+        private bool IsMicroseconds => string.Equals(Unit, "microseconds", StringComparison.OrdinalIgnoreCase);
+        /// <summary><see cref="Value"/> as the grid draws it: a readable size, rate or time, two decimals for the rest. The column sorts by the number.</summary>
+        public string ValueText => IsBytes ? Bytes((long)Value)
+            : IsByteRate ? Bytes((long)Value) + "/s"
+            : IsMicroseconds ? Microseconds(Value)
+            : Value.ToString("N2", CultureInfo.CurrentCulture);
+        /// <summary>Blank when <see cref="ValueText"/> carries its own unit.</summary>
+        public string UnitText => IsBytes || IsByteRate || IsMicroseconds ? "" : Unit;
         public string MetricTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="MetricTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime MetricTimeUtc { get; init; }

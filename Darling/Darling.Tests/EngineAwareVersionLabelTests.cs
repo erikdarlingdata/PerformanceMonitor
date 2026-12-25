@@ -17,6 +17,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -915,6 +916,30 @@ public sealed class EngineAwareVersionLabelTests
         }
 
         return methodName.StartsWith("get_", StringComparison.Ordinal) ? methodName[4..] : methodName;
+    }
+
+    /// <summary>#13196: both Azure services have one engine kind, so every caller tells them apart by the host.</summary>
+    [Theory]
+    [InlineData("orders.a1.b2.eastus.horizondb.azure.com", "Azure HorizonDB 17", true)]
+    [InlineData("orders.postgres.database.azure.com", "Azure Database for PostgreSQL 17", false)]
+    public void AnAzurePostgresHost_NamesItsService(string host, string expected, bool isHorizonDb)
+    {
+        const string kind = MonitoredEngineKind.AzurePostgres;
+        var name = PerformanceMonitor.Common.ServerIdHelper.BuildStorageName(host, "postgres", false, "postgres", 5432);
+        var now = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        using var list = JsonDocument.Parse(DarlingMcpDataTools.RenderServerList(
+            new[] { new DarlingDataReader.ServerListRow(1, name, null, 0, null, kind, 17) }, now, DarlingPeerDirectory.Snapshot.Empty));
+        Assert.Equal(expected, list.RootElement.GetProperty("servers")[0].GetProperty("engine_version").GetString());
+
+        Assert.Equal(expected, DarlingAdminServersReader.ToAdminServerRow(
+            new DarlingAdminServersReader.Row(1, "orders", host, "postgres", false, "postgres", 5432, "sql", true, 0m, now, name, null, 0, 17, 0, kind, now, null), now).version);
+
+        Assert.Equal(expected, new DarlingServer(1, name, "orders", true, 0, engineKind: kind, postgresMajorVersion: 17).VersionLabel);
+
+        var (_, probe) = DarlingCommandExecutor.MapProbeResult(new ConnectionProbeResult(
+            true, 0, 0, null, false, false, false, false, null, CollectorTargetEngine.PostgreSql, 17, IsAzurePostgres: true, IsHorizonDb: isHorizonDb));
+        Assert.Equal(expected, ProbeLabel(probe));
     }
 
     private static string ProbeLabel(string json)

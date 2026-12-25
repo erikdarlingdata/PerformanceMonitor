@@ -126,12 +126,12 @@ public sealed partial class DarlingWorker
         var names = string.Join(", ", required.Select(r => r.ExtensionName));
         var noun = required.Count == 1 ? "extension" : "extensions";
         var preload = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries)
-            ? $"Second, {names} loads at server start, so also add it to the shared_preload_libraries server parameter, which takes a server restart. "
+            ? $"Second, {names} loads at server start, so also add it to the shared_preload_libraries parameter in the same place, which takes a server restart. "
             : string.Empty;
 
         return $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the {names} {noun} this collector reads is not installed on this Azure Database for PostgreSQL target. "
             + "This is NOT a missing grant, and no GRANT will change it. "
-            + $"First, add {names} to the azure.extensions server parameter in the Azure server parameters (Azure refuses CREATE EXTENSION for a name that is not on it, "
+            + $"First, add {names} to the azure.extensions parameter, in the server parameters, or on HorizonDB in the parameter group attached to the cluster (Azure refuses CREATE EXTENSION for a name that is not on it, "
             + "answering that the extension is not allow-listed). "
             + preload
             + (preload.Length == 0 ? "Then " : "Then, after that, ")

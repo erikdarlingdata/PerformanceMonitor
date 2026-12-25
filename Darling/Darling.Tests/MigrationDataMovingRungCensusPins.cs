@@ -644,6 +644,12 @@ public sealed class MigrationDataMovingRungCensusPins
             + "monitored server, and the new patroni_urls column is NULL on every one of them. The ADD COLUMN is nullable with no default, so it is catalog-only. "
             + "Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
         new(
+            412,
+            SetsTheFloor: false,
+            "#13196: DROP then ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
+            + "monitored server, so the scan is milliseconds. It adds no column and rewrites no row. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
             393,
             SetsTheFloor: false,
             "#12361: DROP then ADD CONSTRAINT ... CHECK on config.config_server_actions (created by V196) to add estimated_plans to the allowed action words. The ADD validates "

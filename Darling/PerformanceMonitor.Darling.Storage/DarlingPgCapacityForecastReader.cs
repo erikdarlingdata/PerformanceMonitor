@@ -77,7 +77,7 @@ public static class DarlingPgCapacityForecastReader
         AND   metric_time > $2
         AND   metric_time <= $3
         AND   collection_time >= $2
-        AND   metric_name IN ('FreeStorageSpace', 'AllocatedStorage', 'MaxAllocatedStorage', 'storage_free', 'storage_used')
+        AND   metric_name IN ('FreeStorageSpace', 'AllocatedStorage', 'MaxAllocatedStorage', 'storage_free', 'storage_used', 'StorageUsed')
         ORDER BY source_id, metric_name, metric_time::date, metric_time DESC
         """;
 

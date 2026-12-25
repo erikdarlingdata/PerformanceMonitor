@@ -78,6 +78,20 @@ public sealed class ViewerPgInstanceSignalsGridTests
         Assert.Equal("percent", rows[1].UnitText);
     }
 
+    [Theory]
+    [InlineData(12_582_912, "bytes_per_second", "MB/s")]
+    [InlineData(2_048, "bytes_per_second", "KB/s")]
+    [InlineData(850, "microseconds", "850 µs")]
+    [InlineData(12_000, "microseconds", "12 ms")]
+    public void ARateAndALatency_CarryTheirUnitInTheValue(double value, string unit, string shown)
+    {
+        var row = Assert.Single(PgDisplay.InstanceSignalRows(new[] { Signal("m", value, s_end, unit) }, s_end));
+
+        Assert.EndsWith(shown, row.ValueText, StringComparison.Ordinal);
+        Assert.Equal("", row.UnitText);
+        Assert.Equal(value, row.Value);
+    }
+
     [Fact]
     public void AnAzureServerWithNoResourceId_SaysTheIdIsNotSet_AndNoOtherServerDoes()
     {

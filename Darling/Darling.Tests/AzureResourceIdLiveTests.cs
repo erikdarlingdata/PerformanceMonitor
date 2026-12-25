@@ -23,6 +23,8 @@ public sealed class AzureResourceIdLiveTests
 {
     private const string GoodId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db";
 
+    private const string HorizonId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz";
+
     private static async Task<int> ColumnCountAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
@@ -47,6 +49,7 @@ public sealed class AzureResourceIdLiveTests
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config_monitored_servers (server_id, name, host, is_enabled) VALUES (912390, 'azure-check', 'azure-check', TRUE)");
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", GoodId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", HorizonId);
         await Assert.ThrowsAsync<PostgresException>(() => DarlingMcpTestData.ExecAsync(
             connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", "/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a"));
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = NULL WHERE server_id = 912390");

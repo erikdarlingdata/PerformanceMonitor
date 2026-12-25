@@ -1013,6 +1013,7 @@ WHERE status = 'in_progress'
                 postgresVersionNum = probe.PostgresVersionNum,
                 isAurora = probe.IsAurora,
                 isAzurePostgres = probe.IsAzurePostgres,
+                isHorizonDb = probe.IsHorizonDb,
                 isCloudSqlPostgres = probe.IsCloudSqlPostgres,
                 isAlloyDb = probe.IsAlloyDb,
                 isInRecovery = probe.IsInRecovery,

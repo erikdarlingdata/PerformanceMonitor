@@ -13,8 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One enabled row from the servers registry — the name matcher's pure input (#6390). It lives in Storage so the
-/// service's resolver and the Viewer match a name against the same rows by the same rule.</summary>
-internal sealed record RegisteredServer(int ServerId, string ServerName, string? DisplayName);
+/// service's resolver and the Viewer match a name against the same rows by the same rule. <c>AddedUtc</c> is the row's <c>created_date</c>,
+/// or null when the caller did not read it (#13185).</summary>
+internal sealed record RegisteredServer(int ServerId, string ServerName, string? DisplayName, DateTime? AddedUtc = null);
 
 /// <summary>
 /// What the server-name resolver does with a name that is one server's storage name AND a different server's display name

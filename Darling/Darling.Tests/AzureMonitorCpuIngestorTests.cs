@@ -163,6 +163,31 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         Assert.Equal(4, (await StoredAsync(store, ct)).Count);
     }
 
+    [Fact]
+    public async Task AHorizonDbCluster_IsReadUnderItsOwnMetricNames_ForTheReadWriteNodeOnly()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        var handler = new FakeHandler(_ => Json(Metrics(1, 2)
+            .Replace("cpu_percent", "CpuUtilization", StringComparison.Ordinal)
+            .Replace("memory_percent", "MemoryUtilization", StringComparison.Ordinal)
+            .Replace("{\"data\"", "{\"metadatavalues\":[{\"name\":{\"value\":\"role\"},\"value\":\"ReadWrite\"}],\"data\"", StringComparison.Ordinal)));
+
+        var outcome = await Ingestor(store, handler, new FakeCredential()).IngestAsync(912391, "orders-db",
+            "orders-hz.ab12.cd34.eastus.horizondb.azure.com",
+            "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz", ct);
+
+        Assert.Equal(2, outcome.Rows);
+        var url = Uri.UnescapeDataString(Assert.Single(handler.Seen).RequestUri!.ToString());
+        Assert.Contains("metricnames=CpuUtilization,MemoryUtilization&", url, StringComparison.Ordinal);
+        Assert.Contains("$filter=Role eq 'ReadWrite'", url, StringComparison.Ordinal);
+        var stored = await StoredAsync(store, ct);
+        Assert.Equal([(11.5, 21.5), (12.5, 22.5)], stored.ConvertAll(row => (row.Cpu!.Value, row.Memory!.Value)));
+    }
+
     private sealed class NeverReturnsCredential : TokenCredential
     {
         public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => throw new NotSupportedException();

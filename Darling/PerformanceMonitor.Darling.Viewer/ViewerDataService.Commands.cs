@@ -328,6 +328,8 @@ WHERE command_id = $1
 
         var isAzurePostgres = probeResult.TryGetProperty("isAzurePostgres", out var azure) && azure.ValueKind == JsonValueKind.True;
 
+        var isHorizonDb = probeResult.TryGetProperty("isHorizonDb", out var horizon) && horizon.ValueKind == JsonValueKind.True;
+
         var isCloudSqlPostgres = probeResult.TryGetProperty("isCloudSqlPostgres", out var cloudSql) && cloudSql.ValueKind == JsonValueKind.True;
 
         var isAlloyDb = probeResult.TryGetProperty("isAlloyDb", out var alloyDb) && alloyDb.ValueKind == JsonValueKind.True;
@@ -339,7 +341,7 @@ WHERE command_id = $1
                 ? MonitoredEngineKind.For(engine, isAurora, isAzurePostgres, isCloudSqlPostgres, isAlloyDb)
                 : null;
 
-        return MonitoredEngineVersion.DescribeEngineVersion(engineKind, sqlMajor, postgresMajor, engineEdition);
+        return MonitoredEngineVersion.DescribeEngineVersion(engineKind, sqlMajor, postgresMajor, engineEdition, isHorizonDb);
     }
 }
 

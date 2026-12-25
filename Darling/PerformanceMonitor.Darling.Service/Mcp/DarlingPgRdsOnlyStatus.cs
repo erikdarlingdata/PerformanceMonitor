@@ -64,7 +64,7 @@ internal static class DarlingPgRdsOnlyStatus
     }
 
     /// <summary>
-    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server that has no Azure resource id stored, so the Azure Monitor collectors never run for it, or
+    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server or HorizonDB cluster that has no Azure resource id stored, so the Azure Monitor collectors never run for it, or
     /// null for every other target (a stored id makes the read an ordinary empty or unavailable one). A failed read makes no claim.
     /// </summary>
     internal static async Task<string?> AzureResourceIdMissingAsync(
@@ -80,15 +80,25 @@ internal static class DarlingPgRdsOnlyStatus
             }
 
             await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM config_monitored_servers WHERE server_id = $1 AND azure_resource_id IS NOT NULL)");
+                "SELECT azure_resource_id IS NOT NULL, host FROM config_monitored_servers WHERE server_id = $1");
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
-            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
+            string? host = null;
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
-                return null;
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    if (reader.GetBoolean(0))
+                    {
+                        return null;
+                    }
+
+                    host = reader.IsDBNull(1) ? null : reader.GetString(1);
+                }
             }
 
-            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its {lacking}. "
+            var service = AzureResourceSettings.IsHorizonDbHost(host) ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
+            return $"{serverName} is an {service} with no Azure resource id stored, so its {lacking}. "
                 + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collectors read them from the next run. "
                 + "Nothing else is missing: the engine does support this read.";
         }

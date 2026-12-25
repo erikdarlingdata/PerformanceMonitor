@@ -135,8 +135,8 @@ public static class DataWindowFloor
         public bool EndExclusive { get; }
 
         /// <summary>
-        /// The two config snapshot tables the probe reads without an index. They hold one snapshot per server a day and every
-        /// read carries the window's bounds, so the oldest-row walk (a whole-table read) never applies to them.
+        /// The two config snapshot tables the probe reads without an index. They hold one snapshot per server a day. A window
+        /// read carries its bounds, and <see cref="OldestRowAsync"/> reads one server's oldest row of them without one (#13185).
         /// </summary>
         private static readonly HashSet<string> s_configSnapshotTables =
             new HashSet<string>(StringComparer.Ordinal) { "server_config", "database_config" };
@@ -148,8 +148,8 @@ public static class DataWindowFloor
 
         /// <summary>
         /// The raw collector table <paramref name="table"/>, or false when the catalog does not list it or its index does not lead
-        /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are exempt and
-        /// read bounded by the window. index_object_stats orders by object before time, so a probe would read every row of the
+        /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are
+        /// exempt. index_object_stats orders by object before time, so a probe would read every row of the
         /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>). A sparse baseline collector's table is
         /// answered by <see cref="ForSparseCollectorRuns"/>.
         /// </summary>
@@ -285,8 +285,9 @@ public static class DataWindowFloor
     /// the purge cutoff, first collection and (with a collector) <see cref="FirstRunSql"/>; otherwise the server's oldest row.
     /// <para>Each <see cref="Source.LowerBoundUtc"/> adds a naive UTC parameter after the scope's ($4 fleet, $5 otherwise).</para>
     /// <para><paramref name="perServer"/> (#7010) returns (server name, coverage start) rows, so a fleet panel reads once.</para>
+    /// <para><paramref name="goodRunsOnly"/> (#13185) leaves failed runs out: they neither count a server nor start its coverage.</para>
     /// </summary>
-    public static string FloorSql(IReadOnlyList<Source> sources, Scope scope, bool perServer = false)
+    public static string FloorSql(IReadOnlyList<Source> sources, Scope scope, bool perServer = false, bool goodRunsOnly = false)
     {
         ArgumentNullException.ThrowIfNull(sources);
         if (sources.Count == 0)
@@ -303,6 +304,7 @@ public static class DataWindowFloor
         };
 
         var schema = PgSchemaGenerator.CollectSchema;
+        var goodRun = GoodRunClause(goodRunsOnly);
         var sql = new StringBuilder();
         sql.Append(perServer ? "SELECT u.n, MIN(u.t)\nFROM\n(\n" : "SELECT MIN(u.t)\nFROM\n(\n");
         var nextBoundParameter = scope == Scope.Fleet ? 4 : 5;
@@ -330,7 +332,7 @@ public static class DataWindowFloor
             /* The table's collector runs in the window; null for a rollup and for a source that reads the log itself. */
             var runsInWindow = collector is null || source.LogCollectorName is not null
                 ? null
-                : $"FROM {schema}.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = '{collector}' AND c.collection_time > $2 AND c.collection_time <= $1";
+                : $"FROM {schema}.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = '{collector}' AND c.collection_time > $2 AND c.collection_time <= $1{goodRun}";
 
             string coverage;
             string? sparseEdge = null;
@@ -347,7 +349,7 @@ public static class DataWindowFloor
 
                 /* #12846: a runs source's window read (w) is already the collector's first run; a table source reads it once (r). */
                 var runs = source.LogCollectorName ?? collector;
-                var firstRun = runs is null ? string.Empty : ", " + FirstRunSql(runs, source.LogCollectorName is null ? "r.t" : "w.t");
+                var firstRun = runs is null ? string.Empty : ", " + FirstRunSql(runs, source.LogCollectorName is null ? "r.t" : "w.t", goodRun);
                 coverage = $"GREATEST($3 - make_interval(days => {horizon}), s.created_date{firstRun})";
             }
             else
@@ -385,7 +387,7 @@ public static class DataWindowFloor
             {
                 /* #5022: one collector's runs, not every collector's. The name comes from the collector catalog (ForCollectorRuns checks
                    it), never from a caller, so splicing it is safe. */
-                sql.Append("        AND   f.collector_name = '").Append(logCollector).Append("'\n");
+                sql.Append("        AND   f.collector_name = '").Append(logCollector).Append('\'').Append(goodRun).Append('\n');
             }
 
             sql.Append("        AND   f.").Append(time).Append(source.EndExclusive ? " >= $2\n" : " > $2\n");
@@ -472,9 +474,11 @@ public static class DataWindowFloor
             : horizon;
     }
 
+    private static string GoodRunClause(bool goodRunsOnly) => goodRunsOnly ? $" AND {CollectorWatchRules.GoodRunPredicateSql}" : string.Empty;
+
     /* #12846: firstRun (the collector's first run in the window), or NULL (which GREATEST ignores). Both log reads are bounded by
        constants around $2, so the planner prunes every other chunk. The names and intervals come from the catalog, never a caller. */
-    private static string FirstRunSql(string collector, string firstRun)
+    private static string FirstRunSql(string collector, string firstRun, string goodRun)
     {
         var schema = PgSchemaGenerator.CollectSchema;
         var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
@@ -483,7 +487,7 @@ public static class DataWindowFloor
         var lookback = Math.Max(2 * period, 1440).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var interval = $"COALESCE(NULLIF(COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = s.server_id OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}), 0), 1440)";
         var from = $"$2 - make_interval(mins => {lookback})";
-        return $"CASE WHEN NOT EXISTS (SELECT 1 FROM {schema}.collection_log AS g WHERE g.server_id = s.server_id AND g.collector_name = '{collector}' AND g.collection_time >= {from} AND g.collection_time <= $2)"
+        return $"CASE WHEN NOT EXISTS (SELECT 1 FROM {schema}.collection_log AS g WHERE g.server_id = s.server_id AND g.collector_name = '{collector}' AND g.collection_time >= {from} AND g.collection_time <= $2{goodRun})"
             + $" AND EXISTS (SELECT 1 FROM {schema}.collection_log AS p WHERE p.server_id = s.server_id AND p.collection_time >= {from} AND p.collection_time <= $2 - make_interval(mins => {period.ToString(System.Globalization.CultureInfo.InvariantCulture)}))"
             + $" AND 2 * {interval} <= {lookback} THEN {firstRun} END";
     }
@@ -493,14 +497,20 @@ public static class DataWindowFloor
     /// logged a run in the window. Null when no server counts, or when that start is at or after <paramref name="endUtc"/>:
     /// <c>collection_log</c> outlives shorter tables, so the edge can fall after the window.
     /// </summary>
+    public static Task<DateTime?> GetAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<Source> sources, IReadOnlyList<string>? serverNames, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        GetAsync(postgres, sources, serverNames, startUtc, endUtc, commandTimeoutSeconds, goodRunsOnly: false, cancellationToken);
+
+    /// <summary>The same read, with failed runs left out when <paramref name="goodRunsOnly"/> is set (#13185).</summary>
     public static async Task<DateTime?> GetAsync(
         NpgsqlDataSource postgres, IReadOnlyList<Source> sources, IReadOnlyList<string>? serverNames, DateTime startUtc, DateTime endUtc,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, bool goodRunsOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var scoped = serverNames is { Count: > 0 };
-        await using var command = postgres.CreateCommand(FloorSql(sources, scoped ? Scope.ServerNames : Scope.Fleet));
+        await using var command = postgres.CreateCommand(FloorSql(sources, scoped ? Scope.ServerNames : Scope.Fleet, goodRunsOnly: goodRunsOnly));
         command.CommandTimeout = commandTimeoutSeconds;
         AddWindow(command, startUtc, endUtc);
         if (scoped)
@@ -593,7 +603,26 @@ public static class DataWindowFloor
     }
 
     /// <summary>
-    /// Whether <paramref name="source"/> holds a row of one server at or before <paramref name="instantUtc"/> (#12836): a logged run
+    /// The time of one server's oldest stored row in <paramref name="source"/>'s table, or null when it holds none (#13185). Logged runs do
+    /// not count.
+    /// </summary>
+    public static async Task<DateTime?> OldestRowAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        /* The names come from the collector catalog, never from a caller (Source's factories are the only constructors). */
+        var (table, time) = source.RowsRelation is { } rows ? (rows, "collection_time") : (source.Relation, source.TimeColumn);
+        await using var command = postgres.CreateCommand(
+            $"SELECT f.{time} FROM {PgSchemaGenerator.CollectSchema}.{table} AS f WHERE f.server_id = $1 ORDER BY f.{time} LIMIT 1");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="source"/> holds a row of one server at or before <paramref name="instantUtc"/> (#12836): a good logged run
     /// for a <see cref="Source.ForCollectorRuns"/> source. For a sparse one (#12880), a run from the purge edge up, or a row the purge
     /// has not taken yet: chunks go oldest first, so what follows that row is still stored. One index descent per chunk.
     /// </summary>
@@ -604,7 +633,7 @@ public static class DataWindowFloor
         ArgumentNullException.ThrowIfNull(source);
 
         /* The names come from the collector catalog, never from a caller (Source's factories are the only constructors). */
-        var runs = source.LogCollectorName is { } collector ? $" AND f.collector_name = '{collector}'" : string.Empty;
+        var runs = source.LogCollectorName is { } collector ? $" AND f.collector_name = '{collector}'{GoodRunClause(true)}" : string.Empty;
         var edge = source is { RetentionFloorDays: not null, RetentionDefaultDays: int days }
             ? $" AND f.{source.TimeColumn} >= $3 - make_interval(days => {HorizonSql(source, days)})"
             : string.Empty;

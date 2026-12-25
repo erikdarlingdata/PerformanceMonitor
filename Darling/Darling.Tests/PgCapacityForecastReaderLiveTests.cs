@@ -112,4 +112,33 @@ public sealed class PgCapacityForecastReaderLiveTests
         Assert.Equal(PgCapacityReasons.Dated, volume.Reason);
         Assert.Equal(asOf.AddDays(61).Date, volume.DateUtc);
     }
+
+    [Fact]
+    public async Task AHorizonDbClustersUsedStorage_GivesNoDiskDate_AndSaysTheStorageGrows()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the capacity forecast reader test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        const int serverId = 912772;
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, "horizon-capacity", ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var asOf = DateTime.UtcNow.Date.AddHours(-12);
+        for (var ago = 5; ago >= 0; ago--)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit) "
+                + "VALUES ($1, $2, 912772, 'horizon-capacity', $2, 'orders-hz', 'StorageUsed', $3, 'bytes')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(asOf.AddDays(-ago)), (47d - ago) * 1024 * 1024 * 1024);
+        }
+
+        var disk = PgCapacityForecast.BuildDisk(await DarlingPgCapacityForecastReader.ReadDiskAsync(source, serverId, asOf, ct), asOf);
+
+        Assert.Equal("horizondb_storage_grows", disk.Reason);
+        Assert.Contains("47", disk.Sentence, StringComparison.Ordinal);
+        Assert.Empty(disk.Volumes);
+    }
 }

@@ -461,7 +461,7 @@ export const EDIT_FIELDS = [
   /* #5452: PostgreSQL only, like port. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
      not here: it is write-only, read from its own box at Save, never held in the form's values. */
   { key: "aws_role_arn", label: "AWS role ARN" },
-  /* #12299: PostgreSQL on Azure only. The ARM id of the flexible server, whose subscription the service's darling.json must list. A blank box
+  /* #12299: PostgreSQL on Azure only. The ARM id of the flexible server or HorizonDB cluster, whose subscription the service's darling.json must list. A blank box
      with a stored id removes it (sent as null), because the box shows the stored id and a cleared box means "remove". */
   { key: "azure_resource_id", label: "Azure resource id" },
   /* #12875: PostgreSQL only. A cleared box over stored addresses removes them (sent as null), as the Azure id does. */
@@ -1140,7 +1140,7 @@ function formNode(f) {
       externalIdRow,
       checkRow(f, "aws_clear_external_id", "Clear external ID"),
       /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
-      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL, optional" }),
+      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL or HorizonDB, optional" }),
       textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
       el("h4", { class: "section-title", text: "Patroni (optional)" }),
       textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,

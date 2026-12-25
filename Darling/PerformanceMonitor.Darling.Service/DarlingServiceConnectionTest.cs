@@ -260,7 +260,8 @@ public static class DarlingServiceConnectionTest
                 QueryStoreReplica: TryString(root, "queryStoreReplica"),
                 QueryStoreReplicaError: TryString(root, "queryStoreReplicaError"),
                 MissingGrantsNote: TryString(root, "missingGrantsNote"),
-                IsCloudSql: TryBool(root, "isCloudSql"));
+                IsCloudSql: TryBool(root, "isCloudSql"),
+                IsHorizonDb: TryBool(root, "isHorizonDb"));
         }
         catch (JsonException)
         {

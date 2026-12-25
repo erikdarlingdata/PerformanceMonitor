@@ -42,10 +42,11 @@ public sealed class WebPgScreensTests
 
         using (proc)
         {
-            var error = proc.StandardError.ReadToEnd();
+            /* Both pipes are read at once: node waits when one is full, and a Windows pipe holds 4 KB (#13223). */
+            var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEnd().Trim();
             Assert.True(proc.WaitForExit(30000), "the harness did not finish in 30 s");
-            Assert.True(proc.ExitCode == 0, "the harness failed: " + error);
+            Assert.True(proc.ExitCode == 0, "the harness failed: " + error.GetAwaiter().GetResult());
             return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
     }

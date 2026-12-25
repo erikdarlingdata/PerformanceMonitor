@@ -1364,6 +1364,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V411 (#13192): the Google Cloud SQL flag of a server, no probe sentinel. The rewind drops it.
         new(411, null,
             "ALTER TABLE IF EXISTS collect.servers DROP COLUMN IF EXISTS is_cloud_sql;"),
+        // V412 (#13196): the wider azure_resource_id CHECK, no probe sentinel. The rewind drops it, so a re-run of V412 adds it again.
+        new(412, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
     ];
 
     /// <summary>

@@ -11,11 +11,12 @@
  * "Compare:" box (ViewerServerTab.QueriesComparison.cs, PerformanceMonitor.Ui/ComparisonItemBase.cs). One pick, shared by
  * the three grids, default Off. A pick turns a grid into a delta grid: the same read is made twice, for the page's window
  * and for the window shifted back (Yesterday -1 day, Last week and Same day last week -7 days, the Viewer's own shifts,
- * named to the read as `as_of`), and the rows are matched here, in the browser. No new read.
+ * named to the read as `as_of`), and the rows are matched here, in the browser. No new read: Top Queries and Query Store ask it for
+ * `by_query`, one row per database and query hash, so the store sums a query's plans, outcomes, replicas and host objects before it ranks
+ * and cuts (#13200).
  *
  * Matching and flags, as the Viewer's: rows match on database plus query hash (Top Queries, Query Store) or database plus
- * procedure name (Top Procedures); a key with more than one row in a window is one row, executions summed and the
- * averages weighted by executions. NEW is executions in this window and none in the earlier one, GONE is the reverse.
+ * procedure name (Top Procedures). NEW is executions in this window and none in the earlier one, GONE is the reverse.
  * A delta is (now - before) / before, nothing when `before` is 0. Deltas are on executions, average duration and average
  * CPU. There is no logical reads column (Erik's ruling). Rows sort NEW first, then by duration delta, biggest first, then the
  * rows one window has no figures for, GONE last.
@@ -59,11 +60,12 @@ export function comparisonAsOf(pick, endMs) {
   return new Date(endMs - compareShiftMs(pick)).toISOString();
 }
 
-/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. `split`: why one key can have several rows. */
+/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. `byQuery`: the read's plain rows are finer
+   than the key, so it is asked for one row per key. */
 const KINDS = {
-  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "one for each procedure that runs it", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
+  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
   procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", noun: "procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "such as one for each plan", duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
+  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
 };
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -110,19 +112,19 @@ export function formatDelta(pct) {
 /**
  * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the store holds no
  * execution of it (0). `cut`: the list stops at its top `cut` rows, 0 when it does not. `part`: the store holds only part of the
- * window. Both can be true. `perKey`: the rows come from the hourly summary, which holds one row for each query.
+ * window. Both can be true.
  */
 export function missingFrom(data, rows) {
   const cut = data && data.truncated === true ? rows.length : 0;
   const part = !!data && data.window_truncated === true;
-  return cut || part ? { cut, part, perKey: data.tier_used === "hourly" } : null;
+  return cut || part ? { cut, part } : null;
 }
 
 const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
 
 /* The sentences for what the two lists leave out, "" when both are whole. */
 function listNote(kind, noNow, noBefore) {
-  const { noun, split } = KINDS[kind];
+  const { noun } = KINDS[kind];
   const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
   const cuts = sides.filter(([, missing]) => missing.cut);
   const parts = sides.filter(([, missing]) => missing.part);
@@ -130,7 +132,6 @@ function listNote(kind, noNow, noBefore) {
   if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
   else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
   if (cuts.length) out.push("A " + noun + " with no row in such a list shows — for that window.");
-  if (split && cuts.some(([, missing]) => !missing.perKey)) out.push("A query can have several rows, " + split + ", and its figures add up only the rows in the list.");
   if (parts.length) {
     out.push("The store holds only part of " + (parts.length === 2 ? "each window" : parts[0][0]) +
       ", so its figures cover less time and the changes do not compare equal windows.");
@@ -303,9 +304,10 @@ export function compareCard(o) {
     /* #6301: a narrowed window names its own end (`endMs`); otherwise the page's window ends where windowEndMs says. */
     const windowEnd = Number.isFinite(o.endMs) ? o.endMs : windowEndMs(o.server);
     const asOf = comparisonAsOf(o.pick, windowEnd);
+    const params = KINDS[o.kind].byQuery ? { ...o.params, by_query: true } : o.params;
     const [currentRes, baselineRes] = await Promise.all([
-      readToolWithinKeptHistory(KINDS[o.kind].read, o.params, o.signal),
-      readToolWithinKeptHistory(KINDS[o.kind].read, { ...o.params, as_of: asOf }, o.signal),
+      readToolWithinKeptHistory(KINDS[o.kind].read, params, o.signal),
+      readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
     const plan = planComparison(o.kind, currentRes, baselineRes);
