@@ -79,7 +79,8 @@ export function sideOf(reply) {
   const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
-    /* A reply without window_truncated comes from a failed coverage probe, and a cut list may hide a row. */
+    /* A reply without window_truncated comes from a failed coverage probe, and a cut list may hide a row. With rows, false is no proof
+       that the period was watched: only its start is checked, and for 90 minutes or less nothing is. */
     return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.window_truncated === false && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
@@ -87,12 +88,16 @@ export function sideOf(reply) {
   return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
 }
 
+/* An empty get_pg_autovacuum_workers reply says two things only in its text: the login could not read some samples, and the setting is off. */
+const UNREADABLE_TEXT = /\bsamples were unreadable\b/;
+const AUTOVACUUM_OFF_TEXT = /\bautovacuum setting is off\b/;
+const autovacuumOff = (side) => (side.ok ? (side.data.workers || {}).autovacuum === "off" : side.status === "empty" && AUTOVACUUM_OFF_TEXT.test(side.why));
+
 /* True only when the reply itself says that the whole window was collected, so its "nothing found" is a measured zero. */
 function watchedAndEmpty(res) {
   if (!res || res.kind !== "empty" || res.status !== "empty" || res.notHeld || res.keptHours) return false;
   if (res.data && res.data.collected_through_note) return false;
-  /* get_pg_autovacuum_workers says only in its text that the login could not read some samples. */
-  if (/\bsamples were unreadable\b/.test(res.message || "")) return false;
+  if (UNREADABLE_TEXT.test(res.message || "")) return false;
   const hints = res.hints || {};
   return hints.window_truncated === false && (hints.window_state == null || hints.window_state === "all_clear");
 }
@@ -199,8 +204,8 @@ function activityTotals(d) {
 }
 
 /* A sentence for what `test` finds: said once when it is true of both periods, else with the period's name. */
-function sideNote(e, l, test, text) {
-  const [before, after] = [test(e.data), test(l.data)];
+const sideNote = (e, l, test, text) => periodNote(test(e.data), test(l.data), text);
+function periodNote(before, after, text) {
   if (before && after) return text;
   return before || after ? (before ? "Earlier" : "Later") + " period: " + text : null;
 }
@@ -219,8 +224,11 @@ function activityGaps(e, l) {
   return out;
 }
 
+/* Without the collected setting the reply infers io_timing_tracked from the rows, so nothing is said of the setting then. */
+const timingGuessed = (d) => String(d.io_timing_source || "").startsWith("inferred");
 const ioGaps = (e, l) => [
-  sideNote(e, l, (d) => d.io_timing_tracked === false, "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d), "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, (d) => d.io_timing_tracked === false && timingGuessed(d), "No read time was recorded."),
   sideNote(e, l, (d) => d.write_counters_tracked_anywhere === false, "Writes were not counted."),
 ].filter(Boolean).map((text) => ({ text, quiet: true }));
 
@@ -243,9 +251,10 @@ const auroraNote = (e, l) => l.data.checkpoint_note || e.data.checkpoint_note ||
 const noWal = (d) => typeof d.wal_availability === "string" && d.wal_availability.startsWith("not_collected");
 const walReason = (e, l) => String((noWal(l.data) ? l : e).data.wal_availability).replace(/^not_collected:?\s*/, "");
 
+const drawnFields = (e, l) => (auroraNote(e, l) ? WRITE_FIELDS.filter(([, f]) => !CHECKPOINT_FIELDS.has(f)) : WRITE_FIELDS);
+
 function writeRows(e, l) {
-  const fields = auroraNote(e, l) ? WRITE_FIELDS.filter(([, f]) => !CHECKPOINT_FIELDS.has(f)) : WRITE_FIELDS;
-  return measureRows(fields.map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format })));
+  return measureRows(drawnFields(e, l).map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format })));
 }
 
 /* Why figures of the section are left out or a dash. */
@@ -253,7 +262,7 @@ function writeNotes(e, l) {
   const aurora = auroraNote(e, l);
   const walGone = noWal(e.data) || noWal(l.data);
   const wal = walGone ? walReason(e, l) : null;
-  const reset = (d) => d.counter_reset === true && WRITE_FIELDS.some(([, f]) => num(d[f]) == null && !(noWal(d) && f.startsWith("wal_")));
+  const reset = (d) => d.counter_reset === true && drawnFields(e, l).some(([, f]) => num(d[f]) == null && !(noWal(d) && f.startsWith("wal_")));
   const out = [];
   if (aurora) {
     out.push({
@@ -393,7 +402,7 @@ const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
 /* The two-sided sections: the read each makes, and the table made from two good sides. `zero` is the reply that a watched
    period with nothing in it stands for. A read whose empty reply measures nothing has none. `quiet` is said when both periods were
    watched and nothing happened: words that "in either period." or "." ends, or a function of the two sides that gives the sentence.
-   `none` stands for a long reason of a period without an answer. */
+   `finding` is a warning read from the two replies as they came, with or without rows. `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
     id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity",
@@ -437,6 +446,7 @@ export const SECTIONS = [
     zero: { window: { peak_workers: 0, saturated_share: 0, longest_runs: [] } },
     rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), { earlier: runsMayBeCut(e) ? null : 0, later: runsMayBeCut(l) ? null : 0 })),
     note: (e, l) => [...runNotes(e, l), ...unreadNotes(e, l)],
+    finding: (e, l) => periodNote(autovacuumOff(e), autovacuumOff(l), "Autovacuum was off in the newest sample. Workers then start only to prevent wraparound."),
   },
   {
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
@@ -475,10 +485,11 @@ export const CONFIG_SECTION = { id: "config", title: "Configuration changes", re
 /* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared,
    but a watched period with nothing in it is compared as zero when the other one has rows. */
 export function buildSection(def, earlierSide, laterSide, mixed) {
-  const notes = [];
+  const found = def.finding && def.finding(earlierSide, laterSide);
+  const notes = found ? [found] : [];
   const orZero = (name, side, other) => {
     if (!side.watched || !other.ok || !def.zero) return side;
-    notes.push({ text: name + " period: watched, with nothing recorded.", quiet: true });
+    notes.push({ text: name + " period: watched, with nothing recorded.", detail: side.why, quiet: true });
     return { ok: true, data: def.zero, whole: side.whole, zeroed: true };
   };
   const earlier = orZero("Earlier", earlierSide, laterSide);

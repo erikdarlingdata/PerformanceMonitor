@@ -282,6 +282,10 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("CLOCK-NOTE", aurora.GetProperty("detail").GetString());
         Assert.Contains("NO-WAL", aurora.GetProperty("detail").GetString());
         Assert.Equal(new[] { "Background writer buffers" }, Strings(aurora.GetProperty("labels")));
+        /* A reset of the checkpointer's counters touches only rows that are not drawn. */
+        var reset = r.GetProperty("auroraReset");
+        Assert.Equal(new[] { "Background writer buffers" }, Strings(reset.GetProperty("labels")));
+        Assert.Equal(0, reset.GetProperty("warns").GetInt32());
         var stock = r.GetProperty("stock");
         Assert.Contains("Timed checkpoints", Strings(stock.GetProperty("labels")));
         Assert.Contains("Requested checkpoints", Strings(stock.GetProperty("labels")));
@@ -300,6 +304,36 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("row counts", text);
         Assert.DoesNotContain("Later period", text);
         Assert.Equal("", r.GetProperty("counted").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void AutovacuumTurnedOff_IsAWarning_WithThePeriodItIsTrueOf()
+    {
+        var off = Run("reasons").GetProperty("off");
+        string Text(string id) => off.GetProperty(id).GetProperty("text").GetString()!;
+        int Warns(string id) => off.GetProperty(id).GetProperty("warns").GetInt32();
+
+        Assert.Contains("Autovacuum was off", Text("both"));
+        Assert.Contains("No autovacuum worker ran", Text("both"));
+        Assert.DoesNotContain("period: Autovacuum", Text("both"));
+        Assert.Equal(1, Warns("both"));
+        Assert.Contains("Later period: Autovacuum was off", Text("later"));
+        Assert.Equal(1, Warns("later"));
+        Assert.Contains("Peak workers", Strings(off.GetProperty("later").GetProperty("labels")));
+        Assert.Contains("Earlier period: Autovacuum was off", Text("earlierRows"));
+        Assert.DoesNotContain("Autovacuum was off", Text("on"));
+        Assert.Equal(0, Warns("on"));
+    }
+
+    [Fact]
+    public void AMissingReadTime_NamesTheSetting_OnlyWhenTheSettingWasCollected()
+    {
+        var timing = Run("reasons").GetProperty("timing");
+
+        var guessed = timing.GetProperty("guessed").GetProperty("text").GetString();
+        Assert.Contains("read time", guessed);
+        Assert.DoesNotContain("track_io_timing", guessed);
+        Assert.Contains("track_io_timing", timing.GetProperty("known").GetProperty("text").GetString());
     }
 
     [Fact]
