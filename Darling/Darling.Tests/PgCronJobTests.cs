@@ -321,6 +321,23 @@ public sealed class PgCronJobLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status);
 
     [Fact]
+    public async Task OnGoogle_TheMissingExtensionAnswer_NamesTheDatabaseFlag_NotThePreloadSettingGoogleOwns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
+        {
+            await CensusAsync(connection, ct, "available");
+            await Exec(connection, ct, "UPDATE servers SET engine_kind = $1 WHERE server_id = $2", MonitoredEngineKind.AlloyDbPostgres, ServerId);
+        });
+        Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
+        Assert.Contains("alloydb.enable_pg_cron", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("shared_preload_libraries", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TheRead_AnswersPreconditionWithoutPgCron_PreconditionOnARefusedRead_AndEmptyWithPgCronAndNoRuns()
     {
         var ct = TestContext.Current.CancellationToken;

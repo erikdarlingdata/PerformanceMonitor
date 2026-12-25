@@ -131,6 +131,10 @@ public static class MonitoredEngineKind
     /// <summary>True when the store says this target is one of Google's two managed PostgreSQL services (#13195).</summary>
     public static bool IsGooglePostgres(string? engineKind) => IsCloudSqlPostgres(engineKind) || IsAlloyDb(engineKind);
 
+    /// <summary>The database flag that loads an extension on a Google PostgreSQL server, where <c>shared_preload_libraries</c> cannot be set.</summary>
+    public static string GoogleExtensionFlag(string? engineKind, string extension) =>
+        $"{(IsAlloyDb(engineKind) ? "alloydb" : "cloudsql")}.enable_{extension}";
+
     /// <summary>The stored token of a server already known to be PostgreSQL. An absent or unrecognised token reads as <see cref="Postgres"/>.</summary>
     public static string PostgresKindOf(string? engineKind) => IsPostgres(engineKind) ? Normalize(engineKind)! : Postgres;
 

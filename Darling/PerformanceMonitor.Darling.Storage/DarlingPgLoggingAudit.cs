@@ -93,12 +93,14 @@ public static class DarlingPgLoggingAudit
 
     /// <param name="CapturedAt">The snapshot's collection time — the one stamp every row shares.</param>
     /// <param name="Managed">True when the snapshot carries a managed service's own parameters.</param>
+    /// <param name="HostingName">Who runs the server, in the words a reader sees.</param>
     /// <param name="HostingEvidence">What the flavour decision rested on.</param>
     /// <param name="Facets">One per judged setting, in the order an operator reaches for them.</param>
     /// <param name="JudgedByReadiness">The plan-capture settings, listed not judged.</param>
     public sealed record Result(
         DateTime CapturedAt,
         bool Managed,
+        string HostingName,
         string HostingEvidence,
         IReadOnlyList<Facet> Facets,
         IReadOnlyList<ReadinessSetting> JudgedByReadiness);
@@ -184,13 +186,34 @@ public static class DarlingPgLoggingAudit
             Disconnections(byName, hosting),
         };
 
+        /* #13195: Azure and Google let no SQL read the server log, so the lines are for the provider's own log view. */
+        var logView = hosting switch
+        {
+            Hosting.Google => "Google Cloud Logging",
+            Hosting.Azure => "the Azure server logs",
+            _ => null,
+        };
+        if (logView is not null)
+        {
+            facets = facets
+                .Select(f => f with { Consumer = $"NOT READ - Darling cannot read this server's log. The lines go to {logView}, where you can read them." })
+                .ToList();
+        }
+
         var readiness = ReadinessSettings
             .Select(s => byName.TryGetValue(s.Setting, out var row)
                 ? new ReadinessSetting(s.Setting, row.Setting, row.Source, s.ReadinessFacet)
                 : new ReadinessSetting(s.Setting, null, null, s.ReadinessFacet))
             .ToList();
 
-        return new Result(capturedAt, hosting != Hosting.SelfHosted, hostingEvidence, facets, readiness);
+        var hostingName = hosting switch
+        {
+            Hosting.Aws => "managed (RDS/Aurora)",
+            Hosting.Google => "managed (Google Cloud)",
+            Hosting.Azure => "managed (Azure)",
+            _ => "self-hosted",
+        };
+        return new Result(capturedAt, hosting != Hosting.SelfHosted, hostingName, hostingEvidence, facets, readiness);
     }
 
     /// <summary>Who runs the server, which decides where a setting is changed.</summary>

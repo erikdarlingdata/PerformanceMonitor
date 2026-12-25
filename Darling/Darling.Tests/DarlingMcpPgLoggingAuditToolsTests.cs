@@ -293,10 +293,10 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
     }
 
     [Theory]
-    [InlineData("cloudsql.supported_extensions", "database flag")]
-    [InlineData("alloydb.supported_extensions", "database flag")]
-    [InlineData("azure.extensions", "server parameter")]
-    public void AProvidersOwnSetting_MakesTheServerManaged_WithThatProvidersRemedy(string setting, string where)
+    [InlineData("cloudsql.supported_extensions", "database flag", "Google")]
+    [InlineData("alloydb.supported_extensions", "database flag", "Google")]
+    [InlineData("azure.extensions", "server parameter", "Azure")]
+    public void AProvidersOwnSetting_MakesTheServerManaged_WithThatProvidersRemedy(string setting, string where, string provider)
     {
         var rows = Pg19(Recommended());
         rows.Add(Row(setting, "pg_stat_statements", context: "postmaster"));
@@ -304,6 +304,8 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         var remedy = FacetOf(audit, "log_autovacuum_min_duration").Remedy;
 
         Assert.True(audit.Managed);
+        Assert.Contains(provider, audit.HostingName, StringComparison.Ordinal);
+        Assert.All(audit.Facets, f => Assert.DoesNotContain("get_pg_log_events", f.Consumer, StringComparison.Ordinal));
         Assert.Contains(where, remedy, StringComparison.Ordinal);
         Assert.DoesNotContain("parameter group", remedy, StringComparison.Ordinal);
         Assert.DoesNotContain("ALTER SYSTEM SET", remedy, StringComparison.Ordinal);

@@ -117,7 +117,7 @@ public sealed class DarlingMcpPgLoggingAuditTools
                is how old this state is, not a window. */
             captured_at = McpHelpers.FormatUtcInstant(audit.CapturedAt),
             source = "pg_server_config, newest snapshot - stored configuration, not the live server",
-            hosting = audit.Managed ? "managed (RDS/Aurora)" : "self-hosted",
+            hosting = audit.HostingName,
             hosting_evidence = audit.HostingEvidence,
             total = facets.Count,
             instrumented_count = facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Instrumented),
@@ -144,7 +144,7 @@ public sealed class DarlingMcpPgLoggingAuditTools
                  + "that one for automatic vacuum runs and log_autoanalyze_min_duration for automatic analyze runs: "
                  + "its verdict combines them and its companion object shows the second; below 19 the one setting "
                  + "covers both. consumer names the Darling family that reads the "
-                 + "lines and says PLANNED where it does not ship yet; the setting is still worth turning on "
+                 + "lines and says PLANNED where it does not ship yet, or NOT READ where the provider closes the log; the setting is still worth turning on "
                  + "first, because the log it fills is the one somebody opens at incident time. remedy is "
                  + "worded for this server's hosting (see hosting_evidence). judged_by_readiness lists plan "
                  + "capture's own settings as observed in the same snapshot; " + DarlingPgLoggingAudit.ReadinessTool

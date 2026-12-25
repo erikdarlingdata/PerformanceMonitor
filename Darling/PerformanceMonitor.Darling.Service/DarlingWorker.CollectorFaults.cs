@@ -101,10 +101,9 @@ public sealed partial class DarlingWorker
     /// </summary>
     private static string GoogleFlagStep(string engineKind, IReadOnlyList<PgExtensionDependency> required)
     {
-        var prefix = MonitoredEngineKind.IsAlloyDb(engineKind) ? "alloydb" : "cloudsql";
         var flags = required
             .Where(r => r.ExtensionName is "pg_wait_sampling" or "pg_qualstats" or "pg_cron")
-            .Select(r => $"{prefix}.enable_{r.ExtensionName}")
+            .Select(r => MonitoredEngineKind.GoogleExtensionFlag(engineKind, r.ExtensionName))
             .ToList();
         return flags.Count == 0
             ? string.Empty
