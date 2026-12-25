@@ -24,6 +24,7 @@ globalThis.fetch = async () => { throw new Error("no fetch expected"); };
 
 const root = process.argv[2];
 const link = await import(pathToFileURL(root + "/pages/pg-logs-link.js").href);
+const util = await import(pathToFileURL(root + "/util.js").href);
 const parts = await import(pathToFileURL(root + "/pages/pg-logs-parts.js").href);
 
 const HARD = "a b&c#d%e=f";
@@ -31,11 +32,11 @@ const out = {};
 const route = { name: "pgLogs", server: "pg one", hours: "24", end: null, family: null, sqlstate: null, application: null, user: null, database: null, from: null, to: null };
 const deps = { color: () => "red" };
 const summary = {
-  step_seconds: 3600, total_events: 4, window_end: "2026-12-19T03:30:00Z",
+  step_seconds: 3600, total_events: 4, window_start: "2026-12-19T01:00:00Z", window_end: "2026-12-19T03:30:00Z",
   buckets: [{ time: "2026-12-19T01:00:00Z", counts: {} }, { time: "2026-12-19T02:00:00Z", counts: { error: 3 } }, { time: "2026-12-19T03:00:00Z", counts: { error: 1 } }],
   families: [{ family: "error", count: 4 }],
-  errors: [{ sqlstate: "23505", in_log_line: true, example_message: "dup", count: 3, databases: 1 }],
-  applications: [{ name: "<img src=x>", in_log_line: true, count: 2, errors: 1 }, { name: "not in the log line", in_log_line: false, count: 1, errors: 0 }],
+  errors: [{ sqlstate: "23505", recorded: true, example_message: "dup", count: 3, databases: 1 }],
+  applications: [{ name: "<img src=x>", recorded: true, count: 2, errors: 1 }, { name: "not recorded", recorded: false, count: 1, errors: 0 }],
   users: [], databases: [], failed_sign_ins: [], lock_waits: [], temp_files: [],
   other_groups_not_shown: { applications: 32, errors: 0 },
 };
@@ -76,7 +77,47 @@ const scenarios = {
   signIns() {
     const row = { user_name: "bob", database: "shop", client_address: null, count: 2 };
     const page = parts.buildSummary({ kind: "data", data: { ...summary, failed_sign_ins: [row] } }, route, deps);
+    out.text = card(page, "failed_sign_ins").textContent + parts.buildChips({ ...route, client: link.NO_CLIENT }).textContent;
     out.reads = links(card(page, "failed_sign_ins")).map((a) => link.pgLogsReadParams(link.pgLogsRoute(a.attrs.href)).client || "");
+  },
+  missingDatabase() {
+    /* A row without the flag, as a store of another build answers. */
+    const rows = [
+      { user_name: "bob", database: "not recorded", database_recorded: false, client_address: null, count: 2 },
+      { user_name: "bob", database: "not in the log line", client_address: null, count: 2 },
+      { user_name: "bob", database: "not recorded", database_recorded: true, client_address: null, count: 2 },
+    ];
+    const temps = rows.map((r, i) => ({ statement: i + 1, database: r.database, database_recorded: r.database_recorded, count: 1, bytes: 1 }));
+    const page = parts.buildSummary({ kind: "data", data: { ...summary, failed_sign_ins: rows, temp_files: temps } }, route, deps);
+    const databases = (key) => links(card(page, key)).map((a) => link.pgLogsRoute(a.attrs.href).database).filter((v) => v != null);
+    out.signIns = databases("failed_sign_ins");
+    out.tempFiles = databases("temp_files");
+  },
+  scale() {
+    const chart = (extra) => card(parts.buildSummary({ kind: "data", data: { ...summary, ...extra } }, route, deps), "chart");
+    const part = (c, name) => c.all((x) => x.attrs["data-part"] === name)[0];
+    const at = (s, seconds, date = false) => util.axisTime(new Date(s), date, seconds);
+    const axisOf = (c) => part(c, "time-axis").children.map((x) => x.textContent);
+    /* A window as the service answers it: every step from the start, one event in the first. */
+    const range = (start, step, count) => ({
+      step_seconds: step, window_start: start, window_end: new Date(Date.parse(start) + step * count * 1000).toISOString(),
+      buckets: Array.from({ length: count }, (_, i) => ({ time: new Date(Date.parse(start) + i * step * 1000).toISOString(), counts: i ? {} : { error: 1 } })),
+    });
+    const plain = chart({});
+    out.highest = part(plain, "highest").textContent;
+    out.axis = axisOf(plain);
+    out.expected = ["2026-12-19T01:00:00Z", "2026-12-19T02:15:00Z", "2026-12-19T03:30:00Z"].map((s) => at(s, false));
+    out.shortAxis = axisOf(chart(range("2026-12-19T02:00:00Z", 1, 30)));
+    out.shortExpected = ["2026-12-19T02:00:00Z", "2026-12-19T02:00:15Z", "2026-12-19T02:00:30Z"].map((s) => at(s, true));
+    out.dayAxis = axisOf(chart(range("2026-12-19T12:00:00Z", 900, 96)));
+    out.dayExpected = ["2026-12-19T12:00:00Z", "2026-12-20T00:00:00Z", "2026-12-20T12:00:00Z"].map((s) => at(s, false, true));
+    const oneBar = chart(range("2026-12-19T02:00:00Z", 1, 1));
+    out.oneAxis = axisOf(oneBar);
+    out.oneExpected = [at("2026-12-19T02:00:00Z", true), "", at("2026-12-19T02:00:01Z", true)];
+    out.lateAxis = axisOf(chart(range("2026-12-19T02:00:00.700Z", 1, 1)));
+    out.one = part(oneBar, "highest").textContent;
+    out.oneName = links(oneBar)[0].attrs["aria-label"];
+    out.noEvents = !!chart({ buckets: [{ time: "2026-12-19T02:00:00Z", counts: {} }] });
   },
   lists() {
     const page = draw();
@@ -85,7 +126,7 @@ const scenarios = {
     out.text = apps.textContent;
     out.elements = apps.all((n) => n.tag === "img").length;
     out.users = !!card(page, "users");
-    const users = [{ user_name: "carol", in_log_line: true, count: 1, errors: 0 }];
+    const users = [{ user_name: "carol", recorded: true, count: 1, errors: 0 }];
     const withUser = parts.buildSummary({ kind: "data", data: { ...summary, users } }, route, deps);
     out.userLinks = links(card(withUser, "users")).map((a) => a.textContent);
   },

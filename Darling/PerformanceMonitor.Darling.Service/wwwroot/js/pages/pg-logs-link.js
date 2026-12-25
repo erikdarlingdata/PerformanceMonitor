@@ -14,7 +14,7 @@ import { el, storeHash, activeRangeEnd } from "../util.js";
 
 /** The filters a chip can show and remove, in chip order. */
 export const PG_LOG_FILTERS = ["family", "sqlstate", "application", "user", "database", "client"];
-/** The client value that keeps only lines without an address. */
+/** The client value that keeps only lines with no recorded address. */
 export const NO_CLIENT = "[none]";
 const ADDRESS_KEYS = ["server", "hours", "end", ...PG_LOG_FILTERS, "from", "to"];
 

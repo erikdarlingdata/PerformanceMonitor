@@ -10,7 +10,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V406: <c>collect.pg_log_events</c> gains the client address of a log line, nullable, no default and no backfill, a catalog-only
-/// change. NULL means the line does not carry it. A rollback reads nothing differently.
+/// change. NULL means none was recorded: the line does not carry it, or the row is older than the column. A rollback reads nothing differently.
 /// </summary>
 public static class PgLogClientAddressColumn
 {

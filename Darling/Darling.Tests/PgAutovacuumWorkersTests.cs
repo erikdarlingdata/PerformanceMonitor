@@ -364,6 +364,12 @@ WHERE false");
 
         var between = await ReadAsync("avw-between");
         Assert.Equal(1, between.GetProperty("window").GetProperty("peak_workers").GetInt32());
+
+        /* An empty reply names the setting only in its text, and the compare page looks for these words. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_autovacuum_workers SET autovacuum_on = false WHERE server_id = $1", 912_134);
+        var off = await ReadAsync("avw-idle");
+        Assert.Equal("empty", off.GetProperty("status").GetString());
+        Assert.Contains("autovacuum setting is off", off.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

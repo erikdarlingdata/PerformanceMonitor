@@ -912,7 +912,7 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     seamKey: opts.seamKey,
     /* #7692: the answer's field stating the bucket width (bucket_minutes), for a read with rows only where something ran; absent on every other line. */
     bucketKey: opts.bucketKey,
-    /* #7699: a function of the seam instant that returns the sentence drawn under the chart. */
+    /* #7699: a function of the seam instant and the reply that returns the sentence drawn under the chart. */
     seamCaption: opts.seamCaption,
     /* #5644 W16: wording that follows the collector that answered (see BLOCKING_BY_SOURCE); absent on every other line. */
     bySource: opts.bySource,

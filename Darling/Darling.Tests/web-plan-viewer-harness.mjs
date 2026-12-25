@@ -120,6 +120,20 @@ const scenarios = {
     cell.byText("XML").click();
     out.xml = pre(cell).textContent;
   },
+  async grantLine() {
+    const line = async (hash, actual, memoryGrant) => {
+      const statement = { text: "select 1", textCut: false, type: "SELECT", cost: 1, dop: 1, actual, memoryGrant, warnings: [], missingIndexes: [], parameters: [], operatorsTotal: 0, operators: [] };
+      reply = { status: 200, body: JSON.stringify({ query_hash: hash, database_name: null, plan_xml: XML, truncated: false, tree: { statements: [statement], operatorsTotal: 0, operatorsShown: 0 } }) };
+      const cell = viewer.storedPlanCell("srv-a", { ...row, query_hash: hash });
+      cell.byText("Plan").click();
+      await flush();
+      return cell.all((n) => n.tag === "div" && n.children.length === 0 && n.textContent.startsWith("Cost 1"))[0].textContent.split(" \u00b7 ").slice(2).join("|");
+    };
+    const none = { requestedKb: null, grantedKb: null, maxUsedKb: null, desiredKb: null };
+    out.estimated = await line("G1", false, { ...none, desiredKb: 512 });
+    out.estimatedEmpty = await line("G2", false, none);
+    out.actual = await line("G3", true, { ...none, maxUsedKb: 0 });
+  },
   async textOnly() {
     planReply(XML);
     const cell = viewer.storedPlanCell("srv-a", row);

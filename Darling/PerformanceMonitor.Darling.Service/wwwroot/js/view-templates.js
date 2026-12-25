@@ -339,7 +339,7 @@ export const DASHBOARD_TEMPLATES = [
             emptyText: "The audit found nothing to flag.",
             columns: [
               { key: "setting", label: "Setting" },
-              { key: "status", label: "Status", statusSev: true },
+              { key: "status", label: "Status", format: "status", statusSev: true },
               { key: "current_value", label: "Current" },
               { key: "suggested_value", label: "Suggested" },
               { key: "recommendation", label: "Why", wrap: true },

@@ -21,6 +21,7 @@ namespace Darling.Tests;
 /// #7528: a session row whose duration the collector did not measure (an autovacuum worker in state
 /// <c>starting</c> has no query start) answered <c>peak_query_duration_ms: -1</c>. The numeric field now answers
 /// null, the <c>*_duration</c> text twins keep saying "not measured", and a measured duration is unchanged.
+/// #13180: <c>last_query_id</c> is text with every digit, and null stays null.
 /// </summary>
 /* #1776 own-store: this test mints its own scratch store database through ScratchPostgres. */
 [Collection("live-postgres")]
@@ -57,6 +58,8 @@ public sealed class PgSessionStatesUnmeasuredDurationsLiveTests
                 1L, 101, "idle in transaction", 60000L, 60000L, 1000L, 120000L);
             await DarlingMcpTestData.ExecAsync(connection, ct, insert, CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName,
                 2L, 102, "starting", null, null, null, null);
+            /* A query id above 2^53, which a JSON number cannot carry to a browser (#13180). */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_session_states SET query_id = 9007199254740993 WHERE pid = 101");
 
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var sessions = JsonDocument.Parse(await DarlingMcpPgSessionStatesTools.GetPgSessionStates(postgres, ServerName, 24, 25, null, false, cancellationToken: ct))
@@ -90,6 +93,10 @@ public sealed class PgSessionStatesUnmeasuredDurationsLiveTests
 
             Assert.Equal("not measured", unmeasured.GetProperty("peak_state_duration").GetString());
             Assert.Equal("not measured", unmeasured.GetProperty("backend_age").GetString());
+
+            Assert.Equal(JsonValueKind.String, measured.GetProperty("last_query_id").ValueKind);
+            Assert.Equal("9007199254740993", measured.GetProperty("last_query_id").GetString());
+            Assert.Equal(JsonValueKind.Null, unmeasured.GetProperty("last_query_id").ValueKind);
 
             bodySucceeded = true;
         }

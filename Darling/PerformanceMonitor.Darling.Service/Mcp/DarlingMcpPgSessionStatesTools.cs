@@ -350,8 +350,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                    see the collector for why a substring would be a data-leak vector. */
                 last_command_tag = r.LastCommandTag,
                 /* Normalised statement identity. Join it to get_pg_top_queries for the text with $1
-                   placeholders where the literals were. */
-                last_query_id = r.LastQueryId,
+                   placeholders where the literals were. Text, because a JSON number loses digits above 2^53 (#13180). */
+                last_query_id = r.LastQueryId?.ToString(CultureInfo.InvariantCulture),
                 /* #7428: the statement behind the id, a preview unless full_text, null until the hourly capture reaches
                    that id (the same rules as get_pg_top_queries), and always null for query id 0 and a null id. */
                 last_query_text = DarlingMcpPgStatementTools.StatementTextFor(r.LastQueryText, full_text).Text,

@@ -1426,6 +1426,12 @@ export function fmtRate(v) {
     ? n.toLocaleString(undefined, { maximumFractionDigits: 2 })
     : n.toLocaleString(undefined, { maximumSignificantDigits: 2 });
 }
+/* #13189: milliseconds of work per second of clock time. It stays in ms/sec (1,362 ms/sec, never 1.36 s), because it is a rate and not a length of time.
+   A tick takes its decimals from the axis step, a tooltip reads as fmtRate. */
+export function fmtMsPerSec(v, o) {
+  if (v == null || !isFinite(Number(v))) return "—";
+  return (stepOf(o) == null ? fmtRate(v) : fmtInt(v, o)) + " ms/sec";
+}
 export function fmtPct(v, o) {
   if (v == null) return "—";
   const n = Number(v);
@@ -1632,6 +1638,7 @@ export const FORMATTERS = {
   rate: fmtRate,
   pct: fmtPct,
   ms: fmtMs,
+  mspersec: fmtMsPerSec,
   mb: fmtMb,
   bytes: fmtBytes,
   mbfit: fmtMbFit,

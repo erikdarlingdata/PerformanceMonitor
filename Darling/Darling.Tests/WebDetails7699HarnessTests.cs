@@ -98,11 +98,15 @@ public sealed class WebDetails7699HarnessTests
         var run = Result.Value;
         var time = run.GetProperty("captionToday7").GetString();
         const string CountsTwice = " A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
-        Assert.Equal($"Hourly averages until {time}, then one point per collection.{CountsTwice}", run.GetProperty("captionToday").GetString());
+        Assert.Equal($"Hourly averages until {time}, then one point per Query Store interval.{CountsTwice}", run.GetProperty("captionToday").GetString());
+        // #13189: later points that state no interval end are collections.
+        Assert.Equal($"Hourly averages until {time}, then one point per collection.{CountsTwice}", run.GetProperty("captionCollections").GetString());
         // A seam on another day names the day.
         var earlier = run.GetProperty("captionEarlier").GetString()!;
         Assert.StartsWith("Hourly averages until ", earlier, StringComparison.Ordinal);
-        Assert.EndsWith($", {time}, then one point per collection.{CountsTwice}", earlier, StringComparison.Ordinal);
+        Assert.EndsWith($", {time}, then one point per Query Store interval.{CountsTwice}", earlier, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNone").ValueKind);
+        // Every point is an interval: there is no hourly part to name.
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNoHourly").ValueKind);
     }
 }
