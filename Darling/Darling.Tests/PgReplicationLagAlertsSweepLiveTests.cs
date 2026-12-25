@@ -294,16 +294,16 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         });
     }
 
-    /// <summary>An AlloyDB update runs a second node for about two minutes and then removes it.</summary>
+    /// <summary>An AlloyDB update runs a second node for about two minutes and then removes it. Its last lag is not judged as current.</summary>
     [Fact]
     public async Task Lag_AStandbySeenForTwoMinutesOnly_IsNotMissedWhenItGoes()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-14), 12 * Gb, 400_000);
+            await h.StandbyAsync(now.AddMinutes(-13), 12 * Gb, 400_000);
+            await h.StandbyAsync(now.AddMinutes(-12), 12 * Gb, 400_000);
             for (var minute = -9; minute <= -5; minute++)
             {
                 await h.ClockAsync(now.AddMinutes(minute));
