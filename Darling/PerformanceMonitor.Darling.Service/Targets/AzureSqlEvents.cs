@@ -24,8 +24,9 @@ internal static class AzureSqlEvents
     private const string ProviderPrefix = "Microsoft.Sql/";
     private const string DatabasesSegment = "/databases/";
 
-    /// <summary>Azure logs a database operation twice, about a second apart: with the database, and with only the server.</summary>
-    private static readonly TimeSpan TwinWithin = TimeSpan.FromSeconds(5);
+    /// <summary>Azure logs one change to a server twice, up to ten seconds apart and in either order. The copy has its resource id in upper case,
+    /// and the copy of a firewall rule's event names only the server.</summary>
+    private static readonly TimeSpan CopyWithin = TimeSpan.FromMinutes(1);
 
     /// <summary>The databases that Azure's own housekeeping writes to.</summary>
     private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase)
@@ -38,15 +39,13 @@ internal static class AzureSqlEvents
         IReadOnlyList<AzureActivityLogIngestor.FinishedAction> actions, string id, string sourceId, string? onlyDatabase)
     {
         var sourceType = AzureResourceSettings.IsManagedInstanceId(id) ? ManagedInstanceSourceType : ServerSourceType;
-        var named = actions.Where(a => DatabaseOf(a.Resource) is not null).ToList();
         var rows = new List<PgInstanceEventsCollector.Row>();
         foreach (var action in actions)
         {
             var database = DatabaseOf(action.Resource);
-            /* The twin is looked up among all events, so the server's copy of a system or other database's event goes too. */
-            if (database is null
-                ? action.Operation.Contains(DatabasesSegment, StringComparison.OrdinalIgnoreCase) && named.Exists(n => IsTwin(n, action))
-                : SystemDatabases.Contains(database) || (onlyDatabase is not null && !Same(database, onlyDatabase)))
+            /* The original is looked up among all events, so the copy of a system or other database's event goes too. */
+            if (actions.Any(original => IsCopy(action, original))
+                || (database is not null && (SystemDatabases.Contains(database) || (onlyDatabase is not null && !Same(database, onlyDatabase)))))
             {
                 continue;
             }
@@ -60,8 +59,14 @@ internal static class AzureSqlEvents
         return rows;
     }
 
-    private static bool IsTwin(AzureActivityLogIngestor.FinishedAction named, AzureActivityLogIngestor.FinishedAction action)
-        => named.Failed == action.Failed && Same(named.Operation, action.Operation) && (named.At - action.At).Duration() <= TwinWithin;
+    /// <summary>False for an upper-case event with no original, because then it is the only record of the change.</summary>
+    private static bool IsCopy(AzureActivityLogIngestor.FinishedAction action, AzureActivityLogIngestor.FinishedAction original)
+        => IsUpper(action.Resource) && !IsUpper(original.Resource)
+            && original.Failed == action.Failed && Same(original.Operation, action.Operation)
+            && original.Resource.StartsWith(action.Resource, StringComparison.OrdinalIgnoreCase)
+            && (original.At - action.At).Duration() <= CopyWithin;
+
+    private static bool IsUpper(string resource) => string.Equals(resource, resource.ToUpperInvariant(), StringComparison.Ordinal);
 
     private static string? DatabaseOf(string resource)
     {

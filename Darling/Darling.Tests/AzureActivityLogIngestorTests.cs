@@ -222,15 +222,22 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
             const string Sql = "Microsoft.Sql/servers/";
             static string SqlEvent(string operation, string status, string time, string child = "")
                 => Event(Sql + operation, status, time, child).Replace(Fakes.ResourceId, Fakes.SqlServerId, StringComparison.Ordinal);
+            /* Azure writes the second record of a change with its resource id in upper case. */
+            static string Copy(string operation, string status, string time, string child = "")
+                => SqlEvent(operation, status, time, child).Replace(Fakes.SqlServerId + child, (Fakes.SqlServerId + child).ToUpperInvariant(), StringComparison.Ordinal);
 
             var handler = new Fakes.FakeHandler(_ => Answer(null,
                 SqlEvent("databases/write", "Succeeded", "2026-12-25T07:00:01Z", "/databases/orders"),
-                SqlEvent("databases/write", "Succeeded", "2026-12-25T07:00:02Z"),
+                Copy("databases/write", "Succeeded", "2026-12-25T07:00:05Z", "/databases/orders"),
+                Copy("write", "Succeeded", "2026-12-25T07:05:00Z"),
+                SqlEvent("write", "Succeeded", "2026-12-25T07:05:03Z"),
                 SqlEvent("databases/write", "Failed", "2026-12-25T07:10:01Z", "/databases/master"),
-                SqlEvent("databases/write", "Failed", "2026-12-25T07:10:02Z"),
+                Copy("databases/write", "Failed", "2026-12-25T07:10:02Z"),
                 SqlEvent("databases/failover/action", "Succeeded", "2026-12-25T07:20:00Z", "/databases/billing"),
                 SqlEvent("failoverGroups/failover/action", "Failed", "2026-12-25T07:30:00Z", "/failoverGroups/fg"),
-                SqlEvent("firewallRules/write", "Succeeded", "2026-12-25T07:40:00Z", "/firewallRules/office")));
+                SqlEvent("firewallRules/write", "Succeeded", "2026-12-25T07:40:00Z", "/firewallRules/office"),
+                Copy("firewallRules/write", "Succeeded", "2026-12-25T07:40:10Z"),
+                Copy("write", "Succeeded", "2026-12-25T07:50:00Z")));
 
             async Task<List<(string Source, string Kind, string Operation)>> RunSqlAsync(int serverId, string? database)
             {
@@ -252,9 +259,11 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
             (string, string, string)[] expected =
             [
                 ("azure-sql-server:orders", "other", "servers/databases/write"),
+                ("azure-sql-server:orders-sql", "other", "servers/write"),
                 ("azure-sql-server:billing", "failover", "servers/databases/failover/action"),
                 ("azure-sql-server:orders-sql", "other", "servers/failoverGroups/failover/action"),
                 ("azure-sql-server:orders-sql", "other", "servers/firewallRules/write"),
+                ("azure-sql-server:orders-sql", "other", "servers/write"),
             ];
             Assert.Equal(expected, await RunSqlAsync(ServerId, null));
             Assert.Equal(expected, await RunSqlAsync(ServerId, null));
