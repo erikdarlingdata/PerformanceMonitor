@@ -712,7 +712,7 @@ public sealed class DarlingConfig
                 problems.Add($"{label}: {AwsRoleSettings.RoleNeedsPostgresMessage}");
             }
 
-            /* The Azure resource id (#12299): its shape, PostgreSQL only, a flexible server host, and the name matching the host. */
+            /* The Azure resource id (#12299): its shape, the engine and host of its service, and the name matching the host. */
             if (AzureResourceSettings.Validate(AzureResourceSettings.Normalize(server.AzureResourceId), server.IsPostgres, server.Host) is { } azureProblem)
             {
                 problems.Add($"{label}: {azureProblem}");
@@ -3068,7 +3068,7 @@ public sealed class MonitoredServer
     public string? AwsExternalId { get; set; }
 
     /// <summary>
-    /// The Azure resource id of a PostgreSQL flexible server (#12299) or a HorizonDB cluster (#13196), whose Azure Monitor metrics are read:
+    /// The Azure resource id of a PostgreSQL flexible server (#12299), a HorizonDB cluster (#13196), an Azure SQL server or a managed instance (#13243), whose Azure Monitor metrics are read:
     /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c> or
     /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.HorizonDb/clusters/{name}</c>. The name must be the first
     /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c> or <c>.horizondb.azure.com</c>. Seeds a new row only.

@@ -30,13 +30,14 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpInstanceEventsTools
 {
-    /// <summary>The one provider that these collectors read, and the names of its sources.</summary>
-    private const string Provider = "Google Cloud";
-    private const string EventLog = "the " + Provider + " operations list";
-    private const string MetricSource = Provider + " Monitoring";
+    /// <summary>The names of a cloud provider and its sources.</summary>
+    private sealed record CloudWords(string Provider, string EventLog, string MetricSource);
+
+    private static readonly CloudWords s_google = new("Google Cloud", "the Google Cloud operations list", "Google Cloud Monitoring");
+    private static readonly CloudWords s_azure = new("Azure", "the Azure Activity Log", "Azure Monitor");
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_instance_events"), Description("Gets cloud operations of a Cloud SQL for SQL Server instance, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals has the newest cloud metric values, cluster_members the instances and replicas, pending_maintenance the queued maintenance. Cloud SQL for SQL Server only: any other server is not_collected. It needs the server's Google resource name, and says precondition without one. It holds operations, not a crash. <<GUIDE>> Gets what the Google Cloud operations list recorded, the events no database connection can see. Routine backups, exports, and user and database changes are left out. For a PostgreSQL server use get_pg_instance_events. Each row is one event with event_time (UTC, when the operation ended), source_type, source_id, event_kind, categories (Google's operation name) and message. An unknown event_kind is refused, not read as no events. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how to read the rest. The collector reads every 15 minutes and keeps a year. When the answer has no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is read from Google Cloud Monitoring every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. A metric with no entry is not zero. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty. cluster_members is the newest snapshot in the window, read every 15 minutes: member_id, role (instance or replica), instance_class (the size), storage_type, state, availability, observed_time and observed_age_minutes. cluster_note says why the list is empty, and cluster_status is precondition when no Google resource name is set. pending_maintenance is read in the same snapshot: source_id, action (maintenance-version is a newer version that is available), description, current_apply_date, auto_applied_after_date and opt_in_status. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known. Set the name on the server's settings, or with edit_server.")]
+    [McpServerTool(Name = "get_instance_events"), Description("Gets the cloud provider's events for a SQL Server on Google Cloud SQL or Azure SQL, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals has the newest cloud metric values, cluster_members the instances or databases, pending_maintenance the queued maintenance. Any other server is not_collected. Without the server's Google resource name or Azure resource id it says precondition. It holds operations, not a crash. <<GUIDE>> Gets what the Google Cloud operations list or the Azure Activity Log recorded, the events no database connection can see. On Google, routine backups, exports, and user and database changes are left out. On Azure, events of the system databases are left out. For a PostgreSQL server use get_pg_instance_events. Each row is one event with event_time (UTC, when the operation ended, or the time in the Azure log), source_type, source_id, event_kind, categories (the provider's operation name) and message. An unknown event_kind is refused, not read as no events. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how to read the rest. The collector reads every 15 minutes and keeps a year. When the answer has no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is read from Google Cloud Monitoring or Azure Monitor every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. A metric with no entry is not zero. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty. cluster_members is the newest snapshot in the window, read every 15 minutes: member_id, role (instance or replica on Google, primary or secondary on Azure), instance_class (the size), storage_type, state, availability, observed_time and observed_age_minutes. cluster_note says why the list is empty, and cluster_status is precondition when no Google resource name or Azure resource id is set. pending_maintenance is always empty on Azure. On Google it is read in the same snapshot: source_id, action (maintenance-version is a newer version that is available), description, current_apply_date, auto_applied_after_date and opt_in_status. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known. Set the name or id on the server's settings, or with edit_server.")]
     public static Task<string> GetInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -87,6 +88,11 @@ public sealed class DarlingMcpInstanceEventsTools
             var cluster = await DarlingPgInstanceEventsReader.GetClusterAsync(
                 postgres, resolved.ServerId, windowStart, windowEnd, isSqlServer: true, cancellationToken: cancellationToken);
 
+            var (_, engineKind, _, _, _, _, addresses) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, resolved.ServerId, cancellationToken);
+            var isAzure = addresses?.IsAzureSql == true;
+            var cloud = isAzure ? s_azure : s_google;
+            var eventLogStart = char.ToUpperInvariant(cloud.EventLog[0]) + cloud.EventLog[1..];
+
             var nothingElse = signals.Count == 0 && cluster is null;
             string? eventsNote = null;
             string? eventsStatus = null;
@@ -103,7 +109,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 }
             }
 
-            var missingName = await MissingNameAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+            var missingName = MissingName(resolved.DisplayName, engineKind, addresses);
 
             if (page.Rows.Count == 0)
             {
@@ -111,7 +117,7 @@ public sealed class DarlingMcpInstanceEventsTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", cancellationToken)
                     ?? await Shared.FailedRunStatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, Provider, EventLog, cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, cloud.Provider, cloud.EventLog, cancellationToken);
             }
 
             var signalsReason = signals.Count > 0 ? null
@@ -119,7 +125,9 @@ public sealed class DarlingMcpInstanceEventsTools
             var (clusterReason, clusterStatus) = cluster is not null ? (null, null)
                 : missingName is not null ? (missingName, "precondition")
                 : await ClusterReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, logger, cancellationToken);
-            var (pendingNote, pendingReadAt) = await Shared.PendingNoteAsync(
+            var (pendingNote, pendingReadAt) = isAzure && clusterReason is null
+                ? ("Darling reads no maintenance list from Azure.", null)
+                : await Shared.PendingNoteAsync(
                 postgres, resolved.ServerId, cluster, clusterReason, isGoogle: true, logger, cancellationToken, isSqlServer: true);
 
             if (page.Rows.Count == 0)
@@ -147,7 +155,7 @@ public sealed class DarlingMcpInstanceEventsTools
                         read.QuietUnlessCut(
                             factual: $"No cloud event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
                             + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
-                            coveredClaim: $". {char.ToUpperInvariant(EventLog[0])}{EventLog[1..]} recorded none, "
+                            coveredClaim: $". {eventLogStart} recorded none, "
                             + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."),
                         read.AsHints());
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
@@ -186,24 +194,28 @@ public sealed class DarlingMcpInstanceEventsTools
                 order = "newest first",
                 oldest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatEffectiveStart(rows[^1].EventTimeUtc),
                 newest_returned_at = rows.Count == 0 ? null : McpHelpers.FormatEffectiveStart(rows[0].EventTimeUtc),
-                note = $"event_time is when the operation ended, and the message has its start. {char.ToUpperInvariant(EventLog[0])}{EventLog[1..]} holds actions and "
-                     + "maintenance, not a crash: get_server_properties shows when SQL Server last started. Backups, exports, and user and database changes are left out. "
+                note = (isAzure ? "event_time is the time Azure stamped on the event. " : "event_time is when the operation ended, and the message has its start. ")
+                     + $"{eventLogStart} holds actions and maintenance, not a crash: get_server_properties shows when SQL Server last started. "
+                     + (isAzure ? "Events of the system databases are left out. " : "Backups, exports, and user and database changes are left out. ")
                      + "It does not say what an update changed. total_events is the window's count under the kind filter and events_returned is this page. "
-                     + "A credential without the viewer role answers precondition, not an empty list.",
+                     + "A credential without the " + (isAzure ? "Monitoring Reader" : "viewer") + " role answers precondition, not an empty list.",
                 events_status = eventsStatus,
                 events_note = eventsNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
-                signals_note = Shared.SignalsNote(signals.Count, signalsReason, MetricSource),
+                signals_note = Shared.SignalsNote(signals.Count, signalsReason, cloud.MetricSource),
                 cluster_members = Shared.MemberRows(cluster, windowEnd, isGoogle: true),
                 cluster_status = clusterStatus,
-                cluster_note = Shared.ClusterNote(cluster, clusterReason, isGoogle: true),
+                cluster_note = isAzure && cluster is not null
+                    ? "cluster_members is the newest snapshot in the window: each database of the server, or the managed instance, with its role, size, state and "
+                      + "availability as Azure lists them. observed_time is when Azure was asked and observed_age_minutes is its age against the window end."
+                    : Shared.ClusterNote(cluster, clusterReason, isGoogle: true),
                 pending_maintenance = Shared.MaintenanceRows(cluster),
                 pending_note = pendingNote,
                 pending_maintenance_read_at = pendingReadAt is { } readAt ? McpHelpers.FormatUtcInstant(readAt) : null,
             }, McpHelpers.JsonOptions)!.AsObject();
 
-            /* Google reports neither for a Cloud SQL instance. */
+            /* Neither Google nor Azure reports these for a SQL Server. */
             foreach (var member in payload["cluster_members"]!.AsArray().OfType<JsonObject>())
             {
                 member.Remove("parameter_group_status");
@@ -230,14 +242,12 @@ public sealed class DarlingMcpInstanceEventsTools
         }
     }
 
-    /// <summary>The setting to fill in, for a server on Cloud SQL with no Google resource name. Null for any other server.</summary>
-    private static async Task<string?> MissingNameAsync(NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
-    {
-        var (_, engineKind, _, _, _, _, addresses) = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
-        return addresses?.IsCloudSql == true && CollectorAddresses.MissingMessage(serverName, engineKind, "instance_cloud_events", addresses) is { } missing
-            ? missing + " Set the Google resource name on the server's settings, or with edit_server."
+    /// <summary>The setting to fill in, for a server on Cloud SQL or Azure SQL without its resource name or id. Null for any other server.</summary>
+    private static string? MissingName(string serverName, string? engineKind, CollectorAddresses? addresses) =>
+        addresses is not null && (addresses.IsCloudSql == true || addresses.IsAzureSql)
+        && CollectorAddresses.MissingMessage(serverName, engineKind, "instance_cloud_events", addresses) is { } missing
+            ? $"{missing} Set the {(addresses.IsAzureSql ? "Azure resource id" : "Google resource name")} on the server's settings, or with edit_server."
             : null;
-    }
 
     /// <summary>Why no metric is stored: the engine, the collector's own refusal, else what its range says. Null when it was read and watched.</summary>
     private static async Task<string?> SignalsReasonAsync(

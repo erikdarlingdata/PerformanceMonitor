@@ -140,6 +140,14 @@ public static class AzureResourceSettings
     /// <summary><see cref="IsHorizonDbHost"/> for a stored server name, which is the host and then parts that each start with a colon.</summary>
     public static bool IsHorizonDbServerName(string? serverName) => IsHorizonDbHost(serverName?.Split(':')[0]);
 
+    /// <summary><see cref="IsAzureSqlHost"/> for a stored server name, which is the host and then parts that each start with a colon.
+    /// The host keeps the <c>tcp:</c> prefix that its entry has.</summary>
+    public static bool IsAzureSqlServerName(string? serverName)
+    {
+        var name = serverName?.Trim() ?? "";
+        return IsAzureSqlHost((name.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase) ? name[4..] : name).Split(':')[0]);
+    }
+
     /// <summary>The first label of a host with the suffix, or null when the suffix or the number of labels before it does not fit.</summary>
     private static string? FirstLabelOf(string? host, string suffix, bool moreLabels)
     {

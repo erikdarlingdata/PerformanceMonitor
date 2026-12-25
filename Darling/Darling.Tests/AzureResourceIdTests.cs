@@ -130,6 +130,19 @@ public sealed class AzureResourceIdTests
             .Select(p => p.Value).OfType<string[]>().SelectMany(a => a));
     }
 
+    [Theory]
+    [InlineData(SqlId, "orders-sql.database.windows.net")]
+    [InlineData(InstanceId, "orders-mi.ab12cd.database.windows.net")]
+    public void Edit_ASqlServerEntry_TakesTheIdOfItsAzureSqlService(string id, string host)
+    {
+        var row = PgRow(host: host) with { Engine = "sqlserver", Port = 0 };
+
+        var (plan, error) = Plan(row, JsonSerializer.Serialize(new { azure_resource_id = id }), AzureSubscriptionAllowlist.From([Sub]));
+
+        Assert.Null(error);
+        Assert.Contains("azure_resource_id", plan!.ChangedFields);
+    }
+
     [Fact]
     public void Edit_AnIdThatDoesNotMatchTheHost_IsRefused_AndANullRemovesAStoredOne()
     {

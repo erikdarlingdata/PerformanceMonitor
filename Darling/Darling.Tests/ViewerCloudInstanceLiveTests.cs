@@ -106,6 +106,54 @@ public sealed class ViewerCloudInstanceLiveTests
         });
     }
 
+    [Fact]
+    public async Task TheCloudTab_ShowsForAnAzureSqlServer_AndNamesTheMissingAzureId()
+    {
+        const string Host = "orders-sql.database.windows.net";
+        const string Id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Host, ct);
+        var row = Row(null);
+        row.Host = Host;
+        await viewer.UpsertMonitoredServerAsync(row, ct);
+        await SaveWithAsync(viewer, "", Id, ct, "AzureResourceIdBox");
+        Assert.Equal(Id, (await viewer.GetMonitoredServerAsync(ServerId, ct))!.AzureResourceId);
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "orders", ct);
+
+        var server = Assert.Single(await viewer.GetServersAsync(ct), s => s.ServerId == ServerId);
+        Assert.True(server.IsAzureSql);
+        Assert.True(server.HasAzureResourceId);
+
+        using var dir = new TempDir();
+        var store = new ViewerServerStore(Path.Combine(dir.Path, "servers.json"), new NoSecrets());
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var tab = new ViewerServerTab(viewer, server, serverStore: store);
+            try
+            {
+                await LoadAsync(tab, "LoadConfigChangesAsync", [null]);
+                Assert.Equal(Visibility.Visible, ((TabItem)tab.FindName("CloudInstanceTab")).Visibility);
+                Assert.Equal(["orders"], Items<PgDisplay.InstanceEventRow>(tab, "CloudEventsGrid").Select(r => r.SourceId));
+
+                server.HasAzureResourceId = false;
+                await LoadAsync(tab, "LoadCloudInstanceAsync", [DateTime.UtcNow.AddDays(-9), DateTime.UtcNow.AddDays(-8), null]);
+                foreach (var note in new[] { "CloudEventsNote", "CloudSignalsNote", "CloudStateNote" })
+                {
+                    Assert.Contains("Azure resource id", ((TextBlock)tab.FindName(note)).Text, StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                tab.Dispose();
+            }
+        });
+    }
+
     private static T[] Items<T>(ViewerServerTab tab, string grid) =>
         ((DataGrid)tab.FindName(grid)).ItemsSource!.Cast<T>().ToArray();
 
@@ -113,7 +161,7 @@ public sealed class ViewerCloudInstanceLiveTests
         (Task)typeof(ViewerServerTab).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, arguments)!;
 
     /// <summary>Opens the edit dialog on the stored row, checks what the box shows, types <paramref name="typed"/> and saves the row it builds.</summary>
-    private static async Task SaveWithAsync(ViewerDataService viewer, string shown, string typed, CancellationToken ct)
+    private static async Task SaveWithAsync(ViewerDataService viewer, string shown, string typed, CancellationToken ct, string boxName = "GoogleResourceNameBox")
     {
         var opened = (await viewer.GetMonitoredServerAsync(ServerId, ct))!;
         using var dir = new TempDir();
@@ -124,7 +172,7 @@ public sealed class ViewerCloudInstanceLiveTests
             var servers = new ViewerServerStore(Path.Combine(dir.Path, "servers.json"), secrets);
             var profiles = new ViewerProfileStore(servers, Path.Combine(dir.Path, "profiles.json"), secrets);
             var dialog = new AddServerDialog(viewer, servers, profiles, opened, isFavorite: false);
-            var box = (TextBox)dialog.FindName("GoogleResourceNameBox");
+            var box = (TextBox)dialog.FindName(boxName);
             Assert.Equal(shown, box.Text);
             box.Text = typed;
             var row = dialog.BuildRowFromForm(out var error, out _);

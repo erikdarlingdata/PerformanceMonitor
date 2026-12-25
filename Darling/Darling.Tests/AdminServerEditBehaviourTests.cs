@@ -1207,6 +1207,18 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(JsonValueKind.Null, body.GetProperty("azure_resource_id").ValueKind);
     }
 
+    // #13243: the form of a SQL Server entry has the Azure box too.
+    [Theory]
+    [InlineData("save:azuresqltyped", "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1")]
+    [InlineData("save:azuresqlcleared", null)]
+    public void AzureResourceIdBox_OfASqlServer_SendsTheTypedId_OrNullWhenCleared(string scenario, string? expected)
+    {
+        var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");
+
+        Assert.Equal(expected, body.GetProperty("azure_resource_id").GetString());
+        Assert.Equal(new[] { "azure_resource_id", "expected_modified_at" }, body.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
     // #13213: typed text goes out trimmed and alone, and a cleared box over a stored name removes it.
     [Theory]
     [InlineData("save:googletyped", "projects/test-project/instances/pg1")]
