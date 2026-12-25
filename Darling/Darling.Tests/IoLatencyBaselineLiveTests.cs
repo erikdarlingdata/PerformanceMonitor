@@ -31,9 +31,9 @@ namespace Darling.Tests;
 /// every <c>file_io_stats</c> row of the window (about a million on a busy server) through the robust-tier scaffold, and the
 /// scaffold's MAD pass expanded those rows three times, sorted them by tier and spilled the sort. Each test runs the shipped
 /// statement and the same statement with <see cref="PgBaselineProvider.RobustTierScaffold"/> in place of the wide-window
-/// scaffold, over the same rows, on a table of compressed chunks like the store's.
+/// scaffold, over the same rows, on a table of compressed chunks like the store's. The tests only read, so they share one planted store.
 /// </summary>
-public sealed class IoLatencyBaselineLiveTests
+public sealed class IoLatencyBaselineLiveTests(IoLatencyBaselineLiveTests.PlantedStore planted) : IClassFixture<IoLatencyBaselineLiveTests.PlantedStore>
 {
     private const int ServerId = -857_100;
 
@@ -42,6 +42,45 @@ public sealed class IoLatencyBaselineLiveTests
     private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
     private sealed record TierRow(int Hour, int Dow, double? Mean, double? StdDev, long Count, long Days, double? Median, double? Mad);
+
+    /// <summary>The planted store, made by the first test that asks for it.</summary>
+    public sealed class PlantedStore : IAsyncDisposable
+    {
+        private ScratchPostgres? _scratch;
+
+        internal DateTime End { get; private set; }
+
+        internal async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
+        {
+            if (_scratch is null)
+            {
+                var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+                try
+                {
+                    End = LiveClock.AnchoredEnd();
+                    await using var plant = await PlantAsync(scratch, End, ct);
+                    _scratch = scratch;
+                }
+                catch
+                {
+                    await scratch.DisposeAsync();
+                    throw;
+                }
+            }
+
+            var c = new NpgsqlConnection(_scratch.ConnectionString);
+            await c.OpenAsync(ct);
+            return c;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_scratch is not null)
+            {
+                await _scratch.DisposeAsync();
+            }
+        }
+    }
 
     private static async Task ExecAsync(NpgsqlConnection c, string sql, CancellationToken ct, params object[] parameters)
     {
@@ -161,9 +200,8 @@ FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.A
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string to run the live I/O baseline test.");
         var ct = TestContext.Current.CancellationToken;
-        var end = LiveClock.AnchoredEnd();
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var c = await PlantAsync(scratch, end, ct);
+        await using var c = await planted.OpenAsync(ct);
+        var end = planted.End;
 
         var (shipped, old) = Statements(metric);
         var parameters = Parameters(end);
@@ -220,9 +258,8 @@ FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.A
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string to run the live I/O baseline test.");
         var ct = TestContext.Current.CancellationToken;
-        var end = LiveClock.AnchoredEnd();
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var c = await PlantAsync(scratch, end, ct);
+        await using var c = await planted.OpenAsync(ct);
+        var end = planted.End;
 
         /* The server's stock setting, so a plant of this size spills as a busy server's 30 days do. */
         await ExecAsync(c, "SET work_mem = '4MB'", ct);

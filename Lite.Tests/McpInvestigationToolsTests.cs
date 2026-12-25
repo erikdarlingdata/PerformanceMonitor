@@ -43,7 +43,7 @@ public sealed class McpInvestigationToolsTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "McpInvestigationToolsTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbInvestigationStore(_db, lockBudget: DuckDbInvestigationStoreTests.TestLockBudget);
         _servers = new ServerManager(_tempDir);
     }

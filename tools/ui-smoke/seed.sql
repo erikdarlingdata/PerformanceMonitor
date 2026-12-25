@@ -659,9 +659,12 @@ CROSS JOIN LATERAL generate_series(0, e.times - 1) AS k
 CROSS JOIN LATERAL (SELECT :'anchor'::timestamp - make_interval(mins => 3 + e.n + k * e.step) AS at) AS t;
 
 -- Patroni (#12875): one cluster (a leader, a lagging replica, a replica that failed to start) and three promotions.
+-- The panels show only for a server with an address. Nothing reads this one: the collectors need the connection, and ui-pg never has one.
+UPDATE config.config_monitored_servers SET patroni_urls = 'http://127.0.0.1:1' WHERE server_id = :pgid;
+
 INSERT INTO collect.pg_patroni_cluster (collection_id, collection_time, server_id, server_name, row_kind, scope, patroni_version, paused,
-    member_name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes)
-SELECT 43000000 + m.n, :'anchor'::timestamp, :pgid, :'pgname', 'member', 'ui-cluster', '4.0.4', FALSE,
+    system_identifier, member_name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes)
+SELECT 43000000 + m.n, :'anchor'::timestamp, :pgid, :'pgname', 'member', 'ui-cluster', '4.0.4', FALSE, '7300000000000000001',
        m.name, m.role, m.state, m.timeline, m.lag, m.lag, m.lag
 FROM (VALUES (1, 'pg-node-1', 'leader', 'running', 4, NULL::bigint), (2, 'pg-node-2', 'replica', 'streaming', 4, 12582912),
     (3, 'pg-node-3', 'replica', 'start failed', NULL, NULL)) AS m(n, name, role, state, timeline, lag);

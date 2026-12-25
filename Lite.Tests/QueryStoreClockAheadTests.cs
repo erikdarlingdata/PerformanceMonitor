@@ -17,6 +17,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -44,7 +45,7 @@ public sealed class QueryStoreClockAheadTests : IDisposable
     {
         Directory.CreateDirectory(_tempDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "clock.duckdb"));
-        _duckDb.InitializeAsync().GetAwaiter().GetResult();
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _service = new LocalDataService(_duckDb);
         _serverManager = new ServerManager(_tempDir);
         foreach (var name in new[] { Skewed, Straight })

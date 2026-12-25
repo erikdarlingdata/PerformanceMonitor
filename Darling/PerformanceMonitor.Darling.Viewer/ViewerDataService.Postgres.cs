@@ -121,8 +121,8 @@ public sealed partial class ViewerDataService
         public long RowsCollected { get; init; }
         public string Explanation { get; init; } = "";
 
-        /// <summary>Drives the grid's row highlight: true for a collector this engine can never run, which
-        /// is a fact to read rather than a fault to chase.</summary>
+        /// <summary>Drives the grid's row highlight: true for a collector this server does not run (its engine,
+        /// its version or a missing address), which is a fact to read rather than a fault to chase.</summary>
         public bool IsPermanentGap { get; init; }
 
         /// <summary>Drives the grid's row highlight for a collector that IS supposed to run and is not.</summary>
@@ -183,7 +183,8 @@ public sealed partial class ViewerDataService
         IReadOnlyList<PostgresCollectorLogFacts> logFacts,
         IReadOnlyCollection<string>? extensionsNotOffered = null,
         bool? postgresIsInRecovery = null,
-        IReadOnlyCollection<string>? rdsEndpointRan = null)
+        IReadOnlyCollection<string>? rdsEndpointRan = null,
+        CollectorAddresses? addresses = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(postgresCollectors);
@@ -201,7 +202,8 @@ public sealed partial class ViewerDataService
                 postgresIsInRecovery: postgresIsInRecovery)
                 ?? RdsEndpointGap(server, definition.Name, rdsEndpointRan);
             /* #8918: a PostgreSQL 15 target has no pg_stat_io, so pg_io_stats never runs there. That is a gap, not a collector that should have run. */
-            var gap = engineGap ?? PostgresVersionGap(server, definition.Name);
+            var versionGap = engineGap is null ? PostgresVersionGap(server, definition.Name) : null;
+            var gap = engineGap ?? versionGap ?? CollectorAddresses.MissingMessage(server.DisplayName, server.EngineKind, definition.Name, addresses);
 
             byName.TryGetValue(definition.Name, out var facts);
 
@@ -209,7 +211,7 @@ public sealed partial class ViewerDataService
             var isFault = false;
             if (gap is not null)
             {
-                status = engineGap is not null ? "Not collected on this engine" : "Not collected on this version";
+                status = engineGap is not null ? "Not collected on this engine" : versionGap is not null ? "Not collected on this version" : "No address set";
             }
             else if (facts is null)
             {
@@ -760,21 +762,28 @@ LIMIT 1";
         return byServer.TryGetValue(serverId, out var names) ? names : null;
     }
 
-    /// <summary>The stored PostgreSQL role (<c>servers.is_in_recovery</c>, V366, #12027) of one server: true on a read replica. Null for a server no connect has reported a role for, a missing row, and a failed read, none of which makes a claim.</summary>
-    public async Task<bool?> GetPostgresIsInRecoveryAsync(int serverId, CancellationToken cancellationToken = default)
+    /// <summary>The stored PostgreSQL role (<c>servers.is_in_recovery</c>, V366, #12027) and addresses (#12875) of one server. The role is true on a read replica, and null for a server no connect has reported a role for. A missing row and a failed read answer null for both, which makes no claim.</summary>
+    public async Task<(bool? IsInRecovery, CollectorAddresses? Addresses)> GetPostgresGateFactsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         try
         {
-            await using var command = _dataSource.CreateCommand("SELECT is_in_recovery FROM servers WHERE server_id = $1");
+            await using var command = _dataSource.CreateCommand(
+                "SELECT s.is_in_recovery, m.patroni_urls FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetBoolean(0) : null;
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return (null, null);
+            }
+
+            bool? inRecovery = reader.IsDBNull(0) ? null : reader.GetBoolean(0);
+            return (inRecovery, new CollectorAddresses(reader.IsDBNull(1) ? null : reader.GetString(1)));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("Collection Health", $"PostgreSQL role read failed: {ex.Message}");
-            return null;
+            return (null, null);
         }
     }
 
@@ -810,6 +819,11 @@ LIMIT 1";
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot?> GetPgInstanceClusterAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>How the run that stored a cluster snapshot ended (#13143), or null when no run is logged for it.</summary>
+    public Task<DarlingPgInstanceEventsReader.PgInstanceClusterRun?> GetPgInstanceClusterRunAsync(
+        int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, cancellationToken);
 
     /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per
@@ -850,7 +864,10 @@ LIMIT 1";
     /// <summary>What the Patroni panel shows (#12875).</summary>
     public sealed record PgPatroniPanelRead(
         DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run,
-        IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun);
+        IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun,
+        bool HistoryTruncated);
+
+    private const int PatroniPromotionsShown = 20;
 
     /// <summary>The newest Patroni snapshot, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
     public async Task<PgPatroniPanelRead?> GetPgPatroniAsync(
@@ -864,9 +881,10 @@ LIMIT 1";
         var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
         var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken);
         var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
-        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, 20, cancellationToken);
+        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, cancellationToken);
         await Task.WhenAll(snapshot, run, history, historyRun);
-        return new PgPatroniPanelRead(await snapshot, await run, await history, await historyRun);
+        var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
+        return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);
     }
 
     /// <summary>Whether a PgBouncer address is stored for the server, and the pools to show for the window (#12844).</summary>

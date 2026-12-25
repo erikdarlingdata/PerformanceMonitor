@@ -89,7 +89,16 @@ public sealed class ViewerPostgresPatroniTests
         var read = await viewer.GetPgPatroniAsync(serverId, ct);
 
         Assert.Equal(2, read!.Snapshot!.Members.Count);
-        Assert.Contains("HTTP 500", PgDisplay.PatroniHistoryNote(read.HistoryRun).Detail!, StringComparison.Ordinal);
+        Assert.Contains("HTTP 500", PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated).Detail!, StringComparison.Ordinal);
+        Assert.False(read.HistoryTruncated);
+
+        await DarlingMcpPgPatroniToolsLiveTests.StoreTimelinesAsync(connection, serverId, 21);
+        var cut = await viewer.GetPgPatroniAsync(serverId, ct);
+        Assert.Equal((20, 21L, true), (cut!.History.Count, cut.History[0].Timeline, cut.HistoryTruncated));
+        var older = PgDisplay.PatroniHistoryNote(null, true);
+        Assert.NotEqual("", older.Text);
+        Assert.Null(older.Detail);
+        Assert.Contains(older.Text, PgDisplay.PatroniHistoryNote(cut.HistoryRun, true).Text, StringComparison.Ordinal);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET patroni_urls = NULL WHERE server_id = $1", serverId);
         Assert.Null(await viewer.GetPgPatroniAsync(serverId, ct));

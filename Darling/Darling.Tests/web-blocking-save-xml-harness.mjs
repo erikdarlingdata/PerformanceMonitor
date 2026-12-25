@@ -8,6 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -89,17 +91,29 @@ globalThis.fetch = async (url) => {
 const rejections = [];
 process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.stack : e)));
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "blocking-save-xml-"));
+/* A download revokes its blob URL 10 seconds later. That timer must not keep the finished script alive. */
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...rest) => {
+  const t = realSetTimeout(fn, ms, ...rest);
+  if (ms >= 10000) t.unref();
+  return t;
+};
+
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "blocking-save-xml-"));
 let modules;
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = { util: await load("util.js"), tabs: await load(path.join("pages", "server-tabs.js")) };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 const data = (body) => ({ status: 200, body });
@@ -135,7 +149,7 @@ async function buildPanels(deadlocks, reports, bprExtra = {}, bprAnswer = null) 
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "blocking");
   const root = new FakeNode("main");
   modules.util.mount(root, tab.build("SRV1", { hours: 24, label: "last 24 hours" }).filter((n) => n && typeof n === "object"));
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   /* A time strip can carry the same heading as a grid below it. */
   const isStrip = (n) => all(n, "div").some((d) => (d.attrs.class || d.className || "").split(" ").includes("slicer-panel"));
   const find = (title) => root.children.find((n) => n.textContent.startsWith(title) && !isStrip(n)) || null;
@@ -192,7 +206,7 @@ if (scenario === "save") {
   out.loadButtons = load.length;
   const before = fetches.length;
   await load[0].listeners.click[0]();
-  for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(50);
   const fetched = fetches.slice(before).filter((f) => f.includes("get_blocked_process_xml"));
   out.loadFetches = fetched.length;
   out.loadUrl = fetched[0] || "";

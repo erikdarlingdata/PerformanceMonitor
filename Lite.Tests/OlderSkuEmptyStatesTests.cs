@@ -309,7 +309,7 @@ public sealed class OlderSkuEmptyStatesTests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "older-sku-test", DisplayName = "older-sku-test", IsEnabled = true };
             var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
             await SeedServerPropertiesAsync(duckDb, serverId, productVersion, engineEdition);

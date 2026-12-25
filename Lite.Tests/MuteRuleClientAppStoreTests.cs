@@ -42,7 +42,7 @@ public class MuteRuleClientAppStoreTests : IDisposable
     public async Task DuckDbMuteRuleStore_RoundTripsClientAppPattern_ThroughInsertUpdateAndClear()
     {
         using var initializer = new PerformanceMonitorLite.Database.DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var store = new DuckDbMuteRuleStore(initializer);
 
         var withApp = new MuteRule { Id = Guid.NewGuid().ToString(), ServerName = "srv", MetricName = "Client Timeouts", ClientAppPattern = "ssms" };

@@ -344,7 +344,7 @@ public sealed class AlertResolutionSettingsRungTests
     private async Task WithSeededScratchStoreAsync(Func<StoreConfigProvider, NpgsqlDataSource, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         _storeConnectionString = scratch.ConnectionString;
         await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
         {

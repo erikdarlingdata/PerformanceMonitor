@@ -1576,7 +1576,7 @@ public class CollectorHealthRow
     public string? AnyRegressionFinding =>
         RowsStored is not long stored ? null
         : RegressedFromProductive
-            ? CollectorHealthClassifier.FormatRegressedFromProductiveFinding(stored, LastNonSkipTime, CurrentStatus)
+            ? CollectorHealthClassifier.FormatRegressedFromProductiveFinding(stored, LastNonSkipTime, CurrentStatus, LastProductiveTime)
         : ProducedThenStopped
             ? CollectorHealthClassifier.FormatProducedThenStoppedFinding(stored, LastProductiveTime, TrailingZeroRowSuccessRuns)
         : null;

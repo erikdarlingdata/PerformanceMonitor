@@ -59,7 +59,7 @@ public sealed class SystemHealthEventsWriteByNameTests : IDisposable
     {
         var store = new DuckDbInitializer(Path.Combine(_tempDir, name + ".duckdb"));
         _stores.Add(store);
-        await store.InitializeAsync();
+        await store.InitializeFromTemplateAsync();
         return store;
     }
 

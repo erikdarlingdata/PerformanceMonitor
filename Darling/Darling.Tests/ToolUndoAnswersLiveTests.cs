@@ -36,7 +36,9 @@ public sealed class ToolUndoAnswersLiveTests
 {
     private static readonly DarlingMcpWritePolicy.Effective WritesArm = new(true, false);
 
-    private static async Task RunAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    private string _scratchConnectionString = string.Empty;
+
+    private async Task RunAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the tool undo answer live tests.");
@@ -59,6 +61,7 @@ public sealed class ToolUndoAnswersLiveTests
                 + "VALUES (7, 'srv-7', 'srv-7', TRUE, 15, now(), now())", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
+            _scratchConnectionString = builder.ConnectionString;
             await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
             await body(source, connection, ct);
             bodySucceeded = true;
@@ -191,6 +194,21 @@ public sealed class ToolUndoAnswersLiveTests
 
             Assert.Equal("updated", (string)Parse(await DarlingMcpAlertTools.UpdateAlertSettings(source, Text(arguments, "settings_json")!))["status"]!);
             Assert.Equal(before, await ScalarAsync(connection, read, ct));
+        });
+    }
+
+    /// <summary>#13139: the re-read after the commit never waits for the write's own connection: on a pool of one the answer has the new settings.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_UpdateAlertSettings_AnswersWithTheNewSettings()
+    {
+        await RunAsync(async (_, connection, ct) =>
+        {
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+
+            var updated = Parse(await DarlingMcpAlertTools.UpdateAlertSettings(one, "{\"cpu\":{\"threshold_percent\":77}}"));
+
+            Assert.Equal("updated", (string?)updated["status"]);
+            Assert.Equal(77, (int?)updated["settings"]?["cpu"]?["threshold_percent"]);
         });
     }
 

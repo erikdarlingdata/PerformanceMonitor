@@ -3475,9 +3475,14 @@ internal static class PgDisplay
         return string.Join(" ", lines);
     }
 
-    /// <summary>The line above the promotions grid, empty unless the newest history run failed. Its error is the tooltip.</summary>
-    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run) =>
-        run?.Failure is { } failure ? new("The newest read of the promotion history failed.", failure) : new("", null);
+    /// <summary>The line above the promotions grid: the newest history run failed (its error is the tooltip), older promotions are not listed, or both. Empty for neither.</summary>
+    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run, bool truncated)
+    {
+        var older = truncated ? "Older promotions are not shown." : "";
+        return run?.Failure is { } failure
+            ? new($"The newest read of the promotion history failed. {older}".TrimEnd(), failure)
+            : new(older, null);
+    }
 
     /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>
     internal sealed class AutovacuumWorkerRow

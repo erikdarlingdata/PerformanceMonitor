@@ -1451,6 +1451,11 @@ public sealed partial class ViewerDataService
     /// </summary>
     public Task<DateTime?> GetQueryStoreWindowFloorAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+        => GetQueryStoreWindowFloorAsync(held: null, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>The floor read on <paramref name="held"/>, the caller's open connection, or on one of its own when that is null (#13136).</summary>
+    private Task<DateTime?> GetQueryStoreWindowFloorAsync(
+        Npgsql.NpgsqlConnection? held, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         /* #4966: a window no longer than the truncation slack can never get a coverage note, so the probe starts no query for it, as
            DataWindowFloor.GetForServerAsync's does not (GetQueryStatsWindowFloorAsync says why). The skip is here, in the viewer's
@@ -1460,8 +1465,11 @@ public sealed partial class ViewerDataService
             return Task.FromResult<DateTime?>(null);
         }
 
-        return RawWindowFloor.GetAsync(_dataSource, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return held is null
+            ? RawWindowFloor.GetAsync(_dataSource, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
+            : RawWindowFloor.GetAsync(held, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
     }
 
     /// <summary>
@@ -1469,7 +1477,10 @@ public sealed partial class ViewerDataService
     /// reaches the window's start or holds none of it. A window that starts within raw's retention asks nothing. A failed probe is logged and
     /// answers null, because it only words a note about rows that raw can still answer.
     /// </summary>
-    private async Task<DateTime?> QueryStoreRawStartInsideAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    /// <param name="held">The connection the caller holds and reads on next, or null when it holds none (#13136). A probe that broke it opens it
+    /// again, and throws its own error when that fails.</param>
+    private async Task<DateTime?> QueryStoreRawStartInsideAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken, Npgsql.NpgsqlConnection? held = null)
     {
         if (!QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc))
         {
@@ -1478,7 +1489,7 @@ public sealed partial class ViewerDataService
 
         try
         {
-            return await GetQueryStoreWindowFloorAsync(serverId, startUtc, endUtc, ViewerReadScope.Effective(cancellationToken)) is { } floor
+            return await GetQueryStoreWindowFloorAsync(held, serverId, startUtc, endUtc, ViewerReadScope.Effective(cancellationToken)) is { } floor
                 && RawWindowFloor.IsTruncated(floor, startUtc)
                     ? floor
                     : null;
@@ -1486,6 +1497,11 @@ public sealed partial class ViewerDataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("QueryStore", $"The probe for where raw Query Store rows start failed: {ex.Message}");
+            if (held is not null && !await TimescaleSupport.ReopenBrokenConnectionAsync(held, logger: null, ViewerReadScope.Effective(cancellationToken)))
+            {
+                throw;
+            }
+
             return null;
         }
     }
@@ -1821,6 +1837,8 @@ public sealed partial class ViewerDataService
         Action<DateTime>? rawStartsAt,
         CancellationToken cancellationToken)
     {
+        /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
+        _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; the tail's text test stays for the
            marker texts of a store the backfill has not reached. */
@@ -1837,7 +1855,7 @@ public sealed partial class ViewerDataService
 
         if (rawStartsAt is not null
             && await QueryStoreRawStartInsideAsync(
-                serverId, currentStart < baselineStart ? currentStart : baselineStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken) is { } rawStart)
+                serverId, currentStart < baselineStart ? currentStart : baselineStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken, connection) is { } rawStart)
         {
             rawStartsAt(rawStart);
         }

@@ -15,6 +15,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -44,7 +45,7 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "PageLatchTool_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "tool.duckdb"));
-        _duckDb.InitializeAsync().GetAwaiter().GetResult();
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _service = new LocalDataService(_duckDb);
         _serverManager = new ServerManager(_tempDir);
         var server = new ServerConnection { ServerName = ServerName, DisplayName = ServerName };

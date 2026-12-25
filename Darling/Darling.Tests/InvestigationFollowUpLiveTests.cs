@@ -146,6 +146,41 @@ public sealed class InvestigationFollowUpLiveTests
         });
     }
 
+    /// <summary>#13139: the sweep reads a force check's numbers while it holds no connection: on a pool of one the check opens, with the
+    /// numbers and the server's name in its evidence.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_ADueForceCheckOpens_WithItsEvidence()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            await using (var journal = new NpgsqlCommand(@"
+WITH called AS (
+    INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+    VALUES ($1, $2, 7, 'action_called', 'agent:agent-a',
+            '{""kind"":""plan_force"",""target"":{""database"":""Sales"",""id"":""9""},""before"":{""database"":""Sales"",""query_id"":""5"",""plan_id"":""9""}}'::jsonb)
+    RETURNING journal_id)
+INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+SELECT $1, $2, 7, 'action_done', 'agent:agent-a', jsonb_build_object('called_id', journal_id) FROM called", connection))
+            {
+                journal.Parameters.AddWithValue(_now.AddMinutes(-90));
+                journal.Parameters.AddWithValue(placed.Id);
+                await journal.ExecuteNonQueryAsync(ct);
+            }
+
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            Assert.Equal(1, (await new InvestigationRequestStore(one, 30, () => _now).SweepAsync(ct)).FollowUps);
+
+            Assert.Equal("srv-7|5|not_captured", await ScalarAsync(connection, @"
+SELECT concat_ws('|', e.content->'force'->>'server_name', e.content->'force'->>'query_id', e.content->>'state')
+FROM config.investigation_requests AS r
+JOIN config.investigation_evidence AS e ON e.request_id = r.request_id AND e.section = 'plan_force_check'
+WHERE r.force_check_of IS NOT NULL", ct));
+        });
+    }
+
+    private string _scratchConnectionString = string.Empty;
+
     private async Task RunAsync(Func<InvestigationRequestStore, NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {
         var baseConnectionString = ConnectionString;
@@ -154,6 +189,7 @@ public sealed class InvestigationFollowUpLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        _scratchConnectionString = scratch.ConnectionString;
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

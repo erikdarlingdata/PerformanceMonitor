@@ -96,9 +96,28 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
         });
     }
 
+    /// <summary>#13142: the loop holds the pool's only connection, so each database's oversized plan is recorded on that one.</summary>
+    [Fact]
+    public async Task AzureLoop_WithOneStoreConnection_RecordsEachDatabasesOversizedPlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13142 Azure loop test.");
+        var token = TestContext.Current.CancellationToken;
+
+        await RunTwoDatabasePassAsync(failPlanQueryOn: null, async (result, _, source) =>
+        {
+            Assert.Equal(2, result.Rows);
+            await using var read = source.CreateCommand(
+                "SELECT string_agg(database_name, ',' ORDER BY database_name) FROM collect.oversized_plan_backlog WHERE server_id = $1");
+            read.Parameters.AddWithValue(LiveServerId);
+            Assert.Equal("alpha,zeta", await read.ExecuteScalarAsync(token) as string);
+        }, oversizedPlans: true, oneStoreConnection: true);
+    }
+
     private static async Task RunTwoDatabasePassAsync(
         string? failPlanQueryOn,
-        Func<CollectorRunResult, FakeTargetProvider, NpgsqlDataSource, Task> assertions)
+        Func<CollectorRunResult, FakeTargetProvider, NpgsqlDataSource, Task> assertions,
+        bool oversizedPlans = false,
+        bool oneStoreConnection = false)
     {
         var token = TestContext.Current.CancellationToken;
 
@@ -109,13 +128,15 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
             await PgMigrations.MigrateAsync(migrate, token);
         }
 
-        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var source = NpgsqlDataSource.Create(oneStoreConnection
+            ? new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString
+            : scratch.ConnectionString);
         /* compressPlanContent off: the plan lands as readable text in query_plan_xml, which is what the assertion reads. */
         var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator(), compressPlanContent: () => false)
         {
             AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { Alpha, Zeta }),
         };
-        var provider = new FakeTargetProvider(failPlanQueryOn);
+        var provider = new FakeTargetProvider(failPlanQueryOn, oversizedPlans);
         runner.TargetProviderOverrideForTests = _ => provider;
 
         var server = new ServerRuntime
@@ -169,17 +190,26 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
         return table;
     }
 
-    private static DataTable PlanRows()
+    private static DataTable PlanRows(bool oversized)
     {
         var table = new DataTable();
         table.Columns.Add("ord", typeof(int));
         table.Columns.Add("query_plan_xml", typeof(string));
         table.Columns.Add("query_plan_xml_bytes", typeof(long));
-        table.Rows.Add(0, PlanXml, (long)PlanXml.Length);
+        if (oversized)
+        {
+            /* A plan over the capture cap ships its size and no text. */
+            table.Rows.Add(0, DBNull.Value, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes + 1L);
+        }
+        else
+        {
+            table.Rows.Add(0, PlanXml, (long)PlanXml.Length);
+        }
+
         return table;
     }
 
-    private sealed class FakeTargetProvider(string? failPlanQueryOn) : ITargetProvider
+    private sealed class FakeTargetProvider(string? failPlanQueryOn, bool oversizedPlans) : ITargetProvider
     {
         public List<string> PlanQueriesAskedOf { get; } = new();
 
@@ -209,7 +239,7 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
                     throw new InvalidOperationException("injected plan query failure for " + database);
                 }
 
-                return PlanRows().CreateDataReader();
+                return PlanRows(oversizedPlans).CreateDataReader();
             }
 
             Assert.Contains("FROM sys.dm_exec_procedure_stats", text, StringComparison.Ordinal);

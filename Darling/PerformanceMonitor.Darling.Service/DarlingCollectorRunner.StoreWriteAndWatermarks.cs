@@ -169,7 +169,7 @@ public sealed partial class DarlingCollectorRunner
            a fan-out's batches (#2819), and a transport fault breaks it, so later batches would throw faults that carry no phase
            stamp and decline. Deciding on the connection's state keeps them out of that question. plan_correction matters here: it
            enumerates on every non-Azure target and declares no WatermarkColumn, so it fans out and cannot re-read a lost sample.
-           A faulted cycle's remaining batches hold two store connections at a time on that server. */
+           The server holds two store connections only while the caller's is still open, which a timed out command can leave it. */
         StoreWriteOutcome outcome;
         /* #9549: a store write that stalls is harm the Store Checkpointer Pressure self-alert looks for inside a checkpoint
            sync. Two shapes: one that ends in a transport fault (the store did not answer it), whether or not the
@@ -225,7 +225,7 @@ public sealed partial class DarlingCollectorRunner
         /* #3392: record the over-cap plans this batch saw. AFTER the rows are stored, deliberately — a write
            that threw never reaches here, so the backlog cannot end up claiming a sighting for a cycle whose
            rows were lost. */
-        await RecordOversizedPlanSightingsAsync(definition, rows, server, collectionTime, cancellationToken);
+        await RecordOversizedPlanSightingsAsync(pgConnection, definition, rows, server, collectionTime, cancellationToken);
 
         /* #5985: the query keys and callers this batch saw, for the tag map. Same placement and reason as above. */
         await RecordQueryTagSightingsAsync(definition, rows, server, cancellationToken);
@@ -385,6 +385,7 @@ public sealed partial class DarlingCollectorRunner
     /// is failure-isolated in <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>, so it never fails a cycle.
     /// </summary>
     private async Task RecordOversizedPlanSightingsAsync<TRow>(
+        NpgsqlConnection pgConnection,
         ICollectorDefinition<TRow> definition,
         List<TRow> rows,
         ServerRuntime server,
@@ -407,7 +408,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         await OversizedPlanBacklogIntake.RecordAsync(
-            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken);
+            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken, pgConnection);
     }
 
     /// <summary>

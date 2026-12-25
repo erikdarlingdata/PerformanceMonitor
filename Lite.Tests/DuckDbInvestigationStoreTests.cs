@@ -54,7 +54,7 @@ public sealed class DuckDbInvestigationStoreTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "DuckDbInvestigationStoreTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbInvestigationStore(_db, () => _now, TestLockBudget);
     }
 

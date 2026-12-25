@@ -238,7 +238,7 @@ public partial class ViewerServerTab
         }
 
         /* #12033: the stored role, read with each PostgreSQL tab load because a failover moves it, so a read replica's writer-only panels say so. */
-        _postgresIsInRecovery = await Timed(timer, "PostgreSQL role read", ReadPostgresRoleAsync());
+        (_postgresIsInRecovery, _collectorAddresses) = await Timed(timer, "PostgreSQL role read", ReadPostgresGateFactsAsync());
 
         /* #12296: a stock-kind server is self-hosted or RDS and only the collectors' run record says which, so the Aurora or RDS only collectors are read
            with each tab load. A failed read leaves it null, which makes no claim. */
@@ -340,7 +340,7 @@ public partial class ViewerServerTab
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan, _collectorAddresses);
     }
 
     private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
@@ -993,10 +993,11 @@ public partial class ViewerServerTab
             var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
             ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
 
-            ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", signalRows.Count,
+            ShowNote(PgInstanceSignalsNote, await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
                 "No CloudWatch signal was stored in this window.",
                 "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
-                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run."),
+                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run.",
+                startUtc, endUtc, timer, setupInText: true),
                 signalRows.Count == 0
                     ? string.Empty
                     : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
@@ -1014,15 +1015,21 @@ public partial class ViewerServerTab
         var clusterRows = cluster is null ? new List<PgDisplay.InstanceClusterRow>() : PgDisplay.InstanceClusterRows(cluster);
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
-        ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", clusterRows.Count,
+        /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, timer) : null;
+
+        ShowNote(PgInstanceClusterNote, await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
             "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
             + "rds:DescribeDBClusters and rds:DescribePendingMaintenanceActions, so a window shorter than its schedule, or a role without those "
-            + "grants, reads the same way. The Overview tab shows the collector's last run."),
+            + "grants, reads the same way. The Overview tab shows the collector's last run.",
+            startUtc, endUtc, timer, setupInText: true),
             clusterRows.Count == 0
                 ? string.Empty
                 : $"  The latest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
-                  + $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}.");
+                  + (notRead is null
+                      ? $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}."
+                      : $"{CountText.Plural(cluster.Members.Count, "member")}, and {notRead}"));
     }
 
     /// <summary>
@@ -2108,7 +2115,7 @@ public partial class ViewerServerTab
             var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun);
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated);
             ShowNote(PgPatroniPromotionsNote, historyNote);
             PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;

@@ -1,14 +1,17 @@
 /* #12975: runs the shipped app.js (the real router and the real editors) against a scripted service, a stand-in DOM and a history
    that keeps entries the way a browser does. Prints what one scenario saw as one line of JSON. WebUnsavedEditsBehaviourTests
    starts it as
-       node web-unsaved-edits-harness.mjs <path to wwwroot/js> <view|notebook|rule|settings|daily|protection|states|schedules|servers> <scenario>
+       node web-unsaved-edits-harness.mjs <path to wwwroot/js> <view|notebook|rule|settings|daily|protection|states|schedules|servers>:<scenario>
    The js tree is copied into a scratch folder first (#5279). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
-const [jsDir, kind, scenario] = process.argv.slice(2);
+const [jsDir, job] = process.argv.slice(-2);
+const [kind, scenario] = job.split(":");
 let body = null;
 
 class FakeNode {
@@ -187,7 +190,7 @@ process.on("unhandledRejection", (e) => { if (process.env.HARNESS_DEBUG) console
 globalThis.setInterval = () => 0;
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(60); };
 const button = (text) => all(main).find((n) => n.tag === "button" && n.textContent === text);
 const press = async (text) => { const b = button(text); if (!b) throw new Error("no button " + text + " in: " + main.textContent.slice(0, 400)); b.fire("click"); await flush(); };
 const box = () => all(main).find((n) => ADMIN ? ADMIN.box(n) : n.tag === "input" && /^(View|Notebook|Rule) name$/.test(n.attrs["aria-label"] || ""));
@@ -207,13 +210,17 @@ const seen = () => ({ asked: asked(), hash: location.hash, typed: box() ? box().
 /* Closing or reloading the tab: true when the page asks the browser to confirm. */
 const tabAsks = () => { let stopped = false; if (window.onbeforeunload) window.onbeforeunload({ preventDefault() { stopped = true; } }); return stopped; };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "web-unsaved-edits-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "web-unsaved-edits-"));
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   await import(pathToFileURL(path.join(scratch, "app.js")).href);
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 await flush();
 await openEditor();

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -316,7 +317,7 @@ out.quietStripGaps = {
    in server-tabs.js, a dropped `bucketed: true` in stripOf, or a rankedSlicer that stops passing the rows' times would pass them all. Here the Queries tab
    is built from SERVER_TABS and every read it makes is answered with the quiet server's reply (a 256 minute hole), so the line runs are those of the
    charts and strips the page really draws. */
-const flush = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(40); };
 const allNodes = (n, o = []) => { o.push(n); n.children.forEach((c) => allNodes(c, o)); return o; };
 const quietRows = quietServer.map((m, i) => ({ time: iso(T0 + m * MIN), value: 5 + (i % 3), execution_count: 60, executions_per_second: 1 + (i % 3) }));
 globalThis.fetch = async (url) => {

@@ -37,6 +37,9 @@ public sealed class RdsControlPlaneUnavailableException : Exception
     /// <summary>The IAM actions the refused read needs, as AWS names them.</summary>
     public IReadOnlyList<string> RequiredActions { get; }
 
+    /// <summary>How many rows the run stored before this was raised. The worker logs it as the run's row count (#13143).</summary>
+    public int RowsStored { get; set; }
+
     /// <summary>
     /// The stored sentence for a refused control-plane read: the AWS text, the exact actions the monitoring host's role needs,
     /// and that nothing was read, so a quiet timeline is not read as a quiet instance.

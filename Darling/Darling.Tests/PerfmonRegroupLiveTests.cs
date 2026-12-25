@@ -369,7 +369,7 @@ public sealed class PerfmonRegroupLiveTests
         await ExecAsync(connection, $"SELECT decompress_chunk('{chunk.Name}')", ct);
         await using var holder = await HoldLockAsync(scratch.ConnectionString, chunk.Name, ct);
         var logger = new CapturingTestLogger();
-        Assert.Equal(TimescaleSupport.PerfmonRegroupChunkResult.LeftUncompressed, await TimescaleSupport.CompressRegroupedChunkAsync(connection, logger, chunk.Name, 3, TimeSpan.Zero, ct));
+        Assert.Equal(TimescaleSupport.PerfmonRegroupChunkResult.LeftUncompressed, await TimescaleSupport.CompressRegroupedChunkAsync(connection, logger, chunk.Name, 3, TimeSpan.Zero, ct, lockTimeoutOverride: "300ms"));
         await holder.ReleaseAsync(ct);
 
         Assert.Equal(3, logger.Lines.Count(line => line.Contains("not changed this pass", StringComparison.Ordinal)));

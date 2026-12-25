@@ -1364,7 +1364,12 @@ internal static class DarlingTrendReader
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
     {
         var points = await QueryStoreTrendHourlyRead.TryReadAsync(postgres, serverId, startUtc, endUtc, databases, McpCommandDeadlines.ReadSeconds,
-            ex => ReadScope.NoteFallback(ReadFallback.FallbackRaw, "#13117 Query Store duration trend interval totals read", ex), cancellationToken);
+            ex =>
+            {
+                /* The resolved route is the hourly rollup or raw, so the line names neither. */
+                ReadScope.Note(ReadFallback.FallbackRaw);
+                ReadScope.Warn("#13117 Query Store duration trend: the interval totals read failed, so the older route answers", ex);
+            }, cancellationToken);
         return points?.Select(p => new QueryDurationTrendPoint(p.IntervalStartUtc, p.DurationMsPerSecond, p.Executions, p.ExecutionsPerSecond)
         {
             UnratedCollections = p.DurationMsPerSecond is null ? 1 : 0,

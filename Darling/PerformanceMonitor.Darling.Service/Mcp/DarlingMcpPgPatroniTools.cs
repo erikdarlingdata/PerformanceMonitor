@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgPatroniTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_patroni"), Description("Gets the newest Patroni cluster state of a self-hosted PostgreSQL server: leader, members with role, state, timeline and lag, whether failover is paused, and the timeline history (promotions, newest first). stale is true when the snapshot is over 5 minutes old, and last_error says why the newest read failed. A server with no Patroni address is not_collected. An address that is not Patroni, or belongs to another cluster, is a precondition. Aurora and RDS are not_collected. <<GUIDE>> Reads what Patroni's REST API reported, not a time window: the newest stored cluster snapshot (scope, patroni_version, paused, collected_at) with one entry per member in members (name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes; null means Patroni did not know it, not zero). leader is the member whose role is leader, standby_leader or promoted, or null when none has it. promotions is the stored timeline history, highest timeline first: timeline, lsn, reason, event_time (UTC) and new_leader. The cluster is read every minute and the history every 5 minutes. When the newest run did not succeed, last_error carries its text, which names an address by its place in the list (address 1) and never by host. history_error is the same for the newest history run, and while it is set promotions can be missing or old. An older snapshot then still answers, with stale true once it is over 5 minutes old. With no snapshot, a run that did not answer is unavailable and a setup fault is a precondition.")]
+    [McpServerTool(Name = "get_pg_patroni"), Description("Gets the newest Patroni cluster state of a self-hosted PostgreSQL server: leader, members with role, state, timeline and lag, whether failover is paused, and the timeline history (promotions, newest first). stale is true when the snapshot is over 5 minutes old, and last_error says why the newest read failed. A server with no Patroni address is not_collected. An address that is not Patroni, or belongs to another cluster, is a precondition. Aurora and RDS are not_collected. <<GUIDE>> Reads what Patroni's REST API reported, not a time window: the newest stored cluster snapshot (scope, patroni_version, paused, collected_at) with one entry per member in members (name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes; null means Patroni did not know it, not zero). leader is the member whose role is leader, standby_leader or promoted, or null when none has it. promotions is the stored timeline history, highest timeline first: timeline, lsn, reason, event_time (UTC) and new_leader. promotions_truncated is true when older ones exist past limit. The cluster is read every minute and the history every 5 minutes. When the newest run did not succeed, last_error carries its text, which names an address by its place in the list (address 1) and never by host. history_error is the same for the newest history run, and while it is set promotions can be missing or old. An older snapshot then still answers, with stale true once it is over 5 minutes old. With no snapshot, a run that did not answer is unavailable and a setup fault is a precondition.")]
     public static async Task<string> GetPgPatroni(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -81,7 +81,8 @@ public sealed class DarlingMcpPgPatroniTools
                     lastError ?? $"No Patroni snapshot is stored for {resolved.DisplayName} yet.");
             }
 
-            var history = await DarlingPgPatroniReader.GetHistoryAsync(postgres, resolved.ServerId, limit, cancellationToken);
+            var history = await DarlingPgPatroniReader.GetHistoryAsync(postgres, resolved.ServerId, limit + 1, cancellationToken);
+            var (promotions, promotionsTruncated) = McpHelpers.BoundPage(history, limit);
             var historyRun = await DarlingPgPatroniReader.GetNewestRunAsync(
                 postgres, resolved.ServerId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
             var leader = snapshot.Members.FirstOrDefault(m => m.Role is "leader" or "standby_leader" or "promoted");
@@ -107,7 +108,7 @@ public sealed class DarlingMcpPgPatroniTools
                     receive_lag_bytes = m.ReceiveLagBytes,
                     replay_lag_bytes = m.ReplayLagBytes,
                 }),
-                promotions = history.Select(h => new
+                promotions = promotions.Select(h => new
                 {
                     timeline = h.Timeline,
                     lsn = h.Lsn,
@@ -115,6 +116,7 @@ public sealed class DarlingMcpPgPatroniTools
                     event_time = h.EventTimeUtc is { } at ? McpHelpers.FormatUtcInstant(at) : null,
                     new_leader = h.NewLeader,
                 }),
+                promotions_truncated = promotionsTruncated,
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

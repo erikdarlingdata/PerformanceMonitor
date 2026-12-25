@@ -8,6 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -77,17 +79,21 @@ globalThis.fetch = async (url) => {
 const rejections = [];
 process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.stack : e)));
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "deadlock-processes-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "deadlock-processes-"));
 let modules;
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = { util: await load("util.js"), tabs: await load(path.join("pages", "server-tabs.js")) };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 const data = (body) => ({ status: 200, body });
@@ -146,7 +152,7 @@ async function buildPanel(body) {
   const nodes = tab.build("SRV1", { hours: 24, label: "last 24 hours" }).filter((n) => n && typeof n === "object");
   const root = new FakeNode("main");
   modules.util.mount(root, nodes);
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   const panel = root.children.find((n) => n.textContent.startsWith("Deadlock Graphs")) || null;
   return panel;
 }
@@ -189,7 +195,7 @@ if (scenario === "closed") {
   answer = (url) => (tool(url) === "get_deadlock_detail" ? data(bodies.two) : data({}));
   const root = new FakeNode("main");
   modules.util.mount(root, tab.build("SRV2", { hours: 24, label: "x" }).filter((n) => n && typeof n === "object"));
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   out.otherServerOpen = state(root.children.find((n) => n.textContent.startsWith("Deadlock Graphs"))).open;
 } else if (scenario === "noprocesses") {
   const panel = await buildPanel(bodies.noprocesses);

@@ -31,11 +31,19 @@ namespace Darling.Tests;
 /// registered server that pairs with the entry and connects the same way, and never lets one failing row stop the next. These tests start the store the way the service does
 /// (<see cref="StoreConfigProvider.SeedIfEmptyAsync"/>), restart it with a changed file, and read the registry row back.
 /// </summary>
-public sealed class RemediationLoginSyncTests
+public sealed class RemediationLoginSyncTests(SharedScratchStore store) : IClassFixture<SharedScratchStore>
 {
     private const string FirstReference = "env:ALPHA_REMEDIATION_PASSWORD_6262";
     private const string SecondReference = "file:/run/secrets/alpha-remediation-6262";
     private const string ThirdReference = "env:BRAVO_REMEDIATION_PASSWORD_6262";
+
+    private async Task<NpgsqlDataSource> OpenAsync(CancellationToken ct)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live login sync tests.");
+        var connectionString = await store.ResetAsync(baseConnectionString!, ct);
+        return NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
+    }
 
     private static string Json(params object[] servers) => JsonSerializer.Serialize(new { servers });
 
@@ -52,6 +60,13 @@ public sealed class RemediationLoginSyncTests
             entry["remediationEncryptedPassword"] = secret;
         }
 
+        return entry;
+    }
+
+    /// <summary>The entry on a host that refuses at once: validation connects to each server, and a name that does not resolve costs the whole timeout.</summary>
+    private static object AtOnce(object entry)
+    {
+        ((Dictionary<string, object>)entry)["host"] = "127.0.0.1," + FastFailingStore.Port;
         return entry;
     }
 
@@ -72,9 +87,7 @@ public sealed class RemediationLoginSyncTests
     public async Task ARestartWithAChangedFile_SetsAndReplacesTheLogin_NeverClearsOne_AndLeavesOtherServersAlone()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         /* First start: alpha has no login, bravo has one, charlie has one. */
@@ -134,9 +147,7 @@ public sealed class RemediationLoginSyncTests
     public async Task OneKeyAlone_LeavesTheLoginAsItIs_AndTheLogSaysSo()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         await new StoreConfigProvider(owner, logger).SeedIfEmptyAsync(
@@ -243,9 +254,7 @@ public sealed class RemediationLoginSyncTests
     public async Task HypotheticalIndexLogin_FollowsTheFileWhenBothKeysArePresent_AndIsNeverClearedOrHalfWritten()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         /* First start: alpha has none, bravo and charlie have a login, delta and echo have none. */
@@ -333,9 +342,7 @@ public sealed class RemediationLoginSyncTests
     public async Task AFailingSync_LogsTheErrorTypeAndSqlState_AndNoSecretReferenceOrLogin()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         await new StoreConfigProvider(owner, logger).SeedIfEmptyAsync(
@@ -411,9 +418,7 @@ public sealed class RemediationLoginSyncTests
     public async Task ARowWhoseHostChanged_IsNotArmed_ByTheNextStart()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         await new StoreConfigProvider(owner, logger).SeedIfEmptyAsync(DarlingConfig.Parse(Json(Entry("alpha-sql-01"))), ct);
@@ -444,9 +449,7 @@ public sealed class RemediationLoginSyncTests
     public async Task AServerRemovedAndReAddedAtAnotherHost_IsNotArmed()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         await new StoreConfigProvider(owner, logger).SeedIfEmptyAsync(DarlingConfig.Parse(Json(Entry("alpha-sql-01"))), ct);
@@ -467,9 +470,7 @@ public sealed class RemediationLoginSyncTests
     public async Task ARowEditedBetweenTheReadAndTheWrite_IsNotOverwritten()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
         var provider = new StoreConfigProvider(owner, logger);
 
@@ -503,9 +504,7 @@ public sealed class RemediationLoginSyncTests
     public async Task AHostMovedWithoutBumpingModifiedAt_WhileTheWriteWaitsOnTheRowLock_IsNotArmed()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
         var provider = new StoreConfigProvider(owner, logger);
 
@@ -579,9 +578,7 @@ public sealed class RemediationLoginSyncTests
     public async Task AFailingRow_DoesNotStopTheNextServer()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratchStore, owner, _) = await ServerAddViewerRoleLiveTests.OpenAsync(ct);
-        await using var scratchHolder = scratchStore;
-        await using var ownerHolder = owner;
+        await using var owner = await OpenAsync(ct);
         var logger = new CapturingLogger();
 
         await new StoreConfigProvider(owner, logger).SeedIfEmptyAsync(
@@ -620,18 +617,14 @@ public sealed class RemediationLoginSyncTests
         try
         {
             var configPath = Path.Combine(root.FullName, "darling.json");
-            var closedPort = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            closedPort.Start();
-            var port = ((System.Net.IPEndPoint)closedPort.LocalEndpoint).Port;
-            closedPort.Stop();
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(new
             {
-                postgres = new { connectionString = $"Host=127.0.0.1;Port={port};Username=darling;Database=darlingtest;Timeout=2" },
+                postgres = new { connectionString = $"{FastFailingStore.Endpoint};Username=darling;Database=darlingtest;Timeout=2" },
                 servers = new object[]
                 {
-                    Entry("alpha-sql-01", "alpha_fix", blob),
-                    Entry("bravo-sql-01", "bravo_fix", FirstReference),
-                    Entry("charlie-sql-01", "charlie_fix"),
+                    AtOnce(Entry("alpha-sql-01", "alpha_fix", blob)),
+                    AtOnce(Entry("bravo-sql-01", "bravo_fix", FirstReference)),
+                    AtOnce(Entry("charlie-sql-01", "charlie_fix")),
                 },
             }), TestContext.Current.CancellationToken);
 

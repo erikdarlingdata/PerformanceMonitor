@@ -36,6 +36,7 @@ public sealed class SsrsExecutionLogRunnerLiveTests
     private const int LiveServerId = -511190;
     private const string First = "ReportServer";
     private const string Second = "ReportServer$Second";
+    private const string Third = "ReportServer$Third";
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -56,6 +57,9 @@ public sealed class SsrsExecutionLogRunnerLiveTests
         public HashSet<string> FailOn { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, List<DateTime?>> Watermarks { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Runs inside a catalog's read, before its rows or its failure.</summary>
+        public Action<string>? OnRead { get; set; }
     }
 
     /// <summary>One failed execution that ended at <paramref name="end"/>, in the 19 columns the catalog read returns.</summary>
@@ -157,6 +161,68 @@ public sealed class SsrsExecutionLogRunnerLiveTests
         Assert.Equal(secondEnd, target.Watermarks[Second][^1]);
     }
 
+    /// <summary>
+    /// #13142: the store drops the loop's only connection during the first catalog's read, so the second catalog's watermark read is the
+    /// first to notice. It must run once more: every later catalog is read from its own newest end and stored in the same pass.
+    /// </summary>
+    [Fact]
+    public async Task WithOneStoreConnection_ADropDuringARead_CostsNoOtherCatalogItsWatermark()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the ssrs_execution_log runner test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        await using var source = NpgsqlDataSource.Create(
+            new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString);
+        var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator());
+        var target = new Target();
+        runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(target);
+
+        var now = DateTime.Now;
+        now = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+        target.Rows[First] = [Row(now.AddHours(-5), "/Sales/Daily")];
+        target.Rows[Second] = [Row(now.AddMinutes(-20), "/HR/Headcount")];
+        target.Rows[Third] = [Row(now.AddMinutes(-10), "/Ops/Stock")];
+
+        await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
+        Assert.Equal(3, await CountRowsAsync(source, ct));
+
+        target.FailOn.Add(First);
+        target.Rows[Second] = [Row(now.AddMinutes(-2), "/HR/Headcount")];
+        target.Rows[Third] = [Row(now.AddMinutes(-1), "/Ops/Stock")];
+        target.OnRead = catalog =>
+        {
+            if (catalog == First)
+            {
+                DropStoreConnections(scratch.ConnectionString);
+            }
+        };
+        await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
+
+        Assert.Equal(now.AddHours(-5), target.Watermarks[First][^1]);
+        Assert.Equal(now.AddMinutes(-20), target.Watermarks[Second][^1]);
+        Assert.Equal(now.AddMinutes(-10), target.Watermarks[Third][^1]);
+        Assert.Equal(5, await CountRowsAsync(source, ct));
+    }
+
+    /// <summary>Ends every other client session of the scratch database and waits until each is gone.</summary>
+    internal static void DropStoreConnections(string connectionString)
+    {
+        using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand(
+            "SELECT count(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity"
+            + " WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+            connection);
+        command.ExecuteScalar();
+    }
+
     private static async Task<long> CountRowsAsync(NpgsqlDataSource source, CancellationToken ct)
     {
         await using var command = source.CreateCommand("SELECT count(*) FROM collect.ssrs_execution_log WHERE server_id = " + LiveServerId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -245,6 +311,7 @@ public sealed class SsrsExecutionLogRunnerLiveTests
             }
 
             seen.Add(watermark);
+            target.OnRead?.Invoke(catalog);
             if (target.FailOn.Contains(catalog))
             {
                 throw new InvalidOperationException("the catalog read failed");

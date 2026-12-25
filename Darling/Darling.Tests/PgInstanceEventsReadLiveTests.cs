@@ -78,7 +78,7 @@ public sealed class PgInstanceEventsReadLiveTests
     }
 
     [Fact]
-    public async Task AStockPostgresTarget_AnswersNotCollected_AnRdsTargetWithARunAnswersEmpty_AndAnAuroraTargetWithNoneAnswersUnavailable()
+    public async Task AStockPostgresTarget_AnswersNotCollected_AnRdsTargetWithARunAnswersEmpty_AndAnAuroraTargetWithNoneSaysNothingWasWatched()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
@@ -92,8 +92,8 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.Equal("not_collected", stock.GetProperty("status").GetString());
             Assert.Contains("PostgreSQL", stock.GetProperty("message").GetString(), StringComparison.Ordinal);
 
-            /* The same target once the collector has run for it (an RDS endpoint): nothing stored is the quiet answer. */
-            await InsertRunAsync(connection, ct, "SUCCESS", null);
+            /* The same target once the collectors have run for it (an RDS endpoint): nothing stored is the quiet answer. */
+            await InsertWatchedDayAsync(connection, ct, Collector, "pg_instance_metrics", "pg_instance_cluster");
             var rds = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
             Assert.Equal("empty", rds.GetProperty("status").GetString());
 
@@ -101,7 +101,8 @@ public sealed class PgInstanceEventsReadLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
             var aurora = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
-            Assert.Equal("unavailable", aurora.GetProperty("status").GetString());
+            Assert.Contains("did not run in this range", aurora.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal("unavailable", aurora.GetProperty("events_status").GetString());
         });
     }
 
@@ -192,7 +193,99 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.False(answer.TryGetProperty("status", out _));
             Assert.Equal("FreeLocalStorage", Assert.Single(answer.GetProperty("instance_signals").EnumerateArray()).GetProperty("metric").GetString());
             Assert.Contains("rds:DescribeEvents", answer.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(CollectorRuntimePrecondition.StatusWord, answer.GetProperty("events_status").GetString());
+
+            /* With the refused run gone and no other, the signals are served and nobody watched the events (#13135). */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+            var unwatched = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("unavailable", unwatched.GetProperty("events_status").GetString());
+            Assert.Contains("did not run in this range", unwatched.GetProperty("events_note").GetString(), StringComparison.Ordinal);
         });
+    }
+
+    /// <summary>#13135: with an event in the range, the notes of the two empty lists say whether their collectors watched it.
+    /// The purged range ended before the 30 days both tables are kept and inside the 60 days of the run history.</summary>
+    [Theory]
+    [InlineData(null, 0, 0, "did not run in this range")]
+    [InlineData("ERROR", 0, 0, "no run succeeded")]
+    [InlineData("SUCCESS", 5, 40, "its rows are no longer stored")]
+    [InlineData("SUCCESS", 0, 0, null)]
+    public async Task EmptySignalsAndCluster_SayWhetherTheRangeWasWatched(string? status, int rowsCollected, int endedDaysAgo, string? sentence)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var end = DateTime.UtcNow.AddDays(-endedDaysAgo);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(end.AddDays(-3)));
+            await InsertEventAsync(connection, ct, minutesAgo: (endedDaysAgo * 24 * 60) + 60, "failover", "A failover completed");
+            foreach (var collector in new[] { "pg_instance_metrics", "pg_instance_cluster" })
+            {
+                for (var minutesAgo = 5; status is not null && minutesAgo < 24 * 60; minutesAgo += 15)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+                          VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                        CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(end.AddMinutes(-minutesAgo)), status, rowsCollected);
+                }
+            }
+
+            var asOf = endedDaysAgo == 0 ? null : end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, as_of: asOf, cancellationToken: ct));
+
+            Assert.Equal(["failover"], Kinds(answer));
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("events_status").ValueKind);
+            foreach (var key in new[] { "signals_note", "cluster_note", "pending_note" })
+            {
+                var note = answer.GetProperty(key).GetString()!;
+                Assert.Contains(sentence ?? "stored in the window", note, StringComparison.Ordinal);
+                Assert.Equal(sentence is null, note.Contains("stored in the window", StringComparison.Ordinal));
+            }
+        });
+    }
+
+    /// <summary>#13135: with no list stored, a watched and quiet event list does not speak for the two lists nobody watched. The one short answer is left
+    /// for a range all three collectors watched.</summary>
+    [Fact]
+    public async Task WithNothingStored_TheListsNobodyWatchedSayIt_AndTheEventsKeepTheirQuietAnswer()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
+            await InsertWatchedDayAsync(connection, ct, Collector);
+
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.All(new[] { "signals_note", "cluster_note", "pending_note" }, key =>
+                Assert.Contains("did not run in this range", answer.TryGetProperty(key, out var note) ? note.GetString() : answer.ToString(), StringComparison.Ordinal));
+            Assert.Empty(Kinds(answer));
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("events_status").ValueKind);
+
+            await InsertWatchedDayAsync(connection, ct, "pg_instance_metrics", "pg_instance_cluster");
+            var watched = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("empty", watched.GetProperty("status").GetString());
+            Assert.Equal(watched.GetProperty("message").GetString(), answer.GetProperty("events_note").GetString());
+        });
+    }
+
+    /// <summary>A SUCCESS run every 15 minutes over the last day, for each collector.</summary>
+    private static async Task InsertWatchedDayAsync(NpgsqlConnection connection, CancellationToken ct, params string[] collectors)
+    {
+        foreach (var collector in collectors)
+        {
+            for (var minutesAgo = 5; minutesAgo < 24 * 60; minutesAgo += 15)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+                      VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)));
+            }
+        }
     }
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
@@ -228,6 +321,7 @@ public sealed class PgInstanceEventsReadLiveTests
 
             /* A run a few minutes old is inside the floor: an RDS target with nothing stored answers empty. */
             await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddMinutes(-5));
+            await InsertWatchedDayAsync(connection, ct, "pg_instance_metrics", "pg_instance_cluster");
             var recent = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
             Assert.Equal("empty", recent.GetProperty("status").GetString());
         });

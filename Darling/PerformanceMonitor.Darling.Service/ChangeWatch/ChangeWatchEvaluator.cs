@@ -990,9 +990,9 @@ HAVING sum(delta_execution_count) > 0";
             return new StartTimeCheck(StartTimeReadiness.Checked);
         }
 
-        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
         DateTime? newest;
-        await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+        await using (var snapshotConnection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken))
+        await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, snapshotConnection) { CommandTimeout = _commandTimeoutSeconds })
         {
             snapshot.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
             newest = await snapshot.ExecuteScalarAsync(cancellationToken) is DateTime seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null;
@@ -1003,7 +1003,9 @@ HAVING sum(delta_execution_count) > 0";
             return new StartTimeCheck(StartTimeReadiness.Checked);
         }
 
+        /* #13139: the schedule read takes its own connection, so none is held here. */
         var bound = await StartTimeBoundAsync(watch.ServerId, cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
         bool ranAfter;
         bool moveWithoutSnapshot;
         await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })

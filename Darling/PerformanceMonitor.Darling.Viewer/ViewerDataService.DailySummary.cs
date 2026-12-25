@@ -158,7 +158,7 @@ public sealed partial class ViewerDataService
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
-        async Task<List<RawDailySummaryDay>> RunRangeAsync(
+        async Task<List<RawDailySummaryDay>> ReadStatementAsync(
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             DailySummaryRangeReadHookForTests?.Invoke(start.Date, end.Date);
@@ -193,6 +193,14 @@ public sealed partial class ViewerDataService
                 }
             }
 
+            return raws;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<RawDailySummaryDay>> RunRangeAsync(
+            string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
+        {
+            var raws = await ReadStatementAsync(sql, scope, start, end, ct);
             if (scope is null)
             {
                 return raws;

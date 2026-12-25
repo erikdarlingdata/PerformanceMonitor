@@ -40,8 +40,8 @@ public static class DarlingPgSchemaChangesReader
                OR (object_kind = 'function'
                    AND CASE WHEN $5::text IS NULL THEN right(split_part(previous_name, '(', 1), length($6) + 1) = '.' || $6
                             ELSE split_part(previous_name, '(', 1) = $5 || '.' || $6 END)
-               OR CASE WHEN $5::text IS NULL THEN right(previous_name, length($6) + 1) = '.' || $6 ELSE previous_name = $5 || '.' || $6 END
-               OR CASE WHEN $5::text IS NULL THEN right(parent_name, length($6) + 1) = '.' || $6 ELSE parent_name = $5 || '.' || $6 END
+               OR CASE WHEN $5::text IS NULL THEN schema_name IS DISTINCT FROM '' AND right(previous_name, length($6) + 1) = '.' || $6 ELSE previous_name = $5 || '.' || $6 END
+               OR CASE WHEN $5::text IS NULL THEN schema_name IS DISTINCT FROM '' AND right(parent_name, length($6) + 1) = '.' || $6 ELSE parent_name = $5 || '.' || $6 END
                OR (schema_name = '' AND concat_ws('.', $5, $6) IN (object_name, previous_name)))
         ORDER BY collection_time DESC, collection_id DESC
         LIMIT $7

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -137,7 +138,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const ctxOf = (rangeKey = "preset:24") => ({ hours: 24, label: "last 24 hours", startMs: START, endMs: END, rangeKey });
 const draw = async (ctx, tabId = "cpu", server = "a") => {
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === tabId);
