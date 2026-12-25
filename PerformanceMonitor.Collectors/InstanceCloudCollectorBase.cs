@@ -33,9 +33,9 @@ public abstract class InstanceCloudCollectorBase<TRow>(string name, PostgresColl
 
     public sealed override bool IsDarlingOnly => true;
 
-    /// <summary>A SQL Server on Google Cloud SQL whose resource name is set.</summary>
+    /// <summary>A SQL Server on Amazon RDS (#13242), or on Google Cloud SQL with its resource name set. On RDS the endpoint names the instance.</summary>
     public sealed override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsCloudSql && !string.IsNullOrEmpty(target.GoogleResourceName);
+        target.IsAwsRds || (target.IsCloudSql && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public sealed override CollectorQuery BuildQuery(CollectorContext context) =>
         throw new System.NotSupportedException($"{Name} has no SQL route. It is dispatched through the cloud readers.");

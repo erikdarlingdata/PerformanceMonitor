@@ -167,7 +167,7 @@ Each entry of the array is an object. Only `host` is required. The names below a
 | `trust_server_certificate` | `true` or `false` | `false` | `trustServerCertificate` | `true` accepts any certificate the server presents. |
 | `read_only_intent` | `true` or `false` | `false` | `readOnlyIntent` | Connect to a readable availability group secondary. |
 | `multi_subnet_failover` | `true` or `false` | `false` | `multiSubnetFailover` | |
-| `aws_role_arn` | text | *(none)* | `awsRoleArn` | PostgreSQL on Amazon RDS or Aurora only. |
+| `aws_role_arn` | text | *(none)* | `awsRoleArn` | Amazon RDS or Aurora only. |
 | `aws_external_id` | text | *(none)* | `awsExternalId` | Needs `aws_role_arn`. |
 | `query_store_replica` | text | *(none)* | `queryStoreReplica` | SQL Server only. |
 | `capture_plans` | `true`, `false` or `null` | `null`, which follows the service setting | `capturePlans` | |

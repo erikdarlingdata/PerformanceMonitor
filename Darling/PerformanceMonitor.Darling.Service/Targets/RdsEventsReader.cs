@@ -182,6 +182,9 @@ public static class RdsEventsReader
     /// The kind of an event, from RDS's category names. The message decides the case a category cannot:
     /// <c>availability</c> covers a restart, a shutdown and a start. An event with no category (#12090) is read from
     /// its message: parameter wording first, then failover, then restart.
+    /// <para><see cref="IsLowStorage"/> is asked before the restart words: AWS files a full disk under availability with
+    /// "shut down" in its text (#13242). A <c>configuration change</c> is a parameter change only when it names a parameter,
+    /// since storage, class and backup settings share the category.</para>
     /// </summary>
     internal static RdsEventKind Classify(IEnumerable<string> categories, string? message)
     {
@@ -193,7 +196,7 @@ public static class RdsEventsReader
             return RdsEventKind.Failover;
         }
 
-        if (set.Contains("low storage"))
+        if (set.Contains("low storage") || IsLowStorage(text))
         {
             return RdsEventKind.LowStorage;
         }
@@ -210,7 +213,7 @@ public static class RdsEventsReader
 
         if (set.Contains("configuration change"))
         {
-            return RdsEventKind.ParameterChange;
+            return text.Contains("parameter", StringComparison.OrdinalIgnoreCase) ? RdsEventKind.ParameterChange : RdsEventKind.Other;
         }
 
         if (set.Contains("maintenance") || set.Contains("security patching"))
@@ -243,4 +246,11 @@ public static class RdsEventsReader
 
         return RdsEventKind.Other;
     }
+
+    /// <summary>The storage events AWS sends under another category or none: a full disk, tempdb files almost full and a low gp2 burst balance.</summary>
+    private static bool IsLowStorage(string text) =>
+        text.Contains("storage-full", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("storage full", StringComparison.OrdinalIgnoreCase)
+        || (text.StartsWith("Storage for ", StringComparison.OrdinalIgnoreCase) && text.Contains("almost full", StringComparison.OrdinalIgnoreCase))
+        || (text.Contains("burst balance", StringComparison.OrdinalIgnoreCase) && text.Contains(" low", StringComparison.OrdinalIgnoreCase));
 }

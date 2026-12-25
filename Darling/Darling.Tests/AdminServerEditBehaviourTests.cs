@@ -792,7 +792,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("-1", form.GetProperty("headingTabindex").GetString());
         Assert.Equal("SQL Server", form.GetProperty("engine").GetString());
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "google_resource_name" },
+            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "google_resource_name" },
             Strings(form.GetProperty("keys")));
         var values = form.GetProperty("values");
         Assert.Equal("charlie", values.GetProperty("host").GetString());

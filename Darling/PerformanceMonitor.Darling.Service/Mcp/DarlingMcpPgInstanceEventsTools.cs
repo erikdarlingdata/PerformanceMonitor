@@ -423,6 +423,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
             return ((isGoogle ? "Google Cloud" : "AWS") + " reported no pending maintenance action in the newest snapshot, which is the quiet answer.", cluster.CollectionTimeUtc);
         }
 
+        if (CollectorHealthClassifier.DidNotLookReason(run.ErrorMessage) is { } notLooked)
+        {
+            return ("pending_maintenance is NOT read. " + notLooked, null);
+        }
+
         /* A refusal's stored text names the IAM action to grant. Any other failure is named by its class, never by AWS's text. */
         return ($"pending_maintenance is NOT read: the run that stored this snapshot ended as {run.Status} at {McpHelpers.FormatUtcInstant(run.LoggedUtc)}"
             + (run.Status == CollectorRuntimePrecondition.DegradedStatus

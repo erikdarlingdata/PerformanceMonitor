@@ -46,7 +46,7 @@ public class RdsControlPlaneRoleFailureTests
         var ingestor = new RdsInstanceMetricsIngestor(
             postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => PgInstanceMetricsLiveTests.UncalledRds(), verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
-        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, CancellationToken.None));
+        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, cancellationToken: CancellationToken.None));
 
         Assert.IsType<AwsRoleAssumeException>(thrown);
     }
@@ -59,7 +59,7 @@ public class RdsControlPlaneRoleFailureTests
         var ingestor = new RdsInstanceClusterIngestor(
             postgres, rdsClientFactory: _ => rds, verifier: RdsEndpointVerifier.ForTests(enforce: false));
 
-        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, CancellationToken.None));
+        var thrown = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, null, cancellationToken: CancellationToken.None));
 
         Assert.IsType<AwsRoleAssumeException>(thrown);
     }

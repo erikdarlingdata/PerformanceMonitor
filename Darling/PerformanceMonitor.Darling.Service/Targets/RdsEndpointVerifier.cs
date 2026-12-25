@@ -9,11 +9,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
 using Amazon.RDS.Model;
+using Microsoft.Data.SqlClient;
 using Npgsql;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
@@ -51,9 +53,14 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// <param name="StorageType">The storage type, a cluster's repeated on each member. Null means unknown.</param>
 /// <param name="MinAcu">The Serverless v2 minimum capacity in ACUs, a cluster's repeated on each member.</param>
 /// <param name="MaxAcu">The Serverless v2 maximum capacity in ACUs, a cluster's repeated on each member.</param>
+/// <param name="Status">#13242: a stand-alone instance's status, for example available. Null for a cluster member.</param>
+/// <param name="Iops">#13242: a stand-alone instance's provisioned IOPS. Null for gp2, whose reply has none.</param>
+/// <param name="ThroughputMib">#13242: a stand-alone instance's provisioned throughput in MiB per second.</param>
+/// <param name="MultiAz">#13242: whether a stand-alone instance has a standby in another zone.</param>
 public sealed record RdsMemberShape(
     string MemberId, string Role, string? ParameterGroupStatus, int? AllocatedStorageGb = null, int? MaxAllocatedStorageGb = null,
-    string? InstanceClass = null, string? StorageType = null, double? MinAcu = null, double? MaxAcu = null);
+    string? InstanceClass = null, string? StorageType = null, double? MinAcu = null, double? MaxAcu = null,
+    string? Status = null, int? Iops = null, int? ThroughputMib = null, bool? MultiAz = null);
 
 /// <summary>The members the ownership check's describe call reported, and the time AWS was asked (#12056).</summary>
 public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMemberShape> Members);
@@ -259,6 +266,28 @@ public sealed class RdsEndpointVerifier
     public RdsEndpointShape? ShapeOf(RdsEndpoint.Parsed parsed, string host, int serverId, string credentialScope = "")
         => _shapes.TryGetValue((serverId, Normalize(host), parsed.Identifier.ToLowerInvariant(), credentialScope), out var shape) ? shape : null;
 
+    /// <summary>
+    /// Asks AWS for the shape again when the held one is older than <paramref name="maxAge"/> (#13242): an instance's status and a parameter
+    /// change that waits for a reboot change within the hour a verdict lives. Call it after <see cref="EnsureAsync"/>.
+    /// </summary>
+    public async Task RefreshShapeAsync(
+        IAmazonRDS client, RdsEndpoint.Parsed parsed, string host, int serverId, TimeSpan maxAge, CancellationToken cancellationToken, string credentialScope = "")
+    {
+        var now = _clock();
+
+        if (ShapeOf(parsed, host, serverId, credentialScope) is not { } held || now - held.ObservedUtc <= maxAge)
+        {
+            return;
+        }
+
+        var (reported, shape) = await DescribeAsync(client, parsed, now, cancellationToken);
+
+        if (shape is not null && Matches(host, reported))
+        {
+            Store(_shapes, (serverId, Normalize(host), parsed.Identifier.ToLowerInvariant(), credentialScope), shape, entry => entry.ObservedUtc);
+        }
+    }
+
     /// <summary>A match is honoured only when an unpooled login to the target succeeded within the match lifetime.</summary>
     private async Task EnsureLoginAsync(
         int serverId, string host, string? connectionString, DateTime now, CancellationToken cancellationToken)
@@ -329,6 +358,12 @@ public sealed class RdsEndpointVerifier
 
         try
         {
+            if (new DbConnectionStringBuilder { ConnectionString = connectionString }.ContainsKey("Data Source"))
+            {
+                await ProbeSqlServerLoginAsync(connectionString, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+
             var builder = new NpgsqlConnectionStringBuilder(connectionString)
             {
                 Pooling = false,
@@ -353,10 +388,28 @@ public sealed class RdsEndpointVerifier
         {
             return $"SQLSTATE {pg.SqlState}";
         }
+        catch (SqlException sql)
+        {
+            return $"SQL Server error {sql.Number}";
+        }
         catch (Exception ex)
         {
             return ex.GetType().Name;
         }
+    }
+
+    /// <summary>The same probe for a SQL Server (#13242): the login itself is the question, so no statement follows it.</summary>
+    private static async Task ProbeSqlServerLoginAsync(string connectionString, CancellationToken cancellationToken)
+    {
+        var builder = new SqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = false,
+            ConnectTimeout = LoginProbeSeconds,
+            ConnectRetryCount = 0,
+        };
+
+        await using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<(List<string?> Addresses, RdsEndpointShape? Shape)> DescribeAsync(
@@ -400,7 +453,11 @@ public sealed class RdsEndpointVerifier
                         instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses),
                         instance.AllocatedStorage > 0 ? instance.AllocatedStorage : null,
                         instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null,
-                        NullIfEmpty(instance.DBInstanceClass), NullIfEmpty(instance.StorageType))]));
+                        NullIfEmpty(instance.DBInstanceClass), NullIfEmpty(instance.StorageType),
+                        Status: NullIfEmpty(instance.DBInstanceStatus),
+                        Iops: instance.Iops > 0 ? instance.Iops : null,
+                        ThroughputMib: instance.StorageThroughput > 0 ? instance.StorageThroughput : null,
+                        MultiAz: instance.MultiAZ)]));
         }
 
         DescribeDBClustersResponse clusters;

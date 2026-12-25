@@ -112,7 +112,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "trust_server_certificate (bool, default false, set true to accept a self-signed server cert, and " +
         "typically REQUIRED for Aurora, which presents an RDS CA a stock trust store does not know); " +
         "read_only_intent (bool, default false); multi_subnet_failover (bool, default false); aws_role_arn (optional, " +
-        "PostgreSQL on Amazon RDS or Aurora only: the IAM role ARN to assume, such as " +
+        "Amazon RDS or Aurora only: the IAM role ARN to assume, such as " +
         "arn:aws:iam::123456789012:role/darling-monitor; accepted only if darling.json's allowedAwsRoles lists it) and " +
         "aws_external_id (optional, write-only, needs aws_role_arn); query_store_replica (optional, SQL Server only: a " +
         "readable secondary as host or host,port, or an availability group listener, to read Query Store from instead of " +
@@ -1063,7 +1063,7 @@ ORDER BY d.host, d.database";
         }
 
         /* #5452: the AWS role for an RDS or Aurora target, and its external ID. Blank is "not set"; the formats and the
-           pairing are AwsRoleSettings' own; a role is PostgreSQL-only; and, from the web and MCP, it must be on the list. */
+           pairing are AwsRoleSettings' own; a role needs a target that can be on RDS; and, from the web and MCP, it must be on the list. */
         if (obj["aws_role_arn"] is not null && TryGetString(obj, "aws_role_arn") is null)
         {
             return (null, Invalid("aws_role_arn must be text."));
@@ -1081,9 +1081,9 @@ ORDER BY d.host, d.database";
             return (null, Invalid(awsPairError));
         }
 
-        if (awsRole is not null && engine == EngineSqlServer)
+        if (awsRole is not null && AwsRoleSettings.ValidateTarget(engine != EngineSqlServer, host, null) is { } awsTargetError)
         {
-            return (null, Invalid(AwsRoleSettings.RoleNeedsPostgresMessage));
+            return (null, Invalid(awsTargetError));
         }
 
         if (roleList is not null && AwsRoleListRefusal(awsRole, null, roleList) is { } awsListRefusal)

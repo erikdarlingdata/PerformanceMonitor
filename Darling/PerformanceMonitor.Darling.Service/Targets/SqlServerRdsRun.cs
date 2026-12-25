@@ -1,0 +1,107 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Amazon.Runtime;
+using Microsoft.Data.SqlClient;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitor.Darling.Service.Targets;
+
+/// <summary>
+/// Runs an RDS reader for a SQL Server (#13242). The cloud figures of a SQL Server are optional: without an AWS role, a server that
+/// AWS cannot be asked about ends as a run that did not look, with a note that says what to set. With a role, a failure
+/// travels to the worker as it does for a PostgreSQL server.
+/// </summary>
+internal static class SqlServerRdsRun
+{
+    private const string NotLooked = " - " + CollectorHealthClassifier.DidNotLookNoteWords;
+
+    internal const string NoCredentialsNote =
+        "No AWS credentials were found on the monitoring host, so AWS was not asked. To read this server's cloud figures, give the service "
+        + "AWS credentials (an instance profile, a task role, environment variables or a shared profile) and restart it, or wait up to an hour"
+        + NotLooked;
+
+    /// <summary>The host name in a SQL Server connection string's data source, without the protocol, the port and the instance.</summary>
+    internal static string HostOf(string connectionString)
+    {
+        var source = new SqlConnectionStringBuilder(connectionString).DataSource.Trim();
+        var colon = source.IndexOf(':', StringComparison.Ordinal);
+
+        if (colon >= 0 && source[..colon].ToLowerInvariant() is "tcp" or "admin" or "np" or "lpc")
+        {
+            source = source[(colon + 1)..];
+        }
+
+        var end = source.IndexOfAny([',', '\\']);
+        return (end < 0 ? source : source[..end]).Trim();
+    }
+
+    public static async Task<(RdsIngestOutcome Outcome, string? Note)> RunAsync(
+        ServerRuntime server, AwsHostCredentials hostCredentials, Func<string, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var host = HostOf(server.ConnectionString);
+
+        if (RdsEndpoint.TryParse(host) is not { } endpoint)
+        {
+            return (RdsIngestOutcome.NotReached,
+                $"This server is reached as '{host}', which is not an Amazon RDS endpoint name, so there is no instance identifier to ask AWS for. "
+                + "Use the instance's RDS endpoint as the server name to read its cloud figures" + NotLooked);
+        }
+
+        if (server.Config.AwsRoleKey is not null)
+        {
+            return (await ingest(host), null);
+        }
+
+        if (!await hostCredentials.ExistAsync(endpoint.Region, cancellationToken))
+        {
+            return (RdsIngestOutcome.NotReached, NoCredentialsNote);
+        }
+
+        try
+        {
+            return (await ingest(host), null);
+        }
+        catch (RdsTargetLoginException ex)
+        {
+            return (RdsIngestOutcome.NotReached, ex.Message.TrimEnd('.') + NotLooked);
+        }
+        catch (RdsEndpointMismatchException)
+        {
+            return (RdsIngestOutcome.NotReached,
+                $"The AWS account of the service's credentials has no RDS instance with the endpoint '{host}'. "
+                + "If the instance is in another account, set an AWS role of that account on the server" + NotLooked);
+        }
+        catch (RdsControlPlaneUnavailableException ex) when (ex.IsAuthorizationFailure || IsRejectedCredential(ex))
+        {
+            return (RdsIngestOutcome.NotReached with { Rows = ex.RowsStored },
+                $"AWS refused the service's own credentials: they have expired, or they lack {string.Join(", ", ex.RequiredActions)}. "
+                + "Grant that to the service's AWS identity, or set an AWS role on the server" + NotLooked);
+        }
+    }
+
+    /// <summary>AWS does not accept the credentials themselves. Some services answer this with HTTP 400, so it is read from the code.</summary>
+    private static bool IsRejectedCredential(Exception ex)
+    {
+        for (Exception? current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is AmazonServiceException { ErrorCode: { } code }
+                && new[] { "ExpiredToken", "InvalidClientTokenId", "UnrecognizedClient", "SignatureDoesNotMatch", "InvalidSignature", "MissingAuthenticationToken" }
+                    .Any(known => code.StartsWith(known, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -93,6 +93,32 @@ public static class RdsCloudWatchReader
         new Signal("CPUUtilization", "percent", SignalScope.Reader),
     };
 
+    /// <summary>What a SQL Server on RDS is asked for (#13242): only what SQL does not already collect. The four checks are 1 when a limit was
+    /// passed within a minute, so a period keeps its maximum.</summary>
+    public static readonly IReadOnlyList<Signal> SqlServerSignals = new[]
+    {
+        new Signal("FreeStorageSpace", "bytes", SignalScope.Instance),
+        new Signal("ReadIOPS", "count", SignalScope.Instance),
+        new Signal("WriteIOPS", "count", SignalScope.Instance),
+        new Signal("ReadThroughput", "bytes_per_second", SignalScope.Instance),
+        new Signal("WriteThroughput", "bytes_per_second", SignalScope.Instance),
+        new Signal("ReadLatency", "milliseconds", SignalScope.Instance),
+        new Signal("WriteLatency", "milliseconds", SignalScope.Instance),
+        new Signal("DiskQueueDepth", "count", SignalScope.Instance),
+        new Signal("FreeableMemory", "bytes", SignalScope.Instance),
+        new Signal("BurstBalance", "percent", SignalScope.Instance),
+        new Signal("CPUCreditBalance", "count", SignalScope.Instance),
+        new Signal("EBSByteBalance%", "percent", SignalScope.Instance),
+        new Signal("EBSIOBalance%", "percent", SignalScope.Instance),
+        new Signal("DataVolumeIOPSExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("DataVolumeThroughputExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("InstanceEBSIOPSExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("InstanceEBSThroughputExceededCheck", "count", SignalScope.Instance, "Maximum"),
+    };
+
+    /// <summary>How long after its start a SQL Server period is complete: its last minute starts at 240 s and was seen up to 200 s late.</summary>
+    internal static readonly TimeSpan SqlServerCompleteAfter = TimeSpan.FromSeconds(240 + 200);
+
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(GetMetricDataAction);
 
     /// <summary>The IAM actions this read needs, for the sentence a refusal stores.</summary>
@@ -267,6 +293,94 @@ public static class RdsCloudWatchReader
 
         RdsMetricPoint Point(int i, DateTime at, double value) => new(
             asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(at, DateTimeKind.Utc), value, asked[i].Member);
+    }
+
+    /// <summary>
+    /// Every complete period of each <see cref="SqlServerSignals"/> metric in the window, oldest first (#13242). The caller skips what it
+    /// stored, so a late run or a passed limit between two runs is not lost. The start is on a period boundary, which keeps
+    /// the periods of two runs the same. A metric that the instance does not send returns nothing.
+    /// </summary>
+    public static async Task<IReadOnlyList<RdsMetricPoint>> ReadSqlServerAsync(
+        IAmazonCloudWatch cloudWatch, string identifier, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(cloudWatch);
+        ArgumentException.ThrowIfNullOrEmpty(identifier);
+
+        var queries = SqlServerSignals.Select((signal, i) => new MetricDataQuery
+        {
+            Id = "m" + i,
+            Label = signal.Name,
+            ReturnData = true,
+            MetricStat = new MetricStat
+            {
+                Metric = new Metric
+                {
+                    Namespace = RdsNamespace,
+                    MetricName = signal.Name,
+                    Dimensions = [new Dimension { Name = "DBInstanceIdentifier", Value = identifier }],
+                },
+                Period = PeriodSeconds,
+                Stat = signal.Stat,
+            },
+        }).ToList();
+
+        var start = nowUtc - Window;
+        start = start.AddTicks(-(start.Ticks % TimeSpan.FromSeconds(PeriodSeconds).Ticks));
+        var points = new List<RdsMetricPoint>();
+
+        try
+        {
+            string? token = null;
+
+            do
+            {
+                var response = await cloudWatch.GetMetricDataAsync(
+                    new GetMetricDataRequest
+                    {
+                        StartTime = start,
+                        EndTime = nowUtc,
+                        MetricDataQueries = queries,
+                        ScanBy = ScanBy.TimestampAscending,
+                        NextToken = token,
+                    },
+                    cancellationToken);
+
+                foreach (var result in response.MetricDataResults ?? [])
+                {
+                    var index = queries.FindIndex(q => string.Equals(q.Id, result.Id, StringComparison.Ordinal));
+
+                    if (index < 0)
+                    {
+                        continue;
+                    }
+
+                    var signal = SqlServerSignals[index];
+
+                    foreach (var (at, value) in (result.Timestamps ?? []).Zip(result.Values ?? []))
+                    {
+                        var time = at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : DateTime.SpecifyKind(at, DateTimeKind.Utc);
+
+                        if (time + SqlServerCompleteAfter <= nowUtc)
+                        {
+                            /* CloudWatch gives a latency in seconds, and SSD latencies are fractions of a millisecond. */
+                            points.Add(new RdsMetricPoint(signal.Name, signal.Unit, time, signal.Unit == "milliseconds" ? value * 1000 : value));
+                        }
+                    }
+                }
+
+                token = response.NextToken;
+            }
+            while (!string.IsNullOrEmpty(token));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
+
+            throw new RdsControlPlaneUnavailableException(
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("CloudWatch GetMetricData", ex), refused, s_requiredActions, ex);
+        }
+
+        return points.OrderBy(p => p.TimestampUtc).ToList();
     }
 
     /// <summary>

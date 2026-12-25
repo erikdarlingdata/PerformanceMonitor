@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -106,6 +107,50 @@ public sealed class ViewerCloudInstanceLiveTests
         });
     }
 
+    /// <summary>#13242: on Amazon RDS the tab shows with no Google name, an empty part says what the newest run lacked, and the dialog keeps an AWS role.</summary>
+    [Fact]
+    public async Task ASqlServerOnRds_ShowsTheTab_SaysWhatIsMissing_AndKeepsItsRole()
+    {
+        const string role = "arn:aws:iam::123456789012:role/monitor";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET is_aws_rds = TRUE WHERE server_id = $1", ServerId);
+        await viewer.UpsertMonitoredServerAsync(Row(null), ct);
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "solo", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_metrics");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (1, $1, $2, 'instance_cloud_metrics', $3, 1, 'SUCCESS', 0, $4)",
+            ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-2)), "No AWS credentials were found - " + CollectorHealthClassifier.DidNotLookNoteWords);
+
+        var server = Assert.Single(await viewer.GetServersAsync(ct), s => s.ServerId == ServerId);
+        using var dir = new TempDir();
+        var store = new ViewerServerStore(Path.Combine(dir.Path, "servers.json"), new NoSecrets());
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var tab = new ViewerServerTab(viewer, server, serverStore: store);
+            try
+            {
+                await LoadAsync(tab, "LoadConfigChangesAsync", [null]);
+                Assert.Equal(Visibility.Visible, ((TabItem)tab.FindName("CloudInstanceTab")).Visibility);
+                Assert.Equal(["solo"], Items<PgDisplay.InstanceEventRow>(tab, "CloudEventsGrid").Select(r => r.SourceId));
+                Assert.StartsWith("No AWS credentials were found", ((TextBlock)tab.FindName("CloudSignalsNote")).Text, StringComparison.Ordinal);
+            }
+            finally
+            {
+                tab.Dispose();
+            }
+        });
+
+        await SaveWithAsync(viewer, "", role, ct, "AwsRoleBox");
+        Assert.Equal(role, (await viewer.GetMonitoredServerAsync(ServerId, ct))!.AwsRoleArn);
+    }
+
     private static T[] Items<T>(ViewerServerTab tab, string grid) =>
         ((DataGrid)tab.FindName(grid)).ItemsSource!.Cast<T>().ToArray();
 
@@ -113,7 +158,7 @@ public sealed class ViewerCloudInstanceLiveTests
         (Task)typeof(ViewerServerTab).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, arguments)!;
 
     /// <summary>Opens the edit dialog on the stored row, checks what the box shows, types <paramref name="typed"/> and saves the row it builds.</summary>
-    private static async Task SaveWithAsync(ViewerDataService viewer, string shown, string typed, CancellationToken ct)
+    private static async Task SaveWithAsync(ViewerDataService viewer, string shown, string typed, CancellationToken ct, string field = "GoogleResourceNameBox")
     {
         var opened = (await viewer.GetMonitoredServerAsync(ServerId, ct))!;
         using var dir = new TempDir();
@@ -124,7 +169,7 @@ public sealed class ViewerCloudInstanceLiveTests
             var servers = new ViewerServerStore(Path.Combine(dir.Path, "servers.json"), secrets);
             var profiles = new ViewerProfileStore(servers, Path.Combine(dir.Path, "profiles.json"), secrets);
             var dialog = new AddServerDialog(viewer, servers, profiles, opened, isFavorite: false);
-            var box = (TextBox)dialog.FindName("GoogleResourceNameBox");
+            var box = (TextBox)dialog.FindName(field);
             Assert.Equal(shown, box.Text);
             box.Text = typed;
             var row = dialog.BuildRowFromForm(out var error, out _);

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -69,8 +70,8 @@ public static class DarlingPgInstanceEventsReader
     /// <summary>How the run that stored a cluster snapshot ended (#13143).</summary>
     public sealed record PgInstanceClusterRun(string Status, string? ErrorMessage, DateTime LoggedUtc)
     {
-        /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only.</summary>
-        public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal);
+        /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only, and so did a run whose note says it did not look (#13242).</summary>
+        public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal) && !CollectorHealthClassifier.IsDidNotLookNote(ErrorMessage);
     }
 
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>

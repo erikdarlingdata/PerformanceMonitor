@@ -1049,7 +1049,7 @@ LIMIT 1";
         var ingestor = PublishedRdsEventsIngestor();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1057,9 +1057,27 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
     }
 
-    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241).</summary>
+    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), or the RDS events of one on Amazon RDS (#13242).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudEventsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+        server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsEventsEmptyNote, host => PublishedRdsEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudEventsCollector.Instance, cancellationToken), cancellationToken)
+            : IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+
+    private Targets.AwsHostCredentials _awsHost = new();
+
+    /// <summary>The tests' way to say whether the monitoring host has AWS credentials, without a search.</summary>
+    internal void UseAwsHostCredentialsForTests(Targets.AwsHostCredentials credentials) => _awsHost = credentials;
+
+    private async Task<CollectorRunResult> RunSqlServerRdsAsync(
+        ServerRuntime server, string nothingNewNote, Func<string, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var (outcome, note) = await Targets.SqlServerRdsRun.RunAsync(server, _awsHost, ingest, cancellationToken);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, note ?? (outcome.Rows == 0 ? nothingNewNote : null));
+    }
 
     private async Task<CollectorRunResult> IngestGoogleEventsAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceEventsCollector.Row> into, CancellationToken cancellationToken)
@@ -1131,7 +1149,7 @@ LIMIT 1";
         var ingestor = PublishedRdsMetricsIngestor();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1139,9 +1157,12 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
     }
 
-    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241).</summary>
+    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241), or the CloudWatch ones on Amazon RDS (#13242).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudMetricsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
+        server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsMetricsEmptyNote, host => PublishedRdsMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudMetricsCollector.Instance, cancellationToken), cancellationToken)
+            : IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleMetricsAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceMetricsCollector.Row> into, CancellationToken cancellationToken)
@@ -1191,7 +1212,7 @@ LIMIT 1";
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1199,9 +1220,12 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
     }
 
-    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241).</summary>
+    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241) or Amazon RDS (#13242).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudStateAsync(ServerRuntime server, CancellationToken cancellationToken) =>
-        IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
+        server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsClusterEmptyNote, host => PublishedRdsClusterIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudStateCollector.Instance, cancellationToken), cancellationToken)
+            : IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleInstancesAsync(
         ServerRuntime server, CollectorDefinitionBase<PgInstanceClusterCollector.Row> into, CancellationToken cancellationToken)

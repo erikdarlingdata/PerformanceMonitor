@@ -412,9 +412,10 @@ export function pgPendingMaintenanceNoteShort(data) {
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 
-/* #13241: the short notes of the four cloud panels of a SQL Server. cluster_status is "precondition" only when no resource name is set.
-   A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+/* #13241: the short notes of the four cloud panels of a SQL Server. On Google, cluster_status is "precondition" only when no resource name is set.
+   On AWS the first sentence of each list's own note says what is missing. A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
 function cloudEmptyNoteShort(data, note) {
+  if (data.provider === "AWS") return note ? String(note).split(/(?<=\.)\s/)[0] : null;
   if (data.cluster_status === "precondition") return "No Google resource name is set. Set it on the server's settings.";
   return String(note || "").length > 80 ? "Google Cloud has nothing to show here. More detail says why." : null;
 }

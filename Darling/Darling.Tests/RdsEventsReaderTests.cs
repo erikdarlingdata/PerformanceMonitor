@@ -73,7 +73,15 @@ public class RdsEventsReaderTests
     [InlineData("Backup finished", "", RdsEventKind.Other)]
     [InlineData("The parameter max_wal_senders was adjusted", "notification", RdsEventKind.Other)]
     [InlineData("DB instance restarted", "backup", RdsEventKind.Other)]
-    public void An_event_with_no_category_takes_its_kind_from_the_message(string message, string category, RdsEventKind expected)
+    /* #13242: the category is not enough, on either engine. */
+    [InlineData("Storage for tempdb data files is almost full. Shrink the tempdb files, or reboot the DB instance to reset the file size.", "", RdsEventKind.LowStorage)]
+    [InlineData("DB instance has reached the storage-full threshold, and the database has been shut down.", "availability", RdsEventKind.LowStorage)]
+    [InlineData("The gp2 burst balance credits for the RDS database instance are low.", "notification", RdsEventKind.LowStorage)]
+    [InlineData("Finished applying modification to allocated storage", "configuration change", RdsEventKind.Other)]
+    [InlineData("Finished updating DB parameter group", "configuration change", RdsEventKind.ParameterChange)]
+    [InlineData("Preparing to restart your DB instance. The restart will begin after in-progress operations complete.", "availability", RdsEventKind.Restart)]
+    [InlineData("DB instance created", "creation", RdsEventKind.Other)]
+    public void An_event_takes_its_kind_from_the_message_when_the_category_does_not_say(string message, string category, RdsEventKind expected)
     {
         string[] categories = category.Length == 0 ? [] : [category];
 

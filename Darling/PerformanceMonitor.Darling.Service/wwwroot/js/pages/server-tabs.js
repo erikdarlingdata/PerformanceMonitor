@@ -974,11 +974,11 @@ export const SERVER_TABS = [
         "",
         "No trace flags changed in this window."
       ),
-      /* #13241: what Google Cloud reports for a Cloud SQL server, one read for four panels. None is drawn on any other SQL Server. */
+      /* #13241, #13242: what the cloud provider reports for a server on Cloud SQL or Amazon RDS, one read for four panels. None is drawn on any other SQL Server. */
       ...fanout("get_instance_events", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Cloud Instance Events",
-          subtitle: "newest 50, from Google Cloud",
+          subtitle: "newest 50, from the cloud provider",
           viz: "table",
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
@@ -991,7 +991,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Cloud Instance Metrics",
-          subtitle: "newest reading of each metric, from Google Cloud",
+          subtitle: "newest reading of each metric, from the cloud provider",
           viz: "table",
           rowsKey: "instance_signals",
           columns: PG_INSTANCE_SIGNAL_COLUMNS,
@@ -1003,7 +1003,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Cloud Instances",
-          subtitle: "latest snapshot, from Google Cloud",
+          subtitle: "latest snapshot, from the cloud provider",
           viz: "table",
           rowsKey: "cluster_members",
           columns: PG_INSTANCE_MEMBER_COLUMNS,
@@ -1017,7 +1017,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Cloud Maintenance",
-          subtitle: "latest snapshot, from Google Cloud",
+          subtitle: "latest snapshot, from the cloud provider",
           viz: "table",
           rowsKey: "pending_maintenance",
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,

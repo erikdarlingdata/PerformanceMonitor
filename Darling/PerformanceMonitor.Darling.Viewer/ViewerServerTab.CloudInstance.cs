@@ -15,13 +15,15 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the Google Cloud APIs say about a Cloud SQL for SQL Server instance.</summary>
+/// <summary>#13241, #13242: the Cloud Instance sub-tab of Configuration Changes, what the Google Cloud or AWS APIs say about a SQL Server instance.</summary>
 public partial class ViewerServerTab
 {
+    private bool IsSqlServerOnRds => !_server.IsPostgres && _server.AwsRdsKind != AwsRdsKind.None;
+
     /// <summary>Each of the three parts reads and fails on its own, so one refused read leaves the others with their rows.</summary>
     private async Task LoadCloudInstanceAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
-        if (!_server.IsCloudSql)
+        if (!_server.IsCloudSql && !IsSqlServerOnRds)
         {
             if (CloudInstanceTab.IsSelected && CloudInstanceTab.Parent is TabControl tabs)
             {
@@ -58,10 +60,14 @@ public partial class ViewerServerTab
 
         ShowNote(CloudEventsNote, page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
-                "When is the time Google stamped on the event.")
+                IsSqlServerOnRds
+                    ? "When is the time AWS stamped on the event. One restart sends two events, one before it and one after."
+                    : "When is the time Google stamped on the event.")
             : GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
                 "No restart, failover or change was stored in this window.",
-                "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
+                IsSqlServerOnRds
+                    ? "The RDS event list held none, or the collector has not read the window yet. It needs rds:DescribeEvents and rds:DescribeDBInstances."
+                    : "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
     }
 
@@ -76,8 +82,10 @@ public partial class ViewerServerTab
             ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}, the newest reading of each metric in the window.",
                 "Every row carries its own time and age. A metric that stopped publishing keeps its last reading.")
             : GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
-                "No Google Cloud Monitoring signal was stored in this window.",
-                "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
+                IsSqlServerOnRds ? "No CloudWatch signal was stored in this window." : "No Google Cloud Monitoring signal was stored in this window.",
+                IsSqlServerOnRds
+                    ? "The collector reads CloudWatch and needs cloudwatch:GetMetricData and rds:DescribeDBInstances."
+                    : "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
                 startUtc, endUtc));
     }
 
@@ -92,7 +100,9 @@ public partial class ViewerServerTab
         {
             ShowNote(CloudStateNote, GoogleInstancesNameNote(_server, 0) ?? await CloudEmptyNoteAsync("instance_cloud_state",
                 "No instance snapshot was stored in this window.",
-                "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
+                IsSqlServerOnRds
+                    ? "The collector reads the instance and its maintenance from AWS and needs rds:DescribeDBInstances and rds:DescribePendingMaintenanceActions."
+                    : "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
             return;
         }
@@ -105,7 +115,13 @@ public partial class ViewerServerTab
             null));
     }
 
-    /// <summary>An empty part's note: why the range was not watched when it was not, else the panel's own sentence. The hover names the role either way.</summary>
-    private async Task<PanelNoteText> CloudEmptyNoteAsync(string collectorName, string ownText, string detail, DateTime startUtc, DateTime endUtc) =>
-        new(await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
+    /// <summary>An empty part's note: what AWS needs when the newest run on RDS could not ask it, then why the range was not watched when it was not,
+    /// else the panel's own sentence. The hover names the role either way.</summary>
+    private async Task<PanelNoteText> CloudEmptyNoteAsync(string collectorName, string ownText, string detail, DateTime startUtc, DateTime endUtc)
+    {
+        var notLooked = IsSqlServerOnRds
+            ? CollectorHealthClassifier.DidNotLookReason((await _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, collectorName)).ErrorMessage)
+            : null;
+        return new(notLooked ?? await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
+    }
 }

@@ -104,15 +104,15 @@ public partial class AddServerDialog : Window
             PostgresEngineRadio.IsChecked = true;
             PortBox.Text = existing.Port > 0 ? existing.Port.ToString(CultureInfo.InvariantCulture) : "";
 
-            /* #5452: the stored role. The external ID is not read back: the box stays empty and the line under it says
-               whether one is set. */
-            AwsRoleBox.Text = existing.AwsRoleArn ?? "";
-            AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
-
             /* #12299: the stored Azure resource id. A blank box on save clears it. */
             AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
             PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
+
+        /* #5452: the stored role, on either engine (#13242). The external ID is not read back: the box stays empty and the line under
+           it says whether one is set. */
+        AwsRoleBox.Text = existing.AwsRoleArn ?? "";
+        AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
         GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
@@ -743,23 +743,14 @@ public partial class AddServerDialog : Window
             return null;
         }
 
-        /* #5452: the AWS role belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
-        var awsRole = _existing?.AwsRoleArn;
-        string? awsExternalId = null;
-        var awsExternalIdSent = false;
-        if (isPostgres)
+        /* #5452, #13242: the AWS role of a target on Amazon RDS or Aurora, of either engine. */
+        var (awsRole, awsExternalId, awsExternalIdSent, awsError) = ResolveAwsRole(
+            AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
+        awsError ??= awsRole is null ? null : AwsRoleSettings.ValidateTarget(isPostgres, host, null);
+        if (awsError is not null)
         {
-            var (role, externalId, externalIdSent, awsError) = ResolveAwsRole(
-                AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
-            if (awsError is not null)
-            {
-                error = awsError;
-                return null;
-            }
-
-            awsRole = role;
-            awsExternalId = externalId;
-            awsExternalIdSent = externalIdSent;
+            error = awsError;
+            return null;
         }
 
         /* #12299: the Azure resource id belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
