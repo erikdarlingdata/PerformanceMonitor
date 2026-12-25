@@ -338,11 +338,12 @@ public partial class FinOpsTab
         SetBar(FinOpsMaxCpuBar, FinOpsMaxCpuFilled, FinOpsMaxCpuEmpty, data.HasCpuSample ? data.MaxCpuPct : 0);
 
         /* Stolen Memory % = (Total Server Memory - Buffer Pool) / Total Server Memory */
-        var stolenPct = FinOpsUtilizationFigures.StolenMemoryPct(data.TotalMemoryMb, data.BufferPoolMb);
+        var stolen = new StolenMemory(data.TotalMemoryMb, data.TargetMemoryMb, data.BufferPoolMb);
+        var stolenPct = (double)stolen.Percent;
         FinOpsMemoryUtilText.Text = $"{stolenPct:N1}%"; /* one decimal, as the tooltip and the web tile say it (#7562) */
-        SetBar(FinOpsMemoryUtilBar, FinOpsMemUtilFilled, FinOpsMemUtilEmpty, stolenPct);
-        /* A figure that reads amber or red says why (#6139); below amber there is nothing to say. */
-        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolenPct, System.Globalization.CultureInfo.CurrentCulture);
+        SetBar(FinOpsMemoryUtilBar, FinOpsMemUtilFilled, FinOpsMemUtilEmpty, stolenPct, flagHigh: ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
+        /* A figure that reads amber or red says why (#6139); otherwise there is nothing to say. */
+        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
         FinOpsMemoryUtilText.ToolTip = FinOpsMemoryUtilBar.ToolTip = stolenNote.Length == 0 ? null : stolenNote;
 
         /* Buffer Pool % = Buffer Pool / Physical Memory */
@@ -387,14 +388,14 @@ public partial class FinOpsTab
         FinOpsHealthScoreBorder.Visibility = Visibility.Visible;
     }
 
-    private static void SetBar(Border bar, ColumnDefinition filled, ColumnDefinition empty, double pct)
+    private static void SetBar(Border bar, ColumnDefinition filled, ColumnDefinition empty, double pct, bool flagHigh = true)
     {
         var clamped = Math.Max(0, Math.Min(100, pct));
 
         var color = clamped switch
         {
-            > 85 => "#E74C3C",
-            > 60 => "#F39C12",
+            > 85 when flagHigh => "#E74C3C",
+            > 60 when flagHigh => "#F39C12",
             _ => "#27AE60"
         };
         bar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
