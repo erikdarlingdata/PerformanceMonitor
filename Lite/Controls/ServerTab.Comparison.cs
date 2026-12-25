@@ -123,8 +123,17 @@ public partial class ServerTab : UserControl
 
     /// <summary>#13253: the verdict on a baseline that came back with no rows. Null, and nothing asked, when the baseline has rows.</summary>
     private async Task<WatchVerdict?> JudgeEmptyBaselineAsync(
-        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, Func<Task<WatchVerdict?>> judge) =>
-        ComparisonBaselineNote.HasNoBaselineData(items) ? await JudgeOrUnknownAsync(judge) ?? WatchVerdict.Unknown : null;
+        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, string collectorName, (DateTime From, DateTime To) baseline)
+    {
+        if (!ComparisonBaselineNote.HasNoBaselineData(items))
+        {
+            return null;
+        }
+
+        var zone = GetPickerZone();
+        return await JudgeOrUnknownAsync(() => Task.Run(async () => (WatchVerdict?)await _dataService.JudgeWatchedRangeAsync(
+            _serverId, collectorName, baseline.From, baseline.To, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), needsGridRow: true)));
+    }
 
     /// <summary>
     /// #13201: starts the read of where <paramref name="relation"/>'s data starts for the baseline, beside the comparison read and over the same
@@ -213,7 +222,7 @@ public partial class ServerTab : UserControl
             ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, emptyText, hasRows: false);
         }
 
-        var emptyBaseline = await JudgeEmptyBaselineAsync(items, () => JudgeCollectorAsync("query_stats", baselineRange.Value.From, baselineRange.Value.To));
+        var emptyBaseline = await JudgeEmptyBaselineAsync(items, "query_stats", baselineRange.Value);
         var start = await dataStart;
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
@@ -273,7 +282,7 @@ public partial class ServerTab : UserControl
             ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, emptyText, hasRows: false);
         }
 
-        var emptyBaseline = await JudgeEmptyBaselineAsync(items, () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, baselineRange.Value.From, baselineRange.Value.To, overRows: false));
+        var emptyBaseline = await JudgeEmptyBaselineAsync(items, "procedure_stats", baselineRange.Value);
         var start = await dataStart;
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
@@ -333,7 +342,7 @@ public partial class ServerTab : UserControl
             ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, emptyText, hasRows: false);
         }
 
-        var emptyBaseline = await JudgeEmptyBaselineAsync(items, () => JudgeCollectorAsync("query_store", baselineRange.Value.From, baselineRange.Value.To));
+        var emptyBaseline = await JudgeEmptyBaselineAsync(items, "query_store", baselineRange.Value);
         var start = await dataStart;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);

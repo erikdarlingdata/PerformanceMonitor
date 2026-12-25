@@ -88,14 +88,16 @@ FROM prior";
     /// The verdict for one collector, or a failed read's <see cref="WatchVerdict.Unknown"/>. For two collectors combine two calls with
     /// <see cref="WatchVerdict.Either"/> or <see cref="WatchVerdict.Both"/>. <paramref name="formatTime"/> writes a UTC instant in the
     /// screen's display time zone (null: UTC, as the MCP texts do). <paramref name="overRows"/> is for a banner above rows.
+    /// <paramref name="needsGridRow"/> is for a comparison baseline (#13253): runs that stored rows with none left are not an all-clear.
     /// Twin of <c>CollectorWatchReader.JudgeAsync</c>.
     /// </summary>
     internal async Task<WatchVerdict> JudgeWatchedRangeAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string>? formatTime = null, bool overRows = false)
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string>? formatTime = null, bool overRows = false,
+        bool needsGridRow = false)
     {
         try
         {
-            var range = await GetWatchedRangeAsync(serverId, collectorName, startUtc, endUtc);
+            var range = await GetWatchedRangeAsync(serverId, collectorName, startUtc, endUtc, needsGridRow);
             return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
         }
         catch (Exception ex)
@@ -106,7 +108,8 @@ FROM prior";
     }
 
     /// <summary>The facts behind <see cref="JudgeWatchedRangeAsync"/>. Null for a collector nobody knows.</summary>
-    internal async Task<WatchedRange?> GetWatchedRangeAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    internal async Task<WatchedRange?> GetWatchedRangeAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool needsGridRow = false)
     {
         if (!CollectorScheduleDefaults.All.ContainsKey(collectorName))
         {
@@ -166,7 +169,7 @@ FROM prior";
             var held = QueryWindowRelationOfCollector(collectorName) is { } relation
                 ? await GetQueryWindowFloorAsync(relation, serverId, heldFrom, heldTo, includeAlsoCovered: false)
                 : start;
-            if (range.RowsStored > 0 && QueryGridRelation(collectorName) is { } grid && !await HoldsRowAsync(grid, serverId, heldFrom, heldTo))
+            if (needsGridRow && range.RowsStored > 0 && QueryGridRelation(collectorName) is { } grid && !await HoldsRowAsync(grid, serverId, heldFrom, heldTo))
             {
                 held = null;
             }

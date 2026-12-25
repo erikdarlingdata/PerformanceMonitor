@@ -119,7 +119,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, coll
         {
             var service = Service();
             service.RegisteredAtUtcLookup = _ => added;
-            var verdict = await service.JudgeWatchedRangeAsync(_serverId, collector, Naive(_end.AddDays(-daysBack - 1)), Naive(_end.AddDays(-daysBack)));
+            var verdict = await service.JudgeWatchedRangeAsync(_serverId, collector, Naive(_end.AddDays(-daysBack - 1)), Naive(_end.AddDays(-daysBack)), needsGridRow: true);
             var text = PerformanceMonitor.Ui.ComparisonBaselineNote.EmptyBaseline(verdict, null);
             Assert.Contains(says, text, StringComparison.Ordinal);
             Assert.Equal((collectedNothing, isNew), (text.Contains("no data was collected", StringComparison.Ordinal), PerformanceMonitor.Ui.ComparisonBaselineNote.NewStands(verdict, null)));
