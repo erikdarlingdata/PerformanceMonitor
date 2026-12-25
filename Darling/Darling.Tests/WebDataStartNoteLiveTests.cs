@@ -224,6 +224,8 @@ public sealed class WebDataStartNoteLiveTests
             coveredOwn.Remove(key);
         }
 
+        /* #13244: the web read says that its coverage check found the start held. */
+        coveredOwn["range_start_held"] = true;
         Assert.Equal(coveredOwn.ToJsonString(), coveredAnswer.ToJsonString());
     }
 
@@ -242,6 +244,92 @@ public sealed class WebDataStartNoteLiveTests
         var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
         Assert.StartsWith("partial window: this panel's data starts at", answer["truncation_note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.NotNull(answer["data_start_utc"]);
+    }
+
+    /// <summary>#13244: the PostgreSQL compare page over the tools' real replies, each through the web read's wrapper. Both periods hold rows whose
+    /// figures are 0. Only a period whose start was checked and held gets the quiet sentence.</summary>
+    [Theory]
+    [InlineData("held", true)]
+    [InlineData("cut", false)]
+    [InlineData("failed", false)]
+    [InlineData("short", false)]
+    public async Task TwoPeriodsOfZeroes_AreQuietOnThePage_OnlyWhenTheirStartWasChecked_AgainstDevPostgres(string state, bool quiet)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496770;
+        const string name = "web-data-start-compare";
+        var firstRow = state == "cut" ? store.End.AddHours(-9) : store.End.AddDays(-8);
+        var added = state == "cut" ? firstRow : store.End.AddDays(-30);
+        await store.SeedTableAsync("pg_io_stats", id, name, added, firstRow, ct);
+        await store.SeedTableAsync("pg_write_stats", id, name, added, firstRow, ct);
+        foreach (var sql in new[]
+        {
+            "UPDATE collect.servers SET engine_kind = '" + MonitoredEngineKind.AuroraPostgres + "' WHERE server_id = $1",
+            "UPDATE collect.pg_io_stats SET reads = 0, read_time_ms = 0, hits = extract(epoch FROM collection_time)::bigint WHERE server_id = $1",
+            "UPDATE collect.pg_write_stats SET num_timed = extract(epoch FROM collection_time)::bigint, num_requested = 0, buffers_clean = 5 WHERE server_id = $1",
+        })
+        {
+            await using var set = store.DataSource.CreateCommand(sql);
+            set.Parameters.AddWithValue(id);
+            await set.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var broken = NpgsqlDataSource.Create("Host=127.0.0.1;Port=9;Username=x;Database=x;Timeout=15;Pooling=false");
+        async Task<string> Ask(string read, DateTime end)
+        {
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var reply = read == "get_pg_io_stats"
+                ? await DarlingMcpPgIoTools.GetPgIoStats(store.DataSource, name, 6, 100, asOf, cancellationToken: ct)
+                : await DarlingMcpPgServerStateTools.GetPgWriteStats(store.DataSource, name, 6, asOf, cancellationToken: ct);
+            return await WebDataStartNote.AddAsync(state == "failed" ? broken : store.DataSource, read, name, state == "short" ? 1 : 6, asOf, reply, null, ct);
+        }
+
+        var replies = new Dictionary<string, (string Earlier, string Later)>();
+        foreach (var read in new[] { "get_pg_io_stats", "get_pg_write_stats" })
+        {
+            replies[read] = (await Ask(read, store.End.AddHours(-6)), await Ask(read, store.End));
+        }
+
+        Assert.NotEmpty(JsonNode.Parse(replies["get_pg_io_stats"].Earlier)!["combinations"]!.AsArray());
+        var text = PgCompareWebBehaviourTests.RunServed(replies);
+
+        Assert.Equal(quiet, text["io"].Contains("No reads from storage were recorded in either period.", StringComparison.Ordinal));
+        Assert.Equal(quiet, text["writes"].Contains("No buffers written by the background writer were recorded in either period.", StringComparison.Ordinal));
+        Assert.Contains("On Aurora", text["writes"], StringComparison.Ordinal);
+        Assert.All(text.Where(s => s.Key is "io" or "writes"), s => Assert.DoesNotContain("No rows.", s.Value, StringComparison.Ordinal));
+    }
+
+    /// <summary>#13244: a period that ends before the panel's data starts is dated on the compare page, over the tool's own long answer.</summary>
+    [Fact]
+    public async Task APeriodBeforeTheWorkersData_IsDatedOnTheComparePage_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string name = "web-data-start-compare-early";
+        const string read = "get_pg_autovacuum_workers";
+        var firstRow = store.End.AddHours(-5);
+        await store.SeedTableAsync("pg_autovacuum_workers", -496771, name, firstRow, firstRow, ct, runsCollector: "pg_autovacuum_workers");
+        async Task<string> Ask(DateTime end)
+        {
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            return await WebDataStartNote.AddAsync(
+                store.DataSource, read, name, 6, asOf, await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(store.DataSource, name, 6, as_of: asOf, cancellationToken: ct), null, ct);
+        }
+
+        var text = PgCompareWebBehaviourTests.RunServed(new() { [read] = (await Ask(store.End.AddHours(-6)), await Ask(store.End)) })["vacuum"];
+
+        /* The later period was watched in part, so only the earlier one has a date to give. */
+        Assert.Contains("Earlier period: This panel's data starts at", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13244: a checked range whose start is held: the reply as it came, and the one field that says so.</summary>
+    private static void AssertHeld(string sent, string answered)
+    {
+        var answer = JsonNode.Parse(answered)!.AsObject();
+        Assert.True(answer["range_start_held"]?.GetValue<bool>());
+        answer.Remove("range_start_held");
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(sent), answer), answered);
     }
 
     /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no error or floor of its
@@ -386,8 +474,8 @@ public sealed class WebDataStartNoteLiveTests
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
-            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
+            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
+            AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
         }
     }
 
@@ -423,7 +511,7 @@ public sealed class WebDataStartNoteLiveTests
             var oneDayBack = store.End.AddDays(-1);
             await store.SeedTableAsync(table, -496640 - i, name, store.End.AddDays(-30), oneDayBack, ct, runsCollector: collector, lastRow: oneDayBack);
 
-            Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
+            AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
         }
     }
 
@@ -734,7 +822,7 @@ public sealed class WebDataStartNoteLiveTests
 
         var covered = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-1));
         Assert.Same(empty, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, covered, empty, null, ct));
-        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+        AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
 
         /* A whole chunk outlives the edge until the purge takes it, and its rows are still on screen. */
         var keptName = name + "-kept";
@@ -765,7 +853,7 @@ public sealed class WebDataStartNoteLiveTests
         await store.CutAsync(table, -496730, store.End.AddDays(-100), store.End.AddDays(-60), ct);
 
         var across = WebDataStartNote.FormatWindowEnd(store.End.AddDays(-57));
-        Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct));
+        AssertHeld(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, across, StandInRows, null, ct));
     }
 
     /// <summary>A server added two days ago whose stored events carry times from before it (a first collection stores the

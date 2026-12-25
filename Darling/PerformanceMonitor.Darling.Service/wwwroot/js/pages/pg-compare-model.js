@@ -10,7 +10,8 @@
    and it and the Markdown show the same section objects, so both have the same rows in the same order.
    A note is a string, or {text, detail, quiet} (a reason with the whole of it, `quiet` when it is no warning).
    A cell is a string, {v, from, change} (a later value and the earlier one) or {v, more} (cut text and the whole of it). */
-import { fmtBytes, fmtInt, fmtMs, fmtNum } from "../util.js";
+import { fmtBytes, fmtInt, fmtMs, fmtNum, localizeIsoText } from "../util.js";
+import { plainText } from "../plain-text.js";
 
 const HOUR = 3600000;
 
@@ -79,13 +80,15 @@ export function sideOf(reply) {
   const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
-    /* A reply without window_truncated comes from a failed coverage probe, and a cut list may hide a row. With rows, false is no proof
-       that the period was watched: only its start is checked, and for 90 minutes or less nothing is. */
-    return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.window_truncated === false && !res.keptHours && d.truncated !== true };
+    /* #13244: the web read sends range_start_held only when its coverage check ran and the data reaches the period's start. It is absent for
+       90 minutes or less and after a failed check. A cut list may hide a row. The period's end is not checked. */
+    return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
   const watched = watchedAndEmpty(res);
-  return { ok: false, why, body: res && res.data, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
+  const line = res && res.hints && res.hints.range_line;
+  const rangeLine = typeof line === "string" && line ? localizeIsoText(plainText(line)) : null;
+  return { ok: false, why, rangeLine, body: res && res.data, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
 }
 
 /* An empty get_pg_autovacuum_workers reply says only in its text that the login could not read some samples. */
@@ -401,6 +404,7 @@ const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
 /* The two-sided sections: the read each makes, and the table made from two good sides. `zero` is the reply that a watched
    period with nothing in it stands for. A read whose empty reply measures nothing has none. `quiet` is said when both periods were
    watched and nothing happened: words that "in either period." or "." ends, or a function of the two sides that gives the sentence.
+   `emptyText` gives the words for an empty table when that is not proven, null for none.
    `finding` is a warning read from the two replies as they came, with or without rows. `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
@@ -437,7 +441,7 @@ export const SECTIONS = [
   {
     id: "writes", title: "Checkpoints and WAL", read: "get_pg_write_stats", quiet: quietWrites,
     headers: MEASURE_HEADERS, textColumns: 1,
-    rows: writeRows, note: writeNotes,
+    rows: writeRows, note: writeNotes, emptyText: (e, l) => (auroraNote(e, l) ? null : NO_FIGURES),
   },
   {
     id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers", quiet: "No autovacuum worker ran", none: "The workers were not watched in full",
@@ -451,7 +455,7 @@ export const SECTIONS = [
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
     quiet: (e, l, mixed) => (!e.ok && !l.ok ? "No plan was captured in either period." : mixed && mixed.size ? null : "No changed plan was captured."),
     headers: ["Query", "Earlier plans", "Later plans"],
-    rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed),
+    rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed), emptyText: () => "No rows.",
     note: (e, l, mixed) => [
       mixed && mixed.size ? "Queries in more than one database are left out." : null,
       e.data.truncated ? "Earlier period: only the top 100 plans were read, so a later plan may not be new." : null,
@@ -496,9 +500,9 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
   const quiet = quietText(def, earlier, later, mixed);
   if (!earlier.ok && !later.ok && quiet) {
     notes.push({ text: quiet, detail: earlier.why === later.why ? later.why : "Earlier period: " + earlier.why + " Later period: " + later.why, quiet: true });
-  } else if (sameReason(earlier, later)) {
+  } else if (sameReason(earlier, later) && earlier.rangeLine === later.rangeLine) {
     notes.push({
-      text: earlier.status === "error" ? "Neither period could be read." : shortReason(def, earlier) + " in either period.",
+      text: earlier.status === "error" ? "Neither period could be read." : earlier.rangeLine ? "Both periods: " + earlier.rangeLine : shortReason(def, earlier) + " in either period.",
       detail: earlier.why === later.why ? later.why : "Earlier period: " + earlier.why + " Later period: " + later.why,
     });
   } else {
@@ -510,8 +514,11 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
   }
   const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
   if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
-  return finish(def, notes, rows, quiet);
+  return finish(def, notes, rows, quiet, def.emptyText ? def.emptyText(earlier, later) : NO_FIGURES);
 }
+
+/* #13244: for two replies that hold no figure to show, where nothing proves that both periods were watched. It speaks of the figures only. */
+const NO_FIGURES = "Every figure is 0 or missing in both periods.";
 
 /* The section's sentence for two periods that were both watched whole, or null. */
 function quietText(def, earlier, later, mixed) {
@@ -532,8 +539,9 @@ function sameReason(a, b) {
   return !a.ok && !b.ok && shape(a) === shape(b);
 }
 
-/* A short reason is shown whole. A long one is a plain sentence with the whole of it behind "More detail". */
+/* The sentence that places the period in time comes first (#13244). A short reason is shown whole. A long one is a plain sentence with the whole of it behind "More detail". */
 function whyNote(prefix, def, side) {
+  if (side.rangeLine) return side.why === side.rangeLine ? prefix + side.why : { text: prefix + side.rangeLine, detail: side.why };
   if (side.why.length <= 160) return prefix + side.why;
   const text = side.status === "error" ? "The read failed." : shortReason(def, side) + ".";
   return { text: prefix + text, detail: side.why };
@@ -583,9 +591,9 @@ export function buildConfigSection(parts, localTime) {
   return finish(CONFIG_SECTION, notes, missing.length && !rows.length ? null : rows, whole ? CONFIG_SECTION.quiet + "." : null);
 }
 
-/* `quiet` is the sentence for an empty list of two watched periods. Without it the list is only called empty. */
-function finish(def, notes, rows, quiet) {
-  if (rows && rows.length === 0) notes.push(quiet ? { text: quiet, quiet: true } : "No rows.");
+/* `quiet` is the sentence for an empty list of two watched periods. Without it `emptyText` is said, or nothing when that is null. */
+function finish(def, notes, rows, quiet, emptyText = "No rows.") {
+  if (rows && rows.length === 0 && (quiet || emptyText)) notes.push(quiet ? { text: quiet, quiet: true } : emptyText);
   if (rows && rows.length > ROW_CAP) notes.push(ROW_CAP + " of " + rows.length + " rows.");
   let shown = rows ? rows.slice(0, ROW_CAP) : [];
   let headers = def.headers;

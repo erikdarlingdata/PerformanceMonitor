@@ -1,6 +1,8 @@
 /* #12810: runs the shipped wwwroot/js/pages/pg-compare-model.js, and pg-compare.js on a stand-in DOM with a stand-in fetch, and prints the
    result of one scenario as one line of JSON. PgCompareWebBehaviourTests starts it as
-       node web-pg-compare-harness.mjs <path to the js folder> <scenario> */
+       node web-pg-compare-harness.mjs <path to the js folder> <scenario> [<file of replies>]
+   "served" draws the page over replies the service made: {read: {earlier, later}}, each the text of one answer. */
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 class FakeNode {
@@ -124,7 +126,7 @@ if (scenario === "periods") {
     const s = model.buildSection(def(id), before, after);
     return { text: s.notes.map((n) => n.text || n).join("\n"), detail: s.notes.map((n) => n.detail || "").join("\n"), warns: s.notes.filter((n) => !n.quiet).length, labels: s.rows.map((r) => r[0]) };
   };
-  const held = (data) => good({ window_truncated: false, ...data });
+  const held = (data) => good({ range_start_held: true, ...data });
   const reply = (message, window_state = "all_clear", status = "empty", data = {}) => model.sideOf({ kind: "empty", status, message, data, hints: { window_truncated: window_state !== "all_clear", window_state } });
   const long = " " + "x".repeat(200);
   const writes = { checkpoints_timed: 12, checkpoints_requested: 3, checkpoint_write_time_ms: 50, buffers_written_checkpoint: 9, buffers_clean: 7, wal_bytes: 100 };
@@ -180,9 +182,10 @@ if (scenario === "periods") {
   out.back = model.compareQueryRoute(model.compareHref(state));
   out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
   out.other = model.compareQueryRoute("#/pg-query?server=s");
-} else if (["page", "sampled", "lastweek", "lastweekFailed", "configCut", "configCutOne", "configNotHeld", "configThrough", "configWatched"].includes(scenario)) {
+} else if (["page", "served", "sampled", "lastweek", "lastweekFailed", "configCut", "configCutOne", "configNotHeld", "configThrough", "configWatched"].includes(scenario)) {
   const lastWeek = scenario.startsWith("lastweek") || scenario === "configCut";
   const asked = [];
+  const served = scenario === "served" ? JSON.parse(readFileSync(process.argv[4], "utf8")) : null;
   globalThis.fetch = async (path, init) => {
     const u = new URL(path, "http://x");
     const tool = u.pathname.split("/").pop();
@@ -217,7 +220,8 @@ if (scenario === "periods") {
       else if (scenario === "lastweekFailed" && !later) body = { status: "error", message: "config read broke" };
       else body = { truncated: later, changes };
     } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
-    return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+    const sent = served && served[tool] ? served[tool][later ? "later" : "earlier"] : JSON.stringify(body);
+    return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => sent };
   };
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
   const main = new FakeNode("main");

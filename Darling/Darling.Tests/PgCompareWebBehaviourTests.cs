@@ -8,9 +8,13 @@
 
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
+using PerformanceMonitor.Darling.Service;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -19,12 +23,32 @@ namespace Darling.Tests;
 /// <summary>#12810: the period comparison page, run in Node from the shipped scripts.</summary>
 public sealed class PgCompareWebBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    /// <summary>#13244: the text of each section when the page reads these replies of the service.</summary>
+    internal static Dictionary<string, string> RunServed(Dictionary<string, (string Earlier, string Later)> replies)
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, JsonSerializer.Serialize(replies.ToDictionary(r => r.Key, r => new { earlier = r.Value.Earlier, later = r.Value.Later })));
+            return Run("served", file).GetProperty("sections").EnumerateArray()
+                .ToDictionary(s => s.GetProperty("id").GetString()!, s => s.GetProperty("text").GetString()!);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    private static JsonElement Run(string scenario, string? replies = null)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-compare-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add(scenario);
+        if (replies is not null)
+        {
+            psi.ArgumentList.Add(replies);
+        }
 
         Process proc;
         try
@@ -361,6 +385,27 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("Later period: The workers were not watched", careful[2].GetProperty("text").GetString());
         Assert.Equal(1, careful[2].GetProperty("warns").GetInt32());
         Assert.Contains("Earlier period: The workers were not watched", careful[5].GetProperty("text").GetString());
+    }
+
+    /// <summary>#13244: two periods before the server was added, over the answers the web read makes of the tool's long text.</summary>
+    [Fact]
+    public async Task PeriodsBeforeTheServerWasAdded_SayThat_AndNotTheSectionsFixedText()
+    {
+        var added = new DateTime(2026, 3, 11, 0, 0, 0, DateTimeKind.Utc);
+        var own = JsonSerializer.Serialize(new { status = "unavailable", message = "Nothing was read. " + new string('x', 200) });
+        async Task<(string, string)> Asked(string read) => (
+            await WebDataStartNote.AddAsync(null!, read, "pg", 1, "2026-03-10T11:00:00Z", own, null, TestContext.Current.CancellationToken, added),
+            await WebDataStartNote.AddAsync(null!, read, "pg", 1, "2026-03-10T12:00:00Z", own, null, TestContext.Current.CancellationToken, added));
+
+        var text = RunServed(new()
+        {
+            ["get_pg_autovacuum_workers"] = await Asked("get_pg_autovacuum_workers"),
+            ["get_pg_server_config_changes"] = await Asked("get_pg_server_config_changes"),
+        });
+
+        Assert.DoesNotContain("not watched in full", text["vacuum"]);
+        Assert.Contains("Both periods: ", text["vacuum"]);
+        Assert.DoesNotContain("not watched in full", text["config"]);
     }
 
     [Fact]
