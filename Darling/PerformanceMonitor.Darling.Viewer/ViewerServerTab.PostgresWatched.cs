@@ -15,6 +15,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 public partial class ViewerServerTab
 {
+    /// <summary>Test seam: answers the watched range read, given the range's start, in place of the store.</summary>
+    internal Func<DateTime, Task<WatchVerdict>>? PgWatchedReadOverride { get; set; }
+
     /// <summary>
     /// #12948: whether the collector behind an empty panel watched the range. Null when nothing is asked: the panel has rows, or an
     /// engine gap or an offline server answers first. A load superseded during the read stops here (#8549).
@@ -26,8 +29,9 @@ public partial class ViewerServerTab
             return null;
         }
 
-        var verdict = await Timed(timer, $"{collectorName} watched range read",
-            _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
+        var verdict = await Timed(timer, $"{collectorName} watched range read", PgWatchedReadOverride is { } read
+            ? read(startUtc)
+            : _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
         ViewerReadScope.Current.ThrowIfCancellationRequested();
         return verdict;
     }

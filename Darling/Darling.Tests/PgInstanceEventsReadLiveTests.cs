@@ -195,6 +195,48 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
+    /// <summary>#13135: with an event in the range, the notes of the two empty lists say whether their collectors watched it.
+    /// The purged range ended before the 30 days both tables are kept and inside the 60 days of the run history.</summary>
+    [Theory]
+    [InlineData(null, 0, 0, "did not run in this range")]
+    [InlineData("ERROR", 0, 0, "no run succeeded")]
+    [InlineData("SUCCESS", 5, 40, "its rows are no longer stored")]
+    [InlineData("SUCCESS", 0, 0, null)]
+    public async Task EmptySignalsAndCluster_SayWhetherTheRangeWasWatched(string? status, int rowsCollected, int endedDaysAgo, string? sentence)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var end = DateTime.UtcNow.AddDays(-endedDaysAgo);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(end.AddDays(-3)));
+            await InsertEventAsync(connection, ct, minutesAgo: (endedDaysAgo * 24 * 60) + 60, "failover", "A failover completed");
+            foreach (var collector in new[] { "pg_instance_metrics", "pg_instance_cluster" })
+            {
+                for (var minutesAgo = 5; status is not null && minutesAgo < 24 * 60; minutesAgo += 15)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+                          VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                        CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(end.AddMinutes(-minutesAgo)), status, rowsCollected);
+                }
+            }
+
+            var asOf = endedDaysAgo == 0 ? null : end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, as_of: asOf, cancellationToken: ct));
+
+            Assert.Equal(["failover"], Kinds(answer));
+            foreach (var key in new[] { "signals_note", "cluster_note", "pending_note" })
+            {
+                var note = answer.GetProperty(key).GetString()!;
+                Assert.Contains(sentence ?? "stored in the window", note, StringComparison.Ordinal);
+                Assert.Equal(sentence is null, note.Contains("stored in the window", StringComparison.Ordinal));
+            }
+        });
+    }
+
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private static string[] Kinds(JsonElement answer) =>

@@ -1711,6 +1711,7 @@ export const POSTGRES_TABS = [
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
          maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
+      /* #13135: an empty panel's note says why it is empty (not watched, purged, refused, or AWS reported none), so its own line claims none of these. */
       /* One read, two panels: the events, then the CloudWatch signals the same read carries (the newest datapoint of each metric,
          with its own time and age). The signals are what shows low local storage on an instance that has had no event, so a quiet
          event list still answers with them. Only the events panel says why a stock PostgreSQL target has no control plane: the
@@ -1731,7 +1732,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "instance_signals",
           columns: PG_INSTANCE_SIGNAL_COLUMNS,
-          emptyText: "No CloudWatch signal was stored in this window.",
+          emptyText: "No CloudWatch signal to show in this window.",
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,
           hideWhenNotCollected: true,
@@ -1744,7 +1745,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "cluster_members",
           columns: PG_INSTANCE_MEMBER_COLUMNS,
-          emptyText: "No cluster snapshot was stored in this window.",
+          emptyText: "No cluster snapshot to show in this window.",
           noteKey: "cluster_note",
           hideWhenNotCollected: true,
         },
@@ -1754,7 +1755,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "pending_maintenance",
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
-          emptyText: "AWS reports no pending maintenance.",
+          emptyText: "No pending maintenance to show in this window.",
           noteKey: "pending_note",
           hideWhenNotCollected: true,
         },

@@ -140,6 +140,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "pg_instance_events", logger: logger, cancellationToken: cancellationToken);
 
+            var clusterUnwatched = cluster is null
+                ? await UnwatchedSentenceAsync(postgres, resolved.ServerId, "pg_instance_cluster", windowStart, windowEnd, cancellationToken)
+                : null;
+
             var payload = JsonSerializer.SerializeToNode(new
             {
                 server = resolved.DisplayName,
@@ -177,7 +181,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     metric_time = McpHelpers.FormatUtcInstant(g.MetricTimeUtc),
                     age_minutes = (int)Math.Max(0, (windowEnd - g.MetricTimeUtc).TotalMinutes),
                 }),
-                signals_note = await SignalsNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, signals.Count, cancellationToken),
+                signals_note = await SignalsNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, signals.Count, windowStart, windowEnd, cancellationToken),
                 cluster_members = (cluster?.Members ?? []).Select(m => new
                 {
                     member_id = m.MemberId,
@@ -187,7 +191,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     observed_time = m.ObservedUtc is { } observed ? McpHelpers.FormatUtcInstant(observed) : null,
                     observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
                 }),
-                cluster_note = await ClusterNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, cancellationToken),
+                cluster_note = await ClusterNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, clusterUnwatched, cancellationToken),
                 pending_maintenance = (cluster?.Maintenance ?? []).Select(a => new
                 {
                     source_id = a.ItemId,
@@ -197,7 +201,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     auto_applied_after_date = a.AutoAppliedAfterDateUtc is { } after ? McpHelpers.FormatUtcInstant(after) : null,
                     opt_in_status = a.OptInStatus,
                 }),
-                pending_note = await PendingNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, cancellationToken),
+                pending_note = await PendingNoteAsync(postgres, resolved.ServerId, resolved.DisplayName, cluster, clusterUnwatched, cancellationToken),
             }, McpHelpers.JsonOptions)!.AsObject();
 
             /* A message is AWS's own text and has no length bound, so a page of 50 can pass the response budget. Past it the page ends at the last
@@ -284,7 +288,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// </summary>
     private static async Task<string> ClusterNoteAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster,
-        CancellationToken cancellationToken)
+        string? unwatched, CancellationToken cancellationToken)
     {
         if (cluster is not null)
         {
@@ -294,6 +298,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
 
         return await ClusterPreconditionAsync(postgres, serverId, serverName, cancellationToken)
+            ?? unwatched
             ?? "No cluster snapshot was stored in the window. The collector reads it every 15 minutes (get_collection_health shows its last run).";
     }
 
@@ -308,7 +313,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// </summary>
     private static async Task<string> PendingNoteAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster,
-        CancellationToken cancellationToken)
+        string? unwatched, CancellationToken cancellationToken)
     {
         var refused = await ClusterPreconditionAsync(postgres, serverId, serverName, cancellationToken);
 
@@ -319,7 +324,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         if (cluster is null)
         {
-            return "No cluster snapshot was stored in the window, so no maintenance list was read. The collector reads it every 15 minutes (get_collection_health shows its last run).";
+            return unwatched ?? "No cluster snapshot was stored in the window, so no maintenance list was read. The collector reads it every 15 minutes (get_collection_health shows its last run).";
         }
 
         return cluster.Maintenance.Count > 0
@@ -334,8 +339,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
             await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken)
             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken));
 
+    /// <summary>Why a range with no row is no quiet answer (not watched, every run failed, rows purged), or null when it was watched and is still held (#13135).</summary>
+    private static async Task<string?> UnwatchedSentenceAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken) =>
+        (await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, windowStart, windowEnd, cancellationToken: cancellationToken)).Sentence;
+
     private static async Task<string> SignalsNoteAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, int signalCount, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, int signalCount, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
     {
         if (signalCount > 0)
         {
@@ -344,6 +354,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
 
         return await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
+            ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, cancellationToken)
             ?? "No CloudWatch signal datapoint was stored in the window. The collector reads CloudWatch every 5 minutes (get_collection_health shows its last run).";
     }
 

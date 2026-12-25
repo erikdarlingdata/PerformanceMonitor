@@ -36,7 +36,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
 
     private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
         "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
-        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
         "pg_connection_stats", "pg_lock_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_plan_capture", "pg_wraparound_tables", "pg_sequence_capacity",
         "pg_disk_usage", "pg_cron_job_runs", "pg_wraparound_stats"];
 
@@ -47,6 +47,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ["PgPredicateStatsNote"] = "pg_qualstats",
         ["PgCapturedPlansNote"] = "auto_explain",
         ["PgCronJobsNote"] = "cron.job_run_details",
+        ["PgInstanceSignalsNote"] = "cloudwatch:GetMetricData",
+        ["PgInstanceClusterNote"] = "rds:DescribePendingMaintenanceActions",
     };
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
@@ -85,6 +87,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgDiskUsageAsync", "PgDiskUsageNote", "No disk usage snapshot was collected for this server in this window.", false),
         ("LoadPgCronJobsAsync", "PgCronJobsNote", "No pg_cron job or finished run was collected for this server in this window.", false),
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
+        ("LoadPgInstanceEventsAsync", "PgInstanceSignalsNote", "No CloudWatch signal was stored in this window.", true),
+        ("LoadPgInstanceEventsAsync", "PgInstanceClusterNote", "No cluster snapshot was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
         ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", true),
