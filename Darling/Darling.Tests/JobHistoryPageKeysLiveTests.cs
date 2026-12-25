@@ -183,7 +183,7 @@ public sealed class JobHistoryPageKeysLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the #10112 job-history live tests (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PrepareAsync(connection, scratch.ConnectionString, hypertable: true, ct);
@@ -336,7 +336,6 @@ public sealed class JobHistoryPageKeysLiveTests
 
     private static async Task PrepareAsync(NpgsqlConnection connection, string connectionString, bool hypertable, CancellationToken ct)
     {
-        await PgMigrations.MigrateAsync(connection, ct);
         var timescale = hypertable && await LiveTimescaleProbe.TryEnableAsync(connectionString, ct);
         if (timescale)
         {
@@ -511,7 +510,6 @@ FROM (VALUES
     ) AS top
 ),";
 
-
         /* #9110: with the summary, job_stats reads whole days from it and only the rest from job_history. */
         var jobStatsSql = rollup
             ? DarlingJobHistoryReader.BuildRollupJobStatsSql(floorParam, statsUntilSql, filter?.StatsUntilParam(firstFilterParam))
@@ -538,7 +536,6 @@ FROM (VALUES
         GROUP BY jh.job_id
     ) AS js
 )";
-
 
         var withSql = $@"
 WITH active_servers AS (

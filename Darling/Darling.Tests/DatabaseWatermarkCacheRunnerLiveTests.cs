@@ -109,10 +109,9 @@ public sealed class DatabaseWatermarkCacheRunnerLiveTests
         public static async Task<Rig> OpenAsync(CancellationToken ct)
         {
             var rig = new Rig();
-            rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             rig.Connection = new NpgsqlConnection(rig.Scratch.ConnectionString);
             await rig.Connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(rig.Connection, ct);
             rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).UseLoggerFactory(rig.Logger).Build();
             rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator());
             return rig;

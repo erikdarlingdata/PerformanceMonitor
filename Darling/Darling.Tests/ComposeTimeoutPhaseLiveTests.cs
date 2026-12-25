@@ -86,7 +86,6 @@ public sealed class ComposeTimeoutPhaseLiveTests
         await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
         {
             await setup.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(setup, ct);
             await using var update = new NpgsqlCommand("INSERT INTO config.config_service (id, updated_at, compose_statement_timeout_seconds) VALUES (1, now() AT TIME ZONE 'UTC', 5) ON CONFLICT (id) DO UPDATE SET compose_statement_timeout_seconds = EXCLUDED.compose_statement_timeout_seconds", setup);
             await update.ExecuteNonQueryAsync(ct);
         }

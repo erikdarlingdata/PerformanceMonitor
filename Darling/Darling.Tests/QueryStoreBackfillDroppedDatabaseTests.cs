@@ -332,14 +332,8 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
             var ct = TestContext.Current.CancellationToken;
             var fixture = new DroppedBackfillStore
             {
-                _scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true),
+                _scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct),
             };
-            await using (var connection = new NpgsqlConnection(fixture._scratch.ConnectionString))
-            {
-                await connection.OpenAsync(ct);
-                await PgMigrations.MigrateAsync(connection, ct);
-            }
-
             fixture._postgres = NpgsqlDataSource.Create(fixture._scratch.ConnectionString);
             fixture.Runner = new DarlingCollectorRunner(fixture._postgres, new CollectorDeltaCalculator());
             fixture._backfill = new QueryStoreBackfill(
