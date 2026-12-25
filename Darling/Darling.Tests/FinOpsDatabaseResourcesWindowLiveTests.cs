@@ -40,22 +40,9 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live database_resources window tests.");
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The hourly rollups are TimescaleDB continuous aggregates.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        /* #11944: the successor cases create the rollups first, so the frozen legacy views never see the rows and hold only what a refresh gives them. */
-        if (fill != RollupFill.Legacy)
-        {
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-        }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
@@ -83,7 +70,6 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
 
         if (fill == RollupFill.Legacy)
         {
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView],
                 statementsFrom.AddHours(-2), top.AddHours(-2), ct);
             /* #12399: a young io hourly rollup holds only the hours from its own floor, so raw still holds the hours before it. */

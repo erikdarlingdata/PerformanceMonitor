@@ -33,6 +33,16 @@ internal sealed class PreparedStore(PreparedStore? parent, Func<NpgsqlConnection
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
     });
 
+    /// <summary><see cref="Aggregates"/> with no refresh policy, for tests that refresh by hand.</summary>
+    internal static readonly PreparedStore AggregatesWithoutRefreshPolicies = new(Aggregates, async (connection, _, ct) =>
+    {
+        foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
+        {
+            await using var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)", connection);
+            await remove.ExecuteNonQueryAsync(ct);
+        }
+    });
+
     private sealed record Built(string DatabaseName, int[] ScheduledJobs);
 
     private readonly ConcurrentDictionary<string, Lazy<Task<Built>>> _built = new();

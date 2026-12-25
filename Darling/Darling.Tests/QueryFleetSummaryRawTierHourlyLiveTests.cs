@@ -754,21 +754,12 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
                 "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live fleet summary raw tier tests.");
 
-            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+            var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             var created = false;
             try
             {
                 await connection.OpenAsync(ct);
-                await PgMigrations.MigrateAsync(connection, ct);
-                Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct),
-                    "The hourly tier needs TimescaleDB: it is the rollup's continuous aggregate.");
-                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-
-                await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-                {
-                    await stop.ExecuteNonQueryAsync(ct);
-                }
 
                 await DarlingMcpTestData.RegisterServerAsync(connection, One, OneName, ct);
                 await DarlingMcpTestData.RegisterServerAsync(connection, Two, TwoName, ct);
@@ -812,7 +803,6 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 await Rows(h.AddHours(-40), 1, One, OneName, "Edge", 3, 3600);
                 await Rows(h.AddHours(-36), 1, One, OneName, "Edge", 5, 3600);
 
-                await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
                 var rollupFrom = h.AddHours(-rollupHours);
                 if (refresh)
                 {

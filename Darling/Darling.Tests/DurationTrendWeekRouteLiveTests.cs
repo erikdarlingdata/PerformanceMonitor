@@ -50,12 +50,9 @@ public sealed class DurationTrendWeekRouteLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         /* #1776 own-store: a scratch database, because the test creates continuous aggregates the shared fixture must never inherit. */
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
         var (start, lastHour) = await SeedStoreAsync(connection, ct);
@@ -99,12 +96,9 @@ public sealed class DurationTrendWeekRouteLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         /* #1776 own-store: a scratch database, because the test creates continuous aggregates the shared fixture must never inherit. */
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
@@ -151,12 +145,6 @@ public sealed class DurationTrendWeekRouteLiveTests
             await transaction.CommitAsync(ct);
         }
 
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-        foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
-        {
-            await ExecAsync(connection, ct, $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)");
-        }
-
         foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
         {
             if (view.StartsWith("query_stats", StringComparison.Ordinal) && view.Contains("hourly", StringComparison.Ordinal))
@@ -181,12 +169,9 @@ public sealed class DurationTrendWeekRouteLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         /* #1776 own-store: a scratch database, because the test creates continuous aggregates the shared fixture must never inherit. */
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         var (start, lastHour) = await SeedStoreAsync(connection, ct);
         var now = LiveClock.NowNotAfterReal();

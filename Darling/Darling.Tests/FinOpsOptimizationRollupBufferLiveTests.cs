@@ -60,7 +60,7 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
                 $"pg_stat_statements is not in shared_preload_libraries ('{preload}'): the buffer count reads it.");
         }
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
         var cutoff = end.AddHours(-24);
         long dbId;
@@ -69,12 +69,6 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
         await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
         {
             await setup.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(setup, ct);
-            var timescale = await TimescaleSupport.TryEnableAsync(setup, null, ct);
-            Assert.SkipWhen(!timescale, "The rollup route reads a continuous aggregate: TimescaleDB is required.");
-            await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
-            await Exec(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             await Exec(setup, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
 
             foreach (var server in new[] { ServerA, ServerB })

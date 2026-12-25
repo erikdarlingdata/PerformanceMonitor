@@ -53,7 +53,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -116,7 +115,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -174,7 +172,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -224,7 +221,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -269,7 +265,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
 
         var bodySucceeded = false;
         try
@@ -317,7 +312,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         await using var scratch = await CreateScratchAsync(ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PrepareStoreAsync(connection, ct);
         var procedure = new ComposeHourlyEdgesCandidate("procedure_stats", TimescaleSupport.ProcedureStatsIntervalHourlyView, H1, H2);
 
         var bodySucceeded = false;
@@ -396,21 +390,7 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live hour-ledger runner tests.");
-        return await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
-    }
-
-    /// <summary>Migrates the scratch store, makes the hourly rollup the guard reads and stops the TimescaleDB scheduler.</summary>
-    private static async Task PrepareStoreAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The hour-ledger runner tests need TimescaleDB: the guard reads a continuous aggregate.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        return await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
     }
 
     /// <summary>The run's transaction shape: REPEATABLE READ, then READ ONLY.</summary>

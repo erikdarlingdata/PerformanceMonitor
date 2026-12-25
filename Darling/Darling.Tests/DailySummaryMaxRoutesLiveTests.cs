@@ -180,11 +180,11 @@ public sealed class DailySummaryMaxRoutesLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
         var store = new Store { Scratch = scratch, Connection = new NpgsqlConnection(scratch.ConnectionString), Ct = ct };
         try
         {
-            store.Sql = await SeedAsync(scratch, store.Connection, route, plants, hourlyHoles, rawTrimTo, ct);
+            store.Sql = await SeedAsync(store.Connection, route, plants, hourlyHoles, rawTrimTo, ct);
             return store;
         }
         catch
@@ -195,14 +195,9 @@ public sealed class DailySummaryMaxRoutesLiveTests
     }
 
     private static async Task<string> SeedAsync(
-        ScratchPostgres scratch, NpgsqlConnection connection, Route route, (DateTime At, string Hash)[] plants, DateTime[] hourlyHoles, DateTime? rawTrimTo, CancellationToken ct)
+        NpgsqlConnection connection, Route route, (DateTime At, string Hash)[] plants, DateTime[] hourlyHoles, DateTime? rawTrimTo, CancellationToken ct)
     {
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #11784 tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         await ExecuteAsync(connection, $"""
             INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,

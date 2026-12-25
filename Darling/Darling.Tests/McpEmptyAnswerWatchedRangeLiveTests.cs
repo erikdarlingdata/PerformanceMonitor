@@ -199,21 +199,16 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         var ct = TestContext.Current.CancellationToken;
         const string name = "darling-mcp-old-query-store-range";
         var serverId = ServerIdHelper.GetDeterministicHashCode(name);
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var scratch = state == "rollup_only"
+            ? await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(cs!, ct)
+            : await ScratchPostgres.CreateAsync(cs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var now = WindowFloorLiveHarness.AnchorNow();
         var end = now.AddDays(-5);
         var held = DarlingMcpTestData.Naive(now.AddDays(state == "rollup_only" ? -10 : -1));
-        if (state == "rollup_only")
-        {
-            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The rollup needs TimescaleDB.");
-            await PerformanceMonitor.Darling.Storage.TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        }
-
         await WindowFloorLiveHarness.SeedServerAsync(connection, name, now.AddDays(-30), "cpu_utilization", now.AddDays(-20), 60, now, Tables, ct);
         if (state == "quiet")
         {
@@ -236,11 +231,6 @@ VALUES ($1, $2, $3, $4, 'AppDb', 1, 1, 'Regular', $2, $2, 10, 1000, 1000, 1, $2)
         if (state == "rollup_only")
         {
             /* The raw row goes once both rollups hold its hour, as the raw purge leaves it. */
-            await PerformanceMonitor.Darling.Storage.TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            foreach (var (view, _, _, _, _) in PerformanceMonitor.Darling.Storage.TimescaleSupport.RollupViews)
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct, $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)");
-            }
 
             foreach (var view in new[]
                      {

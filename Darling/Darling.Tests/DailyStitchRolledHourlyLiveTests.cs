@@ -193,7 +193,7 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
                 return ready;
             }
 
-            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+            var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString, ct);
             try
             {
                 await PrepareAsync(scratch, firstBucketHour, legacyLastOffset, ct);
@@ -227,20 +227,8 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
     {
         await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #10239 daily stitch test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var firstDay = S.AddDays(-LegacyDaysBefore);
         var end = S.AddDays(SuccessorDays);
