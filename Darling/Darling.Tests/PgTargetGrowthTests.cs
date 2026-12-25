@@ -240,7 +240,7 @@ public sealed class PgTargetGrowthTests
     }
 
     [Fact]
-    public void TheComposedCard_IsValueStated_NamesTheSlopeAndTheStraightLineDoubling_TheBloatQuestionFirst_AndDiskFreeAsNotCollected()
+    public void TheComposedCard_IsValueStated_NamesTheSlopeAndTheStraightLineDoubling_TheBloatQuestionFirst_AndTheCapacityForecast()
     {
         /* appdb 100 → 138 GB over 14 days (335 h at the ends): 38 GB, 38 %, 2.72 GB/day, doubles in ~50.8 days. */
         var growth = Growth(("appdb", 100 * GiB, 138 * GiB), ("reporting", 24 * GiB, 25 * GiB), total: (200 * GiB, 240 * GiB), spanHours: 335);
