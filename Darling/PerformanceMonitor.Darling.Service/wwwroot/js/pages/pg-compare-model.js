@@ -405,7 +405,7 @@ const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
    `finding` is a warning read from the two replies as they came, with or without rows. `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
-    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity",
+    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity was recorded",
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { databases: [{ xact_commit: 0, xact_rollback: 0, blks_hit: 0, blks_read: 0 }], total_temp_bytes: 0, total_deadlocks: 0 },
     rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data))),
