@@ -257,8 +257,8 @@ WHERE server_id = ANY($1)";
         MonitoredEngineKind.IsPostgres(engineKind)
             ? McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. {toolName} reads SQL Server signals (CPU, memory, blocking, " +
-                "deadlocks, waits) that this engine does not collect, so it has no figures for this server and never will: any zero or " +
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and {toolName} reads only SQL Server signals. This engine does not collect them (CPU, memory, blocking, " +
+                "deadlocks, waits), so it has no figures for this server and never will: any zero or " +
                 "Healthy band would be a guess. Read this server through get_fleet_overview for its health card, and the get_pg_* reads " +
                 "(get_pg_database_stats, get_pg_deadlocks, get_pg_blocking, get_pg_cpu_utilization, get_pg_wait_stats) for the detail. " +
                 "This is a permanent engine capability gap, not a collection outage: checking collection health, " +
@@ -282,7 +282,7 @@ WHERE server_id = ANY($1)";
         engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition
             ? McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs on {CollectorEngineCapability.DescribeEngineEdition(engineEdition)} (EngineEdition {engineEdition}). " +
+                $"{serverName} runs on {CollectorEngineCapability.DescribeEngineEdition(engineEdition)} (EngineEdition {engineEdition}), which does not expose tempdb file I/O. " +
                 "The file I/O collector runs there, but an Azure SQL Database sees only its own database's files, so this server " +
                 "has no tempdb file I/O rows, and never will. " +
                 "This is a permanent engine capability gap, not a collection outage: checking collection health, " +

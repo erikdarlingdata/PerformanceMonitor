@@ -408,8 +408,8 @@ public sealed class DarlingMcpForcedPlanTools
                 return null;
 
             return McpHelpers.Status("not_collected",
-                $"{serverName} runs SQL Server major version {major}. Query Store hints (sys.query_store_query_hints) exist from SQL Server 2022 (major version {QueryStoreHintsCollector.FirstMajorVersion}), " +
-                "so the query_store_hints collector does not run on this server, and no hint can be set or read there. " +
+                $"{serverName} runs SQL Server major version {major}, and Query Store hints need SQL Server 2022 (major version {QueryStoreHintsCollector.FirstMajorVersion}) or later. " +
+                "sys.query_store_query_hints does not exist before that, so the query_store_hints collector does not run on this server, and no hint can be set or read there. " +
                 "This is a permanent version gap until the server is upgraded, not a collection outage: checking collection health or enabling a collector cannot change it.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

@@ -624,7 +624,8 @@ export function longEmptyLine(res, emptyText, noteShown) {
     /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
     return OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? first : emptyText || first;
   }
-  return res.status === "not_collected" ? first : null;
+  /* #13254: an engine gap's first sentence can name a collector, which the page says in words. */
+  return res.status === "not_collected" ? plainText(first) : null;
 }
 
 /**

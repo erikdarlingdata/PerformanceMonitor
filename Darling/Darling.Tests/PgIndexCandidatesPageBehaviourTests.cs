@@ -169,6 +169,7 @@ public sealed class PgIndexCandidatesPageBehaviourTests
             Assert.Equal(1, Count(Str(r, name), "no setup step"));
         }
 
+        Assert.Equal(1, Count(Str(r, "notLoadable"), "cannot load the pg_qualstats extension"));
         Assert.Equal(1, Count(Str(r, "otherGap"), "needs a newer version"));
     }
 

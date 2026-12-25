@@ -21,14 +21,14 @@ public static class GooglePostgresCloudGap
 
         var where = collectorName switch
         {
-            "pg_instance_cluster" => "Its instances and maintenance are in the Google Cloud console",
-            "pg_wait_insights" => "Its statement load and waits are in Google Cloud Query Insights",
+            "pg_instance_cluster" => "its instances and maintenance from the Google Cloud console",
+            "pg_wait_insights" => "its statement load and waits from Google Cloud Query Insights",
             _ => null,
         };
 
         return where is null
             ? null
-            : $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. {where}, and Darling does not read them there. "
+            : $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and Darling does not read {where}. "
               + $"No grant, extension or collector setting changes that. The collector is {collectorName}.";
     }
 }
