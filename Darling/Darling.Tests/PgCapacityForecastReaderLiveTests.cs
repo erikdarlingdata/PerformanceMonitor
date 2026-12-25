@@ -80,4 +80,36 @@ public sealed class PgCapacityForecastReaderLiveTests
         Assert.NotNull(forecast.Soonest);
         Assert.Equal(PgCapacityReasons.NoData, forecast.TransactionIds.Reason);
     }
+
+    [Fact]
+    public async Task TheReaderReturnsTheAzureStorageRows_AndTheForecastDatesTheReadOnlyPoint()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the capacity forecast reader test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        const int serverId = 912771;
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, "azure-capacity", ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var asOf = DateTime.UtcNow.Date.AddHours(-12);
+        const long gb = 1024L * 1024 * 1024;
+        for (var ago = 29; ago >= 0; ago--)
+        {
+            var used = 129 - ago;
+            foreach (var (metric, value) in new[] { ("storage_used", used), ("storage_free", 200 - used) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit) VALUES ($1, $2, 912771, 'azure-capacity', $2, 'srv', $3, $4, 'bytes')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(asOf.AddDays(-ago)), metric, (double)value * gb);
+            }
+        }
+
+        var volume = PgCapacityForecast.BuildDisk(await DarlingPgCapacityForecastReader.ReadDiskAsync(source, serverId, asOf, ct), asOf).Volumes.Single();
+
+        Assert.Equal(PgCapacityReasons.Dated, volume.Reason);
+        Assert.Equal(asOf.AddDays(61).Date, volume.DateUtc);
+    }
 }
