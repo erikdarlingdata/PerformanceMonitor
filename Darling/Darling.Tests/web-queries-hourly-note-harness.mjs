@@ -82,7 +82,7 @@ try {
       "export const CATEGORICAL_COLORS = SERIES_COLORS;\n" +
       "export function normalizeColor(color) { return color; }\n" +
       "export function renderLineChart() { return document.createElement('div'); }\n" +
-      "export function zoomableLineChart(spec) { (globalThis.__charts = globalThis.__charts || []).push({ title: spec.title, labels: (spec.series || []).map((x) => x.label), unit: spec.unit, points: (spec.points || []).length }); return document.createElement('div'); }\n" +
+      "export function zoomableLineChart(spec) { (globalThis.__charts = globalThis.__charts || []).push({ title: spec.title, labels: (spec.series || []).map((x) => x.label), unit: spec.unit, tick: spec.formatValue(1362, { step: 200 }), smallTick: spec.formatValue(0.4, { step: 0.2 }), tooltip: spec.formatValue(1362), points: (spec.points || []).length }); return document.createElement('div'); }\n" +
       "export function chartZoomScope() { return ''; }\n"
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
@@ -134,6 +134,6 @@ walk(holder, (node) => {
   walk(node, (x) => {
     if (hasClass(x, "mp-metric-note")) notes.push(x.textContent);
   });
-  found.push({ title: h3 && h3.children[0] ? h3.children[0].textContent : "", notes });
+  found.push({ title: h3 && h3.children[0] ? h3.children[0].textContent : "", notes, text: node.textContent });
 });
 console.log(JSON.stringify({ panels: found, charts: globalThis.__charts || [], rejections }));

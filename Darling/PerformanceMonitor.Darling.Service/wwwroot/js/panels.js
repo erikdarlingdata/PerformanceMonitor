@@ -1933,8 +1933,8 @@ function vizLine(data, desc) {
     windowStart: win ? win.windowStart : null,
     windowEnd: win ? win.windowEnd : null,
   }, zoomId, chartZoomScope(desc.windowHours != null ? desc.windowHours : desc.params && desc.params.hours));
-  /* #7699: `seamCaption` turns the seam instant into the sentence that says why the line changes grain there. A caption, not a warning. */
-  const seamCaption = seam && typeof desc.seamCaption === "function" ? desc.seamCaption(seam) : null;
+  /* #7699: `seamCaption` turns the seam instant and the reply into the sentence that says why the line changes grain there. A caption, not a warning. */
+  const seamCaption = seam && typeof desc.seamCaption === "function" ? desc.seamCaption(seam, data) : null;
   const under = [];
   if (typeof footNote === "string" && footNote) under.push(noticeStrip(footNote));
   if (typeof seamCaption === "string" && seamCaption) under.push(captionStrip(seamCaption));

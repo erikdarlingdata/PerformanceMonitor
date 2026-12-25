@@ -83,9 +83,18 @@ try {
   const sameDay = new Date();
   sameDay.setHours(7, 0, 0, 0);
   const earlier = new Date(sameDay.getTime() - 3 * 86400000);
-  out.captionToday = serverTabs.queryStoreSeamCaption(sameDay);
-  out.captionEarlier = serverTabs.queryStoreSeamCaption(earlier);
+  /* #13189: a reply with one hourly point before the seam and one later point, which is an interval when it states its end. */
+  const reply = (seam, end) => ({
+    trend: [
+      { time: new Date(seam.getTime() - 3600000).toISOString(), value: 1 },
+      { time: seam.toISOString(), value: 2, interval_end: end ? new Date(seam.getTime() + 3600000).toISOString() : null },
+    ],
+  });
+  out.captionToday = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, true));
+  out.captionEarlier = serverTabs.queryStoreSeamCaption(earlier, reply(earlier, true));
+  out.captionCollections = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, false));
   out.captionNone = serverTabs.queryStoreSeamCaption(null);
+  out.captionNoHourly = serverTabs.queryStoreSeamCaption(sameDay, { trend: reply(sameDay, true).trend.slice(1) });
   out.captionToday7 = sameDay.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   process.stdout.write(JSON.stringify(out));
 } finally {

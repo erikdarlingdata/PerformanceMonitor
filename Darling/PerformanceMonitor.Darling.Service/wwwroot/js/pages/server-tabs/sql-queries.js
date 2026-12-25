@@ -234,10 +234,10 @@ export function slicedTagCard(kind, cmp, build, compare = false) {
 }
 
 /* The three Performance-Trends reads all return {time, value, execution_count, executions_per_second} and
-   share this series: `value` is milliseconds per second. The execution rate is NOT charted beside it — a
+   share this series: `value` is the total duration per second of clock time, not an average per execution (#13189). The execution rate is NOT charted beside it — a
    count and a millisecond on one y-domain is the mistake the CPU chart's dropped idle_cpu series exists to
    avoid — it gets its own panel off the same payload. */
-export const DURATION_SERIES = [{ key: "value", label: "Avg duration" }];
+export const DURATION_SERIES = [{ key: "value", label: "Duration (ms/sec)" }];
 
 /* #2484: executions/sec, the viewer's fourth Performance-Trends chart. Charts executions_per_second and
    not execution_count: the first is the rate, a double that stays above the axis on a server running under
