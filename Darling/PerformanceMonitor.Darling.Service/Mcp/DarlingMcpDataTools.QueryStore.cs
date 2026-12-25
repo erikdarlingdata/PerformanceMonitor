@@ -95,12 +95,14 @@ public sealed partial class DarlingMcpDataTools
     /// #5245: <see cref="GetQueryStoreTop(NpgsqlDataSource,string,int,int,string,string,string,string,bool,int,CancellationToken)"/> over a SET
     /// of databases. The empty answer is list-aware: <c>scopeText</c> says "for the chosen databases" for two or more names, and the Query
     /// Store precondition stays silent while any database in scope is READ_WRITE.
+    /// <para>#13200: <paramref name="byQuery"/> (the web Compare grid) answers one row per database and query hash, with null in the fields
+    /// that name one plan, outcome or replica.</para>
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetQueryStoreTop(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of,
         string? execution_type, string? module_name, bool full_text, int previewLength, CancellationToken cancellationToken = default, string? tag = null,
-        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true)
+        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -133,7 +135,7 @@ public sealed partial class DarlingMcpDataTools
             var requestedStart = now.AddHours(-hours_back);
             /* Read for top + 1 queries: the extra row is the observed signal that the window held more queries than top, and the first top
                are the same rows in the same order. */
-            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, resolved.ServerId, requestedStart, now, top + 1, databases, execution_type, module_name, cancellationToken, tagFilter);
+            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, resolved.ServerId, requestedStart, now, top + 1, databases, execution_type, module_name, cancellationToken, tagFilter, byQuery);
             var moreThanTop = read.Rows.Count > top;
             var rows = moreThanTop ? read.Rows.Take(top).ToList() : read.Rows;
             var tablePlan = read.Table;
@@ -308,11 +310,11 @@ public sealed partial class DarlingMcpDataTools
             var result = rows.Select(r => new
             {
                 database_name = r.DatabaseName,
-                query_id = r.QueryId,
-                plan_id = r.PlanId,
+                query_id = byQuery ? (long?)null : r.QueryId,
+                plan_id = byQuery ? (long?)null : r.PlanId,
                 query_hash = r.QueryHash,
-                query_plan_hash = r.QueryPlanHash,
-                execution_type = r.ExecutionTypeDesc,
+                query_plan_hash = byQuery ? null : r.QueryPlanHash,
+                execution_type = byQuery ? null : r.ExecutionTypeDesc,
                 module_name = r.ModuleName,
                 execution_count = r.TotalExecutions,
                 avg_duration_ms = Average(r.AvgDurationMs), // #8902: two places for the MCP reply; the web route keeps full precision (roundAverages false)
