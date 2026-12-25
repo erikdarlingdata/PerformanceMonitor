@@ -121,6 +121,16 @@ public sealed class GoogleInstancesIngestorTests : IDisposable
         Assert.DoesNotContain("answer-body-marker", fault.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, "{\"warnings\":[{\"code\":\"REGION_UNREACHABLE\"}],\"items\":[]}")]
+    [InlineData(true, "{\"unreachable\":[\"us-east1-b\"],\"instances\":[]}")]
+    public async Task AListWithoutAnUnreachableRegion_IsRetried_AndIsNotASetupFault(bool isAlloyDb, string answer)
+    {
+        await using var store = NpgsqlDataSource.Create("Host=g-instances;Port=1;Username=none;Password=none;Database=none;Timeout=3");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Ingestor(store, new Fakes.FakeHandler(_ => Fakes.Json(answer)))
+            .IngestAsync(ServerId, ServerName, isAlloyDb ? Fakes.AlloyDb : Fakes.CloudSql, isAlloyDb, TestContext.Current.CancellationToken));
+    }
+
     private static GoogleInstancesIngestor Ingestor(NpgsqlDataSource store, Fakes.FakeHandler handler)
         => new(store, new HttpClient(handler), () => Task.FromResult<ITokenAccess>(new Fakes.FakeToken()));
 

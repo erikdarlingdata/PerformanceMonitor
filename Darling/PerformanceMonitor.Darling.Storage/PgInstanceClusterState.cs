@@ -25,5 +25,7 @@ ALTER TABLE collect.pg_instance_cluster
     ADD COLUMN IF NOT EXISTS availability text;
 COMMENT ON COLUMN collect.pg_instance_cluster.state IS 'Google state of the instance. NULL means unknown.';
 COMMENT ON COLUMN collect.pg_instance_cluster.availability IS 'Google availability type of the instance. NULL means unknown.';
+COMMENT ON COLUMN collect.pg_instance_cluster.instance_class IS 'AWS instance class or Google machine size. NULL means unknown.';
+COMMENT ON COLUMN collect.pg_instance_cluster.storage_type IS 'AWS storage type or Cloud SQL disk type. NULL means unknown, never standard.';
 """;
 }
