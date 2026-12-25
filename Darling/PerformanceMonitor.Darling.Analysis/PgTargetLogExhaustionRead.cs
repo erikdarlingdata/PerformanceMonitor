@@ -32,7 +32,8 @@ WITH in_window AS (
     SELECT DISTINCT ON (e.raw_line_hash)
         e.occurred_at,
         e.sqlstate,
-        e.message
+        e.message,
+        e.client_address
     FROM pg_log_events AS e
     WHERE e.server_id = $1
     AND   e.occurred_at > $2
@@ -40,12 +41,13 @@ WITH in_window AS (
     AND   e.collection_time >= $2
     AND   e.family = 'error'
     AND   e.raw_line_hash IS NOT NULL
-    ORDER BY e.raw_line_hash, e.collection_time
+    ORDER BY e.raw_line_hash, (e.client_address IS NULL), e.collection_time
 ),
 classified AS (
     SELECT
         w.occurred_at,
         w.message,
+        w.client_address,
         (w.sqlstate IS NULL OR w.message LIKE 'could not fork%') AS by_text,
         CASE
             WHEN w.message LIKE 'could not fork%' THEN 'fork_failed'
@@ -77,7 +79,9 @@ SELECT
     CASE WHEN c.class = 'auth' THEN (SELECT max(n) FROM auth_minutes) END AS max_per_minute,
     CAST(count(*) FILTER (WHERE c.class = 'too_many_connections' AND c.message LIKE 'too many connections for %') AS bigint) AS scoped_events,
     CAST(count(*) FILTER (WHERE c.class = 'too_many_connections'
-                          AND (c.message LIKE 'sorry, too many clients already%' OR c.message LIKE 'remaining connection slots are reserved%')) AS bigint) AS server_wide_events
+                          AND (c.message LIKE 'sorry, too many clients already%' OR c.message LIKE 'remaining connection slots are reserved%')) AS bigint) AS server_wide_events,
+    CAST(count(c.client_address) AS bigint)                 AS events_with_address,
+    CAST(count(DISTINCT c.client_address) AS bigint)        AS addresses
 FROM classified AS c
 WHERE c.class IS NOT NULL
 GROUP BY c.class";
@@ -146,12 +150,12 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
     /// <see cref="Fact.Value"/>, first and last time are Unix seconds.
     /// <para>On a server whose <c>lc_messages</c> is not English (no snapshot counts as English), a class with no event that only
     /// English text could have matched is emitted with <c>unavailable</c> = 1 and <c>reason_lc_messages</c> = 1.</para>
-    /// <para>No client address is stored, so the 28P01 fact carries <c>client_addresses_stored</c> = 0 and the advice points to
-    /// the log's <c>%h</c>.</para>
+    /// <para>The 28P01 fact carries how many logins have a stored client address and how many addresses they came from. With none,
+    /// the advice points to the log's <c>%h</c>.</para>
     /// </summary>
     private async Task AddLogExhaustionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
-        var rows = new Dictionary<string, (long Events, DateTime? First, DateTime? Last, long TextMatched, long MaxPerMinute, long Scoped, long ServerWide)>();
+        var rows = new Dictionary<string, (long Events, DateTime? First, DateTime? Last, long TextMatched, long MaxPerMinute, long Scoped, long ServerWide, long WithAddress, long Addresses)>();
         long logRows = 0, errorRowsWithoutState = 0, errorRowsWithState = 0;
         string? lcMessages = null;
         var settings = new Dictionary<string, double>();
@@ -175,7 +179,9 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
                         ToInt64(reader.GetValue(4)),
                         reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5)),
                         ToInt64(reader.GetValue(6)),
-                        ToInt64(reader.GetValue(7)));
+                        ToInt64(reader.GetValue(7)),
+                        ToInt64(reader.GetValue(8)),
+                        ToInt64(reader.GetValue(9)));
                 }
             }
 
@@ -290,7 +296,8 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
             if (key == PgTargetFactKeys.PgLogAuthBurst)
             {
                 fact.Metadata[PgTargetScorer.LogAuthMaxPerMinuteKey] = row.MaxPerMinute;
-                fact.Metadata["client_addresses_stored"] = 0;
+                fact.Metadata[PgTargetScorer.LogAuthWithAddressKey] = row.WithAddress;
+                fact.Metadata[PgTargetScorer.LogAuthAddressesKey] = row.Addresses;
             }
 
             foreach (var (metaKey, settingName) in new[]

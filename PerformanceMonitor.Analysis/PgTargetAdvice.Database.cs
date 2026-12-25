@@ -343,10 +343,15 @@ public static partial class PgTargetAdvice
             default:
             {
                 var max = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthMaxPerMinuteKey);
+                var withAddress = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthWithAddressKey);
+                var addresses = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthAddressesKey);
+                var sources = withAddress > 0
+                    ? $"{LogN(withAddress)} of these logins carry a client address, from {LogN(addresses)} different address{(addresses == 1 ? "" : "es")}. get_pg_log_summary lists the failed sign-ins by user, database and address."
+                    : "The stored events do not carry the client address, so name the sources from the log itself (add %h to log_line_prefix, or use csvlog or jsonlog, which always hold it) or from the connection family if log_connections is on (get_pg_log_events, family connection).";
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} failed password logins in the server log over {hours} hours, up to {LogN(max)} in one minute ({seen})",
                     Investigation:
-                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute, and it is unmeasured (the issue's number, not read off a fleet). {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. The stored events do not carry the client address, so name the sources from the log itself (add %h to log_line_prefix, or read the csvlog remote_host column) or from the connection family if log_connections is on (get_pg_log_events, family connection).",
+                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute, and it is unmeasured (the issue's number, not read off a fleet). {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. {sources}",
                     Remediation:
                         "If one client: fix its credentials, and stop its retry loop (a client that retries a bad password at full speed is also a burst). If it is a guessing attempt: limit the source in pg_hba.conf (a host line per allowed network, with a reject line after it, then SELECT pg_reload_conf();), keep the server off the public internet, and block repeat offenders at the host with a fail2ban-style filter on the 'password authentication failed' line, which bans the address after N failures. Use scram-sha-256, and check that the failing role is not a login that should not exist.");
             }
