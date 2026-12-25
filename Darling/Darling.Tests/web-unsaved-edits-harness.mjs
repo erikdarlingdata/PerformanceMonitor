@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, job] = process.argv.slice(-2);
 const [kind, scenario] = job.split(":");
@@ -215,13 +216,17 @@ const seen = () => ({ asked: asked(), hash: location.hash, typed: box() ? box().
 /* Closing or reloading the tab: true when the page asks the browser to confirm. */
 const tabAsks = () => { let stopped = false; if (window.onbeforeunload) window.onbeforeunload({ preventDefault() { stopped = true; } }); return stopped; };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "web-unsaved-edits-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "web-unsaved-edits-"));
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   await import(pathToFileURL(path.join(scratch, "app.js")).href);
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 await flush();
 await openEditor();
