@@ -159,6 +159,16 @@ public sealed class RegressedFromProductiveTests
         Assert.False(row.RegressedFromProductive);
     }
 
+    /// <summary>#13143: refused runs that store part of their rows still count as a regression, and the sentence does not date those rows before it.</summary>
+    [Fact]
+    public void ARefusedRunThatStoresRows_IsStillARegression()
+    {
+        Assert.True(CollectorHealthClassifier.RegressedFromProductive(Now, Now.AddHours(-2), Now));
+        var finding = CollectorHealthClassifier.FormatRegressedFromProductiveFinding(4321, Now.AddHours(-2), "PERMISSIONS", Now)!;
+        Assert.Contains("PERMISSIONS", finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("4,321", finding, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The predicate refuses every absent instant rather than guessing. Each null is asked for on its own,
     /// so an implementation that answered on two of the three would fail here.

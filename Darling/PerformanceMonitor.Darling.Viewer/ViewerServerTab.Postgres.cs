@@ -1015,7 +1015,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
         /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
-        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(timer) : null;
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, timer) : null;
 
         ShowNote(PgInstanceClusterNote, await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",

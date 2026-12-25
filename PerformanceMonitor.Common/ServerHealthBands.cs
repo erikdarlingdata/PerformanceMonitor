@@ -1693,11 +1693,8 @@ namespace PerformanceMonitor.Common
                 return false;
             }
 
-            /* And the productivity has to sit BEFORE the streak rather than inside it. A named skip stores
-               nothing, so this holds on every row the store can currently produce; asserted anyway, because
-               what makes this a regression is the ORDER of the two facts, and a predicate that assumed the
-               order would be reporting its own assumption. */
-            return lastProductiveTimeUtc.Value <= lastNonSkipTimeUtc.Value;
+            /* A refused run can store part of its rows (#13143), so rows inside the streak do not end the regression. */
+            return true;
         }
 
         /// <summary>
@@ -2082,17 +2079,28 @@ namespace PerformanceMonitor.Common
         /// The sentence a regressed collector carries (#3819), or null. It names a restart or upgrade because nothing changed
         /// on the monitored server.
         /// </summary>
-        /// <param name="rowsInPriorWindow">Rows stored over the window. A skip stores nothing, so all are pre-regression.</param>
+        /// <param name="rowsInPriorWindow">Rows stored over the window.</param>
         /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
         /// <param name="currentStatus">Status reported since. Null where a surface does not read it, which answers null.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Later than the newest non-skip: a refused run stored them.</param>
         public static string? FormatRegressedFromProductiveFinding(
             long rowsInPriorWindow,
             DateTime? lastNonSkipTimeUtc,
-            string? currentStatus)
+            string? currentStatus,
+            DateTime? lastProductiveTimeUtc = null)
         {
             if (lastNonSkipTimeUtc is null || string.IsNullOrWhiteSpace(currentStatus))
             {
                 return null;
+            }
+
+            if (StoresRowsWhileRefused(lastNonSkipTimeUtc, lastProductiveTimeUtc))
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "has reported {0} on every run after {1} and still stores part of its rows. A permission it needs is missing",
+                    currentStatus,
+                    DateTime.SpecifyKind(lastNonSkipTimeUtc.Value, DateTimeKind.Utc).ToString("u", CultureInfo.InvariantCulture));
             }
 
             return string.Format(
@@ -2104,6 +2112,10 @@ namespace PerformanceMonitor.Common
                     .ToString("u", CultureInfo.InvariantCulture),
                 currentStatus);
         }
+
+        /// <summary>Whether a run after the newest non-skip stored rows, so the window's rows are not all from before the refusals (#13143).</summary>
+        public static bool StoresRowsWhileRefused(DateTime? lastNonSkipTimeUtc, DateTime? lastProductiveTimeUtc) =>
+            lastProductiveTimeUtc > lastNonSkipTimeUtc;
 
         /// <summary>The FAILING cutoff (hours since last success) for a collector of the given cadence.</summary>
         public static double FailingThresholdHours(int frequencyMinutes) =>

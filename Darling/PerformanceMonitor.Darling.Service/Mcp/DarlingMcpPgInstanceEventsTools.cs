@@ -111,10 +111,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
             }
 
             var signalsReason = signals.Count > 0 ? null : await SignalsReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, logger, cancellationToken);
-            var clusterRefused = await ClusterPreconditionAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
-            var clusterUnwatched = cluster is not null || clusterRefused is not null
+            var clusterReason = cluster is not null
                 ? null
-                : await UnwatchedSentenceAsync(postgres, resolved.ServerId, "pg_instance_cluster", windowStart, windowEnd, logger, cancellationToken);
+                : await ClusterReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, logger, cancellationToken);
+            var pendingNote = await PendingNoteAsync(postgres, resolved.ServerId, cluster, clusterReason, logger, cancellationToken);
 
             if (page.Rows.Count == 0)
             {
@@ -151,7 +151,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
                     var offline = answer != McpHelpers.WatchedStatus(own);
-                    if (offline || (signalsReason ?? clusterRefused ?? clusterUnwatched) is null)
+                    if (offline || (signalsReason ?? clusterReason) is null)
                     {
                         return answer;
                     }
@@ -217,7 +217,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     observed_time = m.ObservedUtc is { } observed ? McpHelpers.FormatUtcInstant(observed) : null,
                     observed_age_minutes = m.ObservedUtc is { } seen ? (int?)Math.Max(0, (windowEnd - seen).TotalMinutes) : null,
                 }),
-                cluster_note = ClusterNote(cluster, clusterRefused ?? clusterUnwatched),
+                cluster_note = ClusterNote(cluster, clusterReason),
                 pending_maintenance = (cluster?.Maintenance ?? []).Select(a => new
                 {
                     source_id = a.ItemId,
@@ -227,7 +227,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     auto_applied_after_date = a.AutoAppliedAfterDateUtc is { } after ? McpHelpers.FormatUtcInstant(after) : null,
                     opt_in_status = a.OptInStatus,
                 }),
-                pending_note = PendingNote(cluster, clusterRefused, clusterUnwatched),
+                pending_note = pendingNote,
             }, McpHelpers.JsonOptions)!.AsObject();
 
             /* A message is AWS's own text and has no length bound, so a page of 50 can pass the response budget. Past it the page ends at the last
@@ -331,32 +331,67 @@ public sealed class DarlingMcpPgInstanceEventsTools
     private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "...";
 
     /// <summary>
-    /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). It is stored under the cluster collector's name, so a role without
-    /// <c>rds:DescribePendingMaintenanceActions</c> shows here as a precondition. An empty list under a refusal is NOT 'nothing is queued'.
+    /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). The members are stored even when the maintenance call fails, so
+    /// an empty list counts as 'nothing is queued' only when the run that stored this snapshot succeeded (#13143).
     /// </summary>
-    private static string PendingNote(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? refused, string? unwatched)
+    private static async Task<string> PendingNoteAsync(
+        NpgsqlDataSource postgres, int serverId, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster, string? reason, ILogger? logger,
+        CancellationToken cancellationToken)
     {
-        if (refused is not null)
-        {
-            return "pending_maintenance is NOT read: " + refused;
-        }
-
         if (cluster is null)
         {
-            return unwatched ?? "No cluster snapshot was stored in the window, so no maintenance list was read. The collector reads it every 15 minutes (get_collection_health shows its last run).";
+            return reason ?? "No cluster snapshot was stored in the window, so no maintenance list was read. The collector reads it every 15 minutes (get_collection_health shows its last run).";
         }
 
-        return cluster.Maintenance.Count > 0
-            ? "pending_maintenance holds the actions AWS has queued in the newest snapshot: current_apply_date is when one applies now, auto_applied_after_date is the date after which AWS applies it unasked, opt_in_status is AWS's text. An action AWS has finished is absent."
-            : "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer.";
+        if (cluster.Maintenance.Count > 0)
+        {
+            return "pending_maintenance holds the actions AWS has queued in the newest snapshot: current_apply_date is when one applies now, auto_applied_after_date is the date after which AWS applies it unasked, opt_in_status is AWS's text. An action AWS has finished is absent.";
+        }
+
+        DarlingPgInstanceEventsReader.PgInstanceClusterRun? run;
+        try
+        {
+            run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(postgres, serverId, cluster.CollectionTimeUtc, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The run that stored the cluster snapshot could not be read.");
+            run = null;
+        }
+
+        if (run is null)
+        {
+            return "It is not known whether pending_maintenance was read: no finished run is on record for this snapshot.";
+        }
+
+        if (run.ReadMaintenance)
+        {
+            return "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer.";
+        }
+
+        /* A refusal's stored text names the IAM action to grant. Any other failure is named by its class, never by AWS's text. */
+        return $"pending_maintenance is NOT read: the run that stored this snapshot ended as {run.Status} at {McpHelpers.FormatUtcInstant(run.LoggedUtc)}"
+            + (run.Status == CollectorRuntimePrecondition.DegradedStatus
+                ? ". " + run.ErrorMessage
+                : $" (error class {RdsControlPlaneUnavailableException.ClassOfStoredMessage(run.ErrorMessage)}). An empty list here is not 'nothing is queued'.");
     }
 
-    /// <summary>The message of the cluster collector's own engine answer or stored precondition (a refused <c>rds:DescribePendingMaintenanceActions</c>), or null when neither applies.</summary>
-    private static async Task<string?> ClusterPreconditionAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
-        => PreconditionMessage(
-            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken)
-            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken));
+    /// <summary>Why no cluster snapshot is in the window: the engine, then rows the store no longer holds, then the newest run's refusal, then what the
+    /// range says. Null when it was read and watched. Purged rows come before the refusal, which can be newer than the window (#13143).</summary>
+    private static async Task<string?> ClusterReasonAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
+    {
+        if (PreconditionMessage(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken)) is { } engine)
+        {
+            return engine;
+        }
+
+        var verdict = await JudgeAsync(postgres, serverId, "pg_instance_cluster", windowStart, windowEnd, logger, cancellationToken);
+        return verdict.Kind == WatchKind.NotHeld
+            ? verdict.Sentence
+            : PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken))
+                ?? verdict.Sentence;
+    }
 
     /// <summary>Why a range with no row is no quiet answer (not watched, every run failed, rows purged), or null when it was watched and is still held (#13135).</summary>
     private static async Task<string?> UnwatchedSentenceAsync(

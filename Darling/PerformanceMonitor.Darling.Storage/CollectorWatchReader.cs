@@ -63,7 +63,8 @@ public static class CollectorWatchReader
                COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t > $4) = MIN(t) FILTER (WHERE ok AND t > $4), false),
                COUNT(*) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
                (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
-               (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1]
+               (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
+               COALESCE(CAST(SUM(n) FILTER (WHERE s = 'PERMISSIONS' AND i) AS bigint), 0)
         FROM g
         """;
 
@@ -216,6 +217,7 @@ public static class CollectorWatchReader
                 FreshHoleCount = reader.GetInt64(15),
                 FreshHoleFromUtc = Utc(reader, 16),
                 FreshHoleToUtc = Utc(reader, 17),
+                RefusedRowsStored = reader.GetInt64(18),
             };
         }
 
@@ -233,12 +235,12 @@ public static class CollectorWatchReader
         }
 
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
-        if (range is not { RowsStored: 0 } && (range.LastOkUtc ?? range.PriorOkUtc) is not null)
+        if (range.CanHaveLostRows)
         {
             /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
             var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
             var heldFrom = range.PriorOkUtc is { } prior && prior < start - gap ? prior : start - gap;
-            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, heldFrom, start, heldTo, range.RowsStored > 0, cancellationToken) };
+            range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, heldFrom, start, heldTo, range.RowsStored > 0 || range.RefusedRowsStored > 0, cancellationToken) };
         }
 
         return range;

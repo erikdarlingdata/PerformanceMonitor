@@ -215,6 +215,15 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(0, panel.GetProperty("hasDetails").GetInt32());
     }
 
+    /// <summary>#13143: an offline server is the reason for every panel of the read. A failed collector is the reason for its own panel only.</summary>
+    [Fact]
+    public void APanelWithItsOwnCollector_PointsAtTheReasonOnlyWhenTheServerIsOffline()
+    {
+        var r = Run();
+        Assert.Equal(SamePointer("A"), Bodies(r, "fanoutOwnCollectorOffline")[1]);
+        Assert.NotEqual(SamePointer("A"), Bodies(r, "fanoutOwnCollectorFailed")[1]);
+    }
+
     [Fact]
     public void AnEmptyWinsPanel_NeitherSaysTheMessage_NorTakesThePointer()
     {
