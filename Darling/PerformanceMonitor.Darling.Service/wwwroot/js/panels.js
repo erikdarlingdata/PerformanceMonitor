@@ -934,7 +934,7 @@ function filterPasses(op, kind, term, c, raw, text, whole) {
   if (op === "isEmpty") return filterCellEmpty(c, raw, text);
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
-  const t = (whole ? flatText(term) : String(term).trim()).toLowerCase();
+  const t = String(term).trim().toLowerCase();
   if (op === "contains" || op === "notContains") {
     /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
        not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
@@ -1036,19 +1036,19 @@ function gridFilter(desc, cols, head, tbody) {
       const f = active().get(colId(c));
       if (isOn(f)) {
         const kind = kindOf(i);
-        tests.push({ i, op: opFor(f, kind), kind, term: f.text ?? "", textOn: filterTextOn(f), vals: valuesOn(f.values) ? compileValues(f.values) : null });
+        tests.push({ i, op: opFor(f, kind), kind, term: f.text ?? "", flatTerm: flatText(f.text ?? ""), textOn: filterTextOn(f), vals: valuesOn(f.values) ? compileValues(f.values) : null });
       }
     });
     let shown = 0;
     let total = 0;
     for (const tr of tbody.children) {
       total++;
-      const out = tests.some(({ i, op, kind, term, textOn, vals }) => {
+      const out = tests.some(({ i, op, kind, term, flatTerm, textOn, vals }) => {
         const td = tr.children[i];
         if (!td) return true;
         const raw = trRow.has(tr) ? columnValue(trRow.get(tr), cols[i]) : undefined;
         const { text, whole } = cellFilterText(td);
-        if (textOn && !filterPasses(op, kind, term, cols[i], raw, text, whole)) return true;
+        if (textOn && !filterPasses(op, kind, whole ? flatTerm : term, cols[i], raw, text, whole)) return true;
         if (!vals) return false;
         const cell = listCell(cols[i], raw, text);
         return !valuePasses(vals, cell.blank, cell.text);

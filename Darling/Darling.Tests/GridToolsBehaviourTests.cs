@@ -192,7 +192,7 @@ public sealed class GridToolsBehaviourTests
         Assert.Equal(whole, texts[5]);
         Assert.Equal(Str(r, "advice"), texts[6]);
         // A detail cell whose short word is not the paragraph's start keeps the word in front of it.
-        Assert.Equal(new[] { "F", "Bloat is unusual here. Look again.", "FineLow bloat. Nothing to do." }, texts[7].Split('\n'));
+        Assert.Equal(new[] { "F", "Bloat is unusual here. Look again.", "FineLow bloat. Nothing to do.", "1.2 GB. Never scanned.", "Bloat of this table cannot be estimated at all. Look again." }, texts[7].Split('\n'));
     }
 
     [Fact]

@@ -728,11 +728,10 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
     sortable: false,
     copyValue: (row) => row.remedy ?? "",
     render: (row) => {
-      const parts = [];
-      if (row.remedy) parts.push(el("p", { class: "cell-detail-text" }, [el("strong", {}, ["Remedy. "]), plainText(String(row.remedy))]));
-      if (row.cost_note) parts.push(el("p", { class: "cell-detail-text" }, [el("strong", {}, ["Cost. "]), plainText(String(row.cost_note))]));
-      if (!parts.length) return document.createTextNode("—");
-      return disclosure(firstSentence(plainText(String(row.remedy || row.cost_note)), 70), parts, { max: 70, cell: true });
+      const texts = [["Remedy. ", row.remedy], ["Cost. ", row.cost_note]].filter(([, t]) => t).map(([head, t]) => [head, plainText(String(t))]);
+      if (!texts.length) return document.createTextNode("—");
+      const parts = texts.map(([head, t]) => el("p", { class: "cell-detail-text" }, [el("strong", {}, [head]), t]));
+      return disclosure(firstSentence(texts[0][1], 70), parts, { max: 70, cell: true, whole: texts.map(([, t]) => t).join("\n") });
     },
   },
   /* #7410: not drawn, still in Copy and the CSV: the fields the Value cell and the remedy cell fold in. */

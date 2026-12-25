@@ -181,7 +181,7 @@ const scenarios = {
     tbodyOf(a).fire("click", { target: tbodyOf(a).children[0].children[at] });
     btn(a, "Copy cell").click(); await flush();
     /* A paragraph with a short word of its own keeps the word, one without shows its first sentence. */
-    const v = VIZ.table({ rows: [{ f: "Bloat is unusual here. Look again." }, { f: "Low bloat. Nothing to do." }] }, { rowsKey: "rows", columns: [detailColumn("f", "F", (t) => (t.startsWith("Low") ? "Fine" : bloatVerdict(t)), "h")], title: "V" });
+    const v = VIZ.table({ rows: [{ f: "Bloat is unusual here. Look again." }, { f: "Low bloat. Nothing to do." }, { f: "1.2 GB. Never scanned." }, { f: "Bloat of this table cannot be estimated at all. Look again." }] }, { rowsKey: "rows", columns: [detailColumn("f", "F", (t) => (t.startsWith("Low") ? "Fine" : t.startsWith("1.2") ? "1.2 GB" : bloatVerdict(t)), "h")], title: "V" });
     btn(v, "Copy all").click(); await flush();
     out.advice = advice;
     out.texts = texts;
