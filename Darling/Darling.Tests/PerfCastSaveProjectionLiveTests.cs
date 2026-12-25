@@ -383,6 +383,8 @@ FROM generate_series($3::timestamp + interval '30 seconds', $4::timestamp, inter
             Assert.DoesNotContain("since_step", step.GetProperty("sentence").GetString(), StringComparison.Ordinal);
             Assert.Contains("level_shift", step.GetProperty("next_call").GetString(), StringComparison.Ordinal);
             Assert.Equal(["since_step", "exclude", "keep_both"], step.GetProperty("choices").EnumerateArray().Select(v => v.GetString()));
+            var chosen = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Server, level_shift: "keep_both", as_of: Now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), cancellationToken: ct));
+            Assert.Equal(JsonValueKind.Null, chosen.GetProperty("cpu").GetProperty("level_step").GetProperty("next_call").ValueKind);
         });
     }
 

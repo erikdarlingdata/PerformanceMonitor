@@ -760,7 +760,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
         Assert.NotEmpty(result.Hours);
         var stale = Assert.Single(result.Summary.Assumptions, a => a.Key == "stale_history");
-        Assert.Equal("The last counted CPU hour ends 12 days before the as-of time, more than 1 day, so the projection is low confidence.", stale.Sentence);
+        Assert.Equal("The last counted CPU hour ends 12 days before the end of the window, more than 1 day, so the projection is low confidence.", stale.Sentence);
 
         // History that ends at as_of is not stale.
         var fresh = Project(Cpu((h, i) => 10.0));

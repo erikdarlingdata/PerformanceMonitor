@@ -455,7 +455,7 @@ LIMIT 1";
 
     /// <summary>The sentence for an engine edition with no platform in the reference.</summary>
     public static string EngineEditionReason(string serverName, int engineEdition) =>
-        $"{serverName} reports EngineEdition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
+        $"{serverName} reports engine edition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
         "not cover (they cover SQL Server, Azure SQL Database and Azure SQL Managed Instance), so no SQL Server limit is stated for it.";
 
     /// <summary>
@@ -562,7 +562,7 @@ LIMIT 1";
         {
             return Empty(StatusUnavailable,
                 $"The store has no server properties row with an engine edition for {serverName} at or before {end.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC, " +
-                "so its edition and platform are not known yet. The server properties collector records them.", engineEdition);
+                "so its edition and platform are not known yet.", engineEdition);
         }
 
         if (PlatformOf(engineEdition.Value) is not { } platform)

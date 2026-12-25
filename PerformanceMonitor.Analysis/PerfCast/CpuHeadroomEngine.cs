@@ -246,7 +246,7 @@ public static class CpuHeadroomEngine
             lowConfidence = true;
             assumptions.Add(new("stale_history", string.Create(
                 CultureInfo.InvariantCulture,
-                $"The last counted CPU hour ends {staleDays:0.#} days before the as-of time, more than {StaleHistoryDays:0.#} day, so the projection is low confidence.")));
+                $"The last counted CPU hour ends {staleDays:0.#} days before the end of the window, more than {StaleHistoryDays:0.#} day, so the projection is low confidence.")));
         }
 
         if (step is not null)
@@ -631,7 +631,7 @@ public static class CpuHeadroomEngine
         double? todayUse = lastDay.Count == 0 ? null : Round(lastDay.Max(h => h.P95));
         if (todayUse is null)
         {
-            assumptions.Add(new("today_use", "No CPU hour was counted in the 24 hours before the as-of time, so today's use is not shown."));
+            assumptions.Add(new("today_use", "No CPU hour was counted in the 24 hours before the end of the window, so today's use is not shown."));
         }
 
         /* The headroom hours are judged at the multiplier the date was judged at, so the ceilings' crossing is reached_at_utc (#10686). A

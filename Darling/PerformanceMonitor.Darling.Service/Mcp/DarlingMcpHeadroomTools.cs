@@ -363,7 +363,7 @@ public sealed class DarlingMcpHeadroomTools
                             sentence = step.Sentence,
                             choices = new[] { "since_step", "exclude", "keep_both" },
                             // #13191: the sentence is printed to a reader, so the argument an MCP client passes is named here.
-                            next_call = "Pass one of the choices as level_shift to set how the step is treated.",
+                            next_call = step.Treatment == LevelShiftChoice.Unresolved ? "Pass one of the choices as level_shift to set how the step is treated." : null,
                         },
                         multiplier_check = check is null ? null : new
                         {
