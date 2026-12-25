@@ -120,9 +120,9 @@ public sealed class CollectorTargetInfo
 
     /// <summary>
     /// True when the target is Azure Database for PostgreSQL (flexible server), probed at connect from the <c>azure.extensions</c>
-    /// setting only Azure defines (#12297). Fixed by the engine kind <c>azure-postgres</c> like <see cref="IsAurora"/>. It gates the
-    /// three server-log readers off, because Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so the log is
-    /// reachable only through Azure's diagnostic settings or its server logs download.
+    /// setting only Azure defines (#12297). Fixed by the engine kind <c>azure-postgres</c> like <see cref="IsAurora"/>. Azure keeps
+    /// <c>logging_collector</c> off and owns <c>pg_read_file</c>, so the three server-log readers use the server log files that Azure
+    /// lists for <see cref="AzureResourceId"/> (#13238), and are off without them (<see cref="AzureLogText.HasLogFiles"/>).
     /// </summary>
     public bool IsAzurePostgres { get; init; }
 

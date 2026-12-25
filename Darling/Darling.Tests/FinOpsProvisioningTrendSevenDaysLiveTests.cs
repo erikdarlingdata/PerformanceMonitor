@@ -65,6 +65,48 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
             trend.Select(r => r.TryGetProperty("part_day", out var partDay) && partDay.ValueKind == JsonValueKind.True).ToArray());
     });
 
+    /// <summary>#13260: the stored target reaches the verdict in the 24-hour read, the trend, the inventory read and the MCP payload. 80% of
+    /// the memory held is outside the buffer pool: pressure near the target or with none stored, and not far below it.</summary>
+    [Theory]
+    [InlineData(4000, ProvisioningVerdict.RightSized)]
+    [InlineData(500, ProvisioningVerdict.UnderProvisioned)]
+    [InlineData(null, ProvisioningVerdict.UnderProvisioned)]
+    public Task TheStoredTargetMemory_DecidesWhetherStolenMemoryIsPressure(int? targetMb, string expected) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var yesterday = today.AddDays(-1);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+            {
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+                await SeedCpuAsync(connection, yesterday.AddMinutes(i), ct);
+            }
+            /* Each sample is the only one of its day, or the newest, that decides its read. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM memory_stats WHERE server_id = $1", ServerId);
+            foreach (var at in new[] { nowUtc.AddMinutes(-1), yesterday.AddMinutes(1) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count) VALUES ($1, $2, $3, $4, 8192, 500, "
+                    + (targetMb?.ToString(CultureInfo.InvariantCulture) ?? "NULL") + ", 100, 512, 50)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName);
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+        Assert.Equal(expected, trend.Single(r => r.Day.Date == yesterday).Status);
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var inventory = await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct);
+        Assert.Equal(expected, inventory[ServerId].ProvisioningStatus);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Equal(expected, doc.RootElement.GetProperty("verdict").GetString());
+        var hasNote = doc.RootElement.GetProperty("memory").TryGetProperty("stolen_memory_note", out var note) && note.ValueKind == JsonValueKind.String;
+        Assert.Equal(expected == ProvisioningVerdict.UnderProvisioned, hasNote);
+    });
+
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

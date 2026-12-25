@@ -30,15 +30,16 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
 
     private const string BareRole = "plc_bare_login_12102";
 
-    private static string Sql(string collector, string destination, bool aurora = false, bool rds = false, bool azure = false, string? sessionPreload = null)
+    private static string Sql(string collector, string destination, bool aurora = false, bool rds = false, bool azure = false, string? sessionPreload = null,
+        string serverName = "target-a", string? azureResourceId = null, Dictionary<string, string?>? settings = null)
     {
         var context = new CollectorContext
         {
             ServerId = 1,
-            ServerName = "target-a",
+            ServerName = serverName,
             CollectionTime = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Unspecified),
             Deltas = new CollectorDeltaCalculator(),
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAurora = aurora, IsAwsRds = rds, IsAzurePostgres = azure },
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAurora = aurora, IsAwsRds = rds, IsAzurePostgres = azure, AzureResourceId = azureResourceId },
         };
 
         var text = PgPlanCaptureReadinessCollector.Instance.BuildQuery(context).Text;
@@ -52,6 +53,13 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
             text = text.Replace(from, to, StringComparison.Ordinal);
         }
 
+        foreach (var (setting, value) in settings ?? [])
+        {
+            var read = $"current_setting('{setting}', true)";
+            Assert.Contains(read, text, StringComparison.Ordinal);
+            text = text.Replace(read, value is null ? "NULL::text" : $"'{value}'::text", StringComparison.Ordinal);
+        }
+
         if (sessionPreload is not null)
         {
             text = text.Replace("current_setting('shared_preload_libraries', true)", "''::text", StringComparison.Ordinal)
@@ -62,7 +70,8 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
     }
 
     private static async Task<Dictionary<string, (bool Satisfied, string Observed, string Detail)>> RunAsync(
-        string collector, string destination, bool asBareRole = false, bool aurora = false, bool rds = false, bool withoutMonitor = false, bool azure = false, string? sessionPreload = null)
+        string collector, string destination, bool asBareRole = false, bool aurora = false, bool rds = false, bool withoutMonitor = false, bool azure = false, string? sessionPreload = null,
+        string serverName = "target-a", string? azureResourceId = null, Dictionary<string, string?>? settings = null)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a throwaway PostgreSQL to run the live readiness test.");
@@ -87,7 +96,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
             }
 
             var facets = new Dictionary<string, (bool, string, string)>();
-            await using (var command = new NpgsqlCommand(Sql(collector, destination, aurora, rds, azure, sessionPreload), connection))
+            await using (var command = new NpgsqlCommand(Sql(collector, destination, aurora, rds, azure, sessionPreload, serverName, azureResourceId, settings), connection))
             await using (var reader = await command.ExecuteReaderAsync(ct))
             {
                 while (await reader.ReadAsync(ct))
@@ -148,16 +157,42 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         Assert.Contains("the monitoring login's own session", facets["library_loaded"].Detail, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task OnAzure_TheLogRowSaysTheLogCannotBeRead_AndNamesNoStep()
+    private const string FlexibleId = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/az1";
+    private const string HorizonId = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.HorizonDb/clusters/hz1";
+
+    /// <summary>#13238: a flexible server's log row needs the resource id and the log file parameter and names what is missing. HorizonDB, told
+    /// apart by its id or its host, is an engine limit.</summary>
+    [Theory]
+    [InlineData("target-a", FlexibleId, "on", true, false, null, null)]
+    [InlineData("target-a", null, "on", false, false, "azureResourceId", "logfiles.download_enable")]
+    [InlineData("target-a", FlexibleId, "off", false, false, "logfiles.download_enable", "azureResourceId")]
+    [InlineData("target-a", FlexibleId, null, false, false, "logfiles.download_enable", "azureResourceId")]
+    [InlineData("target-a", HorizonId, "on", false, true, null, "logfiles.download_enable")]
+    [InlineData("hz1.region.horizondb.azure.com:pg", null, "on", false, true, null, "azureResourceId")]
+    public async Task OnAzure_TheLogRowNeedsTheIdAndTheParameter_AndHorizonDbIsALimit(
+        string server, string? resourceId, string? download, bool met, bool limit, string? names, string? doesNotName)
     {
-        var facets = await RunAsync("off", "stderr", azure: true);
+        var facets = await RunAsync("off", "stderr,csvlog", azure: true, serverName: server, azureResourceId: resourceId, settings: new()
+        {
+            ["logfiles.download_enable"] = download, ["log_line_prefix"] = "%t-%c-", ["shared_preload_libraries"] = "auto_explain",
+            ["auto_explain.log_verbose"] = "on", ["compute_query_id"] = "on", ["server_version_num"] = "170000",
+        });
 
         var (satisfied, _, detail) = facets["log_capture"];
-        Assert.False(satisfied);
+        Assert.Equal(met, satisfied);
+        Assert.Equal(limit, DarlingPgPlanCaptureReadinessReader.IsEngineLimitRow("log_capture", satisfied, detail));
+        Assert.Contains(names ?? string.Empty, detail, StringComparison.Ordinal);
+        Assert.False(doesNotName is not null && detail.Contains(doesNotName, StringComparison.Ordinal), detail);
         Assert.DoesNotContain("ALTER SYSTEM", detail, StringComparison.Ordinal);
-        Assert.DoesNotContain("GRANT", detail.Replace("no grant changes that", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.True(DarlingPgPlanCaptureReadinessReader.IsEngineLimitRow("log_capture", satisfied, detail), detail);
+        if (!limit)
+        {
+            Assert.True(facets["log_line_prefix_readable"].Satisfied);
+            Assert.Contains("%m [%p] %q%u@%d %e ", facets["log_line_prefix_readable"].Detail, StringComparison.Ordinal);
+            Assert.True(facets["library_loaded"].Satisfied);
+            Assert.DoesNotContain("restart", facets["library_loaded"].Detail, StringComparison.Ordinal);
+            Assert.True(facets["plan_attribution"].Satisfied);
+            Assert.DoesNotContain("csvlog", facets["plan_attribution"].Detail, StringComparison.Ordinal);
+        }
     }
 
     [Theory]

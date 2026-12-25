@@ -32,6 +32,9 @@ public static class FinOpsUtilizationFigures
     public static double StolenMemoryPct(int totalMb, int bufferPoolMb) =>
         (double)ProvisioningVerdict.StolenMemoryPercent(totalMb, bufferPoolMb);
 
+    /// <summary>The newest memory sample's figures, as the stolen-memory rule reads them.</summary>
+    public static StolenMemory StolenMemoryOf(UtilizationEfficiencyDto d) => new(d.TotalMemoryMb, d.TargetMemoryMb, d.BufferPoolMb);
+
     /// <summary>The buffer pool's share of physical memory, in percent; 0 when no physical memory.</summary>
     public static double BufferPoolPct(int bufferPoolMb, int physicalMb) =>
         physicalMb > 0
@@ -91,7 +94,7 @@ public static class FinOpsUtilizationFigures
                 "UNDER_PROVISIONED" => ProvisioningVerdict.UnderProvisionedReason(
                     d.P95CpuPct, d.MaxGrantWaiters ?? 0L, d.GrantTimeouts ?? 0L, d.ForcedGrants ?? 0L,
                     d.MaxWorkersCount, d.CurrentWorkersCount,
-                    (decimal)StolenMemoryPct(d.TotalMemoryMb, d.BufferPoolMb), d.EngineEdition),
+                    StolenMemoryOf(d), d.EngineEdition),
                 ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(d.CpuSamples),
                 ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
                 ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,

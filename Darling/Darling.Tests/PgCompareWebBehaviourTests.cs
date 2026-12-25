@@ -24,13 +24,13 @@ namespace Darling.Tests;
 public sealed class PgCompareWebBehaviourTests
 {
     /// <summary>#13244: the text of each section when the page reads these replies of the service.</summary>
-    internal static Dictionary<string, string> RunServed(Dictionary<string, (string Earlier, string Later)> replies)
+    internal static Dictionary<string, string> RunServed(Dictionary<string, (string Earlier, string Later)> replies, int hours = 1)
     {
         var file = Path.GetTempFileName();
         try
         {
             File.WriteAllText(file, JsonSerializer.Serialize(replies.ToDictionary(r => r.Key, r => new { earlier = r.Value.Earlier, later = r.Value.Later })));
-            return Run("served", file).GetProperty("sections").EnumerateArray()
+            return Run("served", file, hours).GetProperty("sections").EnumerateArray()
                 .ToDictionary(s => s.GetProperty("id").GetString()!, s => s.GetProperty("text").GetString()!);
         }
         finally
@@ -39,7 +39,7 @@ public sealed class PgCompareWebBehaviourTests
         }
     }
 
-    private static JsonElement Run(string scenario, string? replies = null)
+    private static JsonElement Run(string scenario, string? replies = null, int hours = 1)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-compare-harness.mjs"));
@@ -48,6 +48,7 @@ public sealed class PgCompareWebBehaviourTests
         if (replies is not null)
         {
             psi.ArgumentList.Add(replies);
+            psi.ArgumentList.Add(hours.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
         Process proc;
@@ -143,8 +144,58 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Equal(new[] { "Earlier period: boom" }, Strings(r.GetProperty("failed").GetProperty("notes")));
         Assert.Equal(0, r.GetProperty("failed").GetProperty("rows").GetInt32());
         Assert.Equal(new[] { "Later period: not collected then" }, Strings(r.GetProperty("none").GetProperty("notes")));
-        Assert.Equal(new[] { "Earlier period: partly collected." }, Strings(r.GetProperty("partly").GetProperty("notes")));
+        Assert.Contains("only part of the earlier period", Assert.Single(Strings(r.GetProperty("partly").GetProperty("notes"))));
         Assert.Equal(1, r.GetProperty("partly").GetProperty("rows").GetInt32());
+    }
+
+    /// <summary>#13250: 6 of 24 hours held in the earlier period, at the later one's rate.</summary>
+    [Fact]
+    public void ATotalOfAPeriodHeldInPart_IsComparedPerHour_AndAShareOrAPeakAsItIs()
+    {
+        var r = Run("heldInPart");
+        string?[] Row(string section, string state, string label) =>
+            r.GetProperty(section).GetProperty(state).GetProperty("rows").EnumerateArray().Select(Strings).Single(x => x[0] == label);
+        string Notes(string section, string state) => string.Join("\n", Strings(r.GetProperty(section).GetProperty(state).GetProperty("notes")));
+
+        Assert.Equal(new[] { "Transactions", "600", "2,400", "about the same" }, Row("activity", "part", "Transactions"));
+        Assert.Equal("+50%", Row("activity", "part", "Cache hit")[3]);
+        Assert.Equal("about the same", Row("writes", "part", "WAL written")[3]);
+        Assert.Equal("+50%", Row("vacuum", "part", "Peak workers")[3]);
+        Assert.Contains("its data starts at", Notes("activity", "part"));
+        Assert.Contains("hourly rates", Notes("activity", "part"));
+        Assert.DoesNotContain("hourly rates", Notes("vacuum", "part"));
+
+        Assert.Equal(new[] { "Transactions", "600", "2,400", "\u2014" }, Row("activity", "noStart", "Transactions"));
+        Assert.Equal("+50%", Row("activity", "noStart", "Cache hit")[3]);
+        Assert.Contains("held hours are not known", Notes("activity", "noStart"));
+
+        Assert.Equal("+300%", Row("activity", "whole", "Transactions")[3]);
+        Assert.Equal("", Notes("activity", "whole"));
+
+        string?[] Only(string state, string label) => r.GetProperty(state).GetProperty("rows").EnumerateArray().Select(Strings).Single(x => x[0] == label);
+        Assert.Equal("about the same", Only("stopped", "WAL written")[3]);
+        Assert.Equal(new[] { "Transactions", "600", "600", "same" }, Only("sameHours", "Transactions"));
+        Assert.Equal(new[] { "Deadlocks", "0", "2", "\u2014" }, Only("sameHours", "Deadlocks"));
+    }
+
+    /// <summary>#13250: the held part of a period cannot tell whether a row it lacks ran in the rest of it.</summary>
+    [Fact]
+    public void ARowMissingFromAPeriodHeldInPart_IsNeitherNewNorGone_AndTheOrderFollowsTheHourlyRates()
+    {
+        var r = Run("heldInPart");
+        string?[][] Rows(JsonElement s) => s.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
+
+        var part = Rows(r.GetProperty("queries").GetProperty("part"));
+        Assert.Equal(new[] { "app: select 2", "", "480 ms (was 60 ms, +100%)", "48 (was 6, +100%)", "10 ms (was 10 ms, same)" }, part[0]);
+        Assert.Equal(new[] { "app: select 3", "no full history before", "1 ms (was \u2014)", "1 (was \u2014)", "1 ms (was \u2014)" }, part.Single(x => x[0] == "app: select 3"));
+        Assert.Equal("gone", part.Single(x => x[0] == "app: select 4")[1]);
+        Assert.Equal("app: select 1", part[^1][0]);
+        Assert.Equal("6,000 (was 24,000, about the same)", Rows(r.GetProperty("laterPart")).Single(x => x[0] == "app: select 1")[3]);
+        Assert.Equal("no full history now", Rows(r.GetProperty("laterPart")).Single(x => x[0] == "app: select 2")[1]);
+        Assert.Equal("24,000 (was 6,000, \u2014)", Rows(r.GetProperty("queries").GetProperty("noStart")).Single(x => x[0] == "app: select 1")[3]);
+
+        Assert.Equal(new[] { "\u2014", "1.0 min", "\u2014" }, Rows(r.GetProperty("vacuum").GetProperty("part")).Single(x => x[0]!.EndsWith(".late", StringComparison.Ordinal))[1..]);
+        Assert.Contains(Strings(r.GetProperty("plans").GetProperty("part").GetProperty("notes")), n => n!.Contains("may not be new", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -649,7 +649,7 @@ public sealed class WebPlainTextTests
             (Gap("aurora-postgres", "pg_disk_usage"), "Disk Usage collector"),
             (Gap("aurora-postgres", "running_jobs"), "Running Jobs collector"),
             (Gap("alloydb-postgres", "pg_predicate_stats"), "pg_qualstats"),
-            (Gap("azure-postgres", "pg_deadlocks"), "server log"),
+            (PerformanceMonitor.Collectors.CollectorEngineCapability.HorizonDbServerLogGapMessage("srv", "pg_deadlocks")!, "server log"),
             (Gap("postgres", "pg_io_stats", 14), "PostgreSQL 16"),
         ];
 

@@ -104,10 +104,11 @@ mem_latest AS (
         latest.current_workers_count,
         latest.total_physical_memory_mb,
         latest.buffer_pool_mb,
-        latest.total_server_memory_mb
+        latest.total_server_memory_mb,
+        latest.target_server_memory_mb
     FROM servers s
     CROSS JOIN LATERAL (
-        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb
+        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb
         FROM v_memory_stats
         WHERE server_id = s.server_id
         ORDER BY collection_time DESC
@@ -231,7 +232,8 @@ idle_dbs AS (
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    props.ag_replica_role,
+    m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
     SELECT engine_edition, edition, ag_replica_role
@@ -249,7 +251,7 @@ WHERE s.server_id <> 0";
 
     /// <summary>The per-server memory, grant and property columns the fleet read selects, in <see cref="FleetQueries.Base"/>'s order: server id, max workers,
     /// current workers, grant waiters, grant timeouts, forced grants, grant utilization, engine edition, edition, physical memory, buffer pool, the
-    /// memory row's server id, total server memory, AG replica role. It roots the answer at <c>servers</c>, so every registered server has a row.</summary>
+    /// memory row's server id, total server memory, AG replica role, target server memory. It roots the answer at <c>servers</c>, so every registered server has a row.</summary>
     private const string BaseSelect = @"
 SELECT
     s.server_id,
@@ -265,7 +267,8 @@ SELECT
     m.buffer_pool_mb,
     m.server_id AS mem_server_id,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    props.ag_replica_role,
+    m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
     SELECT engine_edition, edition, ag_replica_role
@@ -521,7 +524,7 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// The fleet read's single-statement columns (the ordinals the <c>Fleet...For</c> readers use, 0 to 21), filled from the four reads. A column
+    /// The fleet read's single-statement columns (the ordinals the <c>Fleet...For</c> readers use, 0 to 22), filled from the four reads. A column
     /// whose read has no row for the server stays NULL, as the single statement's LEFT JOINs left it.
     /// </summary>
     private static System.Data.DataTable JoinFleetRows(
@@ -532,12 +535,12 @@ active_dbs AS (
         var covered = new HashSet<int>(coverageRows.Select(r => (int)r[0]!));
 
         var table = new System.Data.DataTable();
-        for (var i = 0; i < 22; i++) table.Columns.Add("c" + i, typeof(object));
+        for (var i = 0; i < 23; i++) table.Columns.Add("c" + i, typeof(object));
 
         foreach (var b in baseRows)
         {
             var id = (int)b[0]!;
-            var row = new object?[22];
+            var row = new object?[23];
             Array.Fill(row, DBNull.Value);
             row[0] = id;
             if (cpu.TryGetValue(id, out var c))
@@ -569,6 +572,7 @@ active_dbs AS (
             row[16] = b[11];
             row[20] = b[12];
             row[21] = b[13];
+            row[22] = b[14];
             table.Rows.Add(row);
         }
 
@@ -674,8 +678,9 @@ active_dbs AS (
             engineEdition: reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetValue(12)),
             edition: reader.IsDBNull(13) ? null : reader.GetString(13),
             cpuSamples: reader.IsDBNull(19) ? 0L : Convert.ToInt64(reader.GetValue(19)),
-            stolenMemoryPercent: (decimal)FinOpsUtilizationFigures.StolenMemoryPct(
+            stolenMemory: new StolenMemory(
                 reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)),
+                reader.IsDBNull(22) ? 0 : Convert.ToInt32(reader.GetValue(22)),
                 reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
             isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(21) ? null : reader.GetString(21)));
     }

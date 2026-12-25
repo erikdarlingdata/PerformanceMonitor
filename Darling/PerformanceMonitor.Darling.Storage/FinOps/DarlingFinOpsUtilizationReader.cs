@@ -189,6 +189,7 @@ daily_mem AS (
     SELECT
         d.day,
         AVG(total_server_memory_mb) AS avg_total_mb,
+        AVG(target_server_memory_mb) AS avg_target_mb,
         AVG(buffer_pool_mb) AS avg_buffer_pool_mb,
         AVG(CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0)) AS avg_memory_ratio,
         MAX(max_workers_count) AS max_workers_count,
@@ -236,7 +237,8 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    sp.ag_replica_role
+    sp.ag_replica_role,
+    m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
@@ -317,8 +319,10 @@ ORDER BY d.day";
             engineEdition: reader.IsDBNull(16) ? null : Convert.ToInt32(reader.GetValue(16)),
             edition: reader.IsDBNull(17) ? null : reader.GetString(17),
             cpuSamples: reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-            stolenMemoryPercent: (decimal)FinOpsUtilizationFigures.StolenMemoryPct(
-                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)), reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
+            stolenMemory: new StolenMemory(
+                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
+                reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
             isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(18) ? null : reader.GetString(18)));
 
         return new UtilizationEfficiencyDto(
@@ -400,9 +404,12 @@ ORDER BY d.day";
             var maxWorkers = reader.IsDBNull(9) ? 0 : Convert.ToInt32(reader.GetValue(9));
             var currentWorkers = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10));
             var engineEdition = reader.IsDBNull(11) ? (int?)null : Convert.ToInt32(reader.GetValue(11));
-            decimal? stolenMemoryPercent = reader.IsDBNull(14) || reader.IsDBNull(15) || Convert.ToDouble(reader.GetValue(14)) <= 0
+            StolenMemory? stolenMemory = reader.IsDBNull(14) || reader.IsDBNull(15) || Convert.ToDouble(reader.GetValue(14)) <= 0
                 ? null
-                : (decimal)((Convert.ToDouble(reader.GetValue(14)) - Convert.ToDouble(reader.GetValue(15))) / Convert.ToDouble(reader.GetValue(14)) * 100.0);
+                : new StolenMemory(
+                    Convert.ToDouble(reader.GetValue(14)),
+                    reader.IsDBNull(17) ? null : Convert.ToDouble(reader.GetValue(17)),
+                    Convert.ToDouble(reader.GetValue(15)));
             var status = ProvisioningVerdict.Evaluate(
                 avgCpu, maxCpu, p95Cpu,
                 maxGrantWaiters: reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
@@ -414,9 +421,7 @@ ORDER BY d.day";
                 engineEdition: reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11)),
                 edition: reader.IsDBNull(12) ? null : reader.GetString(12),
                 cpuSamples: Convert.ToInt64(reader.GetValue(13)),
-                stolenMemoryPercent: reader.IsDBNull(14) || reader.IsDBNull(15) || Convert.ToDouble(reader.GetValue(14)) <= 0
-                    ? null
-                    : (decimal)((Convert.ToDouble(reader.GetValue(14)) - Convert.ToDouble(reader.GetValue(15))) / Convert.ToDouble(reader.GetValue(14)) * 100.0),
+                stolenMemory: stolenMemory,
                 isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(16) ? null : reader.GetString(16)));
 
             var day = reader.GetDateTime(0);
@@ -427,10 +432,10 @@ ORDER BY d.day";
                 p95Cpu,
                 memRatio,
                 status,
-                stolenMemoryPercent,
+                stolenMemory?.Percent,
                 /* The reason comes from the same place as the verdict, as the Viewer's badge does. */
                 status == ProvisioningVerdict.UnderProvisioned
-                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemoryPercent, engineEdition)
+                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemory, engineEdition)
                     : null,
                 IsPartial: dayEnds.TryGetValue(day.Date, out var dayEnd) && dayEnd > asOfUtc));
         }

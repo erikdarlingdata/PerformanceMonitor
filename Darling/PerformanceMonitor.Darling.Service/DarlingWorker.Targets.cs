@@ -1961,6 +1961,8 @@ LIMIT 1";
                 ? r.IngestRdsDeadlocksAsync(s, ct)
                 : s.Target.IsGooglePostgres
                 ? r.IngestGoogleDeadlocksAsync(s, ct)
+                : s.Target.IsAzurePostgres
+                ? r.IngestAzureDeadlocksAsync(s, ct)
                 : r.RunAsync(PgDeadlocksCollector.Instance, s, ct),
         /* TWO TRANSPORTS, one table, the third time (#3601): the classified log-event pipeline reads the
            same server log by the same two roads as its two siblings above and below, and the classifier
@@ -1970,6 +1972,8 @@ LIMIT 1";
                 ? r.IngestRdsLogEventsAsync(s, ct)
                 : s.Target.IsGooglePostgres
                 ? r.IngestGoogleLogEventsAsync(s, ct)
+                : s.Target.IsAzurePostgres
+                ? r.IngestAzureLogEventsAsync(s, ct)
                 : r.RunAsync(PgLogEventsCollector.Instance, s, ct),
         ["pg_xmin_horizon"] = (r, s, ct) => r.RunAsync(PgXminHorizonCollector.Instance, s, ct),
         ["pg_replication_slots"] = (r, s, ct) => r.RunAsync(PgReplicationSlotsCollector.Instance, s, ct),
@@ -2000,6 +2004,8 @@ LIMIT 1";
                     ? r.IngestRdsPlansAsync(s, ct)
                     : s.Target.IsGooglePostgres
                     ? r.IngestGooglePlansAsync(s, ct)
+                    : s.Target.IsAzurePostgres
+                    ? r.IngestAzurePlansAsync(s, ct)
                     : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
                 ct),
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),

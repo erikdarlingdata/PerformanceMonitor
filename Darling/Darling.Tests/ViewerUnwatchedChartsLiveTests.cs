@@ -216,6 +216,27 @@ public sealed class ViewerUnwatchedChartsLiveTests
                 }
             }
 
+            /* #13253: rows in the window only, against a day nobody watched: the banner says why and no row is NEW. */
+            var statsRow = new QueryStatsComparisonItem { ExecutionCount = 1 };
+            var procRow = new ProcedureStatsComparisonItem { ExecutionCount = 1 };
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { statsRow }),
+                ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { procRow }),
+                QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { statsRow }),
+            };
+            tab.SetCompareSelectionWithoutReload(1);
+            await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+            var banner = ((System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner")).Text;
+            ComparisonItemBase shown = name == "ProcStats" ? procRow : statsRow;
+            if (shown.IsNew || !banner.Contains("Baseline period: ", StringComparison.Ordinal))
+            {
+                problems.Add($"{id} {name} with no baseline: badge '{shown.StatusBadge}', banner {banner}");
+            }
+
+            tab.QueriesReadsOverride = null;
+            tab.SetCompareSelectionWithoutReload(0);
+            await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
             if (id == Watched)
             {
                 continue;

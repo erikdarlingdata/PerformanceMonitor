@@ -820,7 +820,7 @@ public sealed partial class ViewerDataService
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc, endUtc);
+        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.ProcedureStatsIoHourlyView, TimescaleSupport.ProcedureStatsHourlyView, startUtc, endUtc);
     }
 
     private static readonly string[] ProcedureComparisonKeys = ["database_name", "schema_name", "object_name"];
@@ -962,11 +962,11 @@ public sealed partial class ViewerDataService
                     ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
                     AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
                     AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
-                    AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
+                    AvgReads = !current.HasReads ? null : reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
                     BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
                     BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
                     BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
-                    BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
+                    BaselineAvgReads = !baseline.HasReads ? null : reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
                     QueryText = !routed && !reader.IsDBNull(11) ? reader.GetString(11) : "",
                 });
             }

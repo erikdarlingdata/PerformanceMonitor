@@ -793,8 +793,9 @@ LIMIT 1";
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
-            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. */
-            var errorVerbosity = readErrorVerbosity && !usesCsvlog
+            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. Azure writes its one text format also when
+               log_destination is csvlog (#13238). */
+            var errorVerbosity = readErrorVerbosity && (!usesCsvlog || server.Target.IsAzurePostgres)
                 ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
                 : PgLogErrorVerbosity.Unknown;
 
@@ -1005,6 +1006,69 @@ LIMIT 1";
         var note = ingest.Rows > 0 ? null
             : outcome.SawAnyLine ? nothingNewNote
             : nothingNewNote + " (Google sent no line for this read)";
+        return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
+            ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
+
+    private Targets.AzureLogIngestor? _azureLogs;
+
+    internal Targets.AzureLogIngestor PublishedAzureLogIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureLogs, () => new Targets.AzureLogIngestor(
+            _postgres, CloudLogsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), GetCollectorStateAsync, SaveCollectorStateAsync, _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureLogIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureLogIngestorForTests(Targets.AzureLogIngestor ingestor) => Volatile.Write(ref _azureLogs, ingestor);
+
+    /// <summary>Deadlocks of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzureDeadlocksAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedAzureLogIngestor().IngestDeadlocksAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken), cancellationToken);
+        return AzureLogResult(server, started, 0, outcome, "no new deadlock in the Azure server log files this cycle");
+    }
+
+    /// <summary>Classified log events of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzureLogEventsAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        /* #4004: no key, no hashing. */
+        var logHashKey = _logHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedAzureLogIngestor().IngestLogEventsAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken),
+            logHashKey, RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString), cancellationToken);
+        return AzureLogResult(server, started, 0, outcome, "no new classifiable log event in the Azure server log files this cycle");
+    }
+
+    /// <summary>Captured plans of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzurePlansAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var notLoaded = await AutoExplainNotLoadedReasonAsync(server.ServerId, cancellationToken, "Azure server log");
+        var readinessMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (notLoaded is not null)
+        {
+            throw new PgPlanCapturePreconditionException(notLoaded);
+        }
+
+        var outcome = await PublishedAzureLogIngestor().IngestPlansAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken), cancellationToken);
+        return AzureLogResult(server, started, readinessMs, outcome, "no new auto_explain plan in the Azure server log files this cycle");
+    }
+
+    private async Task<Targets.AzureLogFormat> AzureLogFormatAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var (_, verbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
+        return new Targets.AzureLogFormat(await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity);
+    }
+
+    private CollectorRunResult AzureLogResult(ServerRuntime server, long started, long readinessMs, Targets.RdsIngestOutcome ingest, string nothingNewNote)
+    {
+        ForgetPgLogErrorVerbosityIfReread(ingest.ErrorVerbosityReread, server);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + ingest.StoreMs);
+        var measurements = MeasurementsFor(server, ingest.ForeignZoneLines, forgedCaptures: ingest.ForgedCaptures, raiseShapedSkipped: ingest.RaiseShapedSkipped,
+            slowStatementsDropped: ingest.SlowStatementsDropped, unreadablePlans: ingest.UnreadablePlans);
+        var note = ingest.Rows > 0 ? null : nothingNewNote;
         return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
             ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }

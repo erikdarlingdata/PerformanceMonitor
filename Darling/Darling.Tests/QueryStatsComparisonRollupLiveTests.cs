@@ -31,8 +31,8 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class QueryStatsComparisonRollupLiveTests
 {
-    private const int ServerId = -119521;
-    private const string ServerName = "query-comparison-rollup";
+    internal const int ServerId = -119521;
+    internal const string ServerName = "query-comparison-rollup";
 
     private static readonly DateTime Hour = FloorToHour(LiveClock.NowNotAfterReal());
 
@@ -197,8 +197,8 @@ public sealed class QueryStatsComparisonRollupLiveTests
             Assert.Equal(wholeHour, Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, current.Start, current.End, baseline.Start, baseline.End, cancellationToken: ct)));
         });
 
-    private sealed record Row(string Database, string Hash, string Text, long Exec, double Duration, double Cpu, double Reads,
-        long BaselineExec, double BaselineDuration, double BaselineCpu, double BaselineReads)
+    private sealed record Row(string Database, string Hash, string Text, long Exec, double Duration, double Cpu, double? Reads,
+        long BaselineExec, double BaselineDuration, double BaselineCpu, double? BaselineReads)
     {
         public string Key => $"{Database}|{Hash}";
     }
@@ -335,7 +335,7 @@ public sealed class QueryStatsComparisonRollupLiveTests
         }
     }
 
-    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, CancellationToken, Task> body)
+    internal static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),

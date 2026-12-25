@@ -236,8 +236,8 @@ public static class DatabaseProtectionBands
 
         if (fact.Platform == DatabaseProtectionCollector.PlatformManaged)
             return new(PlatformManaged, false, age, threshold);
-        /* #6902: native_only (Amazon RDS) is about the two backup facts only, because backupset holds native backups only and the
-           automated snapshots are not per database. RDS runs no CHECKDB for the owner and the last good CHECKDB time is read as on
+        /* #6902: native_only (Amazon RDS, Cloud SQL) is about the two backup facts only, because backupset holds native backups only and the
+           automated backups are not in it. Neither runs CHECKDB for the owner and the last good CHECKDB time is read as on
            SQL Server, so the CHECKDB fact falls through to be judged. */
         if (fact.Platform == DatabaseProtectionCollector.PlatformNativeOnly && !isCheckDb)
             return new(NativeOnly, false, age, threshold);

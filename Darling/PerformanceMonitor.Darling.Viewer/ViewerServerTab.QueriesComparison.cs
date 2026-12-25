@@ -165,17 +165,40 @@ public partial class ViewerServerTab
     /// <summary>
     /// #13201: once the read of where the baseline's data starts is done, a baseline held only in part gets its note on the banner and its
     /// held length on the rows (<see cref="ComparisonBaselineNote.StampHeldPart"/>). Call it after the rows are bound: until then, and when
-    /// that read fails, the grid and the banner stay as they are.
+    /// that read fails, the grid and the banner stay as they are. A baseline with no rows says why, and its rows are NEW only when
+    /// it was watched and is held in full (<see cref="ComparisonBaselineNote.NoteEmpty"/>, #13253).
     /// </summary>
-    private async Task NoteHeldPartAsync<T>(ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
+    private async Task NoteBaselineAsync<T>(
+        ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, string collectorName, StripGridReads.Ticket mine)
         where T : ComparisonItemBase
     {
-        if (comparison.BaselineDataStart?.Invoke() is not { } read || ComparisonBaselineNote.HasNoBaselineData(items) || !mine.IsNewest)
+        if (!mine.IsNewest)
         {
             return;
         }
 
         var load = _comparisonLoads[comparisonGrid];
+        var started = comparison.BaselineDataStart?.Invoke();
+        if (ComparisonBaselineNote.HasNoBaselineData(items))
+        {
+            var (verdict, start) = await _dataService.JudgeEmptyBaselineAsync(
+                _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current);
+            if (!mine.IsNewest || !ReferenceEquals(_comparisonLoads[comparisonGrid], load))
+            {
+                return;
+            }
+
+            var heldFrom = ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), start, RawWindowFloor.IsTruncated);
+            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, heldFrom is { } from ? BannerTime(from) : null);
+            comparisonGrid.Items.Refresh();
+            return;
+        }
+
+        if (started is not { } read)
+        {
+            return;
+        }
+
         var dataStart = await DataStartOrNullAsync(read, "Compare baseline");
         if (!mine.IsNewest || !ReferenceEquals(_comparisonLoads[comparisonGrid], load))
         {
@@ -262,14 +285,13 @@ public partial class ViewerServerTab
             return;
         }
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStatsComparisonBanner.Text, items);
+        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStatsComparisonBanner.Text, items);
         QueryStatsComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items.Count, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
-        await NoteHeldPartAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, mine);
+        await NoteBaselineAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, "query_stats", mine);
     }
 
     /// <summary>
@@ -353,14 +375,13 @@ public partial class ViewerServerTab
             return;
         }
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(ProcStatsComparisonBanner.Text, items);
+        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(ProcStatsComparisonBanner.Text, items);
         ProcStatsComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items.Count, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
-        await NoteHeldPartAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, mine);
+        await NoteBaselineAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, "procedure_stats", mine);
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Query Store grid.</summary>
@@ -405,11 +426,10 @@ public partial class ViewerServerTab
             return;
         }
 
-        /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
-        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
-        /* #13201: a raw start inside the baseline is named by the note NoteHeldPartAsync adds, so the banner never names two starts. */
+        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);
+        /* #13201: a raw start inside the baseline is named by the note NoteBaselineAsync adds, so the banner never names two starts. */
         if (comparison.RawStart?.Invoke() is { } since
-            && ComparisonBaselineNote.HeldFrom(!ComparisonBaselineNote.HasNoBaselineData(items), (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)
+            && ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)
         {
             QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
         }
@@ -419,7 +439,7 @@ public partial class ViewerServerTab
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items.Count, "query_store", readRaw: _queryStoreSlicerPlan is null);
-        await NoteHeldPartAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, mine);
+        await NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }
 
     /// <summary>

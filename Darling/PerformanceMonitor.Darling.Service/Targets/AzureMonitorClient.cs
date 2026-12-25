@@ -127,6 +127,21 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
             : $"the Azure Activity Log held more than {MaxActivityLogPages} pages, so events of this window can be missing");
     }
 
+    /// <summary>The pages of the server's log file list (#13238). Each file in it has a signed link, so a page is never logged or quoted.</summary>
+    internal async Task<IReadOnlyList<string>> GetLogFilesAsync(string token, string resourceId, CancellationToken cancellationToken)
+    {
+        string? url = ManagementHost + resourceId + "/logFiles?api-version=2025-08-01";
+        var pages = new List<string>();
+        while (url is not null && pages.Count < MaxActivityLogPages)
+        {
+            var body = await GetAsync(token, url, cancellationToken);
+            pages.Add(body);
+            url = NextLinkOf(body);
+        }
+
+        return pages;
+    }
+
     /// <summary>The next page's address, or null. The token goes with it, so any other host than the management one is refused.</summary>
     private static string? NextLinkOf(string body)
     {
@@ -138,7 +153,7 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            throw new InvalidOperationException("Azure sent an answer that is not an activity log list. The next run retries.");
+            throw new InvalidOperationException("Azure sent an answer that is not a list. The next run retries.");
         }
 
         if (string.IsNullOrEmpty(next))

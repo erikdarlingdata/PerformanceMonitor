@@ -232,6 +232,74 @@ VALUES ($1, $2, $3, 'az-with-id', $2, $4, $5)", connection);
         }
     }
 
+    /// <summary>#13238: an empty server-log read is a precondition for a flexible server with no id, a permanent gap for HorizonDB (told by its id
+    /// or its host), and neither for a flexible server with an id.</summary>
+    [Fact]
+    public async Task TheServerLogReads_TellAMissingIdFromHorizonDb()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the server log reads against a store.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        try
+        {
+            var horizonId = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.HorizonDb/clusters/hz1";
+            foreach (var (id, name, host, resourceId) in new (int, string, string, string?)[]
+            {
+                (WithIdServerId, "az-with-id", "az-with-id", ResourceId), (NoIdServerId, "az-no-id", "az-no-id", null),
+                (EmptyWithIdServerId, "hz-with-id", "hz-with-id", horizonId), (PlainServerId, "hz-no-id", "hz1.region.horizondb.azure.com", null),
+            })
+            {
+                await PgTargetFactCollectorTests.RegisterServerAsync(connection, id, name, "azure-postgres", 17, ct);
+                using var cmd = new NpgsqlCommand("INSERT INTO config_monitored_servers (server_id, name, host, is_enabled, azure_resource_id) VALUES ($1, $2, $3, TRUE, $4)", connection);
+                cmd.Parameters.AddWithValue(id);
+                cmd.Parameters.AddWithValue(name);
+                cmd.Parameters.AddWithValue(host);
+                cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)resourceId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            static string Status(string json)
+            {
+                using var doc = JsonDocument.Parse(json);
+                return doc.RootElement.GetProperty("status").GetString()!;
+            }
+
+            foreach (var read in new Func<string, Task<string>>[]
+            {
+                name => DarlingMcpPgDeadlockTools.GetPgDeadlocks(postgres, server_name: name, cancellationToken: ct),
+                name => DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(postgres, name, cancellationToken: ct),
+                name => DarlingMcpPgLogEventTools.GetPgLogSummary(postgres, server_name: name, cancellationToken: ct),
+                name => DarlingMcpPgPlanTools.GetPgPlans(postgres, server_name: name, cancellationToken: ct),
+            })
+            {
+                var noId = await read("az-no-id");
+                Assert.Equal("precondition", Status(noId));
+                Assert.Contains("azure_resource_id", noId, StringComparison.Ordinal);
+                Assert.Contains("logfiles.download_enable", noId, StringComparison.Ordinal);
+                foreach (var horizon in new[] { "hz-with-id", "hz-no-id" })
+                {
+                    var gap = await read(horizon);
+                    Assert.Equal("not_collected", Status(gap));
+                    Assert.Contains("HorizonDB", gap, StringComparison.Ordinal);
+                }
+
+                var withId = await read("az-with-id");
+                Assert.NotEqual("not_collected", Status(withId));
+                Assert.DoesNotContain("azure_resource_id", withId, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            await CleanAsync(connection, ct);
+        }
+    }
+
     private static async Task CleanAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         foreach (var table in new[] { "pg_cpu_utilization", "config_monitored_servers", "servers" })

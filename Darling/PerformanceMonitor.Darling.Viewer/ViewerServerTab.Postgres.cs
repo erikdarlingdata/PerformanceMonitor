@@ -170,11 +170,12 @@ public partial class ViewerServerTab
     /// Rows left out because they are not in the collector's newest capture (#7878, #7910). <see cref="NothingNow"/> is
     /// shown when no current row is left, and <see cref="AtLeast"/> marks a count read from a full page.
     /// </summary>
-    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false)
+    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false, string? Dropped = null)
     {
-        /// <summary>The count, as the note says it.</summary>
-        internal string Sentence =>
-            $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
+        /// <summary>The names in <see cref="Dropped"/> when the caller has them, else the count, as the note says it.</summary>
+        internal string Sentence => Dropped is not null
+            ? $"{Dropped} {CountText.WasOrWere(Count)} present earlier in this window and {(Count == 1 ? "has" : "have")} been dropped since."
+            : $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
             + $"{(Count == 1 && !AtLeast ? "is" : "are")} not in the newest capture, so {(Count == 1 && !AtLeast ? "it is" : "they are")} not listed here.";
 
         internal static ClearedRows Xmin(int count) => new(count, "xmin holder", "Nothing holds the xmin horizon back in the newest capture.");
@@ -185,6 +186,9 @@ public partial class ViewerServerTab
         internal static ClearedRows Wraparound(int count) => new(count, "database", "No per-database freeze headroom was collected in the newest capture.");
 
         internal static ClearedRows Slot(int count) => new(count, "replication slot", "The newest capture has no replication slots.");
+
+        /// <summary>The dropped slots by name, as get_pg_replication_slots names them (#13259).</summary>
+        internal static ClearedRows Slot(IReadOnlyList<string> dropped) => Slot(dropped.Count) with { Dropped = CountText.Names(dropped) };
     }
 
     /// <summary>Shows a note on a panel's TextBlock: the short line, and the full explanation as its tooltip (cleared when there is none).</summary>
@@ -275,6 +279,7 @@ public partial class ViewerServerTab
     /// The server's role is left out (#12033).</summary>
     private string? PgCollectorEngineGap(string collectorName) =>
         GooglePostgresCloudGap.Message(_server.DisplayName, _server.EngineKind, collectorName)
+        ?? (_server.IsHorizonDb ? CollectorEngineCapability.HorizonDbServerLogGapMessage(_server.DisplayName, collectorName) : null)
         ?? CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered)
         ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
@@ -1006,6 +1011,19 @@ public partial class ViewerServerTab
                 "Its server log is not read from Google Cloud Logging. "
                 + "Set the Google resource name on the server's settings and the collector reads it from the next run.");
 
+    /// <summary>The empty Deadlocks, Log Events or Captured Plans note of an Azure flexible server with no resource id stored (#13238), whose
+    /// server log is not read. Null for any other server: a HorizonDB cluster has a permanent gap instead.</summary>
+    internal static PanelNoteText? AzureLogNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzurePostgres || server.IsHorizonDb || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "Not collected: this server's Azure resource id is not set.",
+                "Its server log is not read through Azure. Set the Azure resource id on the server's settings, and set the server parameter "
+                + "logfiles.download_enable to on. The collector reads the log from the next run.");
+
+    /// <summary>The note of a server-log panel of a Google or Azure server that lacks its resource name or id, else null.</summary>
+    internal static PanelNoteText? CloudLogNote(DarlingServer server, int rowCount) => GoogleLogNote(server, rowCount) ?? AzureLogNote(server, rowCount);
+
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
@@ -1187,7 +1205,7 @@ public partial class ViewerServerTab
             + "also needs log_autoanalyze_min_duration for automatic analyze runs). "
             + "It is also what an unreadable log, a log_timezone that is neither UTC nor a named zone, or a non-English lc_messages looks "
             + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those.");
-        ShowNote(PgLogEventsNote, GoogleLogNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
+        ShowNote(PgLogEventsNote, CloudLogNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
@@ -1567,13 +1585,13 @@ public partial class ViewerServerTab
         var orphans = rows.Count(r => r.QueryId == 0);
 
         ShowNote(PgCapturedPlansNote, rows.Count == 0
-            ? GoogleLogNote(_server, rows.Count) ?? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
+            ? CloudLogNote(_server, rows.Count) ?? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
                 "No plans have been captured. The Plan Capture Readiness panel says what is missing.",
                 "No captured plans. The Plan Capture Readiness panel says which precondition is missing - "
                 + "usually auto_explain is not loaded, or the monitoring login cannot read the server log. "
                 + "That read needs an explicit GRANT EXECUTE on pg_read_file(text, bigint, bigint) on top of "
                 + "pg_monitor. pg_read_server_files is not needed: EXECUTE reads files under the data "
-                + "directory and under an absolute log_directory. Aurora, RDS, Cloud SQL and AlloyDB need no "
+                + "directory and under an absolute log_directory. Aurora, RDS, Azure, Cloud SQL and AlloyDB need no "
                 + "such grant: their log is read through the cloud provider.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by total time. "
               + "Captures counts how often a plan was seen, which is not how often it ran."
@@ -1665,7 +1683,7 @@ public partial class ViewerServerTab
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
             + "lc_messages leaves the messages in English.");
-        ShowNote(PgDeadlocksNote, GoogleLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
+        ShowNote(PgDeadlocksNote, CloudLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
                 : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");
@@ -1825,7 +1843,8 @@ public partial class ViewerServerTab
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal),
-                MonitoredEngineKind.IsGooglePostgres(_server.EngineKind)));
+                MonitoredEngineKind.IsGooglePostgres(_server.EngineKind),
+                _server.IsAzurePostgres && !_server.IsHorizonDb));
     }
 
     /// <summary>The index builds, ANALYZEs, CLUSTERs, base backups and COPYs seen in the window, running ones first (#12756).</summary>
@@ -1939,9 +1958,10 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
     /// <param name="engineLimited">#8912: unmet facets no setting can meet (plan_attribution on Aurora before PostgreSQL 14,
-    /// log_capture on Azure), named separately from the unmet list.</param>
+    /// log_capture on Azure HorizonDB), named separately from the unmet list.</param>
     /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is read from Google Cloud Logging.</param>
-    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false)
+    /// <param name="isAzureFlexible">The server is an Azure flexible server, so its log files are read through Azure (#13238).</param>
+    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false, bool isAzureFlexible = false)
     {
         if (facets.Count == 0)
         {
@@ -1953,7 +1973,7 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? "Azure Database for PostgreSQL does not let SQL read the server log. No setting or grant changes that."
+            ? "Azure HorizonDB does not hand out its server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
             ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
@@ -1971,7 +1991,9 @@ public partial class ViewerServerTab
                 "Every precondition for auto_explain capture is satisfied on this server, and a captured plan carries "
                 + "the query id that joins it back to pg_stat_statements. That means plans CAN be captured, not that "
                 + "this product is reading them, which is a separate thing: auto_explain writes to the server log, "
-                + (isGoogle ? "which Darling reads from Google Cloud Logging." : "which a SQL connection cannot read."));
+                + (isGoogle ? "which Darling reads from Google Cloud Logging."
+                    : isAzureFlexible ? "which Darling reads through Azure. Azure leaves out a record of about 16,000 characters or more, so a large plan does not arrive."
+                    : "which a SQL connection cannot read."));
         }
 
         if (isGoogle)
@@ -1981,6 +2003,15 @@ public partial class ViewerServerTab
                 "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
                 + "Read the rows in order. Each names the database flag to set. Darling reads the log from Google Cloud Logging, "
                 + "which needs the server's Google resource name.");
+        }
+
+        if (isAzureFlexible)
+        {
+            return new PanelNoteText(
+                "Plan capture is not ready on this server. Not met: " + string.Join(", ", unmet) + ".",
+                "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
+                + "Read the rows in order. Each names the server parameter to set. Darling reads the log files through Azure, "
+                + "which needs the server's Azure resource id and logfiles.download_enable set to on.");
         }
 
         return new PanelNoteText(
@@ -2173,7 +2204,7 @@ public partial class ViewerServerTab
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
             + "account. Zero rows is the healthy answer here, not a missing read.");
         var note = PanelNoteParts("pg_replication_slots", current.Count, slotShort, slotFull,
-            ClearedRows.Slot(rows.Count - current.Count));
+            ClearedRows.Slot(rows.Where(r => !r.IsCurrent).Select(r => r.SlotName).OrderBy(n => n, StringComparer.Ordinal).ToList()));
         /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
         var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
         ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");

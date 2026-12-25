@@ -53,11 +53,11 @@ public sealed class ServerInventoryFleetMetricsTests
 
     // ── A server with no CPU sample gets no verdict ──
 
-    /// <summary>One fleet-read row shaped like <c>ServerMetricsSql</c>'s SELECT list (ordinals 0-21), so the
+    /// <summary>One fleet-read row shaped like <c>ServerMetricsSql</c>'s SELECT list, so the
     /// verdict decision can be exercised without a store. Workers come back NULL, as they do for a server with
     /// no memory sample; the grant columns are COALESCEd to 0 by the SELECT.</summary>
     private static DbDataReader FleetRow(decimal? avgCpu, decimal? maxCpu, decimal? p95Cpu, int? engineEdition = null, string? edition = null,
-        long cpuSamples = 288, int? totalMemoryMb = null, int? bufferPoolMb = null, string? agReplicaRole = null)
+        long cpuSamples = 288, int? totalMemoryMb = null, int? bufferPoolMb = null, string? agReplicaRole = null, int? targetMemoryMb = null)
     {
         var table = new DataTable();
         table.Columns.Add("server_id", typeof(int));
@@ -82,6 +82,7 @@ public sealed class ServerInventoryFleetMetricsTests
         table.Columns.Add("cpu_samples", typeof(long));
         table.Columns.Add("total_server_memory_mb", typeof(int));
         table.Columns.Add("ag_replica_role", typeof(string));
+        table.Columns.Add("target_server_memory_mb", typeof(int));
 
         table.Rows.Add(
             1,
@@ -105,7 +106,8 @@ public sealed class ServerInventoryFleetMetricsTests
             DBNull.Value,
             cpuSamples,
             (object?)totalMemoryMb ?? DBNull.Value,
-            (object?)agReplicaRole ?? DBNull.Value);
+            (object?)agReplicaRole ?? DBNull.Value,
+            (object?)targetMemoryMb ?? DBNull.Value);
 
         var reader = table.CreateDataReader();
         Assert.True(reader.Read());
