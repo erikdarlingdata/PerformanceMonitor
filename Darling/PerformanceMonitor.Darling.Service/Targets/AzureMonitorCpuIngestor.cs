@@ -22,8 +22,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// CPU and memory of an Azure Database for PostgreSQL flexible server from Azure Monitor (#12299 part B), one row per minute on
-/// <c>collect.pg_cpu_utilization</c>. <c>cpu_percent</c> and <c>memory_percent</c> are the minute's averages, and every other column is NULL.
+/// CPU and memory of an Azure Database for PostgreSQL flexible server, or of an Azure HorizonDB cluster's read-write node,
+/// from Azure Monitor (#12299 part B), one row per minute on <c>collect.pg_cpu_utilization</c>. <c>cpu_percent</c> and <c>memory_percent</c> are the minute's averages, and every other column is NULL.
 /// Before any token or HTTP call the resource id must still pass <see cref="AzureResourceSettings.Validate"/> against the target's host
 /// and its subscription must be on <see cref="AzureSubscriptionAllowlist.Current"/>. A read starts at the newest stored
 /// <c>sample_time</c>, never more than <see cref="MaxReadWindow"/> back (#12337). Only minutes not after now with a finite average
@@ -76,7 +76,9 @@ internal sealed class AzureMonitorCpuIngestor
 
         var client = new AzureMonitorClient(_http, _credential, Timeout);
         var token = await client.GetTokenAsync(cancellationToken);
-        var body = await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, cancellationToken);
+        var body = AzureResourceSettings.IsHorizonDbId(id)
+            ? await client.GetMetricsAsync(token, id, "CpuUtilization,MemoryUtilization", from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter)
+            : await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, cancellationToken);
 
         var rows = Parse(body, from, now);
         if (rows.Count == 0)
@@ -117,7 +119,13 @@ internal sealed class AzureMonitorCpuIngestor
             foreach (var metric in metrics.EnumerateArray())
             {
                 var name = metric.TryGetProperty("name", out var n) && n.TryGetProperty("value", out var v) ? v.GetString() : null;
-                if (name is not ("cpu_percent" or "memory_percent") || !metric.TryGetProperty("timeseries", out var series))
+                bool? isCpu = name switch
+                {
+                    "cpu_percent" or "CpuUtilization" => true,
+                    "memory_percent" or "MemoryUtilization" => false,
+                    _ => null,
+                };
+                if (isCpu is null || !metric.TryGetProperty("timeseries", out var series))
                 {
                     continue;
                 }
@@ -150,7 +158,7 @@ internal sealed class AzureMonitorCpuIngestor
                         }
 
                         byMinute.TryGetValue(minute, out var current);
-                        byMinute[minute] = name == "cpu_percent" ? (value, current.Memory) : (current.Cpu, value);
+                        byMinute[minute] = isCpu.Value ? (value, current.Memory) : (current.Cpu, value);
                     }
                 }
             }

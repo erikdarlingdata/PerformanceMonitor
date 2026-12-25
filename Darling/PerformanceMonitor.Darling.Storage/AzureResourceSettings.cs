@@ -16,8 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The rules for the per-server Azure resource id (#12299) for reading Azure Monitor metrics. One validator for every surface,
 /// like <see cref="AwsRoleSettings"/>; the store CHECK <c>config_monitored_servers_azure_resource_id_check</c> is a coarser
 /// backstop.
-/// <para>The id is a flexible server's ARM id, compared case-insensitively. Public cloud only. Its server name must equal the
-/// host's first label and the host must end <c>.postgres.database.azure.com</c>, because the service never proves ownership.
+/// <para>The id is the ARM id of a flexible server or of a HorizonDB cluster, compared case-insensitively. Public cloud only. Its
+/// name must equal the host's first label and the host must have that service's suffix, because the service never proves ownership.
 /// The subscription allow list is <c>AzureSubscriptionAllowlist</c> in the service.</para>
 /// </summary>
 public static class AzureResourceSettings
@@ -28,21 +28,24 @@ public static class AzureResourceSettings
     /// <summary>The host suffix of a flexible server in the public cloud.</summary>
     public const string HostSuffix = ".postgres.database.azure.com";
 
+    /// <summary>The host suffix of an Azure HorizonDB cluster in the public cloud.</summary>
+    public const string HorizonDbHostSuffix = ".horizondb.azure.com";
+
     /// <summary>The resource id is malformed.</summary>
     public const string InvalidResourceIdMessage =
-        "The Azure resource id must look like /subscriptions/{subscription id}/resourceGroups/{resource group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{server name}.";
+        "The Azure resource id must look like /subscriptions/{subscription id}/resourceGroups/{resource group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{server name}, or end /providers/Microsoft.HorizonDb/clusters/{cluster name} for Azure HorizonDB.";
 
     /// <summary>The resource id was given for a target that is not PostgreSQL.</summary>
     public const string NeedsPostgresMessage =
-        "An Azure resource id applies only to a PostgreSQL target on Azure Database for PostgreSQL flexible server.";
+        "An Azure resource id applies only to a PostgreSQL target on Azure Database for PostgreSQL flexible server or Azure HorizonDB.";
 
-    /// <summary>The host is not a public cloud flexible server host.</summary>
+    /// <summary>The host is not a public cloud host of the service that the id names.</summary>
     public const string HostNotAzureMessage =
-        "An Azure resource id applies only to a host that ends .postgres.database.azure.com. Other hosts and other clouds are not supported.";
+        "The host does not fit the Azure resource id. A flexible server's host is {server name}.postgres.database.azure.com, and an Azure HorizonDB cluster's host ends .horizondb.azure.com. Other hosts and other clouds are not supported.";
 
     /// <summary>The server name in the id is not the first label of the host.</summary>
     public const string NameMustMatchHostMessage =
-        "The server name in the Azure resource id must be the first label of the host, such as myserver for myserver.postgres.database.azure.com.";
+        "The server or cluster name in the Azure resource id must be the first label of the host, such as myserver for myserver.postgres.database.azure.com. An Azure HorizonDB host starts with the cluster name in the same way.";
 
     /// <summary>The subscription is not on the allow list.</summary>
     public const string SubscriptionNotAllowedMessage =
@@ -53,7 +56,7 @@ public static class AzureResourceSettings
         "An Azure resource id cannot be set until darling.json lists the subscriptions the service may read. Add azureMonitor.allowedAzureSubscriptions to darling.json, then restart the service.";
 
     private static readonly Regex ResourceIdPattern = new(
-        @"^/subscriptions/(?<sub>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/resourceGroups/(?<group>[A-Za-z0-9_().-]{1,90})/providers/Microsoft\.DBforPostgreSQL/flexibleServers/(?<name>[A-Za-z0-9-]{3,63})\z",
+        @"^/subscriptions/(?<sub>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/resourceGroups/(?<group>[A-Za-z0-9_().-]{1,90})/providers/(Microsoft\.DBforPostgreSQL/flexibleServers/(?<name>[A-Za-z0-9-]{3,63})|(?<horizon>Microsoft\.HorizonDb/clusters/)(?<name>[A-Za-z0-9-]{1,63}))\z",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1));
 
     /// <summary>Trims a value, and turns a blank one into null ("not set").</summary>
@@ -91,7 +94,26 @@ public static class AzureResourceSettings
         return match is { Success: true } ? match.Groups["sub"].Value.ToLowerInvariant() : null;
     }
 
-    /// <summary>The server name in a valid id, lower case, or null when the id is not valid.</summary>
+    /// <summary>True when a valid id names an Azure HorizonDB cluster.</summary>
+    public static bool IsHorizonDbId(string? resourceId) => MatchOf(resourceId) is { Success: true } match && match.Groups["horizon"].Success;
+
+    /// <summary>True for the host of an Azure HorizonDB cluster in the public cloud: its name, at least one more label, then the suffix.</summary>
+    public static bool IsHorizonDbHost(string? host) => FirstLabelOf(host, HorizonDbHostSuffix, moreLabels: true) is not null;
+
+    /// <summary>The first label of a host with the suffix, or null when the suffix or the number of labels before it does not fit.</summary>
+    private static string? FirstLabelOf(string? host, string suffix, bool moreLabels)
+    {
+        var trimmed = host?.Trim().TrimEnd('.');
+        if (trimmed is null || !trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var labels = trimmed[..^suffix.Length].Split('.');
+        return labels.All(label => label.Length > 0) && labels.Length > 1 == moreLabels ? labels[0] : null;
+    }
+
+    /// <summary>The server or cluster name in a valid id, lower case, or null when the id is not valid.</summary>
     public static string? ServerNameOf(string? resourceId)
     {
         var match = MatchOf(resourceId);
@@ -99,8 +121,8 @@ public static class AzureResourceSettings
     }
 
     /// <summary>
-    /// The first error in an id set on a target, or null when fine or not set: the id's shape, PostgreSQL only, a public cloud flexible
-    /// server host, then the server name equal to the host's first label. Pass the id through <see cref="Normalize"/> first.
+    /// The first error in an id set on a target, or null when fine or not set: the id's shape, PostgreSQL only, a public cloud
+    /// host of the same service, then the name equal to the host's first label. Pass the id through <see cref="Normalize"/> first.
     /// The caller checks the subscription allow list.
     /// </summary>
     public static string? Validate(string? resourceId, bool isPostgres, string? host)
@@ -120,18 +142,16 @@ public static class AzureResourceSettings
             return NeedsPostgresMessage;
         }
 
-        /* One label then the suffix: a private link or custom name (myserver.privatelink.postgres.database.azure.com) is refused with the
-           other unsupported hosts, because the name and the host's first label must be the same server. */
-        var trimmedHost = host?.Trim().TrimEnd('.');
-        if (string.IsNullOrEmpty(trimmedHost)
-            || trimmedHost.Length <= HostSuffix.Length
-            || !trimmedHost.EndsWith(HostSuffix, StringComparison.OrdinalIgnoreCase)
-            || trimmedHost[..^HostSuffix.Length].Contains('.', StringComparison.Ordinal))
+        /* A flexible server has one label before the suffix, so a private link name (myserver.privatelink.postgres.database.azure.com) is refused.
+           A HorizonDB cluster always has more. */
+        var firstLabel = IsHorizonDbId(resourceId)
+            ? FirstLabelOf(host, HorizonDbHostSuffix, moreLabels: true)
+            : FirstLabelOf(host, HostSuffix, moreLabels: false);
+        if (firstLabel is null)
         {
             return HostNotAzureMessage;
         }
 
-        var firstLabel = trimmedHost[..^HostSuffix.Length];
         return string.Equals(firstLabel, ServerNameOf(resourceId), StringComparison.OrdinalIgnoreCase) ? null : NameMustMatchHostMessage;
     }
 }
