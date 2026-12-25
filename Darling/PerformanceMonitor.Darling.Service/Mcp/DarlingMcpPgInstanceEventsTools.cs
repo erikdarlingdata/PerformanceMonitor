@@ -157,12 +157,14 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
                     var offline = answer != McpHelpers.WatchedStatus(own);
-                    if (offline || (signalsReason ?? clusterReason) is null)
+                    /* Azure has no cluster list, and only the full answer's cluster_status says so. */
+                    if ((offline && !isAzure) || (signalsReason ?? clusterReason) is null)
                     {
                         return answer;
                     }
 
                     eventsNote = PreconditionMessage(answer);
+                    signalsReason = offline ? eventsNote : signalsReason;
                     eventsStatus = read.WindowState is null or "all_clear" ? null : StatusWord(answer);
                 }
             }

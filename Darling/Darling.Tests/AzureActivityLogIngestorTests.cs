@@ -197,6 +197,17 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
                 await command.ExecuteNonQueryAsync(ct);
             }
 
+            /* An offline server with nothing stored: the reason stands for both lists and the cluster panels stay away. */
+            await using (var down = store.CreateCommand("UPDATE servers SET connect_down_since = now() - INTERVAL '2 hours' WHERE server_id = $1"))
+            {
+                down.Parameters.AddWithValue(ServerId);
+                Assert.Equal(1, await down.ExecuteNonQueryAsync(ct));
+            }
+
+            var offline = await ToolAsync();
+            Assert.Equal("unavailable", offline.GetProperty("events_status").GetString());
+            Assert.Equal("not_collected", offline.GetProperty("cluster_status").GetString());
+
             var now = DateTime.UtcNow;
             var at = now.AddMinutes(-5).ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
             var runner = new DarlingCollectorRunner(
