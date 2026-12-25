@@ -135,7 +135,12 @@ public sealed class DarlingMcpPgAutovacuumTools
                    source for this read). The all-clear is an empty answer and carries the window floor under hints. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_autovacuum_health", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
+                if (cleared.Count > 0)
+                {
+                    emptyNotice = await emptyNotice.OverClearedAsync(postgres, resolved.ServerId, resolved.DisplayName, now.AddHours(-hours_back), now, cancellationToken);
+                }
+
+                var answer = DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -152,7 +157,10 @@ public sealed class DarlingMcpPgAutovacuumTools
                             + "its last vacuum, or autovacuum disabled in the captures the store holds for the window",
                         coveredClaim: ". The collector records only tables with "
                             + "pending work, so an empty result is the healthy case rather than missing data."),
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+                }, McpHelpers.JsonOptions), emptyNotice);
+                return cleared.Count > 0
+                    ? McpHelpers.WatchedStatus(answer)
+                    : await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, now.AddHours(-hours_back));
             }
 
             /* #3603: the cost half, read once for every table on the page and attached per table below. The

@@ -21,14 +21,21 @@ function clearedHolderText(h) {
 
 /**
  * #13180: what every get_pg_xmin_horizon panel says when no source holds the horizon now but `cleared_holders` names one that did, or null
- * when none did. A range that was not watched to its end keeps the server's note after it, less its clause that nothing was found.
+ * when none did. A range that was not watched to its end keeps the server's note after it.
  */
 export function pgXminClearedText(data) {
   const cleared = data && Array.isArray(data.cleared_holders) ? data.cleared_holders : [];
   if (!cleared.length || (Array.isArray(data.holders) && data.holders.length)) return null;
   const note = rangeCut(data.hints) ? windowNoteText(data.hints) : null;
-  return "Nothing holds the xmin horizon back in the newest capture. It was held earlier in this window: " +
-    cleared.map(clearedHolderText).join("; ") + "." + (note ? " " + note.replace(", and nothing was found in it", "") : "");
+  return "The newest capture in this window found nothing holding the xmin horizon back. It was held earlier in this window: " +
+    cleared.map(clearedHolderText).join("; ") + "." + (note ? " " + note : "");
+}
+
+/** #13180: the note above the current holders that names the sources that held the horizon earlier and let go, or null when there is none. */
+export function pgXminLetGoNote(data) {
+  const cleared = data && Array.isArray(data.cleared_holders) ? data.cleared_holders : [];
+  if (!cleared.length || !Array.isArray(data.holders) || !data.holders.length) return null;
+  return "Held earlier in this window and let go: " + cleared.map(clearedHolderText).join("; ") + ".";
 }
 
 /** pgXminClearedText() for a table, which does not check on its own that the range was watched: a cut range shows the server's sentence. */

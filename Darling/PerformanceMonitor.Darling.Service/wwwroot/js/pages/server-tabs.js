@@ -46,7 +46,7 @@ import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
 import { pgPlanColumn } from "./pg-plan-viewer.js";
-import { pgXminClearedText, pgXminNoRowsText } from "./pg-xmin-text.js";
+import { pgXminClearedText, pgXminLetGoNote, pgXminNoRowsText } from "./pg-xmin-text.js";
 import { analysisFindingsTab } from "./analysis-findings.js";
 import { collectorRunBar, runNowColumns } from "./collector-run.js";
 import { windowParams } from "../time-slicer.js";
@@ -1845,6 +1845,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "holders",
           columns: PG_XMIN_COLUMNS,
+          noteFrom: pgXminLetGoNote,
           noRowsFrom: pgXminNoRowsText,
           emptyText:
             "No holder to list: nothing held the horizon back in this window.",
