@@ -150,57 +150,48 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
+        var h = store.H;
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var coverage = store.Coverage();
+        var cases = 0;
+        foreach (var startOnHour in new[] { true, false })
         {
-            var h = store.H;
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var coverage = store.Coverage();
-            var cases = 0;
-            foreach (var startOnHour in new[] { true, false })
+            foreach (var endOnHour in new[] { true, false })
             {
-                foreach (var endOnHour in new[] { true, false })
+                foreach (var filter in new int[]?[] { null, new[] { One, Three } })
                 {
-                    foreach (var filter in new int[]?[] { null, new[] { One, Three } })
+                    var end = endOnHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
+                    var start = startOnHour ? h.AddHours(-31) : h.AddHours(-32).AddMinutes(30);
+                    var label = $"start on the hour {startOnHour}, end on the hour {endOnHour}, filter {(filter is null ? "none" : "set")}";
+
+                    var plan = DarlingMcpQueryFleetSummaryTools.PlanRawTierHourly(coverage, start, end);
+                    Assert.True(plan is not null, $"no hourly plan for {label}");
+                    Assert.Equal(h.AddHours(-31), plan!.HoursFrom);
+                    Assert.Equal(h.AddHours(-3), plan.HoursTo);
+                    Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView + " ", plan.HourlyRelation, StringComparison.Ordinal);
+
+                    foreach (var limit in new[] { 50, 2 })
                     {
-                        var end = endOnHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
-                        var start = startOnHour ? h.AddHours(-31) : h.AddHours(-32).AddMinutes(30);
-                        var label = $"start on the hour {startOnHour}, end on the hour {endOnHour}, filter {(filter is null ? "none" : "set")}";
-
-                        var plan = DarlingMcpQueryFleetSummaryTools.PlanRawTierHourly(coverage, start, end);
-                        Assert.True(plan is not null, $"no hourly plan for {label}");
-                        Assert.Equal(h.AddHours(-31), plan!.HoursFrom);
-                        Assert.Equal(h.AddHours(-3), plan.HoursTo);
-                        Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView + " ", plan.HourlyRelation, StringComparison.Ordinal);
-
-                        foreach (var limit in new[] { 50, 2 })
-                        {
-                            var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, plan.HoursFrom, plan.HoursTo, filter, limit, ct);
-                            var (actual, actualPairs) = await RunAsync(
-                                postgres, DarlingMcpQueryFleetSummaryTools.BuildRawTierSql(plan.HourlyRelation), start, end, plan.HoursTo, filter, limit, ct,
-                                plan.HoursFrom);
-                            Assert.True(expected.Count > 0, $"the oracle is empty for {label}");
-                            Assert.True(expectedPairs == actualPairs, $"{label}, limit {limit}: the oracle counts {expectedPairs} pairs, the statement {actualPairs}");
-                            Assert.Equal(expected.Select(r => r.Line).ToArray(), actual.Select(r => r.Line).ToArray());
-                            cases++;
-                        }
-
-                        /* The seed puts a restart row in each kind of place: the oracle and the statement agree on all of them. */
-                        var (all, _) = await OracleAsync(postgres, start, end, start, plan.HoursFrom, plan.HoursTo, filter, 50, ct);
-                        Assert.Contains(all, r => r.Server == ThreeName && r.Database == "TailRestart" && r.Executions == 0);
-                        Assert.Equal(!startOnHour, all.Any(r => r.Server == ThreeName && r.Database == "HeadRestart"));
-                        Assert.Equal(filter is null, all.Any(r => r.Server == TwoName && r.Database == ""));
+                        var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, plan.HoursFrom, plan.HoursTo, filter, limit, ct);
+                        var (actual, actualPairs) = await RunAsync(
+                            postgres, DarlingMcpQueryFleetSummaryTools.BuildRawTierSql(plan.HourlyRelation), start, end, plan.HoursTo, filter, limit, ct,
+                            plan.HoursFrom);
+                        Assert.True(expected.Count > 0, $"the oracle is empty for {label}");
+                        Assert.True(expectedPairs == actualPairs, $"{label}, limit {limit}: the oracle counts {expectedPairs} pairs, the statement {actualPairs}");
+                        Assert.Equal(expected.Select(r => r.Line).ToArray(), actual.Select(r => r.Line).ToArray());
+                        cases++;
                     }
+
+                    /* The seed puts a restart row in each kind of place: the oracle and the statement agree on all of them. */
+                    var (all, _) = await OracleAsync(postgres, start, end, start, plan.HoursFrom, plan.HoursTo, filter, 50, ct);
+                    Assert.Contains(all, r => r.Server == ThreeName && r.Database == "TailRestart" && r.Executions == 0);
+                    Assert.Equal(!startOnHour, all.Any(r => r.Server == ThreeName && r.Database == "HeadRestart"));
+                    Assert.Equal(filter is null, all.Any(r => r.Server == TwoName && r.Database == ""));
                 }
             }
+        }
 
-            Assert.Equal(16, cases);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        Assert.Equal(16, cases);
     }
 
     /// <summary>
@@ -219,54 +210,45 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
+        var h = store.H;
+        var ceiling = h.AddHours(-3);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var cases = 0;
+        foreach (var inside in new[] { true, false })
         {
-            var h = store.H;
-            var ceiling = h.AddHours(-3);
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var cases = 0;
-            foreach (var inside in new[] { true, false })
+            foreach (var onHour in new[] { true, false })
             {
-                foreach (var onHour in new[] { true, false })
+                foreach (var filter in new int[]?[] { null, new[] { One, Three } })
                 {
-                    foreach (var filter in new int[]?[] { null, new[] { One, Three } })
-                    {
-                        var end = onHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
-                        var hours = inside ? InsideHours : OutsideHours;
-                        var start = end.AddHours(-hours);
-                        var firstHour = onHour ? start : start.AddMinutes(30);
-                        var label = $"inside the raw tier {inside}, on the hour {onHour}, filter {(filter is null ? "none" : "set")}";
+                    var end = onHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
+                    var hours = inside ? InsideHours : OutsideHours;
+                    var start = end.AddHours(-hours);
+                    var firstHour = onHour ? start : start.AddMinutes(30);
+                    var label = $"inside the raw tier {inside}, on the hour {onHour}, filter {(filter is null ? "none" : "set")}";
 
-                        /* Outside the raw tier the first bucket read is the one at the first hour boundary, and no raw row before it is read. */
-                        var (expected, expectedPairs) = inside
-                            ? await OracleAsync(postgres, start, end, start, firstHour, ceiling, filter, 50, ct)
-                            : await OracleAsync(postgres, firstHour.AddTicks(-10), end, firstHour.AddTicks(-10), firstHour, ceiling, filter, 50, ct);
-                        var reply = await ToolAsync(postgres, end, hours, 50, filter, ct);
+                    /* Outside the raw tier the first bucket read is the one at the first hour boundary, and no raw row before it is read. */
+                    var (expected, expectedPairs) = inside
+                        ? await OracleAsync(postgres, start, end, start, firstHour, ceiling, filter, 50, ct)
+                        : await OracleAsync(postgres, firstHour.AddTicks(-10), end, firstHour.AddTicks(-10), firstHour, ceiling, filter, 50, ct);
+                    var reply = await ToolAsync(postgres, end, hours, 50, filter, ct);
 
-                        Assert.Equal("hourly", reply.Source);
-                        Assert.True(expectedPairs == reply.Pairs, $"{label}: the oracle counts {expectedPairs} pairs, the tool {reply.Pairs}");
-                        Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
-                        Assert.Equal(reply.Rows.Select(r => r.CpuUs).OrderDescending().ToArray(), reply.Rows.Select(r => r.CpuUs).ToArray());
-                        cases++;
-                    }
+                    Assert.Equal("hourly", reply.Source);
+                    Assert.True(expectedPairs == reply.Pairs, $"{label}: the oracle counts {expectedPairs} pairs, the tool {reply.Pairs}");
+                    Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
+                    Assert.Equal(reply.Rows.Select(r => r.CpuUs).OrderDescending().ToArray(), reply.Rows.Select(r => r.CpuUs).ToArray());
+                    cases++;
                 }
             }
-
-            Assert.Equal(8, cases);
-
-            /* The cap: the two heaviest pairs, and every pair still counted. */
-            var cut = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 2, null, ct);
-            var (top, topPairs) = await OracleAsync(postgres, h.AddHours(-31), h.AddHours(-1), h.AddHours(-31), h.AddHours(-31), ceiling, null, 2, ct);
-            Assert.Equal(top.Select(r => r.Line).ToArray(), cut.Rows.Select(r => r.Line).ToArray());
-            Assert.Equal(topPairs, cut.Pairs);
-            Assert.True(cut.Pairs > 2, $"the seed holds more than two pairs, the tool counts {cut.Pairs}");
-            bodySucceeded = true;
         }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+
+        Assert.Equal(8, cases);
+
+        /* The cap: the two heaviest pairs, and every pair still counted. */
+        var cut = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 2, null, ct);
+        var (top, topPairs) = await OracleAsync(postgres, h.AddHours(-31), h.AddHours(-1), h.AddHours(-31), h.AddHours(-31), ceiling, null, 2, ct);
+        Assert.Equal(top.Select(r => r.Line).ToArray(), cut.Rows.Select(r => r.Line).ToArray());
+        Assert.Equal(topPairs, cut.Pairs);
+        Assert.True(cut.Pairs > 2, $"the seed holds more than two pairs, the tool counts {cut.Pairs}");
     }
 
     /// <summary>
@@ -283,41 +265,32 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
+        var h = store.H;
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var cases = 0;
+        foreach (var inside in new[] { true, false })
         {
-            var h = store.H;
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var cases = 0;
-            foreach (var inside in new[] { true, false })
+            foreach (var onHour in new[] { true, false })
             {
-                foreach (var onHour in new[] { true, false })
+                foreach (var filter in new int[]?[] { null, new[] { One, Three } })
                 {
-                    foreach (var filter in new int[]?[] { null, new[] { One, Three } })
-                    {
-                        var end = onHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
-                        var hours = inside ? InsideHours : OutsideHours;
-                        var start = end.AddHours(-hours);
-                        var label = $"inside the raw tier {inside}, on the hour {onHour}, filter {(filter is null ? "none" : "set")}";
+                    var end = onHour ? h.AddHours(-1) : h.AddHours(-2).AddMinutes(30);
+                    var hours = inside ? InsideHours : OutsideHours;
+                    var start = end.AddHours(-hours);
+                    var label = $"inside the raw tier {inside}, on the hour {onHour}, filter {(filter is null ? "none" : "set")}";
 
-                        var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), filter, 50, ct);
-                        var reply = await ToolAsync(postgres, end, hours, 50, filter, ct);
+                    var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), filter, 50, ct);
+                    var reply = await ToolAsync(postgres, end, hours, 50, filter, ct);
 
-                        Assert.Equal("raw", reply.Source);
-                        Assert.True(expectedPairs == reply.Pairs, $"{label}: the oracle counts {expectedPairs} pairs, the tool {reply.Pairs}");
-                        Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
-                        cases++;
-                    }
+                    Assert.Equal("raw", reply.Source);
+                    Assert.True(expectedPairs == reply.Pairs, $"{label}: the oracle counts {expectedPairs} pairs, the tool {reply.Pairs}");
+                    Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
+                    cases++;
                 }
             }
+        }
 
-            Assert.Equal(8, cases);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        Assert.Equal(8, cases);
     }
 
     /// <summary>
@@ -334,33 +307,24 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            await DarlingMcpTestData.ExecAsync(store.Connection, ct,
-                "DELETE FROM collect.query_stats WHERE query_hash = $1 AND collection_time >= $2 AND collection_time < $3",
-                Hash, h.AddHours(-28), h.AddHours(-6));
+        var h = store.H;
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+            "DELETE FROM collect.query_stats WHERE query_hash = $1 AND collection_time >= $2 AND collection_time < $3",
+            Hash, h.AddHours(-28), h.AddHours(-6));
 
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var reply = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 50, null, ct);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var reply = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 50, null, ct);
 
-            /* 30 hours, one measured row an hour for each server: 10, 20 and 30 executions a row. 22 of the 30 hours have no raw row left. */
-            var one = reply.Rows.Single(r => r.Server == OneName && r.Database == "Db");
-            Assert.True(one.Executions == 300,
-                $"a window inside the raw tier reads the hourly rollup for the whole hours it holds: {OneName} ran 300 executions in the 30 hours, the tool counts {one.Executions} (the raw rows left hold 80)");
-            Assert.Equal(600, reply.Rows.Single(r => r.Server == TwoName && r.Database == "").Executions);
-            Assert.Equal(900, reply.Rows.Single(r => r.Server == ThreeName && r.Database == "Db").Executions);
-            Assert.Equal(300 * UsPerExecution, one.CpuUs);
-            Assert.Equal(h.AddHours(-31), one.First);
-            Assert.Equal(h.AddHours(-2), one.Last);
-            Assert.Equal("hourly", reply.Source);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        /* 30 hours, one measured row an hour for each server: 10, 20 and 30 executions a row. 22 of the 30 hours have no raw row left. */
+        var one = reply.Rows.Single(r => r.Server == OneName && r.Database == "Db");
+        Assert.True(one.Executions == 300,
+            $"a window inside the raw tier reads the hourly rollup for the whole hours it holds: {OneName} ran 300 executions in the 30 hours, the tool counts {one.Executions} (the raw rows left hold 80)");
+        Assert.Equal(600, reply.Rows.Single(r => r.Server == TwoName && r.Database == "").Executions);
+        Assert.Equal(900, reply.Rows.Single(r => r.Server == ThreeName && r.Database == "Db").Executions);
+        Assert.Equal(300 * UsPerExecution, one.CpuUs);
+        Assert.Equal(h.AddHours(-31), one.First);
+        Assert.Equal(h.AddHours(-2), one.Last);
+        Assert.Equal("hourly", reply.Source);
     }
 
     /// <summary>
@@ -378,38 +342,29 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var h = store.H;
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
 
-            /* (H-35, H-5], on the hour: the rollup serves every hour. The pair's two restart rows (20 past H-22 and H-12) are inside it. */
-            var middle = await ToolAsync(postgres, h.AddHours(-5), InsideHours, 50, null, ct);
-            Assert.DoesNotContain(middle.Rows, r => r.Database == "RestartOnly");
-            Assert.True(middle.Pairs == 5, $"five pairs have a measured row in the window, the tool counts {middle.Pairs} (a raw-only read also lists the pairs seen only as restart rows)");
-            Assert.Equal(5, middle.Rows.Count);
+        /* (H-35, H-5], on the hour: the rollup serves every hour. The pair's two restart rows (20 past H-22 and H-12) are inside it. */
+        var middle = await ToolAsync(postgres, h.AddHours(-5), InsideHours, 50, null, ct);
+        Assert.DoesNotContain(middle.Rows, r => r.Database == "RestartOnly");
+        Assert.True(middle.Pairs == 5, $"five pairs have a measured row in the window, the tool counts {middle.Pairs} (a raw-only read also lists the pairs seen only as restart rows)");
+        Assert.Equal(5, middle.Rows.Count);
 
-            /* The pair first seen as a restart row at 15 past H-25, measured at 15 past H-24 and H-23 (7 executions each). */
-            var late = middle.Rows.Single(r => r.Server == TwoName && r.Database == "Late");
-            Assert.Equal(14, late.Executions);
-            Assert.True(late.First == h.AddHours(-24), $"first_hour skips the restart-only hour: expected {h.AddHours(-24):o}, the tool says {late.First:o}");
-            Assert.Equal(h.AddHours(-23), late.Last);
+        /* The pair first seen as a restart row at 15 past H-25, measured at 15 past H-24 and H-23 (7 executions each). */
+        var late = middle.Rows.Single(r => r.Server == TwoName && r.Database == "Late");
+        Assert.Equal(14, late.Executions);
+        Assert.True(late.First == h.AddHours(-24), $"first_hour skips the restart-only hour: expected {h.AddHours(-24):o}, the tool says {late.First:o}");
+        Assert.Equal(h.AddHours(-23), late.Last);
 
-            /* (10 past H-22, 10 past H-7]: the restart row at 20 past H-22 is in the partial first hour, read from raw. */
-            var edge = await ToolAsync(postgres, h.AddHours(-7).AddMinutes(10), 15, 50, null, ct);
-            var listed = edge.Rows.Single(r => r.Server == ThreeName && r.Database == "RestartOnly");
-            Assert.Equal(0, listed.Executions);
-            Assert.Equal(0, listed.CpuUs);
-            Assert.Equal(h.AddHours(-22), listed.First);
-            Assert.Equal(h.AddHours(-22), listed.Last);
-            Assert.Equal(5, edge.Pairs);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        /* (10 past H-22, 10 past H-7]: the restart row at 20 past H-22 is in the partial first hour, read from raw. */
+        var edge = await ToolAsync(postgres, h.AddHours(-7).AddMinutes(10), 15, 50, null, ct);
+        var listed = edge.Rows.Single(r => r.Server == ThreeName && r.Database == "RestartOnly");
+        Assert.Equal(0, listed.Executions);
+        Assert.Equal(0, listed.CpuUs);
+        Assert.Equal(h.AddHours(-22), listed.First);
+        Assert.Equal(h.AddHours(-22), listed.Last);
+        Assert.Equal(5, edge.Pairs);
     }
 
     /// <summary>
@@ -427,34 +382,25 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var h = store.H;
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
 
-            /* (H-40, H-36]: 3 executions exactly at H-40, 5 exactly at H-36, nothing else for this pair. */
-            var reply = await ToolAsync(postgres, h.AddHours(-36), 4, 50, null, ct);
-            var pair = reply.Rows.Single(r => r.Server == OneName && r.Database == "Edge");
-            Assert.True(pair.Executions == 8, $"the rows exactly at the start (3) and exactly at the end (5) are both counted, the tool counts {pair.Executions}");
-            Assert.Equal(h.AddHours(-40), pair.First);
-            Assert.Equal(h.AddHours(-36), pair.Last);
+        /* (H-40, H-36]: 3 executions exactly at H-40, 5 exactly at H-36, nothing else for this pair. */
+        var reply = await ToolAsync(postgres, h.AddHours(-36), 4, 50, null, ct);
+        var pair = reply.Rows.Single(r => r.Server == OneName && r.Database == "Edge");
+        Assert.True(pair.Executions == 8, $"the rows exactly at the start (3) and exactly at the end (5) are both counted, the tool counts {pair.Executions}");
+        Assert.Equal(h.AddHours(-40), pair.First);
+        Assert.Equal(h.AddHours(-36), pair.Last);
 
-            var (rawOnly, _) = await OracleAsync(postgres, h.AddHours(-40), h.AddHours(-36), h.AddHours(-40), h.AddHours(-36), h.AddHours(-36), null, 50, ct);
-            var rawPair = rawOnly.Single(r => r.Server == OneName && r.Database == "Edge");
-            Assert.Equal(5, rawPair.Executions);
-            Assert.Equal(h.AddHours(-36), rawPair.First);
+        var (rawOnly, _) = await OracleAsync(postgres, h.AddHours(-40), h.AddHours(-36), h.AddHours(-40), h.AddHours(-36), h.AddHours(-36), null, 50, ct);
+        var rawPair = rawOnly.Single(r => r.Server == OneName && r.Database == "Edge");
+        Assert.Equal(5, rawPair.Executions);
+        Assert.Equal(h.AddHours(-36), rawPair.First);
 
-            /* Every other pair has no row on a boundary, and equals the raw-only read. */
-            Assert.Equal(
-                rawOnly.Where(r => r.Database != "Edge").Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(),
-                reply.Rows.Where(r => r.Database != "Edge").Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        /* Every other pair has no row on a boundary, and equals the raw-only read. */
+        Assert.Equal(
+            rawOnly.Where(r => r.Database != "Edge").Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(),
+            reply.Rows.Where(r => r.Database != "Edge").Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>
@@ -471,30 +417,21 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            var end = h.AddHours(-1);
-            var start = end.AddHours(-OutsideHours);
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var h = store.H;
+        var end = h.AddHours(-1);
+        var start = end.AddHours(-OutsideHours);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
 
-            var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), null, 50, ct);
-            var reply = await ToolAsync(postgres, end, OutsideHours, 50, null, ct);
-            Assert.Equal("raw", reply.Source);
-            Assert.Equal(expectedPairs, reply.Pairs);
-            Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
-            Assert.Equal(150 * 10, reply.Rows.Single(r => r.Server == OneName && r.Database == "Db").Executions);
+        var (expected, expectedPairs) = await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), null, 50, ct);
+        var reply = await ToolAsync(postgres, end, OutsideHours, 50, null, ct);
+        Assert.Equal("raw", reply.Source);
+        Assert.Equal(expectedPairs, reply.Pairs);
+        Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(150 * 10, reply.Rows.Single(r => r.Server == OneName && r.Database == "Db").Executions);
 
-            /* The same store inside the raw tier reads the rollup: it holds the window's hours. */
-            var inside = await ToolAsync(postgres, end, InsideHours, 50, null, ct);
-            Assert.Equal("hourly", inside.Source);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        /* The same store inside the raw tier reads the rollup: it holds the window's hours. */
+        var inside = await ToolAsync(postgres, end, InsideHours, 50, null, ct);
+        Assert.Equal("hourly", inside.Source);
     }
 
     /// <summary>
@@ -512,33 +449,24 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            await InsertMeasuredAsync(store.Connection, h.AddHours(-3), "Ceiling", 6, ct);
-            await InsertMeasuredAsync(store.Connection, h.AddHours(-3).AddMinutes(30), "Ceiling", 2, ct);
+        var h = store.H;
+        await InsertMeasuredAsync(store.Connection, h.AddHours(-3), "Ceiling", 6, ct);
+        await InsertMeasuredAsync(store.Connection, h.AddHours(-3).AddMinutes(30), "Ceiling", 2, ct);
 
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var reply = await ToolAsync(postgres, h.AddHours(-1), OutsideHours, 50, null, ct);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var reply = await ToolAsync(postgres, h.AddHours(-1), OutsideHours, 50, null, ct);
 
-            Assert.Equal("hourly", reply.Source);
-            var pair = reply.Rows.SingleOrDefault(r => r.Server == OneName && r.Database == "Ceiling");
-            var counted = pair is null ? "no row" : pair.Executions.ToString(CultureInfo.InvariantCulture);
-            Assert.True(pair is not null && pair.Executions == 8,
-                $"a raw row exactly at the hourly rollup's ceiling is read from the raw rows, once: {OneName} ran 8 executions at and after the ceiling, the tool counts {counted} (a row exactly at the ceiling is in neither arm)");
-            Assert.Equal(8 * UsPerExecution, pair!.CpuUs);
-            Assert.Equal(h.AddHours(-3), pair.First);
-            Assert.Equal(h.AddHours(-3), pair.Last);
+        Assert.Equal("hourly", reply.Source);
+        var pair = reply.Rows.SingleOrDefault(r => r.Server == OneName && r.Database == "Ceiling");
+        var counted = pair is null ? "no row" : pair.Executions.ToString(CultureInfo.InvariantCulture);
+        Assert.True(pair is not null && pair.Executions == 8,
+            $"a raw row exactly at the hourly rollup's ceiling is read from the raw rows, once: {OneName} ran 8 executions at and after the ceiling, the tool counts {counted} (a row exactly at the ceiling is in neither arm)");
+        Assert.Equal(8 * UsPerExecution, pair!.CpuUs);
+        Assert.Equal(h.AddHours(-3), pair.First);
+        Assert.Equal(h.AddHours(-3), pair.Last);
 
-            /* The rows around it are unchanged: the pair that runs every hour counts its 150 hours once. */
-            Assert.Equal(150 * 10, reply.Rows.Single(r => r.Server == OneName && r.Database == "Db").Executions);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        /* The rows around it are unchanged: the pair that runs every hour counts its 150 hours once. */
+        Assert.Equal(150 * 10, reply.Rows.Single(r => r.Server == OneName && r.Database == "Db").Executions);
     }
 
     /// <summary>
@@ -555,29 +483,20 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             return;
         }
 
-        var bodySucceeded = false;
-        try
-        {
-            var h = store.H;
-            await InsertMeasuredAsync(store.Connection, h.AddHours(-31), "StartEdge", 9, ct);
-            await InsertMeasuredAsync(store.Connection, h.AddHours(-31).AddMinutes(10), "StartEdge", 2, ct);
-            await InsertMeasuredAsync(store.Connection, h.AddHours(-1), "StartEdge", 4, ct);
+        var h = store.H;
+        await InsertMeasuredAsync(store.Connection, h.AddHours(-31), "StartEdge", 9, ct);
+        await InsertMeasuredAsync(store.Connection, h.AddHours(-31).AddMinutes(10), "StartEdge", 2, ct);
+        await InsertMeasuredAsync(store.Connection, h.AddHours(-1), "StartEdge", 4, ct);
 
-            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-            var reply = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 50, null, ct);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var reply = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 50, null, ct);
 
-            Assert.Equal("raw", reply.Source);
-            var pair = reply.Rows.Single(r => r.Server == OneName && r.Database == "StartEdge");
-            Assert.True(pair.Executions == 6,
-                $"the raw-only read counts (start, end]: the row exactly at the start (9) is left out, the row after it (2) and the row exactly at the end (4) are counted, the tool counts {pair.Executions}");
-            Assert.Equal(h.AddHours(-31), pair.First);
-            Assert.Equal(h.AddHours(-1), pair.Last);
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await store.CleanupAsync(bodySucceeded);
-        }
+        Assert.Equal("raw", reply.Source);
+        var pair = reply.Rows.Single(r => r.Server == OneName && r.Database == "StartEdge");
+        Assert.True(pair.Executions == 6,
+            $"the raw-only read counts (start, end]: the row exactly at the start (9) is left out, the row after it (2) and the row exactly at the end (4) are counted, the tool counts {pair.Executions}");
+        Assert.Equal(h.AddHours(-31), pair.First);
+        Assert.Equal(h.AddHours(-1), pair.Last);
     }
 
     /// <summary>
@@ -607,34 +526,25 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 return;
             }
 
-            var bodySucceeded = false;
-            try
-            {
-                var h = store.H;
-                var end = h.AddHours(-1);
-                var start = end.AddHours(-InsideHours);
-                await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
-                var reply = await ToolAsync(postgres, end, InsideHours, 50, null, ct);
+            var h = store.H;
+            var end = h.AddHours(-1);
+            var start = end.AddHours(-InsideHours);
+            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+            var reply = await ToolAsync(postgres, end, InsideHours, 50, null, ct);
 
-                /* 30 hours, one measured row an hour for each server: 10, 20 and 30 executions a row. */
-                var one = reply.Rows.Single(r => r.Server == OneName && r.Database == "Db");
-                var counted = one.Executions.ToString(CultureInfo.InvariantCulture);
-                var lost = readsRaw ? (to - from) * 10 : 0;
-                Assert.True(one.Executions == 300,
-                    $"{label}: the hourly rollup lacks {to - from} hour(s) of the 30 while the raw rows hold them, and a hole in the range is read from the raw rows: {OneName} ran 300 executions in the 30 hours, the tool counts {counted} (the rollup would leave out {lost})");
-                Assert.Equal(readsRaw ? "raw" : "hourly", reply.Source);
+            /* 30 hours, one measured row an hour for each server: 10, 20 and 30 executions a row. */
+            var one = reply.Rows.Single(r => r.Server == OneName && r.Database == "Db");
+            var counted = one.Executions.ToString(CultureInfo.InvariantCulture);
+            var lost = readsRaw ? (to - from) * 10 : 0;
+            Assert.True(one.Executions == 300,
+                $"{label}: the hourly rollup lacks {to - from} hour(s) of the 30 while the raw rows hold them, and a hole in the range is read from the raw rows: {OneName} ran 300 executions in the 30 hours, the tool counts {counted} (the rollup would leave out {lost})");
+            Assert.Equal(readsRaw ? "raw" : "hourly", reply.Source);
 
-                var (expected, expectedPairs) = readsRaw
-                    ? await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), null, 50, ct)
-                    : await OracleAsync(postgres, start, end, start, start, h.AddHours(-3), null, 50, ct);
-                Assert.Equal(expectedPairs, reply.Pairs);
-                Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
-                bodySucceeded = true;
-            }
-            finally
-            {
-                await store.CleanupAsync(bodySucceeded);
-            }
+            var (expected, expectedPairs) = readsRaw
+                ? await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), null, 50, ct)
+                : await OracleAsync(postgres, start, end, start, start, h.AddHours(-3), null, 50, ct);
+            Assert.Equal(expectedPairs, reply.Pairs);
+            Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
         }
     }
 
@@ -754,21 +664,12 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
                 "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live fleet summary raw tier tests.");
 
-            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+            var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             var created = false;
             try
             {
                 await connection.OpenAsync(ct);
-                await PgMigrations.MigrateAsync(connection, ct);
-                Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct),
-                    "The hourly tier needs TimescaleDB: it is the rollup's continuous aggregate.");
-                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-
-                await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-                {
-                    await stop.ExecuteNonQueryAsync(ct);
-                }
 
                 await DarlingMcpTestData.RegisterServerAsync(connection, One, OneName, ct);
                 await DarlingMcpTestData.RegisterServerAsync(connection, Two, TwoName, ct);
@@ -812,7 +713,6 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 await Rows(h.AddHours(-40), 1, One, OneName, "Edge", 3, 3600);
                 await Rows(h.AddHours(-36), 1, One, OneName, "Edge", 5, 3600);
 
-                await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
                 var rollupFrom = h.AddHours(-rollupHours);
                 if (refresh)
                 {
@@ -844,15 +744,6 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 }
             }
         }
-
-        public Task CleanupAsync(bool bodySucceeded) =>
-            LiveStoreCleanup.RunAsync(ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
-            {
-                await using var probe = new NpgsqlCommand(
-                    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
-                    "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", cleanup);
-                Assert.Equal(0L, Convert.ToInt64(await probe.ExecuteScalarAsync(cleanupCt), CultureInfo.InvariantCulture));
-            });
 
         public async ValueTask DisposeAsync()
         {

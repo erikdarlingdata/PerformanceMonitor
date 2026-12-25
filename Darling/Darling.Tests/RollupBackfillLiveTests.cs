@@ -234,20 +234,15 @@ public sealed class RollupBackfillLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.Now();
 
         /* Plant history, materialize ALL of it, then purge raw back to a short horizon — the steady state a
            healthy store reaches once its purges are armed. */
         await SeedHourlyQueryStatsAsync(connection, now.AddDays(-HistoryDays), now, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await RollupBackfill.RunSliceAsync(
             connection, TimescaleSupport.QueryStatsHourlyView, now.Date.AddDays(-HistoryDays - 1), now.Date.AddDays(1), SilentDisclosure(), ct);
 
@@ -433,17 +428,13 @@ public sealed class RollupBackfillLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
         {
             await setup.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(setup, ct);
-            Assert.True(await TimescaleSupport.TryEnableAsync(setup, null, ct));
-            await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
 
             var seedNow = LiveClock.Now();
             await SeedHourlyQueryStoreStatsAsync(setup, seedNow.AddDays(-HistoryDays), seedNow, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
         }
 
         var configPath = Path.Combine(Path.GetTempPath(), $"darling-1869-{Guid.NewGuid():N}.json");
@@ -521,17 +512,12 @@ public sealed class RollupBackfillLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.Now();
         await SeedHourlyQueryStatsAsync(connection, now.AddDays(-HistoryDays), now, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         var view = TimescaleSupport.QueryStatsHourlyView;
         await RollupBackfill.RunSliceAsync(connection, view, now.Date.AddDays(-2), now.Date.AddDays(1), SilentDisclosure(), ct);
@@ -865,17 +851,12 @@ SELECT EXISTS (
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.Now();
         await SeedHourlyQueryStatsAsync(connection, now.AddDays(-HistoryDays), now, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         /* #3653 LC: query_stats_hourly is one of the frozen six now — nothing ever advances its watermark
            again, so backfilling IT can never arm the raw purge gate. RawTierCoverage arms query_stats'

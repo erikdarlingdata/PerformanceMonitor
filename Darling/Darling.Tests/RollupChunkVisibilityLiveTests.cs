@@ -167,7 +167,7 @@ public sealed class RollupChunkVisibilityLiveTests
     private sealed record Seeded(DateTime From, DateTime To, string Daily, string Hourly, Func<Task>? ReleasePin = null);
 
     /// <summary>
-    /// Migrates the scratch store, builds the aggregates and seeds a week of Query Store rows. The daily rollup's one chunk is then in the stuck state: written
+    /// Seeds a week of Query Store rows. The daily rollup's one chunk is then in the stuck state: written
     /// while an older snapshot is open and vacuumed once, so no page is all-visible and no insert is counted since that vacuum. With <paramref name="stuckHourly"/>
     /// the hourly rollup's chunks are put in the same state, so several chunks lag. With <paramref name="keepSnapshotOpen"/> the snapshot that was open
     /// when the chunk was written stays open after the seed (the horizon stays pinned) until <see cref="Seeded.ReleasePin"/> is called.
@@ -175,14 +175,6 @@ public sealed class RollupChunkVisibilityLiveTests
     private static async Task<Seeded> SeedStuckAsync(NpgsqlConnection c, ScratchPostgres scratch, bool stuckHourly, CancellationToken ct, bool keepSnapshotOpen = false)
     {
         await c.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(c, ct);
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(c, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #9274 tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(c, null, ct));
-        await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
-        await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
         /* One chunk of the daily rollup, aligned to the hypertable's own chunk grid: a week starting at a day chosen from the date would straddle a
            chunk boundary on some days, and the test would find two chunks near a weekly boundary. */
@@ -294,7 +286,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         var bodySucceeded = false;
@@ -341,7 +333,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         var bodySucceeded = false;
@@ -413,7 +405,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         var bodySucceeded = false;
@@ -464,7 +456,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         var bodySucceeded = false;
@@ -519,7 +511,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         const string role = "p9274_not_owner";
@@ -587,7 +579,7 @@ public sealed class RollupChunkVisibilityLiveTests
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var scratchHandle = scratch;
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         var bodySucceeded = false;

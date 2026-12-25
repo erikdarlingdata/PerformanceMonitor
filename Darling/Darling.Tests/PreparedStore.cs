@@ -33,6 +33,16 @@ internal sealed class PreparedStore(PreparedStore? parent, Func<NpgsqlConnection
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
     });
 
+    /// <summary><see cref="Aggregates"/> with no refresh policy, for tests that refresh by hand.</summary>
+    internal static readonly PreparedStore AggregatesWithoutRefreshPolicies = new(Aggregates, async (connection, _, ct) =>
+    {
+        foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
+        {
+            await using var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)", connection);
+            await remove.ExecuteNonQueryAsync(ct);
+        }
+    });
+
     /// <summary><see cref="Aggregates"/> with every aggregate's materialization at one-day chunks, as a store's start leaves it.</summary>
     internal static readonly PreparedStore OneDayAggregates = new(Aggregates, async (connection, _, ct) =>
         Assert.True(await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, ct) > 0));
@@ -62,7 +72,7 @@ internal sealed class PreparedStore(PreparedStore? parent, Func<NpgsqlConnection
         try
         {
             await using var connection = await OpenAsync(Unpooled(clone.ConnectionString), ct);
-            await ScratchPostgres.StopSchedulerAsync(connection, ct);
+            Assert.True(await ScratchPostgres.StopSchedulerAsync(connection, ct), $"No TimescaleDB launcher took the stop for {clone.DatabaseName}.");
             await using var schedule = new NpgsqlCommand("SELECT alter_job(id, scheduled => true) FROM unnest($1::int[]) AS id", connection);
             schedule.Parameters.AddWithValue(built.ScheduledJobs);
             await schedule.ExecuteNonQueryAsync(ct);

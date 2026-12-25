@@ -45,8 +45,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* H1's minutes 0 to 39 are polled each minute. Minutes 40 of H1 to 19 of H2 are missed and written by one caught-up poll at H2 + 20,
            then H2's minutes 20 to 59 are polled each minute. Every minute is stored once. */
@@ -80,8 +80,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* 54 minutes at 20, 3 at 50 and 3 at 80. Sorted, positions 1 to 54 are 20, 55 to 57 are 50, 58 to 60 are 80. percentile_disc(0.95)
            takes position ceil(0.95 x 60) = 57: 50. Mean (54 x 20 + 3 x 50 + 3 x 80) / 60 = 1470 / 60 = 24.5. Max 80. The last 20 minutes,
@@ -119,8 +119,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* Hour v (v from 0 to 100) holds 57 minutes at v and 3 at 100, so its p95 (position 57 of 60) is v. The PostgreSQL hour v holds
            v + 0, v + 0.25, v + 0.5 and v + 0.75 in turn, at most 100, so its p95 is fractional or whole by hour. */
@@ -197,8 +197,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
         for (var minute = 0; minute < 120; minute++)
@@ -238,8 +238,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* Three hours of CPU and one snapshot, written at a service load three days before the window: no hour has a snapshot of its own. */
         var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
@@ -268,8 +268,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
         for (var minute = 0; minute < 180; minute++)
@@ -347,8 +347,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* sys.dm_db_resource_stats holds one row per 15 seconds, so a healthy Azure SQL Database hour stores 240 rows, each with the
            collector's literal 0 for other-process CPU. H2 holds one row more, a 15 second sample stored twice. */
@@ -382,8 +382,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
 
@@ -413,8 +413,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
 
@@ -444,8 +444,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
 
@@ -476,8 +476,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         await SeedSqlServerAsync(connection, AzureFifteenSecondRows(), ct);
 
@@ -519,8 +519,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* A store upgraded with TimescaleDB: both raw tables are hypertables holding rows, and V337 has not run, so neither rollup exists.
            The rung creates both WITH NO DATA, and the ensure sweep that follows finds them standing. */
@@ -556,8 +556,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         var bodySucceeded = false;
         try
@@ -611,8 +611,8 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         var bodySucceeded = false;
         try
@@ -1216,8 +1216,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* Rows stored before V134 carry no sample_time_utc, so the rollup never admits them. The oldest row it admits is an hour ten days
            before H1. */
@@ -1252,8 +1252,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         var rows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
         for (var minute = 0; minute < 120; minute++)
@@ -1281,8 +1281,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* Each poll at a five minute mark carries the five minutes before it, so H1's minutes 55 to 59 are collected in H2. Values: 12.5
            on 57 minutes, 90.25 on 3. Mean (57 x 12.5 + 3 x 90.25) / 60 = 983.25 / 60. Position 57 is 12.5, which the histogram reads as 12. */
@@ -1314,8 +1314,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
 
         /* An existing store's raw history: one hour per engine ten days before H1, which a four day refresh window never reaches. Each
            backfill target of --backfill-rollups for a CPU rollup refreshes its slice, and the reader then answers the hour. */
@@ -1351,8 +1351,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Startup, ct);
 
         foreach (var view in new[] { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView })
@@ -1396,8 +1396,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         }
 
         /* On a TimescaleDB store: the fallback view's text under a temp name, EXCEPT both ways against the refreshed aggregate. */
-        await using (var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct))
-        await using (var connection = await BuildTimescaleStoreAsync(scratch, ct))
+        await using (var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct))
+        await using (var connection = await OpenStoreAsync(scratch, ct))
         {
             await SeedSqlServerAsync(connection, sqlRows, ct);
             await SeedPostgresAsync(connection, pgRows, ct);
@@ -1416,8 +1416,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         /* On a store without hypertables the rung creates the plain views, and the reader answers the hour the aggregate store answers. */
         IReadOnlyList<CpuHourlyRollupHour> fromAggregate;
         IReadOnlyList<CpuHourlyRollupHour> fromAggregatePg;
-        await using (var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct))
-        await using (var connection = await BuildTimescaleStoreAsync(scratch, ct))
+        await using (var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct))
+        await using (var connection = await OpenStoreAsync(scratch, ct))
         {
             await SeedSqlServerAsync(connection, sqlRows, ct);
             await SeedPostgresAsync(connection, pgRows, ct);
@@ -1520,7 +1520,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<NpgsqlConnection> BuildTimescaleStoreAsync(ScratchPostgres scratch, CancellationToken ct)
+    private static async Task<NpgsqlConnection> OpenStoreAsync(ScratchPostgres scratch, CancellationToken ct)
     {
         /* #10634 review: a skip or a throw in the setup below returns no connection for the caller's await using to close, so the
            setup closes it itself. */
@@ -1528,12 +1528,6 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
         try
         {
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-            Assert.SkipWhen(!timescaleEnabled, "The live #10530 tests need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             return connection;
         }
         catch

@@ -43,66 +43,56 @@ public sealed class IoHourlySampleCountsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+        await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+
+        /* A store one rung behind whose parents hold rows: no children, the version rows stop at V329. */
+        await RungRewindArtifacts.DropSentinelsAboveAsync(connection, IoHourlySampleCounts.Version - 1, ct);
+        await ExecuteAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + IoHourlySampleCounts.Version.ToString(CultureInfo.InvariantCulture), ct);
+        Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+        Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+        Assert.Equal(IoHourlySampleCounts.Version - 1, await ProbedVersionAsync(connection, ct));
+
+        var applied = await PgMigrations.MigrateAsync(connection, ct);
+
+        /* V331 and every rung above it run again. */
+        Assert.Equal(LadderCounts.From(IoHourlySampleCounts.Version), applied);
+        foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
         {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
-
-            /* A store one rung behind whose parents hold rows: no children, the version rows stop at V329. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, IoHourlySampleCounts.Version - 1, ct);
-            await ExecuteAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + IoHourlySampleCounts.Version.ToString(CultureInfo.InvariantCulture), ct);
-            Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
-            Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(IoHourlySampleCounts.Version - 1, await ProbedVersionAsync(connection, ct));
-
-            var applied = await PgMigrations.MigrateAsync(connection, ct);
-
-            /* V331 and every rung above it run again. */
-            Assert.Equal(LadderCounts.From(IoHourlySampleCounts.Version), applied);
-            foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
-            {
-                Assert.True(await RelationExistsAsync(connection, child, ct), child);
-                Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM collect.{child}", ct));
-                Assert.Equal(1L, await ScalarAsync(connection,
-                    $"SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{child}' AND materialized_only", ct));
-                Assert.Equal(parent, TimescaleSupport.RefreshSourceRelationFor(
-                    parent == TimescaleSupport.QueryStatsIoHourlyView ? IoHourlySampleCounts.CreateQueryStatsSql : IoHourlySampleCounts.CreateProcedureStatsSql));
-            }
-
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-
-            /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            Assert.Equal((long)IoHourlySampleCounts.QueryStatsRefreshMinute, await PolicyMinuteAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
-            Assert.Equal((long)IoHourlySampleCounts.ProcedureStatsRefreshMinute, await PolicyMinuteAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-
-            foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
-            {
-                await RefreshAsync(connection, child, ct);
-                Assert.True(await ScalarAsync(connection, $"SELECT count(*) FROM collect.{child}", ct) > 0, child);
-
-                /* The child's rows are the parent's per-hour sums, both ways. */
-                Assert.Equal(0L, await ScalarAsync(connection, $@"
-SELECT count(*) FROM (
-    (SELECT server_id, server_name, bucket, n FROM collect.{child}
-     EXCEPT SELECT server_id, server_name, bucket, sum(sample_count) FROM collect.{parent} GROUP BY 1, 2, 3)
-    UNION ALL
-    (SELECT server_id, server_name, bucket, sum(sample_count) FROM collect.{parent} GROUP BY 1, 2, 3
-     EXCEPT SELECT server_id, server_name, bucket, n FROM collect.{child})) AS d", ct));
-            }
-
-            bodySucceeded = true;
+            Assert.True(await RelationExistsAsync(connection, child, ct), child);
+            Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM collect.{child}", ct));
+            Assert.Equal(1L, await ScalarAsync(connection,
+                $"SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{child}' AND materialized_only", ct));
+            Assert.Equal(parent, TimescaleSupport.RefreshSourceRelationFor(
+                parent == TimescaleSupport.QueryStatsIoHourlyView ? IoHourlySampleCounts.CreateQueryStatsSql : IoHourlySampleCounts.CreateProcedureStatsSql));
         }
-        finally
+
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
+
+        /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        Assert.Equal((long)IoHourlySampleCounts.QueryStatsRefreshMinute, await PolicyMinuteAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+        Assert.Equal((long)IoHourlySampleCounts.ProcedureStatsRefreshMinute, await PolicyMinuteAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+
+        foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
+            await RefreshAsync(connection, child, ct);
+            Assert.True(await ScalarAsync(connection, $"SELECT count(*) FROM collect.{child}", ct) > 0, child);
+
+            /* The child's rows are the parent's per-hour sums, both ways. */
+            Assert.Equal(0L, await ScalarAsync(connection, $@"
+SELECT count(*) FROM (
+(SELECT server_id, server_name, bucket, n FROM collect.{child}
+ EXCEPT SELECT server_id, server_name, bucket, sum(sample_count) FROM collect.{parent} GROUP BY 1, 2, 3)
+UNION ALL
+(SELECT server_id, server_name, bucket, sum(sample_count) FROM collect.{parent} GROUP BY 1, 2, 3
+ EXCEPT SELECT server_id, server_name, bucket, n FROM collect.{child})) AS d", ct));
         }
     }
 
@@ -117,55 +107,45 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
-        {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+        await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
 
-            /* The query child holds the window's last two hours only (a store whose policy window has not reached further back); the procedure child holds all of it. */
-            var childStart = WindowStart.AddHours(2);
-            await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
-            await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
+        /* The query child holds the window's last two hours only (a store whose policy window has not reached further back); the procedure child holds all of it. */
+        var childStart = WindowStart.AddHours(2);
+        await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
+        await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
 
-            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
-            var measured = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var measured = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
 
-            Assert.Equal(childStart, measured.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
-            Assert.Equal(WindowStart, measured.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
-            Assert.NotNull(measured.FloorOf(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(childStart, measured.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
+        Assert.Equal(WindowStart, measured.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+        Assert.NotNull(measured.FloorOf(TimescaleSupport.QueryStatsIoHourlyView));
 
-            /* A window that starts before the child's first hour is not covered; from that hour on it is. A child that reaches the io hourly's floor covers any later start. */
-            Assert.False(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, WindowStart.AddHours(1)));
-            Assert.True(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart));
-            Assert.True(measured.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
+        /* A window that starts before the child's first hour is not covered; from that hour on it is. A child that reaches the io hourly's floor covers any later start. */
+        Assert.False(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, WindowStart.AddHours(1)));
+        Assert.True(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart));
+        Assert.True(measured.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
 
-            /* A caller that reads the floors of some views only does not route the compose raw edges, so it reads no child. */
-            var inline = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, new[] { TimescaleSupport.QueryStatsIntervalHourlyView }, ct);
-            Assert.Empty(inline.IoChildFloors);
-            Assert.False(inline.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
+        /* A caller that reads the floors of some views only does not route the compose raw edges, so it reads no child. */
+        var inline = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, new[] { TimescaleSupport.QueryStatsIntervalHourlyView }, ct);
+        Assert.Empty(inline.IoChildFloors);
+        Assert.False(inline.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
 
-            /* An unreadable child has no entry, so it covers nothing, and the probe neither fails nor drops the other child's floor. */
-            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{IoHourlySampleCounts.QueryStatsView}", ct);
-            var afterDrop = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
-            Assert.False(afterDrop.IoChildFloors.ContainsKey(IoHourlySampleCounts.QueryStatsView));
-            Assert.Equal(WindowStart, afterDrop.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
-            Assert.False(afterDrop.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart.AddHours(1)));
-            Assert.True(afterDrop.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+        /* An unreadable child has no entry, so it covers nothing, and the probe neither fails nor drops the other child's floor. */
+        await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{IoHourlySampleCounts.QueryStatsView}", ct);
+        var afterDrop = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        Assert.False(afterDrop.IoChildFloors.ContainsKey(IoHourlySampleCounts.QueryStatsView));
+        Assert.Equal(WindowStart, afterDrop.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+        Assert.False(afterDrop.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart.AddHours(1)));
+        Assert.True(afterDrop.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
     }
 
     /// <summary>
@@ -178,42 +158,32 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
-        {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
-            var childStart = WindowStart.AddHours(2);
-            await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
-            await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+        await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+        var childStart = WindowStart.AddHours(2);
+        await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
+        await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
 
-            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
-            _ = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        _ = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
 
-            using var childReads = new NpgsqlCommandCounter(scratch.DatabaseName, "_io_hour_counts", "min(");
-            using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "io_child_probe_count_control");
-            await ExecuteAsync(connection, "SELECT 1 AS io_child_probe_count_control", ct);
-            Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its child-read count would mean nothing.");
+        using var childReads = new NpgsqlCommandCounter(scratch.DatabaseName, "_io_hour_counts", "min(");
+        using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "io_child_probe_count_control");
+        await ExecuteAsync(connection, "SELECT 1 AS io_child_probe_count_control", ct);
+        Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its child-read count would mean nothing.");
 
-            var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
 
-            Assert.Equal(childStart, warm.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
-            Assert.Equal(WindowStart, warm.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
-            Assert.Equal(1, childReads.Count);
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+        Assert.Equal(childStart, warm.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
+        Assert.Equal(WindowStart, warm.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+        Assert.Equal(1, childReads.Count);
     }
 
     /// <summary>
@@ -226,38 +196,28 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
-        {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsHourlyView, ct, WindowStart.AddHours(1));
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsHourlyView, ct, WindowStart.AddHours(1));
 
-            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
-            var cold = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
-            Assert.Equal(WindowStart.AddHours(1), cold.FloorOf(TimescaleSupport.QueryStatsHourlyView));
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var cold = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        Assert.Equal(WindowStart.AddHours(1), cold.FloorOf(TimescaleSupport.QueryStatsHourlyView));
 
-            using var frozenEarlier = new NpgsqlCommandCounter(scratch.DatabaseName, TimescaleSupport.EarlierFloorMarker, $"collect.{TimescaleSupport.QueryStatsHourlyView} AS m");
-            using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "frozen_earlier_count_control");
-            await ExecuteAsync(connection, "SELECT 1 AS frozen_earlier_count_control", ct);
-            Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its earlier-floor count would mean nothing.");
+        using var frozenEarlier = new NpgsqlCommandCounter(scratch.DatabaseName, TimescaleSupport.EarlierFloorMarker, $"collect.{TimescaleSupport.QueryStatsHourlyView} AS m");
+        using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "frozen_earlier_count_control");
+        await ExecuteAsync(connection, "SELECT 1 AS frozen_earlier_count_control", ct);
+        Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its earlier-floor count would mean nothing.");
 
-            var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
 
-            Assert.Equal(WindowStart.AddHours(1), warm.FloorOf(TimescaleSupport.QueryStatsHourlyView));
-            Assert.Equal(0, frozenEarlier.Count);
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+        Assert.Equal(WindowStart.AddHours(1), warm.FloorOf(TimescaleSupport.QueryStatsHourlyView));
+        Assert.Equal(0, frozenEarlier.Count);
     }
 
     [Fact]
@@ -269,35 +229,25 @@ SELECT count(*) FROM (
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
+        /* The ladder alone, and no TimescaleDB extension: the store a plain PostgreSQL install has. */
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'", ct));
+
+        Assert.False(await RelationExistsAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct));
+        Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
+        Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+        Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
+
+        /* The runner's probe finds no child for either relation, so it compiles the plain form. */
+        foreach (var source in new[] { "query_stats", "procedure_stats" })
         {
-            /* The ladder alone, and no TimescaleDB extension: the store a plain PostgreSQL install has. */
-            await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'", ct));
-
-            Assert.False(await RelationExistsAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct));
-            Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
-            Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
-            Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
-
-            /* The runner's probe finds no child for either relation, so it compiles the plain form. */
-            foreach (var source in new[] { "query_stats", "procedure_stats" })
+            foreach (var relation in new[] { IntervalRollupCountGuard.IntervalViewFor(source), IntervalRollupCountGuard.IoViewFor(source) })
             {
-                foreach (var relation in new[] { IntervalRollupCountGuard.IntervalViewFor(source), IntervalRollupCountGuard.IoViewFor(source) })
-                {
-                    await using var probe = new NpgsqlCommand(ComposePanelRunner.SampleCountViewProbeSql, connection);
-                    probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(source, relation) });
-                    Assert.False((bool)(await probe.ExecuteScalarAsync(ct))!);
-                }
+                await using var probe = new NpgsqlCommand(ComposePanelRunner.SampleCountViewProbeSql, connection);
+                probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(source, relation) });
+                Assert.False((bool)(await probe.ExecuteScalarAsync(ct))!);
             }
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
 
@@ -312,54 +262,44 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
-        {
-            await PrepareStoreAsync(connection, ct);
+        await PrepareStoreAsync(connection, ct);
 
-            var query = TimescaleSupport.QueryStatsIoHourlyView;
-            var queryChild = IoHourlySampleCounts.QueryStatsView;
-            var procedure = TimescaleSupport.ProcedureStatsIoHourlyView;
-            var procedureChild = IoHourlySampleCounts.ProcedureStatsView;
+        var query = TimescaleSupport.QueryStatsIoHourlyView;
+        var queryChild = IoHourlySampleCounts.QueryStatsView;
+        var procedure = TimescaleSupport.ProcedureStatsIoHourlyView;
+        var procedureChild = IoHourlySampleCounts.ProcedureStatsView;
 
-            var shippedQuery = await PolicyOfAsync(connection, query, ct);
-            var shippedQueryChild = await PolicyOfAsync(connection, queryChild, ct);
-            var procedureBefore = await PolicyOfAsync(connection, procedure, ct);
-            var procedureChildBefore = await PolicyOfAsync(connection, procedureChild, ct);
+        var shippedQuery = await PolicyOfAsync(connection, query, ct);
+        var shippedQueryChild = await PolicyOfAsync(connection, queryChild, ct);
+        var procedureBefore = await PolicyOfAsync(connection, procedure, ct);
+        var procedureChildBefore = await PolicyOfAsync(connection, procedureChild, ct);
 
-            /* The store as the previous build left it: one hour of end offset, the io hourly on :07 and its query child on :11. */
-            const long oneHour = 3600;
-            await SetPolicyAsync(connection, query, "1 hour", 7, ct);
-            await SetPolicyAsync(connection, queryChild, "1 hour", 11, ct);
-            Assert.Equal((oneHour, 7), await PolicyOfAsync(connection, query, ct));
-            Assert.Equal((oneHour, 11), await PolicyOfAsync(connection, queryChild, ct));
-            Assert.NotEqual(shippedQuery, await PolicyOfAsync(connection, query, ct));
-            Assert.NotEqual(shippedQueryChild, await PolicyOfAsync(connection, queryChild, ct));
+        /* The store as the previous build left it: one hour of end offset, the io hourly on :07 and its query child on :11. */
+        const long oneHour = 3600;
+        await SetPolicyAsync(connection, query, "1 hour", 7, ct);
+        await SetPolicyAsync(connection, queryChild, "1 hour", 11, ct);
+        Assert.Equal((oneHour, 7), await PolicyOfAsync(connection, query, ct));
+        Assert.Equal((oneHour, 11), await PolicyOfAsync(connection, queryChild, ct));
+        Assert.NotEqual(shippedQuery, await PolicyOfAsync(connection, query, ct));
+        Assert.NotEqual(shippedQueryChild, await PolicyOfAsync(connection, queryChild, ct));
 
-            var first = await TimescaleSupport.ConvergeContinuousAggregateRefreshAsync(connection, null, ct);
+        var first = await TimescaleSupport.ConvergeContinuousAggregateRefreshAsync(connection, null, ct);
 
-            Assert.Equal(2, first);
-            Assert.Equal(shippedQuery, await PolicyOfAsync(connection, query, ct));
-            Assert.Equal(shippedQueryChild, await PolicyOfAsync(connection, queryChild, ct));
-            Assert.Equal(procedureBefore, await PolicyOfAsync(connection, procedure, ct));
-            Assert.Equal(procedureChildBefore, await PolicyOfAsync(connection, procedureChild, ct));
+        Assert.Equal(2, first);
+        Assert.Equal(shippedQuery, await PolicyOfAsync(connection, query, ct));
+        Assert.Equal(shippedQueryChild, await PolicyOfAsync(connection, queryChild, ct));
+        Assert.Equal(procedureBefore, await PolicyOfAsync(connection, procedure, ct));
+        Assert.Equal(procedureChildBefore, await PolicyOfAsync(connection, procedureChild, ct));
 
-            /* The ensure sweep that follows the pass finds each policy as it would create it (a window that differs raises), and the next start moves nothing. */
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            var jobsBefore = await JobConfigsAsync(connection, ct);
-            Assert.Equal(0, await TimescaleSupport.ConvergeContinuousAggregateRefreshAsync(connection, null, ct));
-            Assert.Equal(jobsBefore, await JobConfigsAsync(connection, ct));
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+        /* The ensure sweep that follows the pass finds each policy as it would create it (a window that differs raises), and the next start moves nothing. */
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        var jobsBefore = await JobConfigsAsync(connection, ct);
+        Assert.Equal(0, await TimescaleSupport.ConvergeContinuousAggregateRefreshAsync(connection, null, ct));
+        Assert.Equal(jobsBefore, await JobConfigsAsync(connection, ct));
     }
 
     /// <summary>
@@ -372,36 +312,26 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
-        {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
 
-            var view = TimescaleSupport.QueryStatsIoHourlyView;
-            var closedHour = WindowEnd.AddHours(-1);
-            var nextHour = closedHour.AddHours(1);
-            var policy = await PolicyAsync(connection, view, ct);
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
+        var closedHour = WindowEnd.AddHours(-1);
+        var nextHour = closedHour.AddHours(1);
+        var policy = await PolicyAsync(connection, view, ct);
 
-            /* One minute before the end offset has passed: the hour is not materialized. */
-            await RunPolicyAtAsync(connection, view, policy, nextHour.AddSeconds(policy.EndOffsetSeconds - 60), ct);
-            Assert.Equal(0L, await MaterializedRowsAsync(connection, view, closedHour, ct));
-            Assert.True(await MaterializedRowsAsync(connection, view, closedHour.AddHours(-1), ct) > 0, "the hour before it is materialized, so the refresh ran");
+        /* One minute before the end offset has passed: the hour is not materialized. */
+        await RunPolicyAtAsync(connection, view, policy, nextHour.AddSeconds(policy.EndOffsetSeconds - 60), ct);
+        Assert.Equal(0L, await MaterializedRowsAsync(connection, view, closedHour, ct));
+        Assert.True(await MaterializedRowsAsync(connection, view, closedHour.AddHours(-1), ct) > 0, "the hour before it is materialized, so the refresh ran");
 
-            /* The policy's own run in the next hour: the end offset has passed by that minute, so the hour is in. */
-            await RunPolicyAtAsync(connection, view, policy, nextHour.AddMinutes(policy.Minute), ct);
-            Assert.True(await MaterializedRowsAsync(connection, view, closedHour, ct) > 0, $"hour {closedHour:HH:mm} is not materialized by :{policy.Minute:00} of the next hour");
-
-            bodySucceeded = true;
-        }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+        /* The policy's own run in the next hour: the end offset has passed by that minute, so the hour is in. */
+        await RunPolicyAtAsync(connection, view, policy, nextHour.AddMinutes(policy.Minute), ct);
+        Assert.True(await MaterializedRowsAsync(connection, view, closedHour, ct) > 0, $"hour {closedHour:HH:mm} is not materialized by :{policy.Minute:00} of the next hour");
     }
 
     /// <summary>
@@ -418,59 +348,49 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        var bodySucceeded = false;
-        try
+        await PrepareStoreAsync(connection, ct);
+        await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+
+        var parent = TimescaleSupport.QueryStatsIoHourlyView;
+        var child = IoHourlySampleCounts.QueryStatsView;
+        var closedHour = WindowEnd.AddHours(-1);
+        var nextHour = closedHour.AddHours(1);
+
+        /* The parent's run and then its child's, each at its own minute of the next hour. */
+        var parentPolicy = await PolicyAsync(connection, parent, ct);
+        var childPolicy = await PolicyAsync(connection, child, ct);
+        await RunPolicyAtAsync(connection, parent, parentPolicy, nextHour.AddMinutes(parentPolicy.Minute), ct);
+        await RunPolicyAtAsync(connection, child, childPolicy, nextHour.AddMinutes(childPolicy.Minute), ct);
+        Assert.True(childPolicy.Minute > parentPolicy.Minute, "the child's run follows its parent's");
+
+        Assert.True(await MaterializedRowsAsync(connection, child, closedHour, ct) > 0, "the child holds the hour that landed");
+
+        await using (var gate = new NpgsqlCommand(IntervalRollupCountGuard.BoundGateSql("query_stats", parent), connection))
         {
-            await PrepareStoreAsync(connection, ct);
-            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
-
-            var parent = TimescaleSupport.QueryStatsIoHourlyView;
-            var child = IoHourlySampleCounts.QueryStatsView;
-            var closedHour = WindowEnd.AddHours(-1);
-            var nextHour = closedHour.AddHours(1);
-
-            /* The parent's run and then its child's, each at its own minute of the next hour. */
-            var parentPolicy = await PolicyAsync(connection, parent, ct);
-            var childPolicy = await PolicyAsync(connection, child, ct);
-            await RunPolicyAtAsync(connection, parent, parentPolicy, nextHour.AddMinutes(parentPolicy.Minute), ct);
-            await RunPolicyAtAsync(connection, child, childPolicy, nextHour.AddMinutes(childPolicy.Minute), ct);
-            Assert.True(childPolicy.Minute > parentPolicy.Minute, "the child's run follows its parent's");
-
-            Assert.True(await MaterializedRowsAsync(connection, child, closedHour, ct) > 0, "the child holds the hour that landed");
-
-            await using (var gate = new NpgsqlCommand(IntervalRollupCountGuard.BoundGateSql("query_stats", parent), connection))
-            {
-                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = closedHour });
-                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = nextHour });
-                await using var reader = await gate.ExecuteReaderAsync(ct);
-                Assert.True(await reader.ReadAsync(ct));
-                Assert.Equal(nextHour, reader.GetFieldValue<DateTime>(0));
-                Assert.Empty(reader.GetFieldValue<DateTime[]>(1));
-            }
-
-            /* The hour ledger counts the raw rows the io hourly counts, and covers every hour the seed plants. */
-            await FillLedgerAsync(connection, ct);
-
-            /* The statement the runner compiles over the io hourly, with its child, for the hour that landed: the ledger, the io rows and the child agree. */
-            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
-            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
-
-            /* The child's row for the hour holds one more than the io hourly's rows. Writing the child's own materialization logs no invalidation, so the hour is
-               still read from the child. The answer carries the child's figure: the child form counts the pair as a mismatch, the io rows still equal the ledger. */
-            await RaiseChildCountAsync(connection, child, closedHour, ct);
-            Assert.Equal(1L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
-            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
-
-            bodySucceeded = true;
+            gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = closedHour });
+            gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = nextHour });
+            await using var reader = await gate.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal(nextHour, reader.GetFieldValue<DateTime>(0));
+            Assert.Empty(reader.GetFieldValue<DateTime[]>(1));
         }
-        finally
-        {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
-        }
+
+        /* The hour ledger counts the raw rows the io hourly counts, and covers every hour the seed plants. */
+        await FillLedgerAsync(connection, ct);
+
+        /* The statement the runner compiles over the io hourly, with its child, for the hour that landed: the ledger, the io rows and the child agree. */
+        Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
+        Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
+
+        /* The child's row for the hour holds one more than the io hourly's rows. Writing the child's own materialization logs no invalidation, so the hour is
+           still read from the child. The answer carries the child's figure: the child form counts the pair as a mismatch, the io rows still equal the ledger. */
+        await RaiseChildCountAsync(connection, child, closedHour, ct);
+        Assert.Equal(1L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
+        Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
     }
 
     /// <summary>Plays the writer's part for the seeded rows: recounts every hour the seed plants into the hour ledger from raw and marks the ledger as covering them.</summary>
@@ -620,17 +540,10 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'", connection);
         return Convert.ToInt64(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Migrates the scratch store, makes the rollups and their children, stops the TimescaleDB scheduler and registers the server.</summary>
+    /// <summary>Registers the server on a clone that has the rollups and their children.</summary>
     private static async Task PrepareStoreAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await PgMigrations.MigrateAsync(connection, ct);
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.True(timescaleEnabled, "The V331 live tests need TimescaleDB on DARLING_TEST_PG.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         Assert.True(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
         Assert.True(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
     }
@@ -688,13 +601,5 @@ WHERE a.view_schema = 'collect' AND a.view_name = $1 AND j.proc_name = 'policy_r
     {
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task NoScheduler(NpgsqlConnection cleanup, CancellationToken cleanupCt)
-    {
-        await using var probe = new NpgsqlCommand(
-            "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
-            "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", cleanup);
-        Assert.Equal(0L, Convert.ToInt64(await probe.ExecuteScalarAsync(cleanupCt), CultureInfo.InvariantCulture));
     }
 }

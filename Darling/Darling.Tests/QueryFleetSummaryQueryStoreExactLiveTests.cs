@@ -52,17 +52,12 @@ public sealed class QueryFleetSummaryQueryStoreExactLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #13108 tests.");
         var first = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-8), DateTimeKind.Unspecified);
-        var scratch = await ScratchPostgres.CreateAsync(ComposeStampLiveSupport.BaseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(ComposeStampLiveSupport.BaseConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         var store = new Store(scratch, connection, NpgsqlDataSource.Create(scratch.ConnectionString), first);
         try
         {
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #13108 tests need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             foreach (var (id, name) in new[] { (One, "exact-one"), (Two, "exact-two") })
             {
                 await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);

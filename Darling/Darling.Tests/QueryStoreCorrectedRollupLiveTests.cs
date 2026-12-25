@@ -118,14 +118,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
-            "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         /* Fixed instants, not now-relative: every assertion below is an exact arithmetic identity, and a
            window that drifted across an hour boundary between seeding and asserting would turn a real
@@ -151,7 +146,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             firstExecution: hour.AddHours(2).AddSeconds(3), snapshots: 5, secondsApart: 60,
             avgDurationUs: 300, avgCpuUs: 90, ct: ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. THE DEDUP ITSELF. L1 collapses 496 raw rows to ONE, holding the interval's LAST snapshot.
@@ -223,13 +217,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -242,8 +232,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 firstExecution: oldest.AddHours(offset), snapshots: 3, secondsApart: 120,
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         /* Bring the ORIGINAL pair fully up to date, and leave the corrected one SHORT. This is the precise
            state that makes a single-consumer gate wrong: by the old rule raw is "covered". */
@@ -312,13 +300,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var day = new DateTime(2026, 3, 4, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -369,7 +353,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 (day.AddDays(2).AddMinutes(40), 33L),
             }, ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. L2 ITSELF: one row per interval per DAY, holding that interval's last snapshot of the day. The
@@ -440,13 +423,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -457,8 +436,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 firstExecution: oldest.AddHours(offset), snapshots: 3, secondsApart: 120,
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         /* Materialize L1 and BOTH #1849 consumers over everything — the state a store running that build is
            in. Only the #1869 layer is left short, so the gate's verdict turns entirely on the third consumer. */
@@ -544,13 +521,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -562,8 +535,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 firstExecution: oldest.AddHours(offset), snapshots: 3, secondsApart: 120,
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         /* ── 1. A HEALTHY, FULLY-COVERED STORE. Every consumer materialized over everything L1 holds. ── */
         foreach (var view in new[]
@@ -652,13 +623,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -674,8 +641,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
         /* The second subject: a raw tier on a completely different rollup family, so "one bad probe does not
            stop the others" is a claim about independent policies rather than about one relation twice. */
         await SeedQueryStatsAsync(connection, oldest, now, ct);
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         foreach (var view in new[]
         {
@@ -768,14 +733,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
-            "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var postFixHour = new DateTime(2026, 5, 6, 9, 0, 0, DateTimeKind.Unspecified);
         var preFixHour = postFixHour.AddHours(1);
@@ -809,7 +769,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             intervalStart: preFixHour, collectionTime: preFixHour.AddMinutes(5),
             sliceCounts: [100L, 25L], avgDurationUs: 100, avgCpuUs: 50, ct: ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. L1 collapses each interval to one row. Post-fix that row IS the interval's truth. ── */
@@ -895,7 +854,6 @@ VALUES
             await command.ExecuteNonQueryAsync(ct);
         }
     }
-
 
     /// <summary>
     /// Plants one Query Store interval as <paramref name="snapshots"/> CUMULATIVE re-collections of the same

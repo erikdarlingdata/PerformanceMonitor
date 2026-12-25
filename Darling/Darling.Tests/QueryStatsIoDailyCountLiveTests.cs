@@ -558,23 +558,11 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
     {
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #11247 io daily count tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, "a11247-a", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         DateTime today;
         await using (var clock = new NpgsqlCommand("SELECT (now() AT TIME ZONE 'UTC')::date::timestamp", connection))

@@ -44,8 +44,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct, minutes: 1);
 
         var today = LiveClock.Now().Date;
@@ -103,8 +103,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct);
 
         var today = LiveClock.Now().Date;
@@ -136,8 +136,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct);
         await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(TimescaleSupport.WaitStatsDailyView), ct);
 
@@ -185,8 +185,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct);
 
         /* The job the sweep created carries the hourly tier's value for BOTH the schedule and the end offset, and the daily tier's start. */
@@ -225,8 +225,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct);
 
         await ExecuteAsync(connection, TimescaleSupport.DropRetiredBaselineRelationSql(TimescaleSupport.WaitStatsDailyView), ct);
@@ -259,8 +259,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct, minutes: 60);
         Assert.Equal(0L, await ScalarAsync<long>(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.WaitStatsDailyView}", ct));
 
@@ -294,8 +294,8 @@ public sealed class WaitStatsDailyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
-        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(connectionString!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedThirtyDaysAsync(connection, ct, minutes: 60);
 
         var logger = new CapturingTestLogger();
@@ -460,17 +460,10 @@ public sealed class WaitStatsDailyRollupLiveTests
         return await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_count", ct);
     }
 
-    private static async Task<NpgsqlConnection> BuildTimescaleStoreAsync(ScratchPostgres scratch, CancellationToken ct)
+    private static async Task<NpgsqlConnection> OpenStoreAsync(ScratchPostgres scratch, CancellationToken ct)
     {
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #8549 tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         return connection;
     }
 
