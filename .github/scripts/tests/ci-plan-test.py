@@ -1914,6 +1914,9 @@ check("comment only beside a code file: the map's classes of the code file plus 
       ("classes", ["D1", "D2", "D3"]))
 r = quiet_run([SAID_CS, "global.json"], selection=sel(), comment_only=frozenset([SAID_CS]))
 check("comment only beside a build input: every area", r["areas"], "all")
+OLD_PG, OLD_PG_CODE = "PerformanceMonitor.Collectors/PgVersionSql.cs", "PerformanceMonitor.Collectors/CollectorCatalog.cs"
+check("comment only: a collector file does not start the old PostgreSQL targets, and one beside it with a code change does",
+      [quiet_run(files, comment_only=frozenset([OLD_PG]))["pg_old_targets"] for files in ([OLD_PG], [OLD_PG, OLD_PG_CODE])], ["false", "true"])
 check("comment only: a failed scan plans as today", quiet_run([SERVICE], selection=sel(), readers=broken, comment_only=SAID)["darling_classes"],
       quiet_run([SERVICE], selection=sel())["darling_classes"])
 check("comment only: a base other than dev runs every area",

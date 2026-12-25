@@ -37,7 +37,8 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   self_test_darling, self_test_lite, self_test_note
                    the map-selected self-test leg's class lists and a sentence on where they came from (#7743; empty unless the
                    change touches a selection or leg script). With --class-lists-dir they are files, see write_leg_extras.
-  pg_old_targets   true when a pull request changed a file the old-PostgreSQL-target job covers (#6985, PG_OLD_TARGET_PATHS); never on a push, the nightly runs it
+  pg_old_targets   true when a pull request changed a file the old-PostgreSQL-target job covers (#6985, PG_OLD_TARGET_PATHS); never on a push, the nightly runs it.
+                   A comment-only file (rule 13) does not count
 
 The pattern sets are NOT copied here. The areas come from ci-select.py's Rules, which reads the docs allowlist and the
 area filters from the same files dorny/paths-filter reads, and the Lite-reads classes from ci-select.py's
@@ -987,7 +988,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     unknown_list = any(f.startswith("unknown/") for f in files)
     out["actionlint"] = _bool(unknown_list or any(f.startswith(".github/workflows/") for f in files))
     out["check_web_js"] = _bool(unknown_list or any(WEB_JS_MARKER in "/" + f for f in files))
-    out["pg_old_targets"] = _bool(event == "pull_request" and (unknown_list or any(f.startswith(PG_OLD_TARGET_PATHS) for f in files)))
+    out["pg_old_targets"] = _bool(event == "pull_request" and (unknown_list or any(f.startswith(PG_OLD_TARGET_PATHS) for f in files if f not in comment_only)))
     if out["build"] == "true":
         # #10424: a script or workflow change that comes with a test class or a product file plans every area or the classes, not
         # "scripts only", and those plans must run the script tests too: they guard the scripts that pick the classes and tolerate a
