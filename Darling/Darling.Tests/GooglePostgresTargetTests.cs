@@ -82,11 +82,11 @@ public sealed class GooglePostgresTargetTests
         Assert.Equal(new[] { "appdb", "postgres" }, names);
     }
 
-    /// <summary>The log readers and the reads of an extension Google lacks do not run. The reads of an extension it offers do.</summary>
+    /// <summary>The reads of an extension Google lacks do not run. The log readers and the reads of an extension it offers do.</summary>
     [Theory]
-    [InlineData("pg_deadlocks", false, "Cloud Logging")]
-    [InlineData("pg_log_events", false, "Cloud Logging")]
-    [InlineData("pg_plan_capture", false, "Cloud Logging")]
+    [InlineData("pg_deadlocks", true, null)]
+    [InlineData("pg_log_events", true, null)]
+    [InlineData("pg_plan_capture", true, null)]
     [InlineData("pg_host_stats", false, "system_stats")]
     [InlineData("pg_kernel_stats", false, "pg_stat_kcache")]
     [InlineData("pg_wait_sampling", true, null)]
