@@ -1036,7 +1036,8 @@ AND   c.column_name IS NOT NULL";
         var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
         var cpuSource = FleetCpuProvenance.ClassifyCpuSource(
             cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null,
-            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand);
+            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand,
+            MonitoredEngineKind.IsGooglePostgres(server.EngineKind));
         var cpuForAlert = totalCpu ?? cpuPercent;
         /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
         var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
