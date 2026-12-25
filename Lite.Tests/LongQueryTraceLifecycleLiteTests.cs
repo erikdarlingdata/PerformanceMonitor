@@ -42,6 +42,9 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
 
     private const string Host = "lqtrace.database.windows.net";
 
+    /// <summary>An address Windows refuses to connect to at once, so a real connect attempt fails without a name lookup.</summary>
+    private const string RefusedHost = "tcp:0.0.0.0,1";
+
     private readonly string _tempDir;
     private readonly string _configDir;
     private readonly string _dbPath;
@@ -145,7 +148,7 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
     /// <summary>A server on an engine with no per-database sessions (edition 3, an on-premises server): its session is the server's.</summary>
     private Task<Rig> BuildOnPremRigAsync(bool traceOn) =>
         BuildRigAsync(
-            new ServerConnection { ServerName = "lqtrace-sql", DisplayName = "lqtrace-onprem-" + Guid.NewGuid().ToString("N")[..8] },
+            new ServerConnection { ServerName = RefusedHost, DisplayName = "lqtrace-onprem-" + Guid.NewGuid().ToString("N")[..8] },
             traceOn,
             engineEdition: 3);
 
