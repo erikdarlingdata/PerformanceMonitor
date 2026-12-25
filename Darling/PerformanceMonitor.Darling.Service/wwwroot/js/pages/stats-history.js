@@ -20,7 +20,7 @@
  * An open panel is kept at module scope under its row's key, so the page's 60 s rebuild draws it again without a second read. The
  * entry remembers the window it was read for, and a rebuild under a different window reads it again. Every string is drawn as text.
  */
-import { el, readTool, fmtMs, fmtInt, fmtRate, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote } from "../util.js";
+import { el, readTool, fmtMs, fmtInt, fmtRate, fmtMsPerSec, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote } from "../util.js";
 import { estimatedPlotPx } from "../trend-points.js";
 import { gridTable } from "../panels.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
@@ -139,7 +139,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
             ? fmtMs
             : m.value === "executions_per_second"
               ? (v, o) => (hasStep(o) ? Number(v).toFixed(Math.max(3, tickDecimals(o.step))) : fmtRate(v))
-              : (v, o) => (hasStep(o) ? fmtInt(v, o) : fmtRate(v)) + " " + m.unit,
+              : fmtMsPerSec,
         unit: m.unit === "ms" ? null : m.unit,
         sizeUnit: m.unit === "ms" ? "ms" : null,
         ...(axis || {}),

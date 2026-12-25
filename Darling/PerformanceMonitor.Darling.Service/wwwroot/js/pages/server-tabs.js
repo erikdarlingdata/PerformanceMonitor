@@ -39,7 +39,7 @@
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
+import { el, makeActivatable, captionStrip, daysText, activeRangeEnd, parseUtc } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
 import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
@@ -604,7 +604,8 @@ export const SERVER_TABS = [
           rowsKey: "trend",
           xKey: "time",
           series: DURATION_SERIES,
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           /* #7692: rows exist only where queries ran, so the gap rule needs the reply's bucket. */
           bucketKey: "bucket_minutes",
@@ -634,7 +635,8 @@ export const SERVER_TABS = [
         "time",
         DURATION_SERIES,
         {
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
@@ -651,7 +653,8 @@ export const SERVER_TABS = [
         "time",
         DURATION_SERIES,
         {
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           seamKey: "routing.raw_from",
           seamCaption: queryStoreSeamCaption,
@@ -2439,15 +2442,17 @@ export function runningJobsEmptyText(ctx) {
     : "No SQL Agent jobs were running at the last collection — the normal state for most servers.";
 }
 
-/** #7699: the sentence under the Query Store Duration Trend. The line is hourly until routing.raw_from, then one point per collection (#7508),
- *  and an hourly point can count an interval twice (#13117). The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
-export function queryStoreSeamCaption(seam) {
+/** #7699: the sentence under the Query Store Duration Trend. The line is hourly until routing.raw_from, then one point per Query Store interval (#7508),
+ *  or per collection where a later point states no interval_end (#13189), and an hourly point can count an interval twice (#13117). The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
+export function queryStoreSeamCaption(seam, data) {
   if (!(seam instanceof Date) || isNaN(seam.getTime())) return null;
   const time = seam.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const today = new Date();
   const sameDay = seam.getFullYear() === today.getFullYear() && seam.getMonth() === today.getMonth() && seam.getDate() === today.getDate();
   const at = sameDay ? time : seam.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + time;
-  return "Hourly averages until " + at + ", then one point per collection. A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
+  const later = (data && Array.isArray(data.trend) ? data.trend : []).filter((p) => p && parseUtc(p.time) >= seam);
+  const grain = later.every((p) => p.interval_end) ? "Query Store interval" : "collection";
+  return "Hourly averages until " + at + ", then one point per " + grain + ". A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
 }
 
 /** The tab's note as a rendered strip, or null. Kept here so the shell has no opinion about its wording. A note can be

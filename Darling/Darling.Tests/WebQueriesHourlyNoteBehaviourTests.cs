@@ -28,7 +28,7 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
 
     private static string[] NotesOf(string source, string title) => Run(source, null, title).Notes;
 
-    private static (string[] Notes, int Points) Run(string source, string? queryStoreReply, string title)
+    private static (string[] Notes, JsonElement Chart, string Text) Run(string source, string? queryStoreReply, string title)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-queries-hourly-note-harness.mjs"));
@@ -44,7 +44,7 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
         catch (Win32Exception)
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return ([], 0);
+            return ([], default, "");
         }
 
         using (proc)
@@ -67,8 +67,23 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
             var charts = doc.RootElement.GetProperty("charts").EnumerateArray()
                 .Where(c => c.GetProperty("title").GetString() == title).ToArray();
             Assert.Single(charts);
-            return (notes, charts[0].GetProperty("points").GetInt32());
+            return (notes, charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
         }
+    }
+
+    /// <summary>#13189: the three duration charts draw total duration per second of clock time, so the legend, the axis and the tooltip say ms/sec.</summary>
+    [Theory]
+    [InlineData("Query Duration Trend")]
+    [InlineData("Procedure Duration Trend")]
+    [InlineData("Query Store Duration Trend")]
+    public void DurationTrend_NamesTheRateItDraws_AndKeepsItInMsPerSecond(string title)
+    {
+        var chart = Run("raw", null, title).Chart;
+
+        Assert.Equal("Duration (ms/sec)", Assert.Single(chart.GetProperty("labels").EnumerateArray()).GetString());
+        Assert.Equal("1,362 ms/sec", chart.GetProperty("tick").GetString());
+        Assert.Equal("0.4 ms/sec", chart.GetProperty("smallTick").GetString());
+        Assert.Equal("1,362 ms/sec", chart.GetProperty("tooltip").GetString());
     }
 
     [Theory]
@@ -102,9 +117,11 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
     {
         // The reply it really gets: source "rollup+raw" (never "hourly"), a bucket sentence, bucket_minutes null. It reads the newest
         // hours from the raw rows and names its seam itself, so the hourly sentence would be false there.
-        var (notes, points) = Run("raw", null, "Query Store Duration Trend");
+        var (notes, chart, text) = Run("raw", null, "Query Store Duration Trend");
+        // #13189: the panel hands its reply to the caption, and these points state no interval end.
+        Assert.Contains("one point per collection", text);
 
-        Assert.Equal(3, points);
+        Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
     }
 
@@ -112,9 +129,9 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
     public void QueryStoreDurationTrend_DoesNotOptIntoTheNote_EvenForAReplyThatSaysHourly()
     {
         // The panel names no noteKind, so even a reply whose source is "hourly" and that states a width draws no sentence under it.
-        var (notes, points) = Run("raw", "qs-hourly", "Query Store Duration Trend");
+        var (notes, chart, _) = Run("raw", "qs-hourly", "Query Store Duration Trend");
 
-        Assert.Equal(3, points);
+        Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.Empty(notes);
     }
 }
