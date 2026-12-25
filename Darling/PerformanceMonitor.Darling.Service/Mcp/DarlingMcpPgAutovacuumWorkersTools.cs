@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
@@ -54,6 +55,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
         "dead_tuples gives max_dead_tuples and num_dead_tuples on PostgreSQL 16 and earlier and max_dead_tuple_bytes and dead_tuple_bytes on 17 and later, the other pair null (dead_tuples_note says so). window has samples, unreadable_samples (taken by a login that could not see other backends, left out of saturated_share), saturated_samples and saturated_share (over the readable samples), peak_workers and longest_runs[]: one worker inside one table's transaction, with still_running. " +
         "Relation is cut from the worker's activity text, so it is the schema-qualified name in whichever database the worker is in. " +
         "include_trend true adds trend.hours[]: per UTC hour, readable_samples, peak_busy_share and mean_busy_share (running workers over autovacuum_max_workers, 0 to 1, per sample). Unreadable samples and samples with no positive max_workers are left out, as the maintenance shape-shift finding leaves them. An hour with samples and none readable has measured false and null shares, which is not an idle hour; an hour with no sample is absent. The first and last hour of the window can be partial. " +
+        "An empty reply carries autovacuum_newest_sample, the autovacuum setting in the newest sample: on, off, or null when it was not recorded. " +
         "Status words: empty (samples exist and no worker ran), unavailable (no sample stored yet), precondition (the login cannot see other backends: GRANT pg_monitor), not_collected (a standby runs no autovacuum, or PostgreSQL below 10).")]
     public static async Task<string> GetPgAutovacuumWorkers(
         NpgsqlDataSource postgres,
@@ -128,15 +130,18 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                     FloorAsync,
                     start, windowEnd, CollectorTable, emptyAnswer: true, cancellationToken: cancellationToken,
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
-                return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("empty",
+                return McpHelpers.WatchedStatus(WithSetting(DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("empty",
                     idle.QuietUnlessCut(
                         factual: $"No autovacuum worker ran in {readable} readable samples of the {hours_back}-hour window ending {Format(windowEnd)}",
                         coveredClaim: ".") + " " +
-                    (first.AutovacuumOn == false
-                        ? "The autovacuum setting is off, so no worker starts on its own."
-                        : $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).") +
+                    (first.AutovacuumOn switch
+                    {
+                        false => "The autovacuum setting is off, so no worker starts on its own.",
+                        true => $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).",
+                        null => "The autovacuum setting was not recorded in the newest sample.",
+                    }) +
                     unreadableNote,
-                    idle.AsHints()), idle));
+                    idle.AsHints()), idle), first.AutovacuumOn));
             }
 
             var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
@@ -149,6 +154,16 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
         {
             return McpHelpers.FormatError("get_pg_autovacuum_workers", ex);
         }
+    }
+
+    private static string? SettingWord(bool? on) => on switch { true => "on", false => "off", null => null };
+
+    /// <summary>#13208: the empty reply with the newest sample's autovacuum setting as a field, beside <c>message</c>, so no client matches the message's words.</summary>
+    private static string WithSetting(string emptyAnswer, bool? autovacuumOn)
+    {
+        var node = JsonNode.Parse(emptyAnswer)!.AsObject();
+        node["autovacuum_newest_sample"] = SettingWord(autovacuumOn);
+        return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
     internal static object Describe(
@@ -178,7 +193,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                 running,
                 max = head.MaxWorkers,
                 saturated = head.MaxWorkers is > 0 && running >= head.MaxWorkers,
-                autovacuum = head.AutovacuumOn is null ? null : head.AutovacuumOn == true ? "on" : "off",
+                autovacuum = SettingWord(head.AutovacuumOn),
             },
             active = active.Select(r => new
             {

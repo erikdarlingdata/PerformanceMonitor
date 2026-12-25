@@ -56,7 +56,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
@@ -101,6 +101,8 @@ let longQueriesIncludeMonitor = false;
 /* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
    both take it from here, so the box that holds the place is as tall as the one that replaces it. */
 const QUERIES_TREND_NOTE = "summed";
+/* The short system_cpu_note of the system_health CPU chart and its grid. */
+const SYSTEM_CPU_NOT_SHOWN_TEXT = "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.";
 /* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
    so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it.
    #11981: so do the Query Store clutter, Long Query Completions and Plan Corrections tables, which fill the same scroll area on a busy server,
@@ -1052,7 +1054,7 @@ export const SERVER_TABS = [
           unit: "%",
           /* #7416 item 1: on SQL Server on Linux the read leaves System CPU out and says why here. */
           noteKey: "system_cpu_note",
-          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           /* #7593: the note says System CPU is not shown, so the legend does not list it either. */
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
@@ -1067,7 +1069,7 @@ export const SERVER_TABS = [
           rowsKey: "entries",
           columns: HEALTH_ENTRY_COLUMNS,
           noteKey: "system_cpu_note",
-          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
         },
@@ -1943,7 +1945,7 @@ export const POSTGRES_TABS = [
         "No autovacuum worker ran in this window.",
         2, null, null, null, null, null, null, false, null, false,
         /* #13186: an answer with data and no active worker is one whose window held a run, so the sentence above is not true of it. */
-        { noRowsFrom: () => "No autovacuum worker is running in the newest sample. One ran earlier in this window." }
+        { noRowsFrom: pgAutovacuumRanEarlierText, emptyTextFrom: pgAutovacuumOffText }
       ),
       /* #12756 */
       tablePanel(
