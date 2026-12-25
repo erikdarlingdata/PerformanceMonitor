@@ -65,7 +65,7 @@ public sealed class DarlingSpeedBudgetTopUpTests
             var staleSince = seedEnd.AddMinutes(1);
             Assert.Equal(0L, Convert.ToInt64((await QueryAsync(cs, $"SELECT count(*) FROM collect.wait_stats WHERE collection_time > '{staleSince:yyyy-MM-dd HH:mm:ss}'"))[0][0]));
 
-            /* No table the top-up copies holds a collection after the seed's end, or the top-up would copy that one and not the newest real one. */
+            /* No table the top-up copies holds a collection after the seed's end, or the top-up would copy that one and not the newest real one. The minute covers the last attention run, stored two seconds after the end. */
             var timed = await QueryAsync(cs,
                 @"SELECT DISTINCT ON (c.table_name) c.table_name, c.column_name
                   FROM information_schema.columns c
@@ -74,7 +74,7 @@ public sealed class DarlingSpeedBudgetTopUpTests
                   ORDER BY c.table_name, c.column_name DESC");
             Assert.NotEmpty(timed);
             var late = await QueryAsync(cs, string.Join(" UNION ALL ", timed.Select(t =>
-                $"SELECT '{t[0]}' WHERE EXISTS (SELECT 1 FROM collect.\"{t[0]}\" WHERE \"{t[1]}\" > TIMESTAMP '{seeded.EndUtc:yyyy-MM-dd HH:mm:ss}')")));
+                $"SELECT '{t[0]}' WHERE EXISTS (SELECT 1 FROM collect.\"{t[0]}\" WHERE \"{t[1]}\" > TIMESTAMP '{staleSince:yyyy-MM-dd HH:mm:ss}')")));
             Assert.Empty(late.Select(r => r[0]));
 
             /* A wait_stats collection before the top-up: the cumulative counters of the newest one, per server. */
