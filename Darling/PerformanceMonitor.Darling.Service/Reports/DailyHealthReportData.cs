@@ -25,7 +25,7 @@ internal sealed record DailyHealthProtectionItem(string Kind, string Database, s
 /// <summary>A volume under the low-disk bar at the period's newest disk snapshot (#7041).</summary>
 internal sealed record DailyHealthLowDisk(string Volume, double FreeGb, double TotalGb, double FreePercent);
 
-/// <summary>One control-plane event of an Aurora or RDS PostgreSQL target in the period (#12056): a failover, a restart, a parameter
+/// <summary>One control-plane event of an Aurora, RDS or Azure PostgreSQL target in the period (#12056): a failover, a restart, a parameter
 /// change, a maintenance notice or a low-storage event, as <c>pg_instance_events</c> holds it.</summary>
 internal sealed record DailyHealthInstanceEvent(DateTime EventTimeUtc, string Kind, string SourceId, string Message);
 
@@ -49,7 +49,7 @@ internal sealed record DailyHealthServerReport(
     IReadOnlyList<string> CollectionProblems)
 {
     /// <summary>
-    /// The period's Aurora or RDS control-plane events, oldest first (#12056). Empty for a SQL Server target and for stock PostgreSQL,
+    /// The period's Aurora, RDS or Azure control-plane events, oldest first (#12056). Empty for a SQL Server target and for stock PostgreSQL,
     /// which has no such source, and the renderers print the section only when it holds something.
     /// </summary>
     public IReadOnlyList<DailyHealthInstanceEvent> InstanceEvents { get; init; } = Array.Empty<DailyHealthInstanceEvent>();

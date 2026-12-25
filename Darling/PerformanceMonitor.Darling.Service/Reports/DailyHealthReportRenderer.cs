@@ -41,7 +41,7 @@ internal static class DailyHealthReportRenderer
         "full_backup" => "No recent full backup",
         "log_backup" => "No recent log backup",
         "checkdb" => "No recent CHECKDB",
-        /* #12056: the Aurora and RDS event kinds, in the words the section lists them. */
+        /* #12056: the Aurora, RDS and Azure event kinds, in the words the section lists them. */
         "failover" => "Failover",
         "restart" => "Restart",
         "parameter_change" => "Parameter change",

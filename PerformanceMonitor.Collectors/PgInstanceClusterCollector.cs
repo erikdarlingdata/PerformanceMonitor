@@ -79,7 +79,7 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
 
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Aurora and RDS PostgreSQL, the same gate as <see cref="PgInstanceEventsCollector"/>.</summary>
+    /// <summary>Aurora and RDS PostgreSQL. An Azure flexible server has events but no cluster answer.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
