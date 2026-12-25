@@ -280,11 +280,11 @@ public static class CpuHeadroomEngine
             string treated = choice switch
             {
                 LevelShiftChoice.SinceStep => step.Value.End is null
-                    ? "The projection is refit from the step's start (since_step)."
-                    : "The step has ended, so the projection is refit from its end (since_step).",
-                LevelShiftChoice.Exclude => "The step's window is left out (exclude).",
-                LevelShiftChoice.KeepBoth => "Every week is used and the band covers both levels (keep_both).",
-                _ => "Every week is used and the projection is low confidence until a choice is passed: since_step, exclude or keep_both.",
+                    ? "The projection is refit from the step's start."
+                    : "The step has ended, so the projection is refit from its end.",
+                LevelShiftChoice.Exclude => "The step's window is left out.",
+                LevelShiftChoice.KeepBoth => "Every week is used and the band covers both levels.",
+                _ => "Every week is used and the projection is low confidence until you choose how to treat the step: refit from it, leave it out, or keep both levels.",
             };
             string sentence = string.Create(
                 CultureInfo.InvariantCulture,
@@ -294,7 +294,7 @@ public static class CpuHeadroomEngine
         }
         else if (choice != LevelShiftChoice.Unresolved)
         {
-            assumptions.Add(new("level_step", "No level step was found in the lookback, so the level_shift choice changes nothing."));
+            assumptions.Add(new("level_step", "No level step was found in the lookback, so the choice of how to treat one changes nothing."));
         }
 
         // Weeks count back from the last counted hour, and the window holds ceil(lookback_days / 7) of them. An as-of time at half past

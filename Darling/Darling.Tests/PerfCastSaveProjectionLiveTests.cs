@@ -376,6 +376,13 @@ FROM generate_series($3::timestamp + interval '30 seconds', $4::timestamp, inter
             Assert.EndsWith(
                 string.Create(CultureInfo.InvariantCulture, $" {leftOut} CPU count changes between the first and the newest {listed - 1} are left out."),
                 detail.GetProperty("cpu_count_sentence").GetString(), StringComparison.Ordinal);
+
+            /* #13191: the live answer's step sentence is the page's, and next_call names the argument beside its values. */
+            var answer = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Server, as_of: Now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), cancellationToken: ct));
+            var step = answer.GetProperty("cpu").GetProperty("level_step");
+            Assert.DoesNotContain("since_step", step.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Contains("level_shift", step.GetProperty("next_call").GetString(), StringComparison.Ordinal);
+            Assert.Equal(["since_step", "exclude", "keep_both"], step.GetProperty("choices").EnumerateArray().Select(v => v.GetString()));
         });
     }
 

@@ -151,7 +151,7 @@ public sealed class PerfCastTabRenderTests
                 Assumptions.Select(a => a.Key).Concat(new[] { "cpu_count_source", "load_without_interval", "load_source_missing" }),
                 shown.Select(a => a.Key));
             Assert.Equal(Assumptions.Select(a => a.Sentence), shown.Take(Assumptions.Length).Select(a => a.Sentence));
-            Assert.Equal("On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see.", shown[2].Sentence);
+            Assert.Equal("On an Azure SQL Database the CPU count is the vCore count its service objective gives it, not the schedulers it can see.", shown[2].Sentence);
             Assert.Equal("3 load collections carry no sample interval and are left out of Batch Requests/sec.", shown[3].Sentence);
             Assert.Equal("The store has no hourly Batch Requests/sec, so the queries multiplier is not offered.", shown[4].Sentence);
 

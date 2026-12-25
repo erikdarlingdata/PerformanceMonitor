@@ -440,7 +440,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         Assert.NotNull(since.LevelStep);
         Assert.Equal(to, since.LevelStep!.EndUtc);
-        Assert.EndsWith("The step has ended, so the projection is refit from its end (since_step).", since.LevelStep.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith("The step has ended, so the projection is refit from its end.", since.LevelStep.Sentence, StringComparison.Ordinal);
         Assert.Equal(1, since.LookbackWeeksUsed);
         // One week after the event is thin history: no band, low confidence.
         Assert.True(since.Summary!.LowConfidence);
@@ -2150,5 +2150,27 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(stepAt, result.LevelStep!.StartUtc);
         Assert.Null(result.LevelStep.EndUtc);
         Assert.StartsWith("The daily CPU level was 40% from 03-08 to the end of the lookback against 20% outside it", result.LevelStep.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13191: the page prints the level step's sentence, with a step and without one, so it holds no argument name or value.</summary>
+    [Theory]
+    [InlineData(LevelShiftChoice.Unresolved)]
+    [InlineData(LevelShiftChoice.SinceStep)]
+    [InlineData(LevelShiftChoice.Exclude)]
+    [InlineData(LevelShiftChoice.KeepBoth)]
+    public void TheLevelStepSentencesHoldNoArgumentName(LevelShiftChoice choice)
+    {
+        var stepAt = LookbackStart.AddDays(14);
+        var stepped = Project(Cpu((h, i) => Pattern(h) + Noise(i) + (h >= stepAt ? 20.0 : 0.0)), choice: choice);
+        var level = Project(Cpu((h, i) => Pattern(h) + Noise(i)), choice: choice);
+
+        Assert.NotNull(stepped.LevelStep);
+        Assert.Null(level.LevelStep);
+        var sentences = stepped.Summary!.Assumptions.Concat(level.Summary!.Assumptions).Select(a => a.Sentence).Append(stepped.LevelStep!.Sentence);
+        Assert.All(sentences, s =>
+        {
+            Assert.DoesNotMatch("[a-z]_[a-z]", s);
+            Assert.DoesNotContain("(exclude)", s, StringComparison.Ordinal);
+        });
     }
 }

@@ -216,10 +216,10 @@ public static class PlanRiskEngine
         {
             state = StateUnavailable;
             string unread = missing + tooLarge > 0
-                ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog)")
+                ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no EstimatedAvailableMemoryGrant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
+                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no estimated available memory grant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
@@ -228,8 +228,8 @@ public static class PlanRiskEngine
                 ? "The 1 query with the most CPU has no stored plan"
                 : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
             sentence = tooLarge > 0
-                ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. {NoPlanKeptSentence}");
+                ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window ({tooLarge} too large to read), so no plan risk is judged.")
+                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples up to the end of the window, so no plan risk is judged. {NoPlanKeptSentence}");
         }
         else
         {
@@ -269,7 +269,7 @@ public static class PlanRiskEngine
         if (state != StateUnavailable && missing + tooLarge > 0)
         {
             int unreadPlans = missing + tooLarge;
-            sentence += string.Create(Inv, $" {OfThem(candidates.Count, unreadPlans)} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {OnlySpills(request.SpillsRead, unreadPlans)}.");
+            sentence += string.Create(Inv, $" {OfThem(candidates.Count, unreadPlans)} had no stored plan the section could read ({tooLarge} too large to read), {OnlySpills(request.SpillsRead, unreadPlans)}.");
         }
 
         if (state != StateUnavailable && withoutLine > 0)
@@ -312,7 +312,7 @@ public static class PlanRiskEngine
     /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with. It names why: the spill
     /// floor at or after the window end (#11082), else the read's own deadline.</summary>
     private static string SpillsNotReadSentence(PlanRiskRequest request) => request.SpillsOutOfReach
-        ? "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills."
+        ? "No spill row is in reach: the spill floor is at or after the window end, so no query's spills are shown and no query is judged on its spills."
         : string.Create(Inv,
             $"The spill read did not finish within its {request.SpillsReadSeconds} s, so no query's spills are shown and no query is judged on its spills.");
 
