@@ -1710,8 +1710,9 @@ public partial class MainWindow : Window
             summary.IsAurora = server.IsAurora;
             /* #12299: and the Azure half, so an Azure Monitor reading is named for its source and a server with no resource id says so. */
             summary.IsAzurePostgres = server.IsAzurePostgres;
-            summary.IsGooglePostgres = PerformanceMonitor.Collectors.MonitoredEngineKind.IsGooglePostgres(server.EngineKind);
             summary.HasAzureResourceId = server.HasAzureResourceId;
+            summary.IsGooglePostgres = server.IsGooglePostgres;
+            summary.HasGoogleResourceName = server.HasGoogleResourceName;
             /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
                tells a server whose history retention has dropped (Offline) from one that has never
                collected. The sidebar dot reads the same field off the same row. */

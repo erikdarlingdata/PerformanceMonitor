@@ -58,6 +58,10 @@ Darling recognises an Azure Database for PostgreSQL target, and its advice on ex
 
 A flexible server can also report CPU and memory from Azure Monitor. Set `azureResourceId` on its server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).
 
+### Google Cloud SQL and AlloyDB for PostgreSQL (Darling)
+
+A server can also report CPU, memory, storage and events from Google Cloud. Set `googleResourceName` on its server entry, and list its project in the `googleCloud` block of `darling.json`. Both are in the [configuration reference](darling/configuration.md#googlecloud-object-optional).
+
 ### Azure HorizonDB (Darling)
 
 Darling recognises a HorizonDB cluster by its host, which ends in `.horizondb.azure.com`. The default parameter group records no statements, and the Azure role goes on the resource group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).
