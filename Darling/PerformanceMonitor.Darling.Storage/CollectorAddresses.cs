@@ -21,10 +21,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The optional addresses stored for one server in <c>config_monitored_servers</c>, and the collectors that run only when theirs is set (#12875).
 /// A null instance means the addresses were not read, which makes no claim. A null or blank address means none is set.
 /// </summary>
-public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAddresses, string? AzureResourceId = null)
+public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAddresses, string? AzureResourceId = null, string? Host = null)
 {
     /// <summary>The columns <see cref="Read"/> takes, in its order, with <c>config_monitored_servers</c> aliased <c>m</c>.</summary>
-    internal const string Columns = "m.patroni_urls, m.pgbouncer_addresses, m.azure_resource_id";
+    internal const string Columns = "m.patroni_urls, m.pgbouncer_addresses, m.azure_resource_id, m.host";
 
     /// <summary>The addresses of every registered server.</summary>
     public const string FleetSql = $"SELECT s.server_id, {Columns} FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
@@ -47,7 +47,7 @@ public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAd
     {
         ArgumentNullException.ThrowIfNull(reader);
         return new(reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal), reader.IsDBNull(ordinal + 1) ? null : reader.GetString(ordinal + 1),
-            reader.IsDBNull(ordinal + 2) ? null : reader.GetString(ordinal + 2));
+            reader.IsDBNull(ordinal + 2) ? null : reader.GetString(ordinal + 2), reader.IsDBNull(ordinal + 3) ? null : reader.GetString(ordinal + 3));
     }
 
     /// <summary>The addresses of every registered server by server id, in one read (<see cref="FleetSql"/>).</summary>
@@ -77,9 +77,9 @@ public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAd
     public static string? MissingMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
         Missing(engineKind, addresses).Contains(collectorName, StringComparer.Ordinal)
             ? s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
-                ? string.IsNullOrWhiteSpace(addresses!.AzureResourceId)
-                    ? $"No azure_resource_id is set for {serverName}, so its server log files are not read."
-                    : $"{serverName} is an Azure HorizonDB cluster, which has no server log files to read."
+                ? AzureResourceSettings.IsHorizonDbId(addresses!.AzureResourceId) || AzureResourceSettings.IsHorizonDbHost(addresses.Host)
+                    ? CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName)
+                    : $"No azure_resource_id is set for {serverName}, so its server log files are not read."
                 : $"No {s_needs.First(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal)).Label} address is set for {serverName}."
             : null;
 }

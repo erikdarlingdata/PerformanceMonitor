@@ -15,7 +15,6 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -80,14 +79,19 @@ public sealed class AzurePostgresTargetTests
     [InlineData("pg_deadlocks")]
     [InlineData("pg_plan_capture")]
     [InlineData("pg_log_events")]
-    public void LogReaders_NeedTheAzureResourceId_OnAzure(string collector)
+    public void LogReaders_AreAPermanentGapOnHorizonDbOnly_OfTheTwoAzureServices(string collector)
     {
         Assert.False(CollectorCatalog.AppliesTo(CollectorCatalog.Find(collector)!, Azure));
         Assert.True(CollectorCatalog.AppliesTo(CollectorCatalog.Find(collector)!, SelfHosted));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage(
+            "azure-pg", 0, MonitoredEngineKind.AzurePostgres, collector, AwsRdsKind.None));
 
-        var message = CollectorAddresses.MissingMessage("azure-pg", MonitoredEngineKind.AzurePostgres, collector, new CollectorAddresses(null, null));
-        Assert.Contains("azure_resource_id", message, StringComparison.Ordinal);
-        Assert.Null(CollectorAddresses.MissingMessage("pg", MonitoredEngineKind.Postgres, collector, new CollectorAddresses(null, null)));
+        var message = CollectorEngineCapability.HorizonDbServerLogGapMessage("horizon-pg", collector);
+
+        Assert.NotNull(message);
+        Assert.Contains("HorizonDB", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("GRANT EXECUTE", message, StringComparison.Ordinal);
+        Assert.Null(CollectorEngineCapability.HorizonDbServerLogGapMessage("horizon-pg", "pg_statement_stats"));
     }
 
     [Theory]

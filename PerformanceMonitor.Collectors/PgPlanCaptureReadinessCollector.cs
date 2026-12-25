@@ -144,6 +144,11 @@ WITH settings AS (
            coalesces a NULL to false, the direction that never presents a precondition this cannot prove as met. */ @"
         {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
         {{IS_AZURE}}::boolean                                                    AS is_azure,
+        {{IS_HORIZONDB}}::boolean                                                AS is_horizondb,
+        {{IS_AZURE}}::boolean AND NOT {{IS_HORIZONDB}}::boolean                  AS is_azure_flex,
+        {{HAS_AZURE_RESOURCE_ID}}::boolean                                       AS has_azure_id,
+        " + /* #13238: Azure writes its log files only while this is on. */ @"
+        current_setting('logfiles.download_enable', true)                        AS azure_log_files,
         {{IS_GOOGLE}}::boolean                                                   AS is_google,
         " + /* #13228: Google's log lines carry no query id, so the plan itself must (auto_explain.log_verbose), and the log is read
            from Cloud Logging, which needs the server's Google resource name. */ @"
@@ -166,7 +171,14 @@ probe AS (
         s.is_aurora,
         s.self_hosted,
         s.is_azure,
+        s.is_horizondb,
+        s.is_azure_flex,
+        s.has_azure_id,
+        s.azure_log_files,
         s.is_google,
+        " + /* #13228, #13238: the logs that Google and Azure hand out carry no query id beside the plan, so the plan itself must. */ @"
+        s.is_google OR s.is_azure_flex                                           AS id_from_plan,
+        CASE WHEN s.is_google THEN 'database flag' ELSE 'server parameter' END   AS setting_noun,
         s.has_google_name,
         s.log_verbose,
         s.compute_query_id,
@@ -285,6 +297,9 @@ SELECT
          WHEN p.is_google
          THEN 'Set the database flag cloudsql.enable_auto_explain (Cloud SQL) or alloydb.enable_auto_explain (AlloyDB) to on. '
               || 'It loads auto_explain and restarts the instance.'
+         WHEN p.is_azure
+         THEN 'Add auto_explain to the server parameter shared_preload_libraries (portal or az CLI), then restart the server. '
+              || 'The parameter needs a restart.'
          ELSE 'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
               || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'
     END::text                                                                     AS detail
@@ -315,6 +330,10 @@ SELECT
         WHEN p.threshold = '-1' AND p.is_google
             THEN 'auto_explain is loaded but log_min_duration is -1, so it captures nothing. Set the database flag '
                  || 'auto_explain.log_min_duration to a threshold in milliseconds, not to 0, which logs every statement.'
+        WHEN p.threshold = '-1' AND p.is_azure
+            THEN 'auto_explain is loaded but log_min_duration is -1, so it captures nothing. Set the server parameter '
+                 || 'auto_explain.log_min_duration (portal or az CLI) to a threshold in milliseconds, not to 0, which logs every '
+                 || 'statement. It needs no restart.'
         WHEN p.threshold = '-1'
             THEN 'auto_explain IS loaded but log_min_duration is -1, so it captures NOTHING - which looks '
                  || 'identical to not being loaded from the outside. Set a MILLISECOND THRESHOLD, not 0: '
@@ -380,6 +399,9 @@ SELECT
         WHEN p.is_google
             THEN 'auto_explain.log_format is not json, and the plan capture reads only JSON, so no plan is stored. '
                  || 'Set the database flag auto_explain.log_format to json.'
+        WHEN p.is_azure
+            THEN 'auto_explain.log_format is not json, and the plan capture reads only JSON, so no plan is stored. '
+                 || 'Set the server parameter auto_explain.log_format (portal or az CLI) to json. It needs no restart.'
         ELSE 'auto_explain.log_format is not json. The plan capture reads only JSON and skips every other '
              || 'block without a trace, so with auto_explain''s default text format the library loads and '
              || 'logs plans while none are stored. SET auto_explain.log_format = json (a reload, no restart: '
@@ -401,29 +423,29 @@ SELECT
        NOT gated on loaded: log_line_prefix is a real core GUC that always exists and always means what it
        says, and it is worth knowing this is wrong BEFORE the library goes on, because fixing it afterwards
        means every plan captured in between is stored without its query id or not at all. */ @"
-    CASE WHEN p.is_google THEN p.pg14_or_later AND p.loaded AND lower(coalesce(p.log_verbose, '')) = 'on' AND p.query_id_computed
+    CASE WHEN p.id_from_plan THEN p.pg14_or_later AND p.loaded AND lower(coalesce(p.log_verbose, '')) = 'on' AND p.query_id_computed
          WHEN p.csv_listed THEN p.csv_has_query_id WHEN p.jsonlog_only THEN false ELSE p.prefix_qid_after_pid AND p.pg14_or_later END,
-    CASE WHEN p.is_google
+    CASE WHEN p.id_from_plan
          THEN 'auto_explain.log_verbose=' || coalesce(p.log_verbose, '(absent)') || '; compute_query_id=' || coalesce(p.compute_query_id, '(absent)')
          ELSE coalesce(p.line_prefix, '(unreadable)') END,
     CASE
-        " + /* #13228: on Google the id comes from the plan. Before PostgreSQL 14 the upgrade arm below answers. */ @"
-        WHEN p.is_google AND p.pg14_or_later AND NOT p.loaded
-            THEN 'auto_explain is not loaded, so no plan is written. Fix library_loaded first, then set the database flag '
-                 || 'auto_explain.log_verbose to on, which puts the query id in each plan.'
-        WHEN p.is_google AND p.pg14_or_later AND lower(coalesce(p.log_verbose, '')) = 'on' AND p.query_id_computed
+        " + /* #13228: on Google and Azure the id comes from the plan. Before PostgreSQL 14 the upgrade arm below answers. */ @"
+        WHEN p.id_from_plan AND p.pg14_or_later AND NOT p.loaded
+            THEN 'auto_explain is not loaded, so no plan is written. Fix library_loaded first, then set the ' || p.setting_noun
+                 || ' auto_explain.log_verbose to on, which puts the query id in each plan.'
+        WHEN p.id_from_plan AND p.pg14_or_later AND lower(coalesce(p.log_verbose, '')) = 'on' AND p.query_id_computed
             THEN 'auto_explain.log_verbose is on and the server computes query ids, so each captured plan carries the '
                  || 'query id that joins it to pg_stat_statements.'
-        WHEN p.is_google AND p.pg14_or_later
+        WHEN p.id_from_plan AND p.pg14_or_later
             THEN 'A captured plan has no query id, so it cannot be joined to its statement. '
                  || concat_ws(' ',
                       CASE WHEN lower(coalesce(p.log_verbose, '')) <> 'on'
-                           THEN 'Set the database flag auto_explain.log_verbose to on.' END,
+                           THEN 'Set the ' || p.setting_noun || ' auto_explain.log_verbose to on.' END,
                       CASE WHEN NOT p.query_id_computed
-                           THEN 'Set the database flag compute_query_id to on.' END)
+                           THEN 'Set the ' || p.setting_noun || ' compute_query_id to on.' END)
         " + /* #7292: a target with csvlog listed is not judged by the prefix: the plan reader takes the csv route
            whenever csvlog is listed, stderr or not, and reads the query id from the record's own column. */ @"
-        WHEN p.csv_has_query_id AND NOT p.is_google
+        WHEN p.csv_has_query_id AND NOT p.id_from_plan
             THEN 'log_destination lists csvlog, so the plan reader reads the csvlog and takes the query '
                  || 'id from the record''s own query_id column; log_line_prefix plays no part. Nothing to change in '
                  || 'log_line_prefix for this.'
@@ -537,16 +559,23 @@ SELECT
     'log_line_prefix_readable'::text,
     " + /* NOT gated on loaded, for message_locale's reason: the deadlock and log-event reads depend on the prefix with
        no auto_explain in the picture at all. */ @"
-    p.prefix_readable OR (NOT p.is_google AND (p.csv_listed OR p.jsonlog_only)),
+    p.prefix_readable OR (p.is_azure_flex AND coalesce(p.line_prefix, '') = '%t-%c-') OR (NOT p.id_from_plan AND (p.csv_listed OR p.jsonlog_only)),
     coalesce(p.line_prefix, '(unreadable)'),
     CASE
         " + /* #7292: the destination gate the detail text below has always described. */ @"
-        WHEN NOT p.is_google AND (p.csv_listed OR p.jsonlog_only)
+        WHEN NOT p.id_from_plan AND (p.csv_listed OR p.jsonlog_only)
             THEN 'log_destination lists csvlog, or lists jsonlog without csvlog or stderr, so the log readers take '
                  || 'the process id and every other field from the structured log''s own columns and '
                  || 'log_line_prefix plays no part. '
                  || 'That is a precondition being met, not a claim that anything was read. The deadlock and plan '
                  || 'reads have no jsonlog route, though: they read csvlog or stderr only.'
+        WHEN p.is_azure_flex AND p.line_prefix = '%t-%c-'
+            THEN 'This is Azure''s default log_line_prefix, and Darling reads it. It has no user, no database and no SQLSTATE. '
+                 || 'Set the server parameter log_line_prefix to ''%m [%p] %q%u@%d %e '' to add them. It needs no restart.'
+        WHEN p.is_azure_flex AND NOT p.prefix_readable
+            THEN 'Darling cannot read this log_line_prefix, so it drops every log line written under it. '
+                 || 'Set the server parameter log_line_prefix to ''%m [%p] %q%u@%d %e '', which adds the user, the database and the SQLSTATE, '
+                 || 'or back to Azure''s default ''%t-%c-''. It needs no restart.'
         WHEN p.prefix_readable
             THEN 'log_line_prefix starts with a timestamp (%t or %m) followed by a space or a colon and carries the process id in brackets ([%p]), '
                  || 'which is the shape the stderr log readers understand. That is a precondition being met, not a '
@@ -573,19 +602,35 @@ SELECT
        the picture. No row at all on Aurora or RDS, where the log arrives through the provider's API and none of the three
        applies. logging_collector is restart-only; log_destination takes a reload; the grant takes neither. */ @"
     CASE WHEN p.is_google THEN p.has_google_name
+         WHEN p.is_azure_flex THEN p.has_azure_id AND lower(coalesce(p.azure_log_files, '')) = 'on'
          ELSE NOT p.is_azure AND p.collector_on AND p.dest_readable AND p.read_file_granted END,
     CASE WHEN p.is_google THEN 'Google resource name=' || CASE WHEN p.has_google_name THEN 'set' ELSE 'missing' END
+         WHEN p.is_azure_flex THEN 'Azure resource id=' || CASE WHEN p.has_azure_id THEN 'set' ELSE 'missing' END
+              || '; logfiles.download_enable=' || coalesce(p.azure_log_files, '(unreadable)')
          ELSE 'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
         || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
         || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
         || '; pg_current_logfile EXECUTE=' || CASE WHEN p.current_logfile_granted THEN 'granted' ELSE 'missing' END
     END,
     CASE
-        " + /* #12641: the reason PgPlanCaptureCollector.AppliesTo gives. No setting or grant changes it, so there is no step to name. */ @"
-        WHEN p.is_azure
-            THEN '" + AzureLogCaptureLimitPrefix + @"Azure keeps logging_collector off and owns pg_read_file, so the server log '
-                 || 'cannot be read from SQL (it ships only through diagnostic settings or the server logs download), and no '
-                 || 'grant changes that. No plan is captured from this target.'
+        " + /* #13238: Azure has no list of log files for a HorizonDB cluster. No setting or grant changes it, so there is no step to name. */ @"
+        WHEN p.is_horizondb
+            THEN '" + AzureLogCaptureLimitPrefix + @"Azure offers no server log files for a HorizonDB cluster, and SQL cannot read '
+                 || 'the log. No grant changes that. No plan is captured from this target.'
+        WHEN p.is_azure_flex AND p.has_azure_id AND lower(coalesce(p.azure_log_files, '')) = 'on'
+            THEN 'Darling reads this server''s log files through Azure. Its Azure identity needs the Monitoring Reader role on the server. '
+                 || 'A line arrives up to 11 minutes late. Azure leaves out a record of about 16,000 characters or more, so a large plan '
+                 || 'does not arrive. That is a precondition being met, not a claim that anything was read.'
+        WHEN p.is_azure_flex
+            THEN 'Darling reads this server''s log files through Azure. Missing: '
+                 || concat_ws(' ',
+                      CASE WHEN NOT p.has_azure_id
+                           THEN '(1) the server''s Azure resource id. Set it on the web Admin page, in the Viewer, with edit_server or as '
+                                || 'azureResourceId in darling.json, and give Darling''s Azure identity the Monitoring Reader role on the server.' END,
+                      CASE WHEN lower(coalesce(p.azure_log_files, '')) <> 'on'
+                           THEN '(2) the server parameter logfiles.download_enable. Set it to on (portal or az CLI). It needs no restart, '
+                                || 'and the first log file comes about 25 minutes later.' END)
+                 || ' Azure leaves out a record of about 16,000 characters or more, so a large plan does not arrive.'
         WHEN p.is_google AND p.has_google_name
             THEN 'Darling reads this server''s log from Google Cloud Logging. Its Google account needs the role '
                  || 'roles/logging.viewer on the project. That is a precondition being met, not a claim that anything was read.'
@@ -631,8 +676,8 @@ WHERE p.self_hosted OR p.is_azure OR p.is_google";
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 
-    /// <summary>#12641: how the <c>log_capture</c> detail opens on Azure Database for PostgreSQL, where the server log is out of SQL's reach.</summary>
-    public const string AzureLogCaptureLimitPrefix = "Engine limit on Azure Database for PostgreSQL, not a setting you can change. ";
+    /// <summary>How the <c>log_capture</c> detail opens on an Azure HorizonDB cluster, whose server log Azure does not hand out (#13238).</summary>
+    public const string AzureLogCaptureLimitPrefix = "Engine limit on Azure HorizonDB, not a setting you can change. ";
 
     /// <summary>
     /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail
@@ -644,6 +689,13 @@ WHERE p.self_hosted OR p.is_azure OR p.is_google";
         + " || 'modification time instead of the file the server says it is writing. That is wrong for a log_filename pattern that does not sort by time. '"
         + " || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_logfile(text) TO ' || p.login_name || '.'";
 
+    /// <summary>A HorizonDB cluster has the engine kind of a flexible server. Its resource id tells it apart, or its host, which the server
+    /// name starts with, when no id is stored.</summary>
+    private static bool IsHorizonDb(CollectorContext context) =>
+        context.Target.IsAzurePostgres
+        && (context.Target.AzureResourceId?.Contains("/Microsoft.HorizonDb/", StringComparison.OrdinalIgnoreCase) == true
+            || context.ServerName.Split(':')[0].Trim().TrimEnd('.').EndsWith(".horizondb.azure.com", StringComparison.OrdinalIgnoreCase));
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -653,6 +705,8 @@ WHERE p.self_hosted OR p.is_azure OR p.is_google";
             .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{IS_AZURE}}", context.Target.IsAzurePostgres ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_HORIZONDB}}", IsHorizonDb(context) ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{HAS_AZURE_RESOURCE_ID}}", string.IsNullOrWhiteSpace(context.Target.AzureResourceId) ? "false" : "true", StringComparison.Ordinal)
             .Replace("{{IS_GOOGLE}}", context.Target.IsGooglePostgres ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{HAS_GOOGLE_RESOURCE_NAME}}", string.IsNullOrWhiteSpace(context.Target.GoogleResourceName) ? "false" : "true", StringComparison.Ordinal)
             .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));

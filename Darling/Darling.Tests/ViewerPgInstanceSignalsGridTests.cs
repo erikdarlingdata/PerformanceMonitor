@@ -137,6 +137,16 @@ public sealed class ViewerPgInstanceSignalsGridTests
             new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasGoogleResourceName = hasName }, rows) is not null);
 
     [Theory]
+    [InlineData("azure-postgres", "s", false, 0, true)]
+    [InlineData("azure-postgres", "s", true, 0, false)]
+    [InlineData("azure-postgres", "s", false, 3, false)]
+    [InlineData("azure-postgres", "hz1.region.horizondb.azure.com", false, 0, false)]
+    [InlineData("postgres", "s", false, 0, false)]
+    public void TheLogPanelsOfAnAzureServer_SayTheIdIsNotSet_OnlyWhenItIsMissing(string kind, string name, bool hasId, int rows, bool says) =>
+        Assert.Equal(says, ViewerServerTab.CloudLogNote(
+            new DarlingServer(1, name, "s", true, null, engineKind: kind) { HasAzureResourceId = hasId }, rows) is not null);
+
+    [Theory]
     [InlineData(false, null, true)]
     [InlineData(true, null, false)]
     [InlineData(false, 40.0, false)]

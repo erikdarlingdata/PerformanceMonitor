@@ -765,17 +765,6 @@ public static class CollectorEngineCapability
                        CoveredInsteadSuffix(collectorName);
             }
 
-            /* #12297: the three server-log readers on Azure Database for PostgreSQL. The generic sentence says only that the collector "does not run
-               on this engine"; the operator needs to know the log is not a missing grant and where it IS reachable. */
-            if (MonitoredEngineKind.IsAzurePostgres(engineKind) && ManagedServerLogCollectors.Contains(collectorName))
-            {
-                return engine +
-                       "Azure keeps logging_collector off and owns pg_read_file, so SQL cannot read the server log, and no grant changes that. " +
-                       "The server log is reached only through Azure's diagnostic settings or the server logs download. " +
-                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
-                       CoveredInsteadSuffix(collectorName);
-            }
-
             /* Not the edition axis's wording any more (#6457): that one leads with what the engine lacks,
                which is true of a SQL Server edition and not of stock PostgreSQL, where the surface exists
                and only this collector's own gate says it is not read here. The closing epilogue is still
@@ -845,8 +834,20 @@ public static class CollectorEngineCapability
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
 
-    /// <summary>#12297: the collectors that read the server log, which Azure does not expose to SQL. Each one's AppliesTo is false there.</summary>
-    internal static readonly IReadOnlySet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>
+    /// The permanent gap of a server-log collector on an Azure HorizonDB cluster, or null for any other collector (#13238). The engine kind is that of a
+    /// flexible server, whose log Darling does read, so the caller decides by the resource id or the host that the server is a HorizonDB cluster.
+    /// </summary>
+    public static string? HorizonDbServerLogGapMessage(string serverName, string collectorName) =>
+        ManagedServerLogCollectors.Contains(collectorName)
+            ? $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.AzurePostgres, isHorizonDb: true)}. " +
+              "Azure offers no server log files for a HorizonDB cluster, and SQL cannot read the log. No grant changes that. " +
+              $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
+              CoveredInsteadSuffix(collectorName)
+            : null;
+
+    /// <summary>The collectors that read the server log.</summary>
+    private static readonly HashSet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
         "pg_deadlocks",
         "pg_plan_capture",

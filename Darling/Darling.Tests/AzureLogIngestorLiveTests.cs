@@ -234,17 +234,22 @@ public sealed class AzureLogIngestorLiveTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, true)]
-    [InlineData(Fakes.ResourceId, false)]
-    [InlineData(Fakes.HorizonResourceId, true)]
-    public void TheThreeCollectors_NeedTheIdOfAFlexibleServer(string? resourceId, bool gated)
+    [InlineData(null, Fakes.Host, true, false)]
+    [InlineData(Fakes.ResourceId, Fakes.Host, false, false)]
+    [InlineData(Fakes.HorizonResourceId, Fakes.HorizonHost, true, true)]
+    [InlineData(null, Fakes.HorizonHost, true, true)]
+    public void TheThreeCollectors_NeedTheIdOfAFlexibleServer(string? resourceId, string host, bool gated, bool horizon)
     {
         var target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAzurePostgres = true, AzureResourceId = resourceId };
-        var missing = CollectorAddresses.Missing(MonitoredEngineKind.AzurePostgres, new CollectorAddresses(null, null, resourceId)).ToHashSet();
+        var addresses = new CollectorAddresses(null, null, resourceId, host);
+        var missing = CollectorAddresses.Missing(MonitoredEngineKind.AzurePostgres, addresses).ToHashSet();
         foreach (var name in new[] { "pg_deadlocks", "pg_log_events", "pg_plan_capture" })
         {
             Assert.Equal(!gated, CollectorCatalog.AppliesTo(CollectorCatalog.Find(name)!, target));
             Assert.Equal(gated, missing.Contains(name));
+            var message = CollectorAddresses.MissingMessage("az", MonitoredEngineKind.AzurePostgres, name, addresses);
+            Assert.Equal(horizon ? CollectorEngineCapability.HorizonDbServerLogGapMessage("az", name) : null, horizon ? message : null);
+            Assert.Equal(gated && !horizon, message?.Contains("azure_resource_id", StringComparison.Ordinal) ?? false);
         }
     }
 }

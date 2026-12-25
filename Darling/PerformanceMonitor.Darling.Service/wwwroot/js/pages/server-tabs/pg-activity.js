@@ -689,7 +689,7 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   {
     key: "is_satisfied",
     label: "Ready",
-    /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
+    /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure HorizonDB) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
     display: planFacetReadyText,
     copyValue: planFacetReadyText,
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
