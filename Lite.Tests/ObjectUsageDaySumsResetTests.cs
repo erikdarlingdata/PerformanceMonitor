@@ -101,14 +101,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     /// the room SpareShare leaves about five, so the partly filled blocks, laid out differently from run to run, decide which pass removes days.</summary>
     private async Task CreateSmallBlockStoreAsync()
     {
-        var path = Path.Combine(_root, "monitor.duckdb");
-        using (var create = new DuckDBConnection($"Data Source={path};default_block_size=16384"))
-        {
-            create.Open();
-        }
-
-        _store = new DuckDbInitializer(path);
-        await _store.InitializeAsync();
+        _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
+        await _store.InitializeFromSmallBlockTemplateAsync();
         UseOneTextCompression();
     }
 

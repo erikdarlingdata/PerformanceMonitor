@@ -50,7 +50,9 @@ public sealed class DarlingSpeedBudgetTopUpTests
         Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
         var ct = TestContext.Current.CancellationToken;
         var seedEnd = DateTime.UtcNow.AddMinutes(-90);
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, seedEnd, 0.01, phases: null, ct);
+        /* The top-up looks for each table's newest collection in the seed's last two days. The tag and schema version step fills no table that only it fills and the top-up copies. */
+        var subset = new DarlingSeedSubset { Days = 2, TagsAndSchemaVersions = false };
+        var seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, seedEnd, 0.01, phases: null, ct, subset);
         var bodySucceeded = false;
         try
         {
