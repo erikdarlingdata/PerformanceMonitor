@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The FinOps provisioning verdict for one server, one predicate both apps call.
-/// <para>Never test total over target server memory: it converges at 1.0 on a warm instance, so every server would read
+/// <para>Never test total over target server memory on its own: it converges at 1.0 on a warm instance, so every server would read
 /// under-provisioned (#2246). The thresholds come from fleet distributions with no grant pressure in them, so only the tests
 /// show the memory term can fire.</para>
 /// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first, since a CPU-quiet server can still
@@ -124,13 +124,14 @@ public static class ProvisioningVerdict
         totalServerMemoryMb > 0 ? (decimal)((totalServerMemoryMb - bufferPoolMb) / totalServerMemoryMb * 100.0) : 0m;
 
     /// <summary>The tooltip for a Stolen Mem % figure that reads amber or red, so a coloured figure says why; empty when it is not.</summary>
-    /// <param name="stolenPercent">The Stolen Mem % figure.</param>
+    /// <param name="stolen">The memory sample the Stolen Mem % figure comes from.</param>
+    /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="culture">The culture the figures are written in: the current culture for a desktop tooltip (so it matches the tile beside it), the invariant culture for MCP text.</param>
-    public static string StolenMemoryNote(double stolenPercent, IFormatProvider culture) =>
-        stolenPercent < (double)HighStolenMemoryPercent
+    public static string StolenMemoryNote(StolenMemory stolen, int? engineEdition, IFormatProvider culture) =>
+        !StolenMemoryIsHigh(stolen, engineEdition)
             ? ""
             : string.Create(culture,
-                $"{stolenPercent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
+                $"{stolen.Percent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
 
     /// <summary>Over-provisioned: a downsizing candidate.</summary>
     public const string OverProvisioned = "OVER_PROVISIONED";
@@ -197,7 +198,7 @@ public static class ProvisioningVerdict
         int? engineEdition = null,
         string? edition = null,
         long? cpuSamples = null,
-        decimal? stolenMemoryPercent = null,
+        StolenMemory? stolenMemory = null,
         bool isAgSecondary = false)
     {
         if (ServerHardwareScope.IsLogicalServerMaster(engineEdition, edition))
@@ -231,7 +232,7 @@ public static class ProvisioningVerdict
             && currentWorkers is int inUse
             && inUse / (double)maxWorkers > HighWorkerRatio;
 
-        if (p95CpuPercent > HighCpuP95Percent || memoryPressure || workerPressure || StolenMemoryIsHigh(stolenMemoryPercent, engineEdition))
+        if (p95CpuPercent > HighCpuP95Percent || memoryPressure || workerPressure || StolenMemoryIsHigh(stolenMemory, engineEdition))
         {
             return UnderProvisioned;
         }
@@ -246,10 +247,18 @@ public static class ProvisioningVerdict
         return RightSized;
     }
 
-    /// <summary>Stolen memory is at or above <see cref="HighStolenMemoryPercent"/> (#6139). Not on an Azure SQL Database, whose memory
-    /// figures describe the database's own limit and not a host's RAM.</summary>
-    public static bool StolenMemoryIsHigh(decimal? stolenMemoryPercent, int? engineEdition) =>
-        stolenMemoryPercent is decimal stolen && stolen >= HighStolenMemoryPercent && !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
+    /// <summary>Total server memory, as a percent of target, from which a high stolen share is memory pressure (#13260). Below it the
+    /// server has memory it has not asked for yet.</summary>
+    public const double MemoryInUsePercent = 90;
+
+    /// <summary>Stolen memory is memory pressure: at or above <see cref="HighStolenMemoryPercent"/> (#6139), with total server memory at or
+    /// above <see cref="MemoryInUsePercent"/> of target, or no known target. Never on an Azure SQL Database, whose memory figures
+    /// describe the database's own limit and not a host's RAM.</summary>
+    public static bool StolenMemoryIsHigh(StolenMemory? stolenMemory, int? engineEdition) =>
+        stolenMemory is StolenMemory stolen
+        && stolen.Percent >= HighStolenMemoryPercent
+        && !(stolen.TargetMb > 0 && stolen.TotalMb * 100.0 < stolen.TargetMb * MemoryInUsePercent)
+        && !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
 
     /// <summary>
     /// Why <see cref="Evaluate"/> returned <see cref="UnderProvisioned"/>, in the operator's words. Derived beside the decision
@@ -263,7 +272,7 @@ public static class ProvisioningVerdict
         long forcedGrants,
         int maxWorkers,
         int? currentWorkers,
-        decimal? stolenMemoryPercent = null,
+        StolenMemory? stolenMemory = null,
         int? engineEdition = null)
     {
         if (p95CpuPercent > HighCpuP95Percent)
@@ -286,9 +295,9 @@ public static class ProvisioningVerdict
                 + $"(threshold: {PercentText.Of(HighWorkerRatio)}). This server may need more CPU capacity.";
         }
 
-        if (StolenMemoryIsHigh(stolenMemoryPercent, engineEdition))
+        if (StolenMemoryIsHigh(stolenMemory, engineEdition))
         {
-            return $"Memory is under pressure: stolen memory is {stolenMemoryPercent:N0}% of total server memory (threshold: {HighStolenMemoryPercent:N0}%), "
+            return $"Memory is under pressure: stolen memory is {stolenMemory?.Percent:N0}% of total server memory (threshold: {HighStolenMemoryPercent:N0}%), "
                 + "so the buffer pool's small share of RAM is not spare memory. This server may need more memory.";
         }
 
@@ -296,4 +305,14 @@ public static class ProvisioningVerdict
            rather than inventing a cause, which is the failure this method exists to end. */
         return "No under-provisioning condition is currently met.";
     }
+}
+
+/// <summary>One memory sample, or one day's averages, as the stolen-memory rule reads it.</summary>
+/// <param name="TotalMb">Total server memory.</param>
+/// <param name="TargetMb">Target server memory from the same sample or average; null or 0 is unknown.</param>
+/// <param name="BufferPoolMb">The buffer pool.</param>
+public readonly record struct StolenMemory(double TotalMb, double? TargetMb, double BufferPoolMb)
+{
+    /// <summary>The Stolen Mem % figure.</summary>
+    public decimal Percent => ProvisioningVerdict.StolenMemoryPercent(TotalMb, BufferPoolMb);
 }

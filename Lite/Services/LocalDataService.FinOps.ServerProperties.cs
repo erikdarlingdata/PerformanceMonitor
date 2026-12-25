@@ -255,7 +255,7 @@ SELECT
 
         var knownServersSql = "SELECT * FROM (VALUES " + string.Join(", ", knownIds.Select(id => "(" + id + ")")) + ") AS k(server_id)";
         var memoryRelation = await HotFirstRelationAsync(connection, knownIds, "memory_stats", "v_memory_stats",
-            "server_id, collection_time, max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb");
+            "server_id, collection_time, max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb");
         var sizeRelation = await HotFirstRelationAsync(connection, knownIds, "database_size_stats", "v_database_size_stats",
             "server_id, collection_time, database_name, total_size_mb, used_size_mb");
         var propertiesRelation = await HotFirstRelationAsync(connection, knownIds, "server_properties", "v_server_properties",
@@ -287,10 +287,11 @@ mem_latest AS (
         latest.total_physical_memory_mb,
         latest.buffer_pool_mb,
         latest.total_server_memory_mb,
+        latest.target_server_memory_mb,
         latest.collection_time AS mem_time
     FROM known_servers s
     LEFT JOIN LATERAL (
-        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, collection_time
+        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb, collection_time
         FROM " + memoryRelation + @"
         WHERE server_id = s.server_id
         ORDER BY collection_time DESC
@@ -398,7 +399,8 @@ SELECT
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    props.ag_replica_role,
+    m.target_server_memory_mb
 FROM known_servers s
 LEFT JOIN LATERAL (
     SELECT engine_edition, edition, ag_replica_role
@@ -478,8 +480,10 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
             engineEdition: reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetValue(12)),
             edition: reader.IsDBNull(13) ? null : reader.GetString(13),
             cpuSamples: reader.IsDBNull(19) ? 0L : ToInt64(reader.GetValue(19)),
-            stolenMemoryPercent: ProvisioningVerdict.StolenMemoryPercent(
-                reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)), reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
+            stolenMemory: new StolenMemory(
+                reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)),
+                reader.IsDBNull(22) ? 0 : Convert.ToInt32(reader.GetValue(22)),
+                reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
             isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(21) ? null : reader.GetString(21)));
     }
 }

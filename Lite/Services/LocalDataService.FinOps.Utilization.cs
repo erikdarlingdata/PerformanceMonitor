@@ -188,8 +188,10 @@ LEFT JOIN grants g ON true";
             engineEdition: reader.IsDBNull(16) ? null : Convert.ToInt32(reader.GetValue(16)),
             edition: reader.IsDBNull(17) ? null : reader.GetString(17),
             cpuSamples: reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3)),
-            stolenMemoryPercent: ProvisioningVerdict.StolenMemoryPercent(
-                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)), reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
+            stolenMemory: new StolenMemory(
+                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
+                reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
             isAgSecondary: isAgSecondary);
 
         return new UtilizationEfficiencyRow
@@ -283,6 +285,7 @@ daily_mem AS (
     SELECT
         d.day,
         AVG(total_server_memory_mb) AS avg_total_mb,
+        AVG(target_server_memory_mb) AS avg_target_mb,
         AVG(buffer_pool_mb) AS avg_buffer_pool_mb,
         AVG(CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0)) AS avg_memory_ratio,
         MAX(max_workers_count) AS max_workers_count,
@@ -330,7 +333,8 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    sp.ag_replica_role
+    sp.ag_replica_role,
+    m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
@@ -361,9 +365,12 @@ ORDER BY c.day";
             var maxWorkers = reader.IsDBNull(9) ? 0 : Convert.ToInt32(reader.GetValue(9));
             var currentWorkers = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10));
             var engineEdition = reader.IsDBNull(11) ? (int?)null : Convert.ToInt32(reader.GetValue(11));
-            decimal? stolenMemoryPercent = reader.IsDBNull(14) || reader.IsDBNull(15)
+            StolenMemory? stolenMemory = reader.IsDBNull(14) || reader.IsDBNull(15)
                 ? null
-                : ProvisioningVerdict.StolenMemoryPercent(Convert.ToDouble(reader.GetValue(14)), Convert.ToDouble(reader.GetValue(15)));
+                : new StolenMemory(
+                    Convert.ToDouble(reader.GetValue(14)),
+                    reader.IsDBNull(17) ? null : Convert.ToDouble(reader.GetValue(17)),
+                    Convert.ToDouble(reader.GetValue(15)));
             var status = ProvisioningVerdict.Evaluate(
                 avgCpu, maxCpu, p95Cpu,
                 maxGrantWaiters: reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5)),
@@ -375,9 +382,7 @@ ORDER BY c.day";
                 engineEdition: reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11)),
                 edition: reader.IsDBNull(12) ? null : reader.GetString(12),
                 cpuSamples: ToInt64(reader.GetValue(13)),
-                stolenMemoryPercent: reader.IsDBNull(14) || reader.IsDBNull(15)
-                    ? null
-                    : ProvisioningVerdict.StolenMemoryPercent(Convert.ToDouble(reader.GetValue(14)), Convert.ToDouble(reader.GetValue(15))),
+                stolenMemory: stolenMemory,
                 isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(16) ? null : reader.GetString(16)));
 
             var day = reader.GetDateTime(0);
@@ -391,10 +396,10 @@ ORDER BY c.day";
                 P95CpuPct = p95Cpu,
                 MemoryRatio = memRatio,
                 Status = status,
-                StolenMemoryPct = stolenMemoryPercent,
+                StolenMemoryPct = stolenMemory?.Percent,
                 /* The reason comes from the same place as the verdict, as the badge's does. */
                 StatusReason = status == ProvisioningVerdict.UnderProvisioned
-                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemoryPercent, engineEdition)
+                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemory, engineEdition)
                     : null
             });
         }

@@ -679,11 +679,12 @@ public partial class FinOpsTab : UserControl
         SetBar(MaxCpuBar, MaxCpuFilled, MaxCpuEmpty, data.HasCpuSample ? data.MaxCpuPct : 0);
 
         /* Stolen Memory % = (Total Server Memory - Buffer Pool) / Total Server Memory */
-        var stolenPct = (double)ProvisioningVerdict.StolenMemoryPercent(data.TotalMemoryMb, data.BufferPoolMb);
+        var stolen = new StolenMemory(data.TotalMemoryMb, data.TargetMemoryMb, data.BufferPoolMb);
+        var stolenPct = (double)stolen.Percent;
         MemoryUtilText.Text = $"{stolenPct:N1}%"; /* one decimal, as the tooltip and the web tile say it (#7562) */
-        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct);
-        /* A figure that reads amber or red says why (#6139); below amber there is nothing to say. */
-        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolenPct, System.Globalization.CultureInfo.CurrentCulture);
+        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct, flagHigh: ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
+        /* A figure that reads amber or red says why (#6139); otherwise there is nothing to say. */
+        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
         MemoryUtilText.ToolTip = MemoryUtilBar.ToolTip = stolenNote.Length == 0 ? null : stolenNote;
 
         /* Buffer Pool % = Buffer Pool / Physical Memory */
@@ -717,7 +718,7 @@ public partial class FinOpsTab : UserControl
             "UNDER_PROVISIONED" => ProvisioningVerdict.UnderProvisionedReason(
                 data.P95CpuPct, data.MaxGrantWaiters ?? 0L, data.GrantTimeouts ?? 0L, data.ForcedGrants ?? 0L,
                 data.MaxWorkersCount, data.CurrentWorkersCount,
-                (decimal)stolenPct, data.EngineEdition),
+                stolen, data.EngineEdition),
             ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(data.CpuSamples),
             ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
             ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
@@ -750,15 +751,15 @@ public partial class FinOpsTab : UserControl
         HealthScoreBorder.Visibility = Visibility.Visible;
     }
 
-    private static void SetBar(Border bar, ColumnDefinition filled, ColumnDefinition empty, double pct)
+    private static void SetBar(Border bar, ColumnDefinition filled, ColumnDefinition empty, double pct, bool flagHigh = true)
     {
         var clamped = Math.Max(0, Math.Min(100, pct));
 
-        /* Color thresholds: green < 60, orange 60-85, red > 85 */
+        /* Color thresholds: green < 60, orange 60-85, red > 85; all green when a high figure is not a problem */
         var color = clamped switch
         {
-            > 85 => "#E74C3C",
-            > 60 => "#F39C12",
+            > 85 when flagHigh => "#E74C3C",
+            > 60 when flagHigh => "#F39C12",
             _ => "#27AE60"
         };
         bar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
