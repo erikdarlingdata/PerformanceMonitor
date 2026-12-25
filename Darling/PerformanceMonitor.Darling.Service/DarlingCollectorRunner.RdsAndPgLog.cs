@@ -818,6 +818,13 @@ LIMIT 1";
         MaxResponseContentBufferSize = Targets.AzureMonitorClient.MaxResponseBytes,
     };
 
+    /* #13228: a page of query plans is far larger than a metrics answer, so the log reads have a client with a higher cap. */
+    internal static readonly System.Net.Http.HttpClient CloudLogsHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        Timeout = Targets.GoogleCloudClient.RequestTimeout,
+        MaxResponseContentBufferSize = 48 * 1024 * 1024,
+    };
+
     private Targets.AzureMonitorCpuIngestor? _azureCpu;
 
     internal Targets.AzureMonitorCpuIngestor PublishedAzureCpuIngestor()
