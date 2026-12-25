@@ -85,13 +85,12 @@ export function sideOf(reply) {
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
   const watched = watchedAndEmpty(res);
-  return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
+  return { ok: false, why, body: res && res.data, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
 }
 
-/* An empty get_pg_autovacuum_workers reply says two things only in its text: the login could not read some samples, and the setting is off. */
+/* An empty get_pg_autovacuum_workers reply says only in its text that the login could not read some samples. */
 const UNREADABLE_TEXT = /\bsamples were unreadable\b/;
-const AUTOVACUUM_OFF_TEXT = /\bautovacuum setting is off\b/;
-const autovacuumOff = (side) => (side.ok ? (side.data.workers || {}).autovacuum === "off" : side.status === "empty" && AUTOVACUUM_OFF_TEXT.test(side.why));
+const autovacuumOff = (side) => (side.ok ? (side.data.workers || {}).autovacuum : side.status === "empty" ? (side.body || {}).autovacuum_newest_sample : null) === "off";
 
 /* True only when the reply itself says that the whole window was collected, so its "nothing found" is a measured zero. */
 function watchedAndEmpty(res) {

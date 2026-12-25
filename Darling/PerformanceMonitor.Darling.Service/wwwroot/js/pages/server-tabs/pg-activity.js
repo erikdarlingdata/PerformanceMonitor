@@ -400,17 +400,30 @@ export function pgClusterMembersNoteShort(data) {
     : null;
 }
 
+/* #13208: an empty list is quiet only with the time of a snapshot whose run read it. Otherwise the note says why the list is empty. */
 export function pgPendingMaintenanceNoteShort(data) {
-  return data && Array.isArray(data.pending_maintenance) && data.pending_maintenance.length > 0
-    ? "Work the provider has queued, as of the newest snapshot."
-    : null;
+  if (!data || !Array.isArray(data.pending_maintenance)) return null;
+  const at = data.pending_maintenance_read_at ? " at " + data.pending_maintenance_read_at : "";
+  if (data.pending_maintenance.length > 0) return "Work the provider has queued, as of the newest snapshot" + at + ".";
+  return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
+}
+
+/* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */
+export function pgAutovacuumRanEarlierText(data) {
+  const off = data && data.workers && data.workers.autovacuum === "off";
+  return "No autovacuum worker is running in the newest sample. One ran earlier in this window." + (off ? " Autovacuum is off in the newest sample." : "");
+}
+
+/* #13208: names the setting when no worker ran. The setting can have changed inside the window, so the sentence says which sample it is from. */
+export function pgAutovacuumOffText(data) {
+  return data && data.autovacuum_newest_sample === "off" ? "No autovacuum worker ran in this window. Autovacuum is off in the newest sample." : null;
 }
 
 /* #13186: what an empty Sequence Capacity grid says when the capture held sequences the login cannot read. Null leaves the panel's own sentence. */
 export function pgSequencesNotReadableText(data) {
   const n = Number(data && data.summary && data.summary.not_readable) || 0;
   return n > 0
-    ? "No sequence that the monitoring login can read is at or above 10 percent used in this window. It cannot read " + n + (n === 1 ? " sequence." : " sequences.")
+    ? "No sequence that the monitoring login can read is at or above 10 percent used in this window. It cannot read " + n + (n === 1 ? " sequence. GRANT SELECT on it fixes that." : " sequences. GRANT SELECT on them fixes that.")
     : null;
 }
 

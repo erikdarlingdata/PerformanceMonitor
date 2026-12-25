@@ -344,8 +344,19 @@ public sealed class PgInstanceClusterLiveTests
             await MoveBackAsync(connection, TimeSpan.FromHours(2), ct);
             await RunOnceAsync(postgres, connection, pastRunRefused ? null : Refusal(), ct);
 
-            var past = await PendingNoteAsync(postgres, DateTime.UtcNow.AddHours(-1), ct);
-            var newest = await PendingNoteAsync(postgres, null, ct);
+            var pastAnswer = await AnswerAsync(postgres, DateTime.UtcNow.AddHours(-1), ct);
+            var newestAnswer = await AnswerAsync(postgres, null, ct);
+            var past = pastAnswer.GetProperty("pending_note").GetString()!;
+            var newest = newestAnswer.GetProperty("pending_note").GetString()!;
+
+            /* #13208: only the snapshot whose run read the list has a read time, and it is that snapshot's own. */
+            var (read, unread) = pastRunRefused ? (newestAnswer, pastAnswer) : (pastAnswer, newestAnswer);
+            Assert.Equal(JsonValueKind.Null, unread.GetProperty("pending_maintenance_read_at").ValueKind);
+            using var stored = new NpgsqlCommand(
+                $"SELECT {(pastRunRefused ? "max" : "min")}(collection_time) FROM collect.pg_instance_cluster WHERE server_id = $1", connection);
+            stored.Parameters.AddWithValue(ServerId);
+            var snapshot = DateTime.SpecifyKind((DateTime)(await stored.ExecuteScalarAsync(ct))!, DateTimeKind.Utc);
+            Assert.Equal(McpHelpers.FormatUtcInstant(snapshot), read.GetProperty("pending_maintenance_read_at").GetString());
 
             Assert.Equal(pastRunRefused, past.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, StringComparison.Ordinal));
             Assert.Equal(!pastRunRefused, newest.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, StringComparison.Ordinal));
