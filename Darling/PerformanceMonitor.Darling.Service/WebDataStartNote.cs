@@ -900,6 +900,17 @@ internal static class WebDataStartNote
         ["get_wait_trend"] = "wait_stats",
     };
 
+    /// <summary>
+    /// The <see cref="TableByRead"/> tables that hold a row from the first normal run on, so their oldest row is where the data starts (#13185).
+    /// In any other table the oldest row can be the first deadlock or the first long query, long after collection began.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> TablesFilledFromTheFirstRun =new HashSet<string>(StringComparer.Ordinal)
+    {
+        "database_config", "latch_stats", "memory_grant_stats", "pg_cpu_utilization", "pg_database_stats", "pg_host_stats", "pg_io_stats",
+        "pg_kernel_stats", "pg_server_config", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats",
+        "server_config", "spinlock_stats", "wait_stats",
+    };
+
     private static bool TryGetNotStartedSource(string tool, out IReadOnlyList<DataWindowFloor.Source> sources)
     {
         sources = NotStartedTableByRead.TryGetValue(tool, out var table) && TryGetSource(table, out var source) ? [source] : [];
@@ -913,7 +924,8 @@ internal static class WebDataStartNote
     private static bool IsUnexplainedPastRange(string tool, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, JsonObject payload) =>
         sources.Count == 1
         && asOf is not null && TryParseUtc(asOf, out var end) && end < DateTime.UtcNow.AddMinutes(-5)
-        && (TextOf(payload, "status") == "unavailable" || NotStartedTableByRead.ContainsKey(tool))
+        && (NotStartedTableByRead.ContainsKey(tool)
+            || (TextOf(payload, "status") == "unavailable" && TableByRead.TryGetValue(tool, out var table) && TablesFilledFromTheFirstRun.Contains(table)))
         && !NamesAnotherReason(payload["hints"] as JsonObject);
 
     /// <summary>What a data-start read needs: the registered server, the window's end and the tables that serve this server.</summary>

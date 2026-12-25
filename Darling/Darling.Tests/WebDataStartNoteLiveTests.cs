@@ -562,6 +562,31 @@ public sealed class WebDataStartNoteLiveTests
             store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-4)), own, null, ct));
     }
 
+    /// <summary>#13185: a table that gets a row only when something happens: its first row after an outage is not where the data starts, because good runs before the outage found nothing.</summary>
+    [Theory]
+    [InlineData("get_deadlocks", "deadlocks")]
+    [InlineData("get_waiting_tasks", "waiting_tasks")]
+    [InlineData("get_long_query_completions", "long_query_completions")]
+    [InlineData("get_health_parser_severe_errors", "system_health_events")]
+    [InlineData("get_plan_corrections", "plan_correction")]
+    [InlineData("get_pg_log_events", "pg_log_events")]
+    [InlineData("get_pg_lock_stats", "pg_lock_stats")]
+    [InlineData("get_pg_plans", "pg_plan_capture")]
+    public async Task ARangeInAnOutage_BeforeTheFirstEvent_KeepsTheReadsOwnAnswer_AgainstDevPostgres(string read, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const string own = "{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{\"server_offline\":\"y\"}}";
+        var name = "web-range-first-event-" + read.Replace('_', '-');
+        var added = store.End.AddDays(-20);
+        var collector = CollectorCatalog.All.First(c => c.TargetTable == table).Name;
+        await store.SeedTableAsync(table, -496724, name, added, store.End.AddDays(-1), ct, runsCollector: collector);
+        await store.CutAsync(table, -496724, store.End.AddDays(-5), store.End.AddDays(-2), ct);
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(
+            store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-3)), own, null, ct));
+    }
+
     /// <summary>#13185: an Aurora wait trend is measured against the engine's counters: a gap in them keeps the read's own answer though the
     /// sampler starts later, and a range before them names their first row.</summary>
     [Theory]
