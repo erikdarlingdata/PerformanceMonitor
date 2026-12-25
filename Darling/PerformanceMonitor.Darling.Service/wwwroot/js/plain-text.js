@@ -593,6 +593,9 @@ export function emptyCaveat(res, noteShown) {
  */
 export function longEmptyLine(res, emptyText, noteShown) {
   const message = res && typeof res.message === "string" ? res.message : "";
+  /* #13185: the service says in one sentence that the range lies before the server was added, or before this panel's data. */
+  const line = res && res.hints ? res.hints.range_line : null;
+  if (typeof line === "string" && line) return plainText(line);
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
   if (res.status === "unavailable") {

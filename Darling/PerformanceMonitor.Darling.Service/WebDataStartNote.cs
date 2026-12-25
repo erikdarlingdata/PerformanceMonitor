@@ -625,8 +625,13 @@ internal static class WebDataStartNote
     /// </summary>
     internal static async Task<string> AddAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
-        ILogger? logger, CancellationToken cancellationToken)
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null)
     {
+        if (AddServerAddedLater(asOf, serverAddedUtc, result) is { } early)
+        {
+            return early;
+        }
+
         var answered = await AddNoteAsync(postgres, tool, server, hoursBack, asOf, result, logger, cancellationToken);
         if (!ReferenceEquals(answered, result) || !(TableByRead.ContainsKey(tool) || StripOnlyReads.Contains(tool)))
         {
@@ -655,6 +660,79 @@ internal static class WebDataStartNote
         return result;
     }
 
+    /// <summary>The hint that holds the one sentence a panel shows for a range outside its data (#13185). The whole reason stays in the message.</summary>
+    internal const string RangeLineHint = "range_line";
+
+    /// <summary>
+    /// #13185: the answer for a past range that ends before the server was added, or null when the rule does not apply: an answer with rows,
+    /// one that names a setup step, or one with a sign that something was collected in or before the range. Reads nothing from the store.
+    /// </summary>
+    private static string? AddServerAddedLater(string? asOf, DateTime? serverAddedUtc, string result)
+    {
+        if (serverAddedUtc is not { } added || asOf is null || !TryParseUtc(asOf, out var end) || end > added
+            || ParseNothingFound(result) is not { } payload
+            || payload.ContainsKey("collected_through"))
+        {
+            return null;
+        }
+
+        var hints = payload["hints"] as JsonObject;
+        if (NamesAnotherReason(hints)
+            || TextOf(hints, "window_state") is "not_held"
+            || (TextOf(hints, "effective_start") is { } from && TryParseUtc(from, out var held) && held <= added))
+        {
+            return null;
+        }
+
+        /* The same shape and sentence as an answer the watched-range rule judged. */
+        var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+        if (hints is null)
+        {
+            payload["hints"] = hints = new JsonObject();
+        }
+
+        hints["effective_start"] = null;
+        hints["effective_end"] = null;
+        hints["window_truncated"] = true;
+        hints["window_state"] = "not_watched";
+        hints["truncation_note"] = line;
+        hints[RangeLineHint] = line;
+        payload["status"] = "unavailable";
+        payload["message"] = LineFirst(line, payload);
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>The parsed answer when its status says there is nothing to show, else null.</summary>
+    private static JsonObject? ParseNothingFound(string result)
+    {
+        try
+        {
+            return JsonNode.Parse(result) is JsonObject payload && TextOf(payload, "status") is "empty" or "unavailable" ? payload : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether an empty answer's hints give a reason that is not the range's place in time: a setup step, runs in the range, or samples in it.</summary>
+    private static bool NamesAnotherReason(JsonObject? hints) =>
+        TextOf(hints, "reason") is not null
+        || TextOf(hints, "window_state") is "all_clear" or "partly_watched" or "every_run_failed"
+        || SampleCounts.Any(key => hints?[key] is JsonValue count && count.ToString() != "0");
+
+    private static readonly string[] SampleCounts = ["samples_in_window", "snapshots_in_window"];
+
+    private static string? TextOf(JsonObject? node, string key) =>
+        node?[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>The answer's message with <paramref name="line"/> in front, once, so a page that shows one sentence shows that one.</summary>
+    private static string LineFirst(string line, JsonObject payload)
+    {
+        var rest = (TextOf(payload, "message") ?? "").Replace(line, "", StringComparison.Ordinal).Replace("  ", " ", StringComparison.Ordinal).Trim();
+        return rest.Length == 0 ? line : line + " " + rest;
+    }
+
     private static async Task<string> AddNoteAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
         ILogger? logger, CancellationToken cancellationToken)
@@ -662,7 +740,7 @@ internal static class WebDataStartNote
         if (string.IsNullOrWhiteSpace(server)
             || hoursBack is not int hours
             || hours < 1
-            || !TryGetReadSources(tool, out var sources))
+            || !(TryGetReadSources(tool, out var sources) || TryGetNotStartedSource(tool, out sources)))
         {
             return result;
         }
@@ -679,7 +757,8 @@ internal static class WebDataStartNote
 
         /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
            applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
-        if (payload is not null && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)))
+        if (payload is not null
+            && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)) || IsUnexplainedPastRange(tool, asOf, sources, payload))
             && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
             && (said == "unavailable" || (said == "empty" && asOf is not null)))
         {
@@ -688,6 +767,11 @@ internal static class WebDataStartNote
             {
                 return answered;
             }
+        }
+
+        if (NotStartedTableByRead.ContainsKey(tool))
+        {
+            return result;
         }
 
         /* A list at its row cap still gets the capped note below, which names the oldest row on the page. */
@@ -804,6 +888,29 @@ internal static class WebDataStartNote
     internal static readonly string[] NotStartedReads =
         ["get_pg_autovacuum_workers", "get_pg_connection_trend", "get_pg_connections", "get_pg_disk_usage", "get_pg_progress"];
 
+    /// <summary>Reads that carry no partial-window note and still say where their data starts when a past range ends before it (#13185).</summary>
+    internal static readonly IReadOnlyDictionary<string, string> NotStartedTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["get_pg_column_stats"] = "pg_column_stats",
+        ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
+    };
+
+    private static bool TryGetNotStartedSource(string tool, out IReadOnlyList<DataWindowFloor.Source> sources)
+    {
+        sources = NotStartedTableByRead.TryGetValue(tool, out var table) && TryGetSource(table, out var source) ? [source] : [];
+        return sources.Count > 0;
+    }
+
+    /// <summary>
+    /// #13185: an answer for a past range that holds nothing and names no other reason, so where the data starts is worth a probe. A read over
+    /// several tables is left out, because one table's start is not the panel's. A range that ends now cannot end before the data starts.
+    /// </summary>
+    private static bool IsUnexplainedPastRange(string tool, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, JsonObject payload) =>
+        sources.Count == 1
+        && asOf is not null && TryParseUtc(asOf, out var end) && end < DateTime.UtcNow.AddMinutes(-5)
+        && (TextOf(payload, "status") == "unavailable" || NotStartedTableByRead.ContainsKey(tool))
+        && !NamesAnotherReason(payload["hints"] as JsonObject);
+
     /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
     private static async Task<string> AddNotStartedAsync(
         NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
@@ -832,10 +939,16 @@ internal static class WebDataStartNote
                 return result;
             }
 
-            /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
-            /* True for a window before collection started and for one whose rows are purged. */
-            payload["message"] = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
-            payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
+            /* True for a window before collection started and for one whose rows are purged. The page writes the time in the browser's zone. */
+            var line = $"This panel's data starts at {start.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC, after this range.";
+            payload["message"] = LineFirst(line, payload);
+            var hints = new JsonObject { ["effective_start"] = Instant(start), [RangeLineHint] = line };
+            if (TextOf(payload, "status") == "unavailable")
+            {
+                hints["window_state"] = "not_held";
+            }
+
+            payload["hints"] = hints;
             return payload.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

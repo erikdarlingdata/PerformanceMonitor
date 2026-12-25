@@ -93,7 +93,7 @@ internal static class DarlingServerResolver
     /// the DarlingAlertReadAdapter pattern). ORDER BY keeps the listing deterministic.
     /// </summary>
     public const string LoadEnabledServersSql = @"
-SELECT server_id, server_name, display_name
+SELECT server_id, server_name, display_name, created_date
 FROM servers
 WHERE is_enabled
 ORDER BY server_name";
@@ -136,7 +136,7 @@ ORDER BY server_name";
         if (answer.error is null)
         {
             /* #5097: the slow-read record names the server a read resolved; one site covers every server-scoped tool. */
-            ReadScope.NoteServer(answer.resolved.ServerId);
+            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc);
             DarlingWebFailureLog.NoteResolvedServer(answer.resolved.ServerName);
         }
 
@@ -509,7 +509,8 @@ ORDER BY server_name";
             servers.Add(new RegisteredServer(
                 reader.GetInt32(0),
                 reader.GetString(1),
-                reader.IsDBNull(2) ? null : reader.GetString(2)));
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
         }
 
         return servers;

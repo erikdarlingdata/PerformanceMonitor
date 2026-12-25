@@ -99,6 +99,19 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(0, precondition.GetProperty("hasDetails").GetInt32());
     }
 
+    /// <summary>#13185: a range before the server was added says so, and the Collectors sentence stays for a range that should hold data.</summary>
+    [Theory]
+    [InlineData("rangeLine")]
+    [InlineData("rangeLineWins")]
+    public void ALongAnswerForARangeOutsideTheData_ShowsTheRangesSentence_AndKeepsTheReadsText(string name)
+    {
+        var strip = Run().GetProperty(name);
+        var shown = strip.GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.StartsWith("This server was added on ", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("Collectors", shown, StringComparison.Ordinal);
+        Assert.Contains("No Waiting Tasks collector run has ever been recorded", strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnAnswerThatLostEventsOrWasCut_NeverBecomesTheCleanSentence()
     {

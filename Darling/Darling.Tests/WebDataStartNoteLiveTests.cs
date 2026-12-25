@@ -481,6 +481,40 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(notedWhenPartlyCovered, JsonNode.Parse(partly)!["window_truncated"]?.GetValue<bool>() == true);
     }
 
+    /// <summary>#13185: after the server was added and before the panel's first row, the answer names that row's time; a range between rows keeps the read's own answer.</summary>
+    [Theory]
+    [InlineData("get_memory_grants", "memory_grant_stats", "memory_grant_stats", "unavailable")]
+    [InlineData("get_pg_database_stats", "pg_database_stats", "pg_database_stats", "unavailable")]
+    [InlineData("get_pg_column_stats", "pg_column_stats", "pg_column_stats", "empty")]
+    public async Task ARangeAfterTheServerWasAdded_IsMeasuredAgainstThePanelsFirstRow_AgainstDevPostgres(string read, string table, string collector, string status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var own = "{\"status\":\"" + status + "\",\"message\":\"x\"}";
+        var name = "web-range-first-row-" + read.Replace('_', '-');
+        var started = store.End.AddDays(-10);
+        await store.SeedTableAsync(table, -496720, name, started, started, ct, runsCollector: collector);
+        /* Another collector's runs show the server was watched since it was added; pg_database_stats is that collector, so its own start stands. */
+        var others = table == "pg_database_stats" ? started : store.End.AddDays(-30);
+        await store.AgeServerAsync(-496720, name, store.End.AddDays(-30), others, ct);
+        await store.CutAsync(table, -496720, store.End.AddDays(-5), store.End.AddDays(-2), ct);
+
+        using var scope = ReadScope.Open(null);
+        Assert.Null((await DarlingServerResolver.ResolveOrErrorAsync(store.DataSource, name, ct)).error);
+        var added = scope.Scope.ServerAddedUtc;
+
+        async Task<string> Ask(int daysBack) => await WebDataStartNote.AddAsync(
+            store.DataSource, read, name, 24, WebDataStartNote.FormatWindowEnd(store.End.AddDays(-daysBack)), own, null, ct, added);
+
+        var early = JsonNode.Parse(await Ask(15))!["hints"]!;
+        Assert.InRange(ParseUtc(early["effective_start"]), started.AddSeconds(-1), started.AddHours(1));
+        Assert.StartsWith("This panel's data starts at ", early["range_line"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        Assert.StartsWith("This server was added on ", JsonNode.Parse(await Ask(40))!["hints"]!["range_line"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.DoesNotContain("range_line", await Ask(3), StringComparison.Ordinal);
+        Assert.Equal(store.End.AddDays(-30), added);
+    }
+
     /// <summary>#12836: data on both sides of the window is a gap in the collector's history, so the read's own sentence stands.</summary>
     [Theory]
     [InlineData("get_pg_connection_trend", "pg_connection_stats", "pg_connection_stats", "unavailable")]

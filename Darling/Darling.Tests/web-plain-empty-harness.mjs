@@ -98,6 +98,11 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.longUnavailable = strip("unavailable", never, panel);
   out.longEmpty = strip("empty", quiet, panel);
   out.longEmptyNoText = strip("empty", quiet);
+  /* #13185: a range outside the data, with the service's one sentence in front of the read's own long text. */
+  const added = "This server was added on 2026-01-05 00:00:00 UTC, after this range, so nothing was watched.";
+  const range = { window_truncated: true, window_state: "not_watched", truncation_note: added, range_line: added };
+  out.rangeLine = strip("unavailable", added + " " + never, panel, range);
+  out.rangeLineWins = strip("unavailable", added + " " + never, { ...panel, emptyWins: true, emptyLine: true }, range);
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
