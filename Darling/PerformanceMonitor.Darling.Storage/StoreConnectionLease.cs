@@ -16,7 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The store connection one read or write runs on: the caller's own when it lends one, so it never waits for a second pool slot while it
-/// holds the first (#13142), otherwise one from the pool. A lent one must be idle and used by one task at a time, and is handed back open.
+/// holds the first (#13142), otherwise one from the pool. A lent one must be idle and used by one task at a time, and is handed back open unless the store
+/// refuses the reopen.
 /// </summary>
 public sealed class StoreConnectionLease : IAsyncDisposable
 {
@@ -36,7 +37,7 @@ public sealed class StoreConnectionLease : IAsyncDisposable
 
     /// <summary>
     /// Takes <paramref name="lent"/>, reopened when it is known to be broken, or leases a connection named
-    /// <paramref name="applicationName"/> (null keeps the pool's name). Throws the store's own fault when neither opens.
+    /// <paramref name="applicationName"/> (null keeps the pool's name). Throws the store's own fault when it cannot open.
     /// </summary>
     public static async ValueTask<StoreConnectionLease> TakeAsync(
         NpgsqlDataSource source, string? applicationName, NpgsqlConnection? lent, ILogger? logger, CancellationToken cancellationToken)

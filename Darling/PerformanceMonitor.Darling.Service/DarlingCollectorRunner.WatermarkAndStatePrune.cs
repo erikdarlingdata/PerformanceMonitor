@@ -155,7 +155,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         try
         {
             /* #13142: a repeat after a commit of unknown outcome merges the same range again, which changes nothing. Only a backfill slice
-               that retired part of it in between makes that part be walked again, which is better than losing the range. */
+               that retired part of it in between makes that part be walked and stored again, which is better than losing the range. */
             await OnStoreConnectionAsync(
                 lentConnection, connection => SaveQueryStoreBackfillHoleAsync(connection, serverId, databaseName, fromUtc, toUtc, cancellationToken), cancellationToken);
         }
