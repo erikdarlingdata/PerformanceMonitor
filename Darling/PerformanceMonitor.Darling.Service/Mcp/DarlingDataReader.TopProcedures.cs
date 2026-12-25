@@ -62,12 +62,8 @@ internal static partial class DarlingDataReader
         LIMIT $4
         """;
 
-    /// <summary>
-    /// #9147: pass 1 of <see cref="TopProceduresSql"/>, settled whole hours <c>[$7, $8)</c> from the interval-honest hourly rollup
-    /// (<c>$HOURLY$</c>, the successor alone: <see cref="PlanProceduresHourlyMid"/>), raw edges <c>($2, $7)</c> and <c>[$8, $3]</c>.
-    /// No <c>object_type</c> in the rollup: a winner holding two object types makes the caller read the raw statement.
-    /// </summary>
-    internal const string TopProceduresMidWinnersSql = $"""
+    /// <summary>The rows the mid route ranks: settled whole hours <c>[$7, $8)</c> from <c>$HOURLY$</c>, raw edges <c>($2, $7)</c> and <c>[$8, $3]</c>.</summary>
+    private const string TopProceduresMidPartsSql = $"""
         WITH parts AS (
             SELECT
                 database_name,
@@ -117,7 +113,16 @@ internal static partial class DarlingDataReader
             AND   ($6::text[] IS NULL OR database_name IS NULL OR database_name <> ALL($6))
             /*TAG:object:database_name,schema_name,object_name*/
             AND   {TimescaleSupport.IntervalHonestSourceFilter}
-        ),
+        )
+        """;
+
+    /// <summary>
+    /// #9147: pass 1 of <see cref="TopProceduresSql"/>, settled whole hours <c>[$7, $8)</c> from the interval-honest hourly rollup
+    /// (<c>$HOURLY$</c>, the successor alone: <see cref="PlanProceduresHourlyMid"/>), raw edges <c>($2, $7)</c> and <c>[$8, $3]</c>.
+    /// No <c>object_type</c> in the rollup: a winner holding two object types makes the caller read the raw statement.
+    /// </summary>
+    internal const string TopProceduresMidWinnersSql = $"""
+        {TopProceduresMidPartsSql},
         winners AS MATERIALIZED (
             SELECT
                 database_name AS win_database_name,
@@ -131,6 +136,34 @@ internal static partial class DarlingDataReader
             ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_schema_name, win_object_name
             LIMIT $4
         )
+        """;
+
+    /// <summary>
+    /// #13236: the mid route's answer for named procedures: the ranking sums themselves, without the wide pass over raw. It returns the columns
+    /// <see cref="TopProceduresKeyedAggregates"/> does. The parts know no object type, so a name with two of them is one row.
+    /// </summary>
+    internal const string TopProceduresMidKeyedSql = $"""
+        {TopProceduresMidPartsSql}
+        SELECT
+            database_name,
+            schema_name,
+            object_name,
+            NULL::text AS object_type,
+            CAST(SUM(execution_count_sum) AS bigint) AS total_executions,
+            CAST(SUM(worker_time_sum) AS bigint) AS total_cpu_us,
+            CAST(SUM(elapsed_time_sum) AS bigint) AS total_elapsed_us
+        FROM parts
+        GROUP BY database_name, schema_name, object_name
+        HAVING SUM(execution_count_sum) > 0 OR SUM(elapsed_time_sum) > 0
+        ORDER BY $RANK$ DESC NULLS LAST, SUM(worker_time_sum) DESC NULLS LAST, database_name, schema_name, object_name
+        LIMIT $4
+        """;
+
+    /// <summary>#13236: the figures of a read of named procedures, in place of <see cref="TopProceduresWideAggregates"/>.</summary>
+    private const string TopProceduresKeyedAggregates = """
+        CAST(SUM(delta_execution_count) AS bigint) AS total_executions,
+        CAST(SUM(delta_worker_time) AS bigint) AS total_cpu_us,
+        CAST(SUM(delta_elapsed_time) AS bigint) AS total_elapsed_us
         """;
 
     /// <summary>#9280: the wide row's aggregate columns after the four group keys, shared by the one-statement wide pass and the per-winner seek.</summary>
@@ -442,7 +475,8 @@ internal static partial class DarlingDataReader
 
     /// <summary>#5245: <see cref="GetTopProceduresByCpuRoutedAsync(NpgsqlDataSource,int,DateTime,DateTime,int,string,TopRanking,CancellationToken)"/>
     /// over a SET of databases. The list predicate is in the raw statement and in the hourly one (one pass each). #13236:
-    /// <paramref name="keys"/> keeps the ranking to those pairs of database and full name, and takes no part in the choice of the tier.</summary>
+    /// <paramref name="keys"/> keeps the ranking to those pairs of database and full name, and takes no part in the choice of the tier. Its rows
+    /// hold names, executions, CPU and elapsed time only.</summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<TopProceduresReadResult> GetTopProceduresByCpuRoutedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
@@ -518,8 +552,9 @@ internal static partial class DarlingDataReader
             return new TopProceduresReadResult(midRows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice) { ServedByHourlyMid = true };
         }
 
+        var rawSql = keys is null ? TopProceduresSql : TopProceduresSql.Replace(TopProceduresWideAggregates, TopProceduresKeyedAggregates, StringComparison.Ordinal);
         var rows = await ReadTopProcedureRowsAsync(
-            postgres, QueryTagReadJoin.Apply(TopKeyFilter.Mark(TopRankings.Apply(TopProceduresSql, ranking, hourly: false), keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags),
+            postgres, QueryTagReadJoin.Apply(TopKeyFilter.Mark(TopRankings.Apply(rawSql, ranking, hourly: false), keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags),
             serverId, startUtc, endUtc, top, databases, mid: null, clock, cancellationToken, keys: keys);
         return new TopProceduresReadResult(rows, RetentionTier.Raw, RawForced: rawForced, RetentionNotice: retentionNotice);
     }
@@ -542,7 +577,9 @@ internal static partial class DarlingDataReader
         try
         {
             clockRead = DarlingServerClockReader.ReadAsync(postgres, serverId, scope.Token);
-            probe = ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, scope.Token);
+            probe = keys is null
+                ? ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, scope.Token)
+                : Task.FromResult<(string, DateTime?)>((ApplyMid(TopProceduresMidKeyedSql, ranking, mid), null));
             await Task.WhenAll(clockRead, probe);
             var clock = await clockRead;
             var (chosenSql, seekFrom) = await probe;
@@ -594,8 +631,11 @@ internal static partial class DarlingDataReader
     /// <summary>#9147: the mid route's statement: <see cref="TopProceduresMidWinnersSql"/> over the mid's relation, then the raw
     /// wide pass matched on (database, schema, object), the key the rollup ranks. The query tag token is still in it.</summary>
     internal static string BuildProceduresMidSql(TopRanking ranking, HourlyMid mid, bool seek = false) =>
-        TopRankings.Apply(TopProceduresMidWinnersSql, ranking, hourly: true).Replace(HourlyMidRelationPlaceholder, mid.Relation, StringComparison.Ordinal)
+        ApplyMid(TopProceduresMidWinnersSql, ranking, mid)
         + "\n" + (seek ? TopProceduresMidSeekWideSql : TopProceduresWideSql.Replace(MidObjectTypeMatch, "", StringComparison.Ordinal));
+
+    private static string ApplyMid(string sql, TopRanking ranking, HourlyMid mid) =>
+        TopRankings.Apply(sql, ranking, hourly: true).Replace(HourlyMidRelationPlaceholder, mid.Relation, StringComparison.Ordinal);
 
     /// <summary>#9280: the mid route's statement for this store, and the boundary it binds at $9 (null for today's statement, which has no $9): the per-winner
     /// seek when <see cref="ProcedureStatsNameIndex"/> is present and valid, today's one-statement wide pass when it is not (a store whose
@@ -704,6 +744,21 @@ internal static partial class DarlingDataReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (keys is not null)
+            {
+                rows.Add(new TopProcedureRow(
+                    DatabaseName: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    SchemaName: reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    ObjectName: reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    ObjectType: "", SqlHandle: "", PlanHandle: "",
+                    TotalExecutions: reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                    TotalCpuUs: reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
+                    TotalElapsedUs: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+                    TotalLogicalReads: 0, TotalLogicalWrites: 0, TotalPhysicalReads: 0, TotalSpills: 0,
+                    MinCpuUs: 0, MaxCpuUs: 0, MinElapsedUs: 0, MaxElapsedUs: 0));
+                continue;
+            }
+
             rows.Add(new TopProcedureRow(
                 reader.IsDBNull(0) ? "" : reader.GetString(0),
                 reader.IsDBNull(1) ? "" : reader.GetString(1),

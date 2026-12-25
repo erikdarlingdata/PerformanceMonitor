@@ -219,9 +219,38 @@ public sealed class WebTopCompareBehaviourTests
         // Names too long for one request line: those that fit are measured, the rest keep the dash, and the line above the grid allows for both.
         var many = lists.GetProperty("manyKeys");
         var statuses = many.GetProperty("rows").EnumerateArray().Select(r => r[0].GetString()!).ToArray();
-        Assert.Contains("NEW", statuses);
-        Assert.Contains("Not in top 1 before", statuses);
-        Assert.Contains("could not be measured", many.GetProperty("note").GetString());
+        var asked = many.GetProperty("asked").EnumerateArray().Select(x => x.GetString()!).First(x => x.StartsWith("2026-10-20", System.StringComparison.Ordinal));
+        var measured = JsonDocument.Parse(asked[asked.IndexOf(' ')..]).RootElement.GetArrayLength();
+        Assert.InRange(measured, 1, 99);
+        Assert.Equal(measured, statuses.Count(s => s == "NEW"));
+        Assert.Equal(100 - measured, statuses.Count(s => s == "Not in top 1 before"));
+    }
+
+    /* #13236: 0xLate has a row in the second answer for the earlier window, 0xOnly has none. */
+    [Theory]
+    [InlineData("secondReachesLess", false)]
+    [InlineData("secondReachesMore", false)]
+    [InlineData("secondStartsLater", false)]
+    [InlineData("secondCut", true)]
+    public void ASecondAnswerForOtherHoursIsNotUsed_AndOneThatIsCutSpeaksOnlyForItsRows(string list, bool figures)
+    {
+        var late = DrawnRow(list, "0xLate");
+        Assert.Equal((figures ? "" : "Not in top 3 before", figures ? "10" : "—"), (late.Status, late.Figures[1]));
+        var only = DrawnRow(list, "0xOnly");
+        Assert.Equal(("Not in top 3 before", "—"), (only.Status, only.Figures[1]));
+        // The other window's second answer covers what its first did, and is used.
+        Assert.Equal("5", DrawnRow(list, "0xEarly").Figures[0]);
+    }
+
+    [Theory]
+    [InlineData("never", true, false)]
+    [InlineData("aborted", false, false)]
+    [InlineData("pickedOff", false, true)]
+    public void AGridStoppedDuringItsSecondReads_DrawsNoComparison(string stop, bool compared, bool plain)
+    {
+        var page = Run().GetProperty("lists").GetProperty("stopped").GetProperty(stop);
+        Assert.Equal(2, page.GetProperty("out").GetInt32());
+        Assert.Equal((compared, plain), (page.GetProperty("compared").GetBoolean(), page.GetProperty("plain").GetBoolean()));
     }
 
     /* #13200: the same executions in both windows, in two of the read's plain rows, one of them below the earlier list's cut. */

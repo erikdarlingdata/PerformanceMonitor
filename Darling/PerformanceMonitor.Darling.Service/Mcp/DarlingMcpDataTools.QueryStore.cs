@@ -169,7 +169,8 @@ public sealed partial class DarlingMcpDataTools
                    shared helper never reports a served start earlier than the one asked for. */
                 effectiveStart = RawWindowFloor.EffectiveStart(floor, requestedStart);
                 /* #4231: the shared helper's own boundary, not a bare 90-minute literal restated here. */
-                truncated = RawWindowFloor.IsTruncated(floor, requestedStart);
+                /* #13236: an answer to keys from a tier that holds nothing of the window measured none of it. */
+                truncated = RawWindowFloor.IsTruncated(floor, requestedStart) || (keys is not null && floor is null);
             }
 
             /* #6074: every empty answer below is also read against the database's newest query_store_health row: when Query

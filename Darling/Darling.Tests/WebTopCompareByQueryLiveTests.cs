@@ -80,7 +80,8 @@ public sealed class WebTopCompareByQueryLiveTests
 
     /// <summary>
     /// #13236: every second row of the whole list is asked for by its key, over the window end the first reply names. The answer is those rows with
-    /// the whole list's figures. A pair of a database and a name that ran in another database only has no row, and is no error alone.
+    /// the whole list's figures. A pair of a database and a name that ran in another database only has no row, and is no error alone. A procedure's
+    /// row names no figure the keyed read does not take, and a window the store holds nothing of is never said to be whole.
     /// </summary>
     internal static async Task AssertKeyedAsync(ScratchPostgres scratch, string read, string query, string label)
     {
@@ -114,11 +115,30 @@ public sealed class WebTopCompareByQueryLiveTests
             query = string.Join("&", query.Split('&').Where(p => !p.StartsWith("as_of=", StringComparison.Ordinal))) + "&as_of=" + Uri.EscapeDataString(end.GetString()!);
         }
 
+        var asked = query;
+        query = string.Join("&", query.Split('&').Where(p => !p.StartsWith("as_of=", StringComparison.Ordinal))) + "&as_of=2020-01-02T00:00:00Z";
+        var before = await AskAsync("&top=1000" + Keys(wanted.Select(r => (r.Database, r.Hash))));
+        Assert.Empty(before.Rows);
+        Assert.True(before.Root.GetProperty("window_truncated").GetBoolean(), label + ": nothing held");
+        query = asked;
+
         var (rows, root) = await AskAsync("&top=1000" + Keys(wanted.Select(r => (r.Database, r.Hash)).Concat(elsewhere)));
         AssertSame(label, wanted, rows);
+        Assert.Equal(Cpu(first).Where(c => wanted.Any(w => c.StartsWith(w.Database + "|" + w.Hash + "|", StringComparison.Ordinal))), Cpu(root));
+        if (procedures)
+        {
+            Assert.All(root.GetProperty("procedures").EnumerateArray(), r => Assert.Equal(
+                new[] { "avg_cpu_ms", "avg_elapsed_ms", "database_name", "execution_count", "full_name", "total_cpu_ms", "total_elapsed_ms" },
+                r.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)));
+        }
+
         Assert.True(namesItsEnd, label);
         Assert.False(root.GetProperty("truncated").GetBoolean(), label);
         Assert.Empty((await AskAsync("&top=1000" + Keys(elsewhere))).Rows);
+
+        string[] Cpu(JsonElement reply) => reply.GetProperty(procedures ? "procedures" : "queries").EnumerateArray()
+            .Select(r => $"{r.GetProperty("database_name").GetString()}|{r.GetProperty(procedures ? "full_name" : "query_hash").GetString()}|{r.GetProperty("avg_cpu_ms").GetDouble():F6}")
+            .Order(StringComparer.Ordinal).ToArray();
     }
 
     private static string Query(string server, int hours, DateTime end, params (string Name, string Value)[] more) =>

@@ -191,7 +191,16 @@ async function lists(tc, q) {
     r.measured = await draw("queries", nowList, beforeList, below);
     r.measuredProcedures = await draw("procedures", procs(nowList), procs(beforeList), (keys, asOf) => procs(below(keys, asOf)));
     r.measuredStore = await draw("querystore", store(nowList), store(beforeList), (keys, asOf) => store(below(keys, asOf)));
-    r.measuredInPart = await draw("queries", nowList, { ...beforeList, window_truncated: true }, below);
+    const partStart = "2026-10-20T00:00:00.0000000Z";
+    const inPart = { window_truncated: true, effective_start: partStart };
+    /* What the second read of the earlier window says of its reach, that of this window being whole. */
+    const reaching = (more) => (keys, asOf) => (asOf === nowEnd ? below(keys, asOf) : { ...below(keys, asOf), ...more });
+    r.measuredInPart = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching(inPart));
+    r.secondReachesLess = await draw("queries", nowList, beforeList, reaching(inPart));
+    r.secondReachesMore = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching({}));
+    r.secondStartsLater = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching({ ...inPart, effective_start: "2026-10-20T06:00:00.0000000Z" }));
+    r.secondCut = await draw("queries", nowList, beforeList, reaching({ truncated: true }));
+    r.stopped = await stopped(tc, nowList, beforeList, below);
     r.measureFailed = await draw("queries", nowList, beforeList, () => null);
     r.nothingCut = await draw("queries", { ...whole([slower, late, only]), window_end: nowEnd }, whole([both, early, other]), below);
     const long = "n".repeat(120);
@@ -204,6 +213,55 @@ async function lists(tc, q) {
   const order = tc.compareRows("queries", [only, slower, q("0xZero", "d", 0, 0, 0)], [both, q("0xZero", "d", 5, 1, 1), q("0xLeft", "d", 9, 9, 9)], { cut: 3 }, { cut: 3 });
   r.order = order.map((x) => x.query_text.slice(7) + ":" + x.status);
   return r;
+}
+
+/* #13236: a Compare grid whose second reads are out when its panel is aborted, or when the pick goes to Off. Each line is the page after they answer. */
+async function stopped(tc, nowList, beforeList, below) {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { rankedCard } = await load("pages", "server-tabs", "shared.js");
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const cmp = { server: "a", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  const run = async (stop) => {
+    const held = [];
+    globalThis.fetch = async (url) => {
+      const asked = new URL(String(url), "http://page").searchParams;
+      if (asked.has("keys")) await new Promise((go) => held.push(go));
+      const reply = asked.has("keys") ? below(JSON.parse(asked.get("keys")), asked.get("as_of")) : asked.has("as_of") ? beforeList : nowList;
+      return { status: 200, ok: true, text: async () => JSON.stringify(reply) };
+    };
+    const live = new FakeNode("main");
+    live.isRoot = true;
+    const panel = new AbortController();
+    setPanelSignal(panel.signal);
+    tc.comparePick.value = "yesterday";
+    mount(live, [rankedCard("queries", (ranking, picker) => el("div", { class: "panel card" }, [picker, el("p", { text: "plain grid" })]), cmp)]);
+    await turns(25);
+    const out = held.length;
+    stop(panel, live);
+    await turns(5);
+    held.forEach((go) => go());
+    await turns(25);
+    panel.abort();
+    setPanelSignal();
+    const text = live.textContent;
+    return { out, compared: text.includes("0xLate"), plain: text.includes("plain grid") };
+  };
+  try {
+    return {
+      never: await run(() => {}),
+      aborted: await run((panel) => panel.abort()),
+      pickedOff: await run((panel, live) => {
+        const pick = all(live).find((n) => n.attrs["aria-label"] === "Compare");
+        pick.value = "off";
+        pick.fire("change");
+      }),
+    };
+  } finally {
+    tc.comparePick.value = "off";
+  }
 }
 
 /* Three grids on one page: `near` (a ranked card) and `store` (a tag card under a slicer) are read again on every refresh, `far` (a ranked card)

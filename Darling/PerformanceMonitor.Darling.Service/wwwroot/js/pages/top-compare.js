@@ -26,7 +26,8 @@
  * its figures. One it does not hold shows 0, as a row missing from a list that was not cut does: the store holds no execution of it, as far
  * as the reply can tell (`window_truncated` looks at the window's start only, not at a gap inside). The Viewer and Lite measure every ranked
  * key over both windows too.
- * A row shows "—", never 0 and NEW (or GONE), when that second read failed or could not name it ("Not in top 100 before", or "now"), and
+ * A row shows "—", never 0 and NEW (or GONE), when that second read failed, could not name it or covered another part of the window than the
+ * first ("Not in top 100 before", or "now"), and
  * when the store holds only part of the window ("No full history before") (#13190).
  *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
@@ -293,6 +294,8 @@ async function measureKeys(kind, params, asOf, res, otherRes, signal) {
   if (!ids.length) return null;
   const answer = await readToolWithinKeptHistory(KINDS[kind].read, { ...base, keys: JSON.stringify([...groups.values()]) }, signal);
   if (answer.kind !== "data" || !answer.data || !Array.isArray(answer.data[KINDS[kind].rowsKey])) return null;
+  /* A read can change its source after a fault and then start later (or earlier) than the first one did: its figures and its zeros are for other hours. */
+  if (answer.data.window_truncated !== res.data.window_truncated || answer.data.effective_start !== res.data.effective_start) return null;
   /* A store on an older version answers its whole list: only the rows asked for are taken. */
   const asked = new Set(ids);
   const rows = rowsIn(kind, answer).filter((r) => asked.has(idOf(kind, r)));
