@@ -290,6 +290,10 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.pendingRefused = await pgPanel("activity", "get_pg_instance_events", refused, "Pending Maintenance");
   out.pendingNoNote = await pgPanel("activity", "get_pg_instance_events", { ...refused, pending_note: null }, "Pending Maintenance");
   const signal = [{ metric: "storage_free", value: 5000, unit: "bytes", metric_time: "2026-12-20T10:03:00Z", age_minutes: 2, source_id: "orders-db" }];
+  const changes = (cut) => pgPanel("changes", "get_database_config_changes", { server: "example-pg-01", changes: [], status_change_count: 1,
+    status_changes: [{ setting_name: "log_reuse_wait_desc" }], window_truncated: cut, truncation_note: cut ? "Data starts 2026-12-20T09:00:00Z." : null }, "Database Configuration Changes", SERVER_TABS);
+  out.dbChangesCut = await changes(true);
+  out.dbChangesWatched = await changes(false);
   const cloud = (reply, title) => pgPanel("changes", "get_instance_events", reply, title, SERVER_TABS);
   out.pgSignals = await pgPanel("activity", "get_pg_instance_events", { ...full, instance_signals: signal }, "Instance Signals");
   out.cloudMetrics = await cloud({ ...full, instance_signals: signal }, "Cloud Instance Metrics");

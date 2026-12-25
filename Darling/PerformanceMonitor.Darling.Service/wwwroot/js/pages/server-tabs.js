@@ -963,7 +963,9 @@ export const SERVER_TABS = [
         "changes",
         DB_CHANGE_COLUMNS,
         "",
-        "No database configuration changed in this window."
+        "No database configuration changed in this window.",
+        2, null, null, null, null, null, null, false, null, false,
+        { rowsApart: true }
       ),
       tablePanel(
         "Trace Flag Changes",

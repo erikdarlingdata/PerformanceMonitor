@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -174,19 +173,10 @@ public sealed class DarlingMcpConfigHistoryTools
                status_changes so the history is kept without calling it a configuration change. */
             var changes = allChanges.Where(c => ConfigChangeAttribution.IsAttributableDatabaseSetting(c.SettingName)).ToList();
             var statusChanges = allChanges.Where(c => !ConfigChangeAttribution.IsAttributableDatabaseSetting(c.SettingName)).ToList();
-            var statusRows = statusChanges.Select(c => new
-            {
-                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
-                database_name = c.DatabaseName,
-                setting_name = c.SettingName,
-                old_value = c.OldValue,
-                new_value = c.NewValue,
-                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
-            }).ToList();
-            if (changes.Count == 0)
+            if (allChanges.Count == 0)
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
-                var notCollected = statusRows.Count > 0 ? null : McpHelpers.WithDatabase(
+                var notCollected = McpHelpers.WithDatabase(
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken),
@@ -197,22 +187,12 @@ public sealed class DarlingMcpConfigHistoryTools
                 }
 
                 var emptyNotice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
-                var noChanges = McpHelpers.WithDatabase(
-                    NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, DatabaseScopeText(databases)),
-                    databases.Describe())!;
-                if (statusRows.Count > 0)
-                {
-                    /* #13270: no setting changed, so the answer is empty like the other change reads, and it keeps the status changes. */
-                    var withStatus = JsonNode.Parse(noChanges)!.AsObject();
-                    withStatus["status_change_count"] = statusRows.Count;
-                    withStatus["status_changes"] = JsonSerializer.SerializeToNode(statusRows, McpHelpers.JsonOptions);
-                    return withStatus.ToJsonString(McpHelpers.JsonOptions);
-                }
-
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
                    answer). Lite's twin. */
                 return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config",
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, noChanges, cancellationToken, windowStart), cancellationToken);
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
+                    NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, DatabaseScopeText(databases)),
+                    databases.Describe())!, cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
@@ -238,7 +218,15 @@ public sealed class DarlingMcpConfigHistoryTools
                 change_count = changes.Count,
                 changes = result,
                 status_change_count = statusChanges.Count,
-                status_changes = statusRows
+                status_changes = statusChanges.Select(c => new
+                {
+                    change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
+                    database_name = c.DatabaseName,
+                    setting_name = c.SettingName,
+                    old_value = c.OldValue,
+                    new_value = c.NewValue,
+                    previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
+                })
             }, McpHelpers.JsonOptions);
 
             /* A failed probe costs the notice, never the changes (see DarlingMcpWindowNotice.ReadAsync). */

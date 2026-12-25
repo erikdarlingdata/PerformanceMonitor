@@ -309,6 +309,16 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     }
 
     [Theory]
+    [InlineData("dbChangesCut", true)]
+    [InlineData("dbChangesWatched", false)]
+    public void NoSettingChange_BesideAStatusChange_IsOneStrip_AndNoAllClearOverACutRange(string name, bool saysWhereDataStarts)
+    {
+        var panel = Run().GetProperty(name);
+        Assert.Equal(1, panel.GetProperty("strips").GetInt32());
+        Assert.Equal(saysWhereDataStarts, panel.GetProperty("strip").GetString()!.Contains("watch-claim", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("pgSignals", "strip source")]
     [InlineData("cloudMetrics", "strip source")]
     [InlineData("cloudMetricsNone", "strip notice")]
