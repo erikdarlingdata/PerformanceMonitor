@@ -101,9 +101,34 @@ public sealed class PgLogsPageBehaviourTests
     [Fact]
     public void ASignInRowWithoutAClient_FiltersToTheLinesWithoutOne()
     {
-        var reads = Run("signIns").GetProperty("reads").EnumerateArray().Select(e => e.GetString()).ToArray();
+        var r = Run("signIns");
+        Assert.Contains(PerformanceMonitor.Darling.Storage.DarlingPgLogSummaryReader.NotRecorded, Str(r, "text"));
+        Assert.DoesNotContain("log line", Str(r, "text"));
+        var reads = r.GetProperty("reads").EnumerateArray().Select(e => e.GetString()).ToArray();
         Assert.NotEmpty(reads);
-        Assert.All(reads, r => Assert.Equal(PerformanceMonitor.Darling.Storage.PgLogFilters.NoClient, r));
+        Assert.All(reads, read => Assert.Equal(PerformanceMonitor.Darling.Storage.PgLogFilters.NoClient, read));
+    }
+
+    private static string?[] Strings(JsonElement r, string name) => r.GetProperty(name).EnumerateArray().Select(e => e.GetString()).ToArray();
+
+    [Fact]
+    public void AMissingDatabase_NeverBecomesAFilter()
+    {
+        var r = Run("missingDatabase");
+        Assert.Equal(new[] { "not recorded" }, Strings(r, "signIns"));
+        Assert.Equal(new[] { "not recorded" }, Strings(r, "tempFiles"));
+    }
+
+    [Fact]
+    public void TheChart_ShowsItsTimesAndItsHighestCountAsText()
+    {
+        var r = Run("scale");
+        Assert.Contains("3 events", Str(r, "highest"));
+        Assert.Equal(Strings(r, "expected"), Strings(r, "axis"));
+        Assert.Equal(Strings(r, "shortExpected"), Strings(r, "shortAxis"));
+        Assert.EndsWith("1 event", Str(r, "one"));
+        Assert.DoesNotContain("1 events", Str(r, "oneName"));
+        Assert.False(r.GetProperty("noEvents").GetBoolean());
     }
 
     [Fact]
@@ -111,7 +136,7 @@ public sealed class PgLogsPageBehaviourTests
     {
         var r = Run("lists");
         Assert.Equal(new[] { "<img src=x>" }, r.GetProperty("links").EnumerateArray().Select(e => e.GetString()).ToArray());
-        Assert.Contains("not in the log line", Str(r, "text"));
+        Assert.Contains(PerformanceMonitor.Darling.Storage.DarlingPgLogSummaryReader.NotRecorded, Str(r, "text"));
         Assert.Contains("2 of 34", Str(r, "text"));
         Assert.Equal(0, r.GetProperty("elements").GetInt32());
         Assert.False(r.GetProperty("users").GetBoolean());

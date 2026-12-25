@@ -71,6 +71,9 @@ public static class DarlingPgLogSummaryReader
         public bool SignInsNotCountable { get; init; }
     }
 
+    /// <summary>What every surface shows for a missing value (#13181). The line can lack it, or the row can be older than its column.</summary>
+    public const string NotRecorded = "not recorded";
+
     /// <summary>What every surface says when <see cref="Summary.SignInsNotCountable"/> is set.</summary>
     public const string SignInsNotCountableNote = "The log lines carry no error code, so failed sign-ins cannot be counted.";
 

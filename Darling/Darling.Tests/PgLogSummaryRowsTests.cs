@@ -103,8 +103,10 @@ public sealed class PgLogSummaryRowsTests
             locks: List(new Reader.LockWait(null, 1)),
             temps: List(new Reader.TempFile(null, 1, 1, s_at))));
 
-        Assert.All(rows, r => Assert.Contains(PgLogSummaryRows.NotInLine, r.Name, StringComparison.Ordinal));
+        Assert.All(rows, r => Assert.Contains(Reader.NotRecorded, r.Name, StringComparison.Ordinal));
+        Assert.All(rows, r => Assert.DoesNotContain("log line", r.Name, StringComparison.Ordinal));
         Assert.All(rows, r => Assert.Null(r.Filter));
+        Assert.Contains(Reader.NotRecorded, new PgLogFilterChoice(User: "bob", Database: "shop", Client: PgLogFilters.NoClient).Describe(), StringComparison.Ordinal);
     }
 
     [Fact]

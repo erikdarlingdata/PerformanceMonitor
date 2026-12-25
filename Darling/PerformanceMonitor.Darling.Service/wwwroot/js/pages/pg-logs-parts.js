@@ -9,12 +9,14 @@
 /* #12817: the body of the PostgreSQL log page, drawn from get_pg_log_summary and get_pg_log_events. It takes its reads and colors
    through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
 
-import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
+import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, axisTime, parseUtc } from "../util.js";
 import { PG_LOG_FILTERS, NO_CLIENT, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 import { logFamilyWord } from "../pg-grid-text.js";
 
 const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database", client: "Client" };
 const EVENT_LIMIT = 200;
+/* The text for a missing value, the same words as the reply's (#13181). Links go by the reply's flags, never by this text. */
+const NOT_RECORDED = "not recorded";
 
 const txt = (v) => (v == null || v === "" ? "—" : String(v));
 const when = (v) => (v ? localTime(v) : "—");
@@ -24,7 +26,7 @@ const node = (v) => document.createTextNode(String(v));
 const filterLink = (route, changes, label, name) =>
   el("a", { href: pgLogsHref({ ...route, ...changes }), "aria-label": name, title: name }, [String(label)]);
 
-const chipValue = (k, v) => (k === "family" ? logFamilyWord(v) : k === "client" && v === NO_CLIENT ? "not in the log line" : v);
+const chipValue = (k, v) => (k === "family" ? logFamilyWord(v) : k === "client" && v === NO_CLIENT ? NOT_RECORDED : v);
 
 /** The active filters, each with a remove link. The time step shows as one chip. */
 export function buildChips(route) {
@@ -34,6 +36,24 @@ export function buildChips(route) {
   if (route.from || route.to) chip("Time " + when(route.from) + " to " + when(route.to), { from: null, to: null });
   for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + chipValue(k, route[k]), { [k]: null });
   return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
+}
+
+const eventCount = (n) => fmtInt(n) + (n === 1 ? " event" : " events");
+
+/** The start, middle and end of the chart's window as text below the bars (#13181), in the charts' own time format. */
+function timeAxis(start, end) {
+  if (!start || !end) return null;
+  const from = start.getTime();
+  const span = end.getTime() - from;
+  const withDate = start.toDateString() !== end.toDateString();
+  /* A window under two minutes would repeat a minute, and one across a clock change an hour. */
+  const label = (t) => axisTime(new Date(t), withDate, span < 120000, start.getTimezoneOffset() !== end.getTimezoneOffset());
+  const cell = (t, align) => el("span", { style: "text-align:" + align, text: label(t) });
+  return el("div", { class: "muted", "data-part": "time-axis", style: "display:grid;grid-template-columns:1fr auto 1fr;gap:0.5rem;margin:0.25rem 0 0.5rem" }, [
+    cell(from, "left"),
+    cell(from + span / 2, "center"),
+    cell(from + span, "right"),
+  ]);
 }
 
 /** Events over time, one link per time step, stacked by family. A step's link narrows the page to it. */
@@ -50,7 +70,7 @@ export function buildChart(d, route, deps) {
     const start = parseUtc(b.time);
     const n = total(b);
     const counted = families.filter((f) => b.counts && b.counts[f]);
-    const name = localTime(b.time) + ", " + fmtInt(n) + " events" + (counted.length ? ": " + counted.map((f) => logFamilyWord(f) + " " + fmtInt(b.counts[f])).join(", ") : "");
+    const name = localTime(b.time) + ", " + eventCount(n) + (counted.length ? ": " + counted.map((f) => logFamilyWord(f) + " " + fmtInt(b.counts[f])).join(", ") : "");
     const stepEnd = start ? start.getTime() + stepMs : null;
     const to = start ? new Date(windowEnd ? Math.min(stepEnd, windowEnd.getTime()) : stepEnd).toISOString() : null;
     return el(
@@ -70,16 +90,16 @@ export function buildChart(d, route, deps) {
   );
   return el("section", { class: "card", "data-part": "chart" }, [
     el("h3", { class: "section-title", text: "Events Over Time" }),
+    el("div", { class: "muted", "data-part": "highest", text: "Highest bar: " + eventCount(top) }),
     el("div", { style: "display:flex;align-items:flex-end;gap:1px" }, bars),
+    timeAxis(parseUtc(d.window_start) || parseUtc(buckets[0].time), windowEnd),
     el("div", {}, key),
   ]);
 }
 
-/* A row's value links to its filter only when the log line carried it: the read has no filter for a missing value. */
+/* A row's value links to its filter only when it was recorded: the read has no filter for a missing value. */
 const linkCell = (route, changes, value, name, present) => (present ? filterLink(route, changes, value, name) : node(value));
-const NOT_IN_LINE = "not in the log line";
-const inLine = (v) => v != null && v !== NOT_IN_LINE;
-/* A sign-in row counts one client, or the lines without one. */
+/* A sign-in row counts one client, or the lines with none recorded. */
 const clientOf = (r) => r.client_address ?? NO_CLIENT;
 
 function listSpecs(d, route) {
@@ -87,7 +107,7 @@ function listSpecs(d, route) {
     key,
     title: label + "s",
     columns: [
-      { label, cell: (r) => linkCell(route, { [filter]: nameOf(r) }, nameOf(r), "Filter to " + filter + " " + nameOf(r), r.in_log_line) },
+      { label, cell: (r) => linkCell(route, { [filter]: nameOf(r) }, nameOf(r), "Filter to " + filter + " " + nameOf(r), r.recorded) },
       { label: "Events", cell: (r) => node(fmtInt(r.count)) },
       { label: "Errors", error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
     ],
@@ -98,7 +118,7 @@ function listSpecs(d, route) {
       title: "Errors",
       wide: true,
       columns: [
-        { label: "SQLSTATE", error: () => true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
+        { label: "SQLSTATE", error: () => true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.recorded) },
         { label: "Example", wrap: true, cell: (r) => node(txt(r.example_message)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
         { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
@@ -106,7 +126,7 @@ function listSpecs(d, route) {
       ],
     },
     named("applications", "application", "Application"),
-    named("users", "user", "User", (r) => r.user_name ?? NOT_IN_LINE),
+    named("users", "user", "User", (r) => r.user_name ?? NOT_RECORDED),
     named("databases", "database", "Database"),
     {
       key: "failed_sign_ins",
@@ -116,10 +136,10 @@ function listSpecs(d, route) {
         {
           label: "User",
           cell: (r) =>
-            linkCell(route, { user: r.user_name ?? route.user, database: inLine(r.database) ? r.database : route.database, client: clientOf(r) }, r.user_name ?? NOT_IN_LINE, "Filter to user " + r.user_name + " and this client", r.user_name != null),
+            linkCell(route, { user: r.user_name ?? route.user, database: r.database_recorded ? r.database : route.database, client: clientOf(r) }, r.user_name ?? NOT_RECORDED, "Filter to user " + r.user_name + " and this client", r.user_name != null),
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
-        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client_address ?? NOT_IN_LINE, r.client_address != null ? "Filter to client " + r.client_address : "Filter to lines without a client") },
+        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client_address ?? NOT_RECORDED, r.client_address != null ? "Filter to client " + r.client_address : "Filter to lines with no recorded client") },
         { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
@@ -137,7 +157,7 @@ function listSpecs(d, route) {
       title: "Temp Files by Statement",
       columns: [
         { label: "#", cell: (r) => node(r.statement) },
-        { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, inLine(r.database)) },
+        { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, r.database_recorded) },
         { label: "Files", cell: (r) => node(fmtInt(r.count)) },
         { label: "Size", cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
       ],

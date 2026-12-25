@@ -94,7 +94,12 @@ public sealed class PgLogSummaryLiveTests
             using var doc = JsonDocument.Parse(json);
             Assert.Equal(2, doc.RootElement.GetProperty("other_groups_not_shown").GetProperty("users").GetInt32());
             var named = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct);
-            Assert.Contains("\"not in the log line\"", named, StringComparison.Ordinal);
+            using var namedDoc = JsonDocument.Parse(named);
+            var application = namedDoc.RootElement.GetProperty("applications").EnumerateArray().Single(a => !a.GetProperty("recorded").GetBoolean());
+            Assert.Equal(DarlingPgLogSummaryReader.NotRecorded, application.GetProperty("name").GetString());
+            Assert.All(namedDoc.RootElement.GetProperty("failed_sign_ins").EnumerateArray(), s => Assert.True(s.GetProperty("database_recorded").GetBoolean()));
+            Assert.DoesNotContain("in the log line", named, StringComparison.Ordinal);
+            Assert.DoesNotContain("in_log_line", named, StringComparison.Ordinal);
             bodySucceeded = true;
         }
         finally

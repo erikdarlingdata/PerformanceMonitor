@@ -27,7 +27,7 @@ internal sealed record PgLogFilterChoice(
         { Family: "temp_file" } => "temp files",
         { SqlState: not null } => $"SQLSTATE {SqlState}",
         { Application: not null } => $"application {Application}",
-        { User: not null, Database: not null, Client: PgLogFilters.NoClient } => $"user {User} on database {Database}, no client address",
+        { User: not null, Database: not null, Client: PgLogFilters.NoClient } => $"user {User} on database {Database}, client {DarlingPgLogSummaryReader.NotRecorded}",
         { User: not null, Database: not null, Client: not null } => $"user {User} on database {Database} from {Client}",
         { User: not null, Database: not null } => $"user {User} on database {Database}",
         { User: not null } => $"user {User}",
@@ -53,7 +53,6 @@ internal sealed class PgLogLatestRead
 internal static class PgLogSummaryRows
 {
     internal const int GroupRows = 5;
-    internal const string NotInLine = "not in the log line";
     private static readonly TimeSpan s_longestRead = TimeSpan.FromHours(168);
 
     /// <summary>The summary read takes 168 hours at most, so a longer range reads its newest 7 days.</summary>
@@ -75,8 +74,8 @@ internal static class PgLogSummaryRows
         Add(rows, "Error", summary.Errors, e =>
         {
             var message = e.ExampleMessage.Split('\n', 2)[0].TrimEnd('\r');
-            var name = $"{e.SqlState ?? NotInLine}: {message}";
-            return new PgLogSummaryRow("Error", name, $"{e.SqlState ?? NotInLine}: {e.ExampleMessage}", e.Count, null, e.Last,
+            var name = $"{e.SqlState ?? DarlingPgLogSummaryReader.NotRecorded}: {message}";
+            return new PgLogSummaryRow("Error", name, $"{e.SqlState ?? DarlingPgLogSummaryReader.NotRecorded}: {e.ExampleMessage}", e.Count, null, e.Last,
                 e.SqlState is null ? null : new PgLogFilterChoice(SqlState: e.SqlState));
         });
         Add(rows, "Application", summary.Applications,
@@ -85,7 +84,7 @@ internal static class PgLogSummaryRows
         Add(rows, "Database", summary.Databases, n => Named("Database", n, v => new PgLogFilterChoice(Database: v)));
         Add(rows, "Failed sign-in", summary.FailedSignIns, s =>
         {
-            var name = s.User is null && s.Database is null ? NotInLine : $"{s.User ?? NotInLine} on {s.Database ?? NotInLine}";
+            var name = s.User is null && s.Database is null ? DarlingPgLogSummaryReader.NotRecorded : $"{s.User ?? DarlingPgLogSummaryReader.NotRecorded} on {s.Database ?? DarlingPgLogSummaryReader.NotRecorded}";
             name = s.Client is null ? name : $"{name} from {s.Client}";
             return new PgLogSummaryRow("Failed sign-in", name, name, s.Count, null, s.Last,
                 s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client ?? PgLogFilters.NoClient));
@@ -96,11 +95,11 @@ internal static class PgLogSummaryRows
                 DarlingPgLogSummaryReader.SignInsNotCountableNote, null, null, null, null));
         }
 
-        Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Relation ?? NotInLine, l.Relation, l.Count,
+        Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Relation ?? DarlingPgLogSummaryReader.NotRecorded, l.Relation, l.Count,
             null, null, l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
         Add(rows, "Temp files", summary.TempFiles, t =>
         {
-            var name = $"Statement in {t.Database ?? NotInLine}, {PgDisplay.Bytes(t.Bytes)}";
+            var name = $"Statement in {t.Database ?? DarlingPgLogSummaryReader.NotRecorded}, {PgDisplay.Bytes(t.Bytes)}";
             return new PgLogSummaryRow("Temp files", name, name, t.Count, null, t.Last,
                 t.Database is null ? null : new PgLogFilterChoice(Family: "temp_file"));
         });
@@ -110,7 +109,7 @@ internal static class PgLogSummaryRows
 
     private static PgLogSummaryRow Named(
         string group, DarlingPgLogSummaryReader.Named named, Func<string, PgLogFilterChoice> filter) =>
-        new(group, named.Name ?? NotInLine, named.Name, named.Count, named.Errors == 0 ? null : named.Errors, null,
+        new(group, named.Name ?? DarlingPgLogSummaryReader.NotRecorded, named.Name, named.Count, named.Errors == 0 ? null : named.Errors, null,
             named.Name is null ? null : filter(named.Name));
 
     /// <summary>A cut list gives its last of <see cref="GroupRows"/> rows to the count of the groups not shown.</summary>
