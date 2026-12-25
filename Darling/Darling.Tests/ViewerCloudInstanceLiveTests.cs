@@ -94,6 +94,10 @@ public sealed class ViewerCloudInstanceLiveTests
                 await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE collect.server_config CASCADE");
                 await Assert.ThrowsAnyAsync<Exception>(() => LoadAsync(tab, "LoadConfigChangesAsync", [null]));
                 Assert.Single(Items<PgDisplay.InstanceEventRow>(tab, "CloudEventsGrid"));
+
+                server.IsCloudSql = false;
+                await LoadAsync(tab, "LoadCloudInstanceAsync", [DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, null]);
+                Assert.Equal(Visibility.Collapsed, ((TabItem)tab.FindName("CloudInstanceTab")).Visibility);
             }
             finally
             {

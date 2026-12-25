@@ -224,6 +224,8 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "PgConnectionsGrid", "PeakTime", Name(typeof(PgDisplay.ConnectionRow)), "PeakTimeUtc" },
         { "ViewerServerTab.xaml", "PgInstanceEventsGrid", "EventTime", Name(typeof(PgDisplay.InstanceEventRow)), "EventTimeUtc" },
         { "ViewerServerTab.xaml", "PgInstanceSignalsGrid", "MetricTime", Name(typeof(PgDisplay.InstanceSignalRow)), "MetricTimeUtc" },
+        { "ViewerServerTab.xaml", "CloudEventsGrid", "EventTime", Name(typeof(PgDisplay.InstanceEventRow)), "EventTimeUtc" },
+        { "ViewerServerTab.xaml", "CloudSignalsGrid", "MetricTime", Name(typeof(PgDisplay.InstanceSignalRow)), "MetricTimeUtc" },
         { "FinOpsTab.xaml", "FinOpsObjectIndexDetailGrid", "CollectionTime", Name(typeof(IndexUsageRow)), "CollectionTimeUtc" },
         { "FinOpsTab.xaml", "FinOpsIndexAnalysisRollupGrid", "CollectionTime", Name(typeof(IndexCleanupRollupRow)), "CollectionTimeUtc" },
         { "FinOpsTab.xaml", "FinOpsIndexAnalysisDetailGrid", "CollectionTime", Name(typeof(IndexCleanupRecommendationRow)), "CollectionTimeUtc" },

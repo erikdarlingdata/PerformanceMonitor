@@ -984,7 +984,7 @@ public partial class ViewerServerTab
                 $"No {(events ? "events" : "signals")}: this server's Google resource name is not set.",
                 (events
                     ? "Its restarts, failovers and changes are not read from the Google Cloud operations list. "
-                    : "Its storage, I/O and connection figures are not read from Google Cloud Monitoring. ")
+                    : $"Its storage, I/O and {(server.IsCloudSql ? "memory" : "connection")} figures are not read from Google Cloud Monitoring. ")
                 + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
 
     /// <summary>The empty Instance Cluster note of a Google server with no resource name stored. Null for any other server.</summary>
