@@ -85,7 +85,6 @@ public sealed class StoreGrowthAlertLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
         foreach (var (name, kind, times, sizes) in rows)
         {
             await using var insert = new NpgsqlCommand(
@@ -379,10 +378,9 @@ public sealed class StoreGrowthAlertLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await new StoreConfigProvider(dataSource).SeedIfEmptyAsync(new DarlingConfig(), ct);

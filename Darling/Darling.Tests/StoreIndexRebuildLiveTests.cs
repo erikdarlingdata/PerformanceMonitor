@@ -50,7 +50,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
 
             var sizeBefore = await SizeAsync(connection, ct);
@@ -91,7 +90,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
 
             var sizeBefore = await SizeAsync(connection, ct);
@@ -131,7 +129,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
             var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
 
@@ -171,7 +168,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await ExecAsync(connection,
                 $"INSERT INTO {Table} (server_id, bucket, database_name, query_hash, host_object_name) VALUES (1, '2026-11-01 10:00', 'a', '0x1', NULL), (1, '2026-11-01 11:00', 'a', '0x2', NULL)", ct);
 
@@ -219,7 +215,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             var qualifiedTable = "collect." + table;
             var qualifiedIndex = "collect." + index;
             await ExecAsync(connection, SeedSql(table), ct);
@@ -265,7 +260,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
             await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccnew", ct);
             var sizeBefore = await SizeAsync(connection, ct);
@@ -306,7 +300,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await MakeTwoBloatedDayLeavesAsync(connection, 200000, 200000, ct);
             var leaves = await LeafIndexesAsync(connection, ct);
             Assert.Equal(2, leaves.Count);
@@ -351,7 +344,7 @@ public sealed class StoreIndexRebuildLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var holder = new NpgsqlConnection(scratch.ConnectionString);
@@ -362,7 +355,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             /* The first day holds more rows, so its leaf has the larger estimate and is rebuilt first. */
             await MakeTwoBloatedDayLeavesAsync(connection, 200000, 100000, ct);
             Assert.Equal(2, (await LeafIndexesAsync(connection, ct)).Count);
@@ -427,7 +419,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
             var size = await SizeAsync(connection, ct);
             var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
@@ -473,7 +464,6 @@ public sealed class StoreIndexRebuildLiveTests
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
             await BloatTheIndexAsync(connection, ct);
             var size = await SizeAsync(connection, ct);
             Assert.True(size > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {size} bytes");

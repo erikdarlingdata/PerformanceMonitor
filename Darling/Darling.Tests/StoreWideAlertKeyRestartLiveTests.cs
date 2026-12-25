@@ -90,7 +90,6 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     {
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(Ct);
-        await PgMigrations.MigrateAsync(connection, Ct);
         return connection;
     }
 
@@ -98,7 +97,7 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     public async Task AStandingJobOverCadence_AfterARestart_WritesNoRow_AndASecondJobStillFires()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = await OpenAsync(scratch);
         var bodySucceeded = false;
         try
@@ -136,7 +135,7 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     public async Task AJobStuckBeforeARestart_IsNotReArmedOrAnnouncedAgain_AndAJobThatClearedWhileDownIsAnnouncedWhenItSticksAgain()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = await OpenAsync(scratch);
         var bodySucceeded = false;
         try
@@ -200,7 +199,7 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     public async Task AJobReArmedBeforeARestart_AndStillStuckAfterIt_SendsItsReHungPageOnce_AndIsThenSeededEscalated()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = await OpenAsync(scratch);
         var bodySucceeded = false;
         try
@@ -248,7 +247,7 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     public async Task AJobStuckHealthyAndStuckAcrossTwoRestarts_IsReArmedAndAnnouncedAsANewEpisode()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = await OpenAsync(scratch);
         var bodySucceeded = false;
         try
@@ -293,7 +292,7 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     public async Task APlanContentAlert_AndAToastSlackAlert_AreReadBackAsOpen_AfterARestart()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the live open-alert read test (it mints its own scratch database).");
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = await OpenAsync(scratch);
         var bodySucceeded = false;
         try
@@ -338,7 +337,6 @@ public sealed class StoreWideAlertKeyRestartLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(Ct);
-        await PgMigrations.MigrateAsync(connection, Ct);
         var bodySucceeded = false;
         try
         {

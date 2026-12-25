@@ -190,7 +190,7 @@ public sealed class ProposalWebRouteLiveTests(ScramTlsCluster target) : IClassFi
         var remediation = "pmw_rem_" + tag;
         var secret = "Aa1" + Guid.NewGuid().ToString("N");
         var envName = "PM_PGW_" + tag;
-        await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct);
         var bodySucceeded = false;
         Ctx? ctx = null;
         await using var admin = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
@@ -205,7 +205,6 @@ public sealed class ProposalWebRouteLiveTests(ScramTlsCluster target) : IClassFi
 
             await using var store = PostgresTlsChainPolicy.CreateConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(store, ct);
             await ExecAsync(store,
                 "INSERT INTO config.config_monitored_servers (server_id, name, host, port, encrypt_mode, trust_server_certificate, remediation_username, remediation_encrypted_password) "
                 + $"VALUES (7, 'pg-7', '127.0.0.1', {target.Port}, 'Optional', TRUE,'{remediation}', 'env:{envName}')", ct);

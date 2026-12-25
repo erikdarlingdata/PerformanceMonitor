@@ -212,7 +212,7 @@ public sealed partial class PlanForceToolLiveTests
     }
 
     /// <param name="approval">The routes' <c>action_approval</c>: off by default, so an action runs; a test of the approval path passes <c>required</c> (#7109).</param>
-    /// <param name="storeOnly">A test whose tool refuses before it reaches the monitored server needs only the store: no SQL Server database is made, and the server row's host is a closed local port.</param>
+    /// <param name="storeOnly">A test whose tool refuses before it reaches the monitored server needs only the store: no SQL Server database is made, and the server row's host refuses every login at once (<see cref="FastFailingSqlServer"/>).</param>
     private static async Task RunAsync(Without without, Func<Ctx, Task> body, bool storeOnly = false, string approval = "off")
     {
         Assert.SkipWhen(string.IsNullOrEmpty(StoreConnectionString), "Set DARLING_TEST_PG to run the plan force tool live tests.");
@@ -229,13 +229,12 @@ public sealed partial class PlanForceToolLiveTests
                 await sql.CreateAsync(ct);
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
 
             var slot = without == Without.CredentialSlot ? "NULL" : "'env:" + sql.EnvName + "'";
             var user = without == Without.CredentialSlot ? "NULL" : $"'{sql.Login}'";
             await PgExecAsync(connection,
                 "INSERT INTO config.config_monitored_servers (server_id, name, host, encrypt_mode, trust_server_certificate, remediation_username, remediation_encrypted_password) "
-                + $"VALUES (7, 'srv-7', '{(storeOnly ? "127.0.0.1,1" : SqlHost)}', 'Optional', TRUE, {user}, {slot}), (8, 'srv-8', 'pg-host', 'Optional', TRUE, NULL, NULL)", ct);
+                + $"VALUES (7, 'srv-7', '{(storeOnly ? FastFailingSqlServer.Host : SqlHost)}', 'Optional', TRUE, {user}, {slot}), (8, 'srv-8', 'pg-host', 'Optional', TRUE, NULL, NULL)", ct);
             await PgExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, engine_kind, created_date, modified_date) "
                 + "VALUES (7, 'srv-7', 'srv-7', TRUE, 16, 'sqlserver', now(), now()), (8, 'srv-8', 'srv-8', TRUE, NULL, 'postgres', now(), now())", ct);
             await PgExecAsync(connection, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
