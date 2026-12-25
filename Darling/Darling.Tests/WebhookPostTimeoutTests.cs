@@ -183,7 +183,7 @@ public sealed class WebhookPostTimeoutTests
         Assert.Equal(AlertChannelOutcome.Failed, result.ChannelOutcomes![NotificationRouter.GenericChannel]);
         Assert.Contains("timed out", result.SendError, StringComparison.Ordinal);
         Assert.True(
-            stopwatch.Elapsed < WebhookAlertService.WebhookPostTimeout + TimeSpan.FromSeconds(15),
+            stopwatch.Elapsed < WebhookAlertService.WebhookPostTimeout,
             $"the fan-out took {stopwatch.Elapsed}");
     }
 
