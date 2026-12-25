@@ -114,6 +114,7 @@ const scenarios = {
     const oneBar = chart(range("2026-12-19T02:00:00Z", 1, 1));
     out.oneAxis = axisOf(oneBar);
     out.oneExpected = [at("2026-12-19T02:00:00Z", true), "", at("2026-12-19T02:00:01Z", true)];
+    out.lateAxis = axisOf(chart(range("2026-12-19T02:00:00.700Z", 1, 1)));
     out.one = part(oneBar, "highest").textContent;
     out.oneName = links(oneBar)[0].attrs["aria-label"];
     out.noEvents = !!chart({ buckets: [{ time: "2026-12-19T02:00:00Z", counts: {} }] });

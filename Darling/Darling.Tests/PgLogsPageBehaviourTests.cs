@@ -129,6 +129,7 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Equal(Strings(r, "shortExpected"), Strings(r, "shortAxis"));
         Assert.Equal(Strings(r, "dayExpected"), Strings(r, "dayAxis"));
         Assert.Equal(Strings(r, "oneExpected"), Strings(r, "oneAxis"));
+        Assert.Equal(Strings(r, "oneExpected"), Strings(r, "lateAxis"));
         Assert.EndsWith("1 event", Str(r, "one"));
         Assert.DoesNotContain("1 events", Str(r, "oneName"));
         Assert.False(r.GetProperty("noEvents").GetBoolean());

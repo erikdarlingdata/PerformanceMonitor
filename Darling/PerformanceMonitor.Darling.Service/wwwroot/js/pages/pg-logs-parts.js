@@ -48,13 +48,13 @@ function timeAxis(start, end) {
   const withDate = start.toDateString() !== end.toDateString();
   /* A window under two minutes would repeat a minute, and one across a clock change an hour. */
   const label = (t) => axisTime(new Date(t), withDate, span < 120000, start.getTimezoneOffset() !== end.getTimezoneOffset());
-  /* A window of a second or two can give two places the same label, which then shows once. */
-  const labels = [from, from + span / 2, from + span].map(label);
-  const cell = (i, align) => el("span", { style: "text-align:" + align, text: labels.indexOf(labels[i]) === i ? labels[i] : "" });
+  /* A window of a second or two can give two places the same label: the middle gives way first. */
+  const [first, middle, last] = [from, from + span / 2, from + span].map(label);
+  const cell = (text, align) => el("span", { style: "text-align:" + align, text });
   return el("div", { class: "muted", "data-part": "time-axis", style: "display:grid;grid-template-columns:1fr auto 1fr;gap:0.5rem;margin:0.25rem 0 0.5rem" }, [
-    cell(0, "left"),
-    cell(1, "center"),
-    cell(2, "right"),
+    cell(first, "left"),
+    cell(middle === first || middle === last ? "" : middle, "center"),
+    cell(last === first ? "" : last, "right"),
   ]);
 }
 
