@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 /* A scenario may carry one argument after a colon: "offeredRanges:168" is the offeredRanges scenario at 168 hours. */
@@ -247,10 +248,10 @@ const PICKER_ROWS = {
   get_top_queries_by_cpu: { queries: [{ query_hash: "0x1", database_name: "db1", query_text: "select 1" }] },
 };
 
-/* Let every read and every retry settle (each one is a few promise hops). A timer turn lasts about 15 ms on
-   Windows, so a scenario that settles once per tab turns the event loop with setImmediate instead. */
+/* Let every read and every retry settle (each one is a few promise hops). A scenario that settles once per
+   tab turns the event loop with setImmediate alone, which waits for no timer. */
 const settle = async () => {
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
 };
 const settleFast = async () => {
   for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r));

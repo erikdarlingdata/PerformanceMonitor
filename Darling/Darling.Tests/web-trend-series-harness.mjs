@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -110,7 +111,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const draw = async (tabId) => {
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === tabId);
   const root = new FakeNode("main");

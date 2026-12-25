@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -135,7 +136,7 @@ async function buildPanels(deadlocks, reports, bprExtra = {}, bprAnswer = null) 
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "blocking");
   const root = new FakeNode("main");
   modules.util.mount(root, tab.build("SRV1", { hours: 24, label: "last 24 hours" }).filter((n) => n && typeof n === "object"));
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   /* A time strip can carry the same heading as a grid below it. */
   const isStrip = (n) => all(n, "div").some((d) => (d.attrs.class || d.className || "").split(" ").includes("slicer-panel"));
   const find = (title) => root.children.find((n) => n.textContent.startsWith(title) && !isStrip(n)) || null;
@@ -192,7 +193,7 @@ if (scenario === "save") {
   out.loadButtons = load.length;
   const before = fetches.length;
   await load[0].listeners.click[0]();
-  for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(50);
   const fetched = fetches.slice(before).filter((f) => f.includes("get_blocked_process_xml"));
   out.loadFetches = fetched.length;
   out.loadUrl = fetched[0] || "";

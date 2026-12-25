@@ -8,6 +8,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { alertValueText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/util.js";
 import { withEmptyText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/pages/pg-index-candidates.js";
+import { turns } from "./harness-wait.mjs";
 
 const [viewsPath, scenario] = process.argv.slice(-2);
 
@@ -153,7 +154,7 @@ await context.renderNotebookDoc(main, {
   ...chosen.opts,
 });
 // Let the limiter's queued slots run (each grant is a promise hop).
-for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+await turns(20);
 
 const strips = (cls) => {
   const found = [];

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -146,7 +147,7 @@ async function buildPanel(body) {
   const nodes = tab.build("SRV1", { hours: 24, label: "last 24 hours" }).filter((n) => n && typeof n === "object");
   const root = new FakeNode("main");
   modules.util.mount(root, nodes);
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   const panel = root.children.find((n) => n.textContent.startsWith("Deadlock Graphs")) || null;
   return panel;
 }
@@ -189,7 +190,7 @@ if (scenario === "closed") {
   answer = (url) => (tool(url) === "get_deadlock_detail" ? data(bodies.two) : data({}));
   const root = new FakeNode("main");
   modules.util.mount(root, tab.build("SRV2", { hours: 24, label: "x" }).filter((n) => n && typeof n === "object"));
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
   out.otherServerOpen = state(root.children.find((n) => n.textContent.startsWith("Deadlock Graphs"))).open;
 } else if (scenario === "noprocesses") {
   const panel = await buildPanel(bodies.noprocesses);

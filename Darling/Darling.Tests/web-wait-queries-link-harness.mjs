@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -146,7 +147,7 @@ const all = (node, pred, found = []) => {
   return found;
 };
 const settle = async () => {
-  for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(60);
 };
 const ctx = { hours: 24, label: "last 24 hours" };
 const MIN = 60000;

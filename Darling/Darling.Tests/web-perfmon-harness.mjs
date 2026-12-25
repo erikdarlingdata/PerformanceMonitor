@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -235,7 +236,7 @@ if (!chosen) throw new Error("unknown scenario " + scenario);
 const root = new FakeNode("main");
 modules.util.mount(root, chosen());
 // Let both reads settle (each one is a few promise hops).
-for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+await turns(200);
 
 const all = (node, tag, found = []) => {
   if (!node || typeof node !== "object") return found;
