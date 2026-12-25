@@ -76,7 +76,8 @@
              default-port target added here derives the SAME identity as one onboarded over MCP with port
              omitted. TLS reuses the shared Encryption + Trust controls below — the note says how the
              service maps them onto sslmode, so the operator is not left guessing at SQL Server vocabulary. -->
-        <StackPanel Grid.Row="7" x:Name="PostgresOptionsPanel" Visibility="Collapsed" Margin="0,0,0,12">
+        <StackPanel Grid.Row="7" Margin="0,0,0,12">
+        <StackPanel x:Name="PostgresOptionsPanel" Visibility="Collapsed" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                 <TextBlock Text="Port:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="PortBox" Width="100" TextAlignment="Right"
@@ -113,19 +114,20 @@
             </StackPanel>
             <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
 
-            <!-- #13213: the Google resource name of a Cloud SQL or AlloyDB instance. Clearing the box on an edit clears the stored name. -->
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-                <TextBlock Text="Google resource:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <TextBox x:Name="GoogleResourceNameBox" Width="360" AutomationProperties.Name="Google resource name"
-                         ToolTip="Optional. The Google resource name of the instance. Cloud SQL: projects/{project}/instances/{instance}. AlloyDB: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. The service reads Google Cloud Monitoring only if the project is listed in googleCloud.allowedProjects in darling.json, or a server in darling.json names it. Blank means none."/>
-            </StackPanel>
-            <TextBlock x:Name="GoogleResourceNameNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
-
             <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                 <TextBlock Text="Patroni addresses:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="PatroniUrlsBox" Width="360"
                          ToolTip="Optional. Patroni REST addresses such as https://pg1:8008, separated by commas. Blank means none."/>
             </StackPanel>
+        </StackPanel>
+
+        <!-- #13213, #13241: the Google resource name of a Cloud SQL or AlloyDB instance, for both engines. Clearing the box on an edit clears the stored name. -->
+        <DockPanel Margin="0,0,0,4">
+            <TextBlock DockPanel.Dock="Left" Text="Google resource:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <TextBox x:Name="GoogleResourceNameBox" AutomationProperties.Name="Google resource name"
+                     ToolTip="Optional. The Google resource name of the instance. Cloud SQL: projects/{project}/instances/{instance}, the only form a SQL Server takes. AlloyDB, PostgreSQL only: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. The service reads Google Cloud Monitoring only if the project is listed in googleCloud.allowedProjects in darling.json, or a server in darling.json names it. Blank means none."/>
+        </DockPanel>
+        <TextBlock x:Name="GoogleResourceNameNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
         </StackPanel>
 
         <!-- Authentication. The credential source is either inline per-server auth or a shared credential

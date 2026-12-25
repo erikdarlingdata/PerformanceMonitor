@@ -2044,6 +2044,10 @@ LIMIT 1";
            the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
         ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
         ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
+        /* #13241: a SQL Server on Google Cloud SQL, through the same readers into its own tables. */
+        ["instance_cloud_metrics"] = (r, s, ct) => r.IngestInstanceCloudMetricsAsync(s, ct),
+        ["instance_cloud_events"] = (r, s, ct) => r.IngestInstanceCloudEventsAsync(s, ct),
+        ["instance_cloud_state"] = (r, s, ct) => r.IngestInstanceCloudStateAsync(s, ct),
         ["pg_patroni_cluster"] = (r, s, ct) => r.IngestPgPatroniClusterAsync(s, ct),
         ["pg_patroni_history"] = (r, s, ct) => r.IngestPgPatroniHistoryAsync(s, ct),
         ["pg_pgbouncer_pools"] = (r, s, ct) => r.IngestPgPgBouncerPoolsAsync(s, ct),

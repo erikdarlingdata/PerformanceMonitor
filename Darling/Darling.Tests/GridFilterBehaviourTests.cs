@@ -228,6 +228,23 @@ public sealed class GridFilterBehaviourTests
         Assert.Equal(new[] { "beta" }, Arr(r, "ends"));
     }
 
+    /* #13252: a statement cell is matched on its whole text once, on one line, and Equals takes a statement with commas. */
+    [Fact]
+    public void AStatementCell_IsMatchedOnItsWholeText_Once()
+    {
+        var r = Run("statements");
+        Assert.Equal(new[] { "short" }, Arr(r, "eqShort"));
+        Assert.Equal(new[] { "long" }, Arr(r, "eqLong"));
+        Assert.Equal(new[] { "long" }, Arr(r, "eqLongOneLine"));
+        Assert.Equal(new[] { "short", "other" }, Arr(r, "eqList"));
+        Assert.Equal(new[] { "long", "other" }, Arr(r, "neShort"));
+        Assert.Equal(new[] { "short", "other" }, Arr(r, "neLong"));
+        Assert.Equal(new[] { "long" }, Arr(r, "tail"));
+        Assert.Equal(new[] { "long" }, Arr(r, "acrossLines"));
+        Assert.Empty(Arr(r, "acrossJoin"));
+        Assert.Equal(new[] { "short" }, Arr(r, "endsShort"));
+    }
+
     [Fact]
     public void Contains_TakesCommaAlternatives_LikeTheDesktop()
     {

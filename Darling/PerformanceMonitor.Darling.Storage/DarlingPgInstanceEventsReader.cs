@@ -149,19 +149,31 @@ public static class DarlingPgInstanceEventsReader
         LIMIT 500
         """;
 
+    /// <summary>The same four statements over the <c>instance_cloud</c> tables of a SQL Server target (#13241), which have the same columns.</summary>
+    public static readonly string SqlServerEventsSql = EventsSql.Replace("pg_instance_events", "instance_cloud_events", StringComparison.Ordinal);
+
+    /// <inheritdoc cref="SqlServerEventsSql"/>
+    public static readonly string SqlServerSignalsSql = SignalsSql.Replace("pg_instance_metrics", "instance_cloud_metrics", StringComparison.Ordinal);
+
+    /// <inheritdoc cref="SqlServerEventsSql"/>
+    public static readonly string SqlServerClusterSql = ClusterSql.Replace("pg_instance_cluster", "instance_cloud_state", StringComparison.Ordinal);
+
+    /// <inheritdoc cref="SqlServerEventsSql"/>
+    public static readonly string SqlServerClusterRunSql = ClusterRunSql.Replace("pg_instance_cluster", "instance_cloud_state", StringComparison.Ordinal);
+
     /// <summary>The newest cluster snapshot in the window, or null when none was stored in it.</summary>
     public static async Task<PgInstanceClusterSnapshot?> GetClusterAsync(
         NpgsqlDataSource dataSource,
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var members = new List<PgInstanceClusterMemberRow>();
         var maintenance = new List<PgInstanceMaintenanceRow>();
         DateTime? collectedAt = null;
 
-        await using var command = dataSource.CreateCommand(ClusterSql);
+        await using var command = dataSource.CreateCommand(isSqlServer ? SqlServerClusterSql : ClusterSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
@@ -221,9 +233,9 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>The run that stored the snapshot, or null when no run is logged for it.</summary>
     public static async Task<PgInstanceClusterRun?> GetClusterRunAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int serverId, DateTime snapshotUtc, bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
-        await using var command = dataSource.CreateCommand(ClusterRunSql);
+        await using var command = dataSource.CreateCommand(isSqlServer ? SqlServerClusterRunSql : ClusterRunSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(snapshotUtc, DateTimeKind.Unspecified));
@@ -246,11 +258,11 @@ public static class DarlingPgInstanceEventsReader
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var rows = new List<PgInstanceSignalRow>();
 
-        await using var command = dataSource.CreateCommand(SignalsSql);
+        await using var command = dataSource.CreateCommand(isSqlServer ? SqlServerSignalsSql : SignalsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
@@ -283,12 +295,12 @@ public static class DarlingPgInstanceEventsReader
         string? eventKind,
         int limit,
         bool excludeOther = false,
-        CancellationToken cancellationToken = default)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var rows = new List<PgInstanceEventRow>();
         var windowTotal = 0;
 
-        await using var command = dataSource.CreateCommand(EventsSql);
+        await using var command = dataSource.CreateCommand(isSqlServer ? SqlServerEventsSql : EventsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));

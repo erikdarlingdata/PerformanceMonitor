@@ -43,7 +43,7 @@ public sealed class WebPlainTextTests
 
     private static string[] Run(string[] inputs, out string notCollectedLine) => RunDoc(inputs, out notCollectedLine).Out;
 
-    private static (string[] Out, string[] Named, string[] Tools, string[] Labels, string[] Actions, string[] Counts) RunDoc(string[] inputs, out string notCollectedLine)
+    private static (string[] Out, string[] Named, string[] Tools, string[] Labels, string[] Actions, string[] Counts, string[] Short) RunDoc(string[] inputs, out string notCollectedLine)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-plain-text-harness.mjs"));
@@ -59,7 +59,7 @@ public sealed class WebPlainTextTests
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
             notCollectedLine = "";
-            return ([], [], [], [], [], []);
+            return ([], [], [], [], [], [], []);
         }
 
         using (proc)
@@ -76,7 +76,7 @@ public sealed class WebPlainTextTests
             using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
             notCollectedLine = doc.RootElement.GetProperty("line").GetString()!;
             string[] Strs(string name) => doc.RootElement.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
-            return (Strs("out"), Strs("named"), Strs("tools"), Strs("labels"), Strs("actions"), Strs("counts"));
+            return (Strs("out"), Strs("named"), Strs("tools"), Strs("labels"), Strs("actions"), Strs("counts"), Strs("short"));
         }
     }
 
@@ -312,7 +312,7 @@ public sealed class WebPlainTextTests
     [Fact]
     public void TheCollectionLogMessage_SaysItsCountsInWords_AndLeavesAnErrorAlone()
     {
-        var (_, _, _, _, _, counts) = RunDoc(
+        var (_, _, _, _, _, counts, _) = RunDoc(
         [
             "ring_buffer_truncated=1 ring_buffer_events_hidden=167 newest_visible_event_age_s=4300",
             "Connection failed (timeout=30): relation \"get_orders\" is not available; widen hours_back",
@@ -519,7 +519,7 @@ public sealed class WebPlainTextTests
             "column \"last_error\" of relation \"x\" does not exist",
             "denied_since_last_success is true; move as_of or widen days_back",
         ];
-        var (_, named, _, _, _, _) = RunDoc(inputs, out _);
+        var (_, named, _, _, _, _, _) = RunDoc(inputs, out _);
         Assert.Equal("Could not find 'dbo.get_orders' (timeout=30); widen the time range or use get_collection_health", named[0]);
         /* Round-2 L1: a Last Error can quote a real relation or column, so field and table names are not rewritten here. */
         Assert.Equal("latest run: events_read=4 shred_gated=1 and last_error shows it", named[1]);
@@ -591,7 +591,7 @@ public sealed class WebPlainTextTests
     [Fact]
     public void ThePlainNamedPath_NeverLowerCasesOrDropsAnything()
     {
-        var (_, named, _, _, _, _) = RunDoc(["Last error: DID NOT connect; try analyze_server"], out _);
+        var (_, named, _, _, _, _, _) = RunDoc(["Last error: DID NOT connect; try analyze_server"], out _);
         Assert.Equal("Last error: DID NOT connect; try analyze_server", named[0]);
     }
 
@@ -599,7 +599,7 @@ public sealed class WebPlainTextTests
     public void TheToolNameList_IsExactlyTheRegisteredGetTools()
     {
         /* The get_ rule rewrites only these names, so the list must be the MCP tool registry's get_ tools, both ways. */
-        var (_, _, tools, _, actions, _) = RunDoc([], out _);
+        var (_, _, tools, _, actions, _, _) = RunDoc([], out _);
         /* Node missing skips in RunDoc, so an empty list here means the names module did not load. */
         Assert.NotEmpty(tools);
 
@@ -628,12 +628,34 @@ public sealed class WebPlainTextTests
     {
         var o = Run(
         [
-            "example-pg-01 runs PostgreSQL. The pg_cpu_utilization collector does not run on this engine, so this server does not collect the data, and never will. This is a permanent engine capability gap, not a collection outage.",
+            "example-pg-01 runs PostgreSQL, and the pg_cpu_utilization collector does not run on this engine. So this server does not collect the data, and never will. This is a permanent engine capability gap, not a collection outage.",
             "No stored plan for this query. pg_stat_statements has none.",
         ], out var line);
         Assert.Equal(line, o[0]);
         Assert.DoesNotContain("AppliesTo", o[0]);
         Assert.Equal("No stored plan for this query. pg_stat_statements has none.", o[1]);
+    }
+
+    /// <summary>#13254: the one line a panel shows for an engine gap names what is missing, a collector in words and an extension by its name.</summary>
+    [Fact]
+    public void TheShortLineOfAnEngineGap_NamesTheMissingSource()
+    {
+        static string Gap(string kind, string collector, int major = 0) =>
+            PerformanceMonitor.Collectors.CollectorEngineCapability.NotCollectedMessage("srv", 0, kind, collector, AwsRdsKind.None, postgresMajorVersion: major)!;
+        (string Message, string Names)[] cases =
+        [
+            (Gap("aurora-postgres", "pg_kernel_stats"), "pg_stat_kcache"),
+            (Gap("aurora-postgres", "pg_host_stats"), "system_stats"),
+            (Gap("aurora-postgres", "pg_disk_usage"), "Disk Usage collector"),
+            (Gap("aurora-postgres", "running_jobs"), "Running Jobs collector"),
+            (Gap("alloydb-postgres", "pg_predicate_stats"), "pg_qualstats"),
+            (Gap("azure-postgres", "pg_deadlocks"), "server log"),
+            (Gap("postgres", "pg_io_stats", 14), "PostgreSQL 16"),
+        ];
+
+        var shown = RunDoc(cases.Select(c => c.Message).ToArray(), out _).Short;
+
+        Assert.All(cases.Zip(shown), c => Assert.Contains(c.First.Names, c.Second, StringComparison.Ordinal));
     }
 
     /// <summary>#7690: the Extensions note, the Wait Trend empty text and the Index Bloat note were written for an MCP reader and name a field

@@ -98,8 +98,9 @@ if (scenario === "rows") {
     throw new Error("no panel " + title);
   };
   /* CollectorEngineCapability's two sentences for an extension the engine does not offer, and one for another engine gap. */
-  const engine = "srv runs Aurora PostgreSQL. It does not offer the pg_qualstats extension (the extension is not in pg_available_extensions), so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
-  const managed = "srv runs Azure Database for PostgreSQL. It does not offer the pg_qualstats extension (it is not in azure.extensions and CREATE EXTENSION answers that it is not available), so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it, and no grant changes it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
+  const engine = "srv runs Aurora PostgreSQL, which does not offer the pg_qualstats extension. It is not in pg_available_extensions, so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
+  const managed = "srv runs Azure Database for PostgreSQL, which does not offer the pg_qualstats extension. It is not in azure.extensions and CREATE EXTENSION answers that it is not available, so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it, and no grant changes it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
+  const notLoadable = "srv runs Google AlloyDB for PostgreSQL, which cannot load the pg_qualstats extension. It must load at server start, and AlloyDB has no database flag that loads it, so this server does not collect the pg_qualstats extension's sampled predicate selectivity, and never will. There is no setup step that adds it, and no grant changes it. This is a permanent engine capability gap, not a collection outage: there is nothing to start.";
   const otherGap = "srv runs an old engine. The collector needs a newer version. This is a permanent engine capability gap, not a collection outage.";
   /* DarlingMcpPgIndexCandidateTools.MissAsync's sentences for a source with no row. */
   const noRun = (c) => "No " + c + " row in the window and no clean run of the " + c + " collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.";
@@ -113,6 +114,7 @@ if (scenario === "rows") {
   const show = async (name, body) => { out[name] = await load("Index Candidates", body); };
   await show("engine", answerOf("empty", 48, ["not_collected", engine], fkEmpty));
   await show("managed", answerOf("empty", 48, ["not_collected", managed], fkEmpty));
+  await show("notLoadable", answerOf("empty", 48, ["not_collected", notLoadable], fkEmpty));
   await show("otherGap", answerOf("empty", 48, ["not_collected", otherGap], fkEmpty));
   await show("bothEmpty", answerOf("empty", 48, ["empty", cleanRun("pg_predicate_stats")], fkEmpty));
   await show("shortRange", answerOf("unavailable", 4, ["empty", cleanRun("pg_predicate_stats")], ["unavailable", noRun("pg_index_gaps")]));

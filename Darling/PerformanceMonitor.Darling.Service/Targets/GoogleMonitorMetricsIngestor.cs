@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Storage, IOPS, connection, memory and replication lag figures of a Cloud SQL or AlloyDB instance from Google Cloud Monitoring into
-/// <c>collect.pg_instance_metrics</c> (#13213). Each run stores the newest point of each, under the name the Azure twin uses where both have it.
+/// <c>collect.pg_instance_metrics</c> (#13213), or <c>collect.instance_cloud_metrics</c> for a SQL Server. Each run stores the newest point of each, under the name the Azure twin uses where both have it.
 /// A figure that Google has no point for, such as a lag without a replica, has no row.
 /// </summary>
 internal sealed class GoogleMonitorMetricsIngestor
@@ -48,8 +48,10 @@ internal sealed class GoogleMonitorMetricsIngestor
     }
 
     public async Task<RdsIngestOutcome> IngestAsync(
-        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken)
+        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken,
+        CollectorDefinitionBase<PgInstanceMetricsCollector.Row>? into = null)
     {
+        into ??= PgInstanceMetricsCollector.Instance;
         if (GoogleCloudClient.Recheck(resourceName, isAlloyDb) is { } refusal)
         {
             throw new GoogleCloudPreconditionException(refusal);
@@ -107,12 +109,22 @@ internal sealed class GoogleMonitorMetricsIngestor
             Add("storage_percent", "percent", await ReadAsync(Sql + "disk/utilization"));
             Add("read_iops", "count", await ReadAsync(Sql + "disk/read_ops_count", perSecond: true));
             Add("write_iops", "count", await ReadAsync(Sql + "disk/write_ops_count", perSecond: true));
-            Add("active_connections", "count", await ReadAsync(Sql + "postgresql/num_backends"));
+            if (into.TargetEngine == CollectorTargetEngine.SqlServer)
+            {
+                Add("memory_percent", "percent", await ReadAsync(Sql + "memory/utilization"));
+                Add("read_throughput", "bytes_per_second", await ReadAsync(Sql + "disk/read_bytes_count", perSecond: true));
+                Add("write_throughput", "bytes_per_second", await ReadAsync(Sql + "disk/write_bytes_count", perSecond: true));
+            }
+            else
+            {
+                Add("active_connections", "count", await ReadAsync(Sql + "postgresql/num_backends"));
+            }
+
             Add("physical_replication_delay_in_seconds", "seconds", await ReadAsync(Sql + "replication/replica_lag"));
         }
 
         var store = new RdsStorePhase(null);
-        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
+        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, into, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);
         if (rows.Count == 0)
         {
@@ -120,7 +132,7 @@ internal sealed class GoogleMonitorMetricsIngestor
         }
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceMetricsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "Google Cloud Monitoring", cancellationToken));
+            into, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "Google Cloud Monitoring", cancellationToken));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 

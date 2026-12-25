@@ -190,6 +190,7 @@ internal static class WebReadReach
         ["get_pg_log_events"] = List("pg_log_events"),
         ["get_pg_log_summary"] = List("pg_log_events"),
         ["get_pg_instance_events"] = List("pg_instance_events"),
+        ["get_instance_events"] = List("instance_cloud_events"),
         ["get_pg_blocking"] = List("pg_blocking"),
         ["get_pg_database_stats"] = List("pg_database_stats"),
         ["get_pg_session_states"] = List("pg_session_states"),

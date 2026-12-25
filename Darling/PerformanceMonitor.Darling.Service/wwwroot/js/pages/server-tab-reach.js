@@ -77,7 +77,7 @@ export const SQL_TAB_REACH = {
   },
   changes: {
     reachReads: [
-      "get_database_config_changes", "get_server_config_changes", "get_trace_flag_changes"
+      "get_database_config_changes", "get_instance_events", "get_server_config_changes", "get_trace_flag_changes"
     ]
   },
   activity: {

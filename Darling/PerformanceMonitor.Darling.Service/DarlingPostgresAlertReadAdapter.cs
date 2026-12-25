@@ -1037,7 +1037,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         var primaryCarriesLag = standbys.Any(s => !s.Missing && s.Bytes >= PostgresAlertEvaluator.ReplicationLagBytes && s.Seconds > PostgresAlertEvaluator.ReplicationLagSeconds);
         var primaryBytes = standbys.Where(s => !s.Missing && s.Bytes is not null).Select(s => s.Bytes).DefaultIfEmpty(null).Max();
         var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
-            _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken);
+            _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken: cancellationToken);
         foreach (var signal in signals)
         {
             if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is not { } seconds)
@@ -1313,7 +1313,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     {
         var now = DateTime.UtcNow;
         var floor = now - DarlingPgInstanceReader.ConnectionsFreshness;
-        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken);
+        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken: cancellationToken);
         if (signals.Any(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free"))
         {
             /* Azure and Cloud SQL store the same metric names, so the engine kind tells them apart. */

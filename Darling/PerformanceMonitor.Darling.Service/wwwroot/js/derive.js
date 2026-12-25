@@ -32,6 +32,9 @@ export function isScalar(value) {
   return value === null || typeof value !== "object";
 }
 
+/** False for a reply key that describes the read and is no figure, so the composer does not offer it (#13244). */
+export const isFigureKey = (key) => key !== "range_start_held";
+
 /** snake_case / lower_case key -> a Title Case label ("wait_type" -> "Wait Type"). */
 export function humanizeKey(key) {
   return String(key == null ? "" : key)
@@ -93,11 +96,11 @@ export function deriveColumns(rows) {
     .map((k) => ({ key: k, label: humanizeKey(k), format: inferFormat(k, first[k]) }));
 }
 
-/** Derive stat tiles from a flat top-level object — every scalar top-level key. */
+/** Derive stat tiles from a flat top-level object — every scalar top-level key that is a figure (isFigureKey). */
 export function deriveStats(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return [];
   return Object.entries(data)
-    .filter(([, v]) => isScalar(v))
+    .filter(([k, v]) => isScalar(v) && isFigureKey(k))
     .map(([k, v]) => ({ key: k, label: humanizeKey(k), format: inferFormat(k, v) }));
 }
 

@@ -105,10 +105,33 @@ export function showRefusal(node) {
   node.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+/** Text on one line: every run of whitespace is one space, none at the ends. */
+export function flatText(s) {
+  return String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+}
+
 /** Collapse whitespace/newlines to single spaces and truncate to `max` chars with an ellipsis. */
 export function truncate(s, max = 120) {
-  const flat = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  const flat = flatText(s);
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
+}
+
+const wholeTexts = new WeakMap(); // disclosure node -> { text, flat }, for one drawn with `opts.whole`
+const wholeOf = (td) => (td.firstChild && !td.firstChild.nextSibling ? wholeTexts.get(td.firstChild) : undefined);
+
+/** The text of a grid cell, for Copy: a disclosure's whole text once (#13252), else the text shown. */
+export function cellText(td) {
+  const whole = wholeOf(td);
+  return whole ? whole.text : td.textContent;
+}
+
+/** The text of a grid cell, for the column filter: `whole` is true for a disclosure's whole text, which is given on one line, as its
+ *  summary shows it. The line is made on the first read and kept, because the filter reads every row on each key press. */
+export function cellFilterText(td) {
+  const whole = wholeOf(td);
+  if (!whole) return { text: td.textContent, whole: false };
+  if (whole.flat === null) whole.flat = flatText(whole.text);
+  return { text: whole.flat, whole: true };
 }
 
 /**
@@ -116,6 +139,8 @@ export function truncate(s, max = 120) {
  * the platform <details>/<summary> so it is keyboard-accessible with no JS handlers; every piece of text goes
  * through el()/textContent (R4 — never innerHTML). `detail` may be a node, an array of nodes, or a string.
  * `opts.cell` marks the disclosure as a grid cell's detail (#6154, #7482).
+ * `opts.whole` is the cell's text when the summary only repeats the start of the detail: a grid's Copy and filter read it
+ * once from there (cellText), not the summary and the detail joined (#13252).
  */
 export function disclosure(summaryText, detail, opts = {}) {
   const summary = el("summary", { class: "disc-summary", title: opts.title || null }, [
@@ -123,6 +148,7 @@ export function disclosure(summaryText, detail, opts = {}) {
   ]);
   const body = el("div", { class: "disc-body" }, detail);
   const box = el("details", { class: opts.cell ? "disclosure cell-detail" : "disclosure" }, [summary, body]);
+  if (opts.whole != null) wholeTexts.set(box, { text: String(opts.whole), flat: null });
   /* #7482: a grid cell's detail opens in place. In a right-hand column of a grid that scrolls sideways the opened text
      started at the cell and ran past the grid's edge, so it sat out of sight until the reader scrolled. Opening it
      scrolls the grid just far enough to show the text, and does nothing when it is already in view. */

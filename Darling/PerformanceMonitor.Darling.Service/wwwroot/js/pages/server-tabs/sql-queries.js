@@ -508,7 +508,7 @@ export const QS_CLUTTER_COLUMNS = [
     render: (r) => {
       const lines = Array.isArray(r.recommendations) ? r.recommendations : [];
       if (!lines.length) return document.createTextNode("—");
-      return disclosure(lines[0], el("div", {}, lines.map((line) => el("p", { text: line }))), { max: 90 });
+      return disclosure(lines[0], el("div", {}, lines.map((line) => el("p", { text: line }))), { max: 90, whole: lines.join("\n") });
     },
   },
 ];

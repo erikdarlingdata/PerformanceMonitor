@@ -24,7 +24,8 @@ public sealed class ViewerGoogleResourceNameFieldsTests
     [InlineData("  " + CloudSql + " ", true, CloudSql, null)]
     [InlineData(AlloyDb, true, AlloyDb, null)]
     [InlineData("not-a-name", true, null, GoogleResourceSettings.InvalidResourceNameMessage)]
-    [InlineData(CloudSql, false, null, GoogleResourceSettings.NeedsPostgresMessage)]
+    [InlineData(CloudSql, false, CloudSql, null)]
+    [InlineData(AlloyDb, false, null, GoogleResourceSettings.AlloyDbNeedsPostgresMessage)]
     public void Resolve_GivesTheNameToStore_OrTheSharedRefusal(string text, bool isPostgres, string? name, string? error) =>
         Assert.Equal((name, error), AddServerDialog.ResolveGoogleResourceName(text, isPostgres));
 }

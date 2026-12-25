@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Restarts, failovers, maintenance and changes of a Cloud SQL or AlloyDB instance, from Google's operations list into
-/// <c>collect.pg_instance_events</c> (#13213). A crash is not an operation, so it is not in the list.
+/// <c>collect.pg_instance_events</c> (#13213), or <c>collect.instance_cloud_events</c> for a SQL Server. A crash is not an operation, so it is not in the list.
 /// </summary>
 internal sealed class GoogleOperationsIngestor
 {
@@ -64,8 +64,10 @@ internal sealed class GoogleOperationsIngestor
     }
 
     public async Task<RdsIngestOutcome> IngestAsync(
-        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken)
+        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken,
+        CollectorDefinitionBase<PgInstanceEventsCollector.Row>? into = null)
     {
+        into ??= PgInstanceEventsCollector.Instance;
         if (GoogleCloudClient.Recheck(resourceName, isAlloyDb) is { } refusal)
         {
             throw new GoogleCloudPreconditionException(refusal);
@@ -77,7 +79,7 @@ internal sealed class GoogleOperationsIngestor
 
         var store = new RdsStorePhase(null);
         var now = UtcNow();
-        var lastRun = await store.TimeAsync(() => AzureActivityLogIngestor.GetLastSuccessAsync(_postgres, serverId, cancellationToken));
+        var lastRun = await store.TimeAsync(() => AzureActivityLogIngestor.GetLastSuccessAsync(_postgres, into, serverId, cancellationToken));
         var start = RdsEventsReader.StartFor(lastRun, now);
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
@@ -97,14 +99,14 @@ internal sealed class GoogleOperationsIngestor
         var rows = operations.Where(o => o.Row is { } kept && kept.EventTime >= from).Select(o => o.Row!.Value).ToList();
         if (rows.Count > 0)
         {
-            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, serverId, from, cancellationToken));
+            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, into, serverId, from, cancellationToken));
             rows.RemoveAll(r => !stored.Add((r.EventTime, r.SourceId, r.Message)));
         }
 
         var written = rows.Count == 0
             ? 0
             : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-                PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Google Cloud operations list", cancellationToken));
+                into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Google Cloud operations list", cancellationToken));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
     }
 

@@ -136,6 +136,10 @@ public static class CollectorCatalog
         PgInstanceMetricsCollector.Instance,
         /* #12056: the cluster shape (members, roles, parameter group status) and the pending maintenance actions of the same targets. A plain table with no SQL route. */
         PgInstanceClusterCollector.Instance,
+        /* #13241: the same three sources for a SQL Server on Google Cloud SQL. Plain tables with no SQL route. */
+        InstanceCloudMetricsCollector.Instance,
+        InstanceCloudEventsCollector.Instance,
+        InstanceCloudStateCollector.Instance,
         PgPatroniClusterCollector.Instance,
         PgPatroniHistoryCollector.Instance,
         PgBouncerPoolsCollector.Instance,

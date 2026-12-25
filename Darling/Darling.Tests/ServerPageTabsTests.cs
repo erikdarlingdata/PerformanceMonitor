@@ -68,6 +68,7 @@ public sealed class ServerPageTabsTests
     private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
     {
         ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+        ["get_instance_events"] = ["instance_cloud_metrics", "instance_cloud_state"],
         /* #12055: Aurora waits by statement answer get_pg_wait_sampling when they hold rows in the window. */
         ["get_pg_wait_sampling"] = ["pg_wait_insights"],
         /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
@@ -130,6 +131,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_log_events"] = "pg_log_events",
         ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
+        ["get_instance_events"] = "instance_cloud_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
         ["get_pg_standby_stats"] = "pg_standby_stats",

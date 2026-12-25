@@ -218,7 +218,7 @@ internal static class DarlingPgRdsOnlyStatus
 
             return McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and this data has not been collected for it in the last two days. "
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, where the {collectorName} collector runs only through an Aurora or RDS endpoint. This data has not been collected for it in the last two days. "
                 + sourceClause + ", and the service sends it only to a "
                 + "target whose connection host is an Aurora or RDS endpoint. So this server does not collect "
                 + lacking + ". "

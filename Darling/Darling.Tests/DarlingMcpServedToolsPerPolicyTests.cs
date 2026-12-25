@@ -239,6 +239,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_identity_capacity 11111 FanOut server_name",
         "get_identity_capacity_exclusions 11111 FanOut server_name",
         "get_index_usage 11111 FanOut server_name",
+        "get_instance_events 11111 FanOut server_name",
         "get_investigation_evidence 11111 FanOut",
         "get_investigation_reports 11111 FanOut server_name",
         "get_job_history 11111 FanOut server_name",

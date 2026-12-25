@@ -39,11 +39,12 @@ public partial class ViewerServerTab
     /// <summary>Why an empty maintenance list is no count of none: the run that stored the snapshot was refused or failed, or no run is known for it
     /// (#13143). Null when the run read the list.
     /// A long note shows only its first sentence, so the answer is a clause that ends it. The reason after it is in the hover (#13135).</summary>
-    private async Task<string?> PgMaintenanceNotReadAsync(DateTime snapshotUtc, ViewerLoadTimer? timer)
+    private async Task<string?> PgMaintenanceNotReadAsync(DateTime snapshotUtc, ViewerLoadTimer? timer, bool isSqlServer = false)
     {
+        var collector = isSqlServer ? "instance_cloud_state" : "pg_instance_cluster";
         try
         {
-            var run = await Timed(timer, "pg_instance_cluster snapshot run read", _dataService.GetPgInstanceClusterRunAsync(_server.ServerId, snapshotUtc));
+            var run = await Timed(timer, $"{collector} snapshot run read", _dataService.GetPgInstanceClusterRunAsync(_server.ServerId, snapshotUtc, isSqlServer));
             ViewerReadScope.Current.ThrowIfCancellationRequested();
             if (run is null)
             {
@@ -52,12 +53,12 @@ public partial class ViewerServerTab
 
             return run.ReadMaintenance
                 ? null
-                : "the queued maintenance was not read. " + (CollectorOutcomeNote(_server.DisplayName, "pg_instance_cluster", run.Status, run.ErrorMessage, run.LoggedUtc)
+                : "the queued maintenance was not read. " + (CollectorOutcomeNote(_server.DisplayName, collector, run.Status, run.ErrorMessage, run.LoggedUtc)
                     ?? $"The run that stored this snapshot ended as {run.Status} at {BannerTime(run.LoggedUtc)}: {run.ErrorMessage}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ViewerLogger.Warn("Instance Cluster", $"pg_instance_cluster snapshot run read failed: {ex.Message}");
+            ViewerLogger.Warn("Instance Cluster", $"{collector} snapshot run read failed: {ex.Message}");
             return "it is not known whether the queued maintenance was read. The run that stored this snapshot could not be read.";
         }
     }

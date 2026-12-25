@@ -502,6 +502,8 @@ try {
     /* #12299: the Azure resource id box on a PostgreSQL server's form. Typed text goes out, and a cleared box over a stored id sends null. */
     azuretyped: { id: 2, edits: { azure_resource_id: "  " + AZURE_ID + " " }, answer: () => updated("Bravo") },
     googletyped: { id: 2, edits: { google_resource_name: "  projects/test-project/instances/pg1 " }, answer: () => updated("Bravo") },
+    googlesqltyped: { id: 1, edits: { google_resource_name: " projects/test-project/instances/sql1 " }, answer: () => updated("Alpha") },
+    googlesqlcleared: { id: 1, read: { google_resource_name: "projects/test-project/instances/sql1" }, edits: { google_resource_name: "" }, answer: () => updated("Alpha") },
     googlecleared: { id: 2, read: { google_resource_name: "projects/test-project/instances/pg1" }, edits: { google_resource_name: "" }, answer: () => updated("Bravo") },
     azurecleared: { id: 2, read: { azure_resource_id: AZURE_ID }, edits: { azure_resource_id: "" }, answer: () => updated("Bravo") },
     connfail: { id: 3, edits: { host: "charlie-two" }, typed: true, answer: () => ({ status: 200, body: { status: "connection_failed", message: "Could not connect to charlie-two: login failed for user 'sa'." } }) },

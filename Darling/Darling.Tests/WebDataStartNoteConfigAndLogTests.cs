@@ -196,7 +196,11 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
 
     /* not_collected, unavailable, invalid and an error keep their own message on every listed read, and so does a word that is
        not the read's own "nothing found" one: the answer comes back as the same instance without a probe. An unavailable answer of
-       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). */
+       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). So is an answer that does not say
+       why it is empty: it asks for the collector's runs (#13245). The two reads whose "empty" means that they looked keep that word. */
+    private static bool AsksForRuns(string read, string status) =>
+        read == "get_pg_write_stats" ? status is "empty" or "unavailable" : status == "unavailable" && read is "get_pg_sequence_capacity" or "get_pg_top_functions";
+
     [Fact]
     public async Task EveryOtherStatus_KeepsItsOwnMessage_AndGetsNoNote_OnEveryListedRead()
     {
@@ -212,7 +216,7 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
                 }
 
                 var envelope = Envelope(status);
-                if (status == "unavailable" && WebDataStartNote.NotStartedReads.Contains(read))
+                if ((status == "unavailable" && WebDataStartNote.NotStartedReads.Contains(read)) || AsksForRuns(read, status))
                 {
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(
                         () => WebDataStartNote.AddAsync(store, read, "sql01", 168, null, envelope, null, Cancelled));
@@ -280,6 +284,13 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
             foreach (var word in keptWords.Concat(new[] { "unavailable", "not_collected", "invalid", "precondition" }).Where(w => w != admitted))
             {
                 var envelope = Envelope(word);
+                if (AsksForRuns(read, word))
+                {
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                        () => WebDataStartNote.AddAsync(store, read, "pg01", 168, null, envelope, null, Cancelled));
+                    continue;
+                }
+
                 Assert.Same(envelope, await WebDataStartNote.AddAsync(store, read, "pg01", 168, null, envelope, null, Cancelled));
             }
         }

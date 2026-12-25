@@ -1293,7 +1293,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
 
         var pg = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(PostgresServerName), PostgresServerName, AsOf, HoursBack, cancellationToken: ct);
         Assert.Equal(DarlingSqlLimitsReader.StatusNotCollected, pg.Status);
-        Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")}.", pg.Reason, StringComparison.Ordinal);
+        Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")},", pg.Reason, StringComparison.Ordinal);
         Assert.Contains("permanent engine capability gap", pg.Reason, StringComparison.Ordinal);
         Assert.Null(pg.Edition);
         Assert.Null(pg.ToRequest(1.6, true, 30));

@@ -30,7 +30,7 @@ public sealed partial class PgTargetFactCollector
         try
         {
             var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
-                _postgres, context.ServerId, AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd), context.CancellationToken);
+                _postgres, context.ServerId, AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd), cancellationToken: context.CancellationToken);
 
             var newest = NewestLocalStorage(signals);
             if (newest is null) return;

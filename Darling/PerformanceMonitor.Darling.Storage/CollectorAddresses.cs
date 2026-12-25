@@ -20,11 +20,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The optional addresses stored for one server in <c>config_monitored_servers</c>, and the collectors that run only when theirs is set (#12875).
 /// A null instance means the addresses were not read, which makes no claim. A null or blank address means none is set.
+/// The Google resource name is the SQL Server one (#13241): it counts only with <paramref name="IsCloudSql"/>, which is null until a connect reports it.
 /// </summary>
-public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAddresses, string? AzureResourceId = null, string? Host = null)
+public sealed record CollectorAddresses(
+    string? PatroniUrls, string? PgBouncerAddresses, string? GoogleResourceName = null, bool? IsCloudSql = null, string? AzureResourceId = null, string? Host = null)
 {
-    /// <summary>The columns <see cref="Read"/> takes, in its order, with <c>config_monitored_servers</c> aliased <c>m</c>.</summary>
-    internal const string Columns = "m.patroni_urls, m.pgbouncer_addresses, m.azure_resource_id, m.host";
+    /// <summary>The columns <see cref="Read"/> takes, in its order, with <c>config_monitored_servers</c> aliased <c>m</c> and <c>servers</c> aliased <c>s</c>.</summary>
+    internal const string Columns = "m.patroni_urls, m.pgbouncer_addresses, m.google_resource_name, s.is_cloud_sql, m.azure_resource_id, m.host";
 
     /// <summary>The addresses of every registered server.</summary>
     public const string FleetSql = $"SELECT s.server_id, {Columns} FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
@@ -35,19 +37,27 @@ public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAd
         ("PgBouncer", a => a.PgBouncerAddresses, ["pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_pgbouncer_clients"]),
     ];
 
+    /// <summary>The SQL Server collectors that read a cloud provider's API (#13241).</summary>
+    private static readonly string[] s_cloud =
+    [
+        InstanceCloudMetricsCollector.Instance.Name, InstanceCloudEventsCollector.Instance.Name, InstanceCloudStateCollector.Instance.Name,
+    ];
+
     /// <summary>The collectors that read the log files of an Azure flexible server, which needs its resource id (#13238).</summary>
     private static readonly string[] s_azureLogCollectors = ["pg_deadlocks", "pg_log_events", "pg_plan_capture"];
 
     /// <summary>True for a collector that runs only on a server with an address for it.</summary>
     public static bool IsNeededBy(string collectorName) =>
-        s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal) || s_needs.Any(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal));
+        s_cloud.Contains(collectorName, StringComparer.Ordinal) || s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
+        || s_needs.Any(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal));
 
     /// <summary>The addresses in <see cref="Columns"/>, the first at <paramref name="ordinal"/>.</summary>
     public static CollectorAddresses Read(DbDataReader reader, int ordinal)
     {
         ArgumentNullException.ThrowIfNull(reader);
         return new(reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal), reader.IsDBNull(ordinal + 1) ? null : reader.GetString(ordinal + 1),
-            reader.IsDBNull(ordinal + 2) ? null : reader.GetString(ordinal + 2), reader.IsDBNull(ordinal + 3) ? null : reader.GetString(ordinal + 3));
+            reader.IsDBNull(ordinal + 2) ? null : reader.GetString(ordinal + 2), reader.IsDBNull(ordinal + 3) ? null : reader.GetBoolean(ordinal + 3),
+            reader.IsDBNull(ordinal + 4) ? null : reader.GetString(ordinal + 4), reader.IsDBNull(ordinal + 5) ? null : reader.GetString(ordinal + 5));
     }
 
     /// <summary>The addresses of every registered server by server id, in one read (<see cref="FleetSql"/>).</summary>
@@ -66,20 +76,27 @@ public sealed record CollectorAddresses(string? PatroniUrls, string? PgBouncerAd
         return byServer;
     }
 
-    /// <summary>The collectors that a PostgreSQL server with these addresses does not run.</summary>
+    /// <summary>The collectors that a server with these addresses does not run.</summary>
     public static IEnumerable<string> Missing(string? engineKind, CollectorAddresses? addresses) =>
-        addresses is null || !MonitoredEngineKind.IsPostgres(engineKind)
-            ? []
+        addresses is null ? []
+            : !MonitoredEngineKind.IsPostgres(engineKind) ? addresses.IsCloudSql == true && !string.IsNullOrWhiteSpace(addresses.GoogleResourceName) ? [] : s_cloud
             : s_needs.Where(n => string.IsNullOrWhiteSpace(n.Value(addresses))).SelectMany(n => n.Collectors)
                 .Concat(MonitoredEngineKind.IsAzurePostgres(engineKind) && !AzureLogText.HasLogFiles(addresses.AzureResourceId) ? s_azureLogCollectors : []);
 
     /// <summary>The sentence for a collector that <see cref="Missing"/> names, or null for any other.</summary>
     public static string? MissingMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
-        Missing(engineKind, addresses).Contains(collectorName, StringComparer.Ordinal)
-            ? s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
+        NotOnCloudMessage(serverName, engineKind, collectorName, addresses) is { } notOnCloud ? notOnCloud
+            : !Missing(engineKind, addresses).Contains(collectorName, StringComparer.Ordinal) ? null
+            : s_cloud.Contains(collectorName, StringComparer.Ordinal) ? $"No Google resource name is set for {serverName}."
+            : s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
                 ? AzureResourceSettings.IsHorizonDbId(addresses!.AzureResourceId) || AzureResourceSettings.IsHorizonDbHost(addresses.Host)
                     ? CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName)
                     : $"No azure_resource_id is set for {serverName}, so its server log files are not read."
-                : $"No {s_needs.First(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal)).Label} address is set for {serverName}."
+            : $"No {s_needs.First(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal)).Label} address is set for {serverName}.";
+
+    /// <summary>The permanent half of <see cref="MissingMessage"/>: a SQL Server that is not on Google Cloud SQL, so no name would start the collector.</summary>
+    public static string? NotOnCloudMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
+        addresses is { IsCloudSql: not true } && !MonitoredEngineKind.IsPostgres(engineKind) && s_cloud.Contains(collectorName, StringComparer.Ordinal)
+            ? $"{serverName} is not on Google Cloud SQL, so the {collectorName} collector does not run there."
             : null;
 }
