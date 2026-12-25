@@ -860,7 +860,7 @@ public sealed class PgTargetVacuumTests
     public void TheTurnAutovacuumBackOnAdvice_NamesTheProvidersParameterGroup_InAllThreePlaces()
     {
         const string fileClause = "autovacuum = on in postgresql.conf";
-        const string managedClause = "on a managed service, set it in your provider's parameter group or server parameters, which applies it";
+        const string managedClause = "on a managed service, set it " + PgTargetAdvice.ManagedSettings;
 
         var backlog = Backlog(5.0, 4, (PgTargetScorer.BacklogDeadTuplesKey, 5250));
         backlog.ObjectName = "public.hot";

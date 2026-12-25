@@ -1780,7 +1780,8 @@ public partial class ViewerServerTab
             ? PanelNoteParts("pg_plan_capture_readiness", 0, string.Empty, string.Empty)
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
-                planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
+                planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal),
+                MonitoredEngineKind.IsGooglePostgres(_server.EngineKind)));
     }
 
     /// <summary>The index builds, ANALYZEs, CLUSTERs, base backups and COPYs seen in the window, running ones first (#12756).</summary>
@@ -1894,8 +1895,9 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
     /// <param name="engineLimited">#8912: unmet facets no setting can meet (plan_attribution on Aurora before PostgreSQL 14,
-    /// log_capture on Azure), named separately from the unmet list.</param>
-    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null)
+    /// log_capture on Azure and Google Cloud), named separately from the unmet list.</param>
+    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is in Google Cloud Logging.</param>
+    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false)
     {
         if (facets.Count == 0)
         {
@@ -1907,7 +1909,7 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? "Azure Database for PostgreSQL does not let SQL read the server log. No setting or grant changes that."
+            ? (isGoogle ? "Google Cloud" : "Azure Database for PostgreSQL") + " does not let SQL read the server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
             ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
