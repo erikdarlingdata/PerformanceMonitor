@@ -9,14 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #13117: <c>collect.query_store_trend_hourly</c>, the exact source of the Query Store duration trend below the raw tail: one row per
-/// (collection hour, server, database, interval start, interval end) of the Query Store wide table, which keeps each interval once.
-/// <para><see cref="QueryStoreComposeStamp"/> builds it in the hour's own transaction from the same wide rows as
-/// <c>query_store_hash_hourly</c>. Adding the rows of one interval start over the collection hours gives the trend's point.</para>
-/// <para><b>No interval start.</b> Rows collected before the column existed group under a NULL <c>interval_start_time_utc</c>. They
-/// have no exact point, so a reader that finds such a row must not answer the hour from this table.</para>
-/// <para><b>Ledger.</b> <c>trend_built_seq</c> is the <c>late_seq</c> the rows were built against. NULL (built before the rung) or
-/// behind (rewritten by a build that predates the table) means the pair is not built here. <b>No Lite twin:</b> Lite has no compose stamp.</para>
+/// #13117: <c>collect.query_store_trend_hourly</c>, which <see cref="QueryStoreComposeStamp"/> builds from the wide table, so each interval counts once.
+/// A row with a NULL interval start has no exact point, so a reader that finds one must not answer from this table.
+/// A (hour, server) pair of <c>query_store_compose_stamp_built</c> whose <c>trend_built_seq</c> is NULL or behind <c>late_seq</c> is not built here. Lite has no compose stamp, so no twin.
 /// </summary>
 public static class QueryStoreTrendHourly
 {

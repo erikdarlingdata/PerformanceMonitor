@@ -1062,7 +1062,7 @@ internal static class ComposePanelRunner
                 if (decisionError is not null)
                 {
                     await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
-                        decisionError, connection, aborted: null, [.. rawServers], end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
+                        decisionError, connection, aborted: null, [.. rawServers], end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, readsOn: false);
                 }
 
                 return default;

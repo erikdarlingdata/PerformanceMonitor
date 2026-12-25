@@ -20,6 +20,9 @@ namespace Darling.Tests;
 [Trait("Cost", "Slow")]
 public sealed class ViewerQueryStoreRawStartLiveTests
 {
+    /* A comparison row needs Windows, so these reads ask for a database with none. Where raw starts is read without the filter. */
+    private static readonly string[] NoRows = ["no-such-database"];
+
     [Fact]
     public async Task HistoryAndComparison_NameRawsStart_OnlyWhereRawHoldsPartOfTheRange()
     {
@@ -41,5 +44,46 @@ public sealed class ViewerQueryStoreRawStartLiveTests
         await DropDaySFromRawAsync(rig, ct);
         var rawStart = S.AddHours(25).AddMinutes(10);
         Assert.Equal((rawStart, rawStart), await StartsAsync(S));
+    }
+
+    /// <summary>#13136: the comparison names raw's start with the one connection it holds, so a full pool does not take the note away.</summary>
+    [Fact]
+    public async Task Comparison_NamesRawsStart_WithAPoolOfOneConnection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await using var viewer = new ViewerDataService(OneConnection(rig));
+        await ExecAsync(rig, BrokenRead, null, ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        DateTime? rawStart = null;
+        var rows = await viewer.GetQueryStoreComparisonAsync(ServerId, S.AddDays(5), S.AddDays(5).AddHours(6), S, S.AddHours(30), NoRows, at => rawStart = at, ct);
+
+        Assert.Equal(S.AddHours(25).AddMinutes(10), rawStart);
+        Assert.Empty(rows);
+    }
+
+    /// <summary>#13136: a probe for raw's start that ends the connection costs the note only. Raw is read on the connection opened again.</summary>
+    [Fact]
+    public async Task Comparison_IsAnswered_WhenTheProbeForRawsStartEndsItsConnection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await using var viewer = new ViewerDataService(OneConnection(rig));
+        await ExecAsync(rig, BrokenRead, null, ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        /* Only the probe's statement selects o.t first. Every other read of the view gets the table's rows. */
+        await ExecAsync(rig, @"ALTER TABLE collect.query_store_stats SET SCHEMA config;
+CREATE VIEW collect.query_store_stats AS
+SELECT s.*
+FROM config.query_store_stats AS s
+WHERE CASE WHEN current_query() LIKE 'SELECT o.t%' THEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = '' ELSE true END", null, ct);
+
+        DateTime? rawStart = null;
+        var rows = await viewer.GetQueryStoreComparisonAsync(ServerId, S.AddDays(5), S.AddDays(5).AddHours(6), S, S.AddHours(30), NoRows, at => rawStart = at, ct);
+
+        Assert.Null(rawStart);
+        Assert.Empty(rows);
     }
 }
