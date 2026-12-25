@@ -1549,6 +1549,8 @@ namespace PerformanceMonitor.Common
             "server_config",
             /* #12302: pg_slru_stats stores a cache's row only on change, after a start or every RefreshHours, so a quiet target logs many successful zero-row runs between rows. */
             "pg_slru_stats",
+            /* The job list is stored on a change or once an hour, so runs between two job runs store no row (#13259). */
+            "pg_cron_job_runs",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",

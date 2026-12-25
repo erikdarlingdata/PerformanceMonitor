@@ -117,6 +117,7 @@ public sealed class ZeroIsNormalCollectorTests
     [Theory]
     [InlineData("pg_schema_changes", 60)]
     [InlineData("pg_patroni_history", 5)]
+    [InlineData("pg_cron_job_runs", 5)]
     [InlineData("ssrs_execution_log", 15)]
     public void AQuietDayAfterAProductiveRun_IsNotAStop(string collector, int frequencyMinutes)
     {

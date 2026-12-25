@@ -178,6 +178,32 @@ public sealed class DarlingPgStaleStateLiveTests
         });
     }
 
+    /// <summary>#13259: the read stops one row past the limit, so what it left out is a floor, never the server's count.</summary>
+    [Theory]
+    [InlineData(1, "possibly more")]
+    [InlineData(4, "at least 2 more")]
+    [InlineData(20, "and 3 more")]
+    public async Task Autovacuum_WhenTheLimitCutsTheClearedTables_TheFindingStatesNoExactRest_AgainstDevPostgres(int limit, string rest)
+    {
+        const string Name = "pg13259-autovac-cut";
+        await RunAsync(Name, "pg_autovacuum_stats", "pg_autovacuum_stats", async (c, ds, end) =>
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                await SeedTable(c, Name, end.AddHours(-9), "t" + i, 50000 - i, database: i == 0 ? "otherdb" : "appdb");
+            }
+
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-9));
+            await Run(c, Name, "pg_autovacuum_stats", end.AddMinutes(-5));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(ds, Name, 24, limit, as_of: AsOf(end)));
+
+            var finding = root.GetProperty("finding").GetString();
+            Assert.Contains(rest, finding, StringComparison.Ordinal);
+            Assert.Contains("otherdb", finding, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task Autovacuum_ATableFromTheNewestRun_IsStillGraded_AgainstDevPostgres()
     {

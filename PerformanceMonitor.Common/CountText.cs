@@ -42,15 +42,21 @@ public static class CountText
     /// <summary>"was" for a count of one, "were" for any other count, for a sentence that says how many were read or left out (#12519).</summary>
     public static string WasOrWere(long count) => count == 1 ? "was" : "were";
 
-    /// <summary>The first <paramref name="max"/> names as a person lists them: "a", "a and b", "a, b and c", "a, b, c and 4 more".</summary>
-    public static string Names(IReadOnlyList<string> names, int max = 3)
+    /// <summary>The first <paramref name="max"/> names as a person lists them: "a", "a and b", "a, b and c", "a, b, c and 4 more".
+    /// With <paramref name="atLeast"/> the list was cut at a limit, so the sentence does not state how many are left.</summary>
+    public static string Names(IReadOnlyList<string> names, int max = 3, bool atLeast = false)
     {
         ArgumentNullException.ThrowIfNull(names);
 
         var rest = names.Count - max;
         if (rest > 0)
         {
-            return $"{string.Join(", ", names.Take(max))} and {Grouped(rest)} more";
+            return $"{string.Join(", ", names.Take(max))} and {(atLeast ? "at least " : "")}{Grouped(rest)} more";
+        }
+
+        if (atLeast)
+        {
+            return string.Join(", ", names) + " and possibly more";
         }
 
         return names.Count < 2
