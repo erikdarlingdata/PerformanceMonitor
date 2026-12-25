@@ -1,6 +1,8 @@
 /* #12810: runs the shipped wwwroot/js/pages/pg-compare-model.js, and pg-compare.js on a stand-in DOM with a stand-in fetch, and prints the
    result of one scenario as one line of JSON. PgCompareWebBehaviourTests starts it as
-       node web-pg-compare-harness.mjs <path to the js folder> <scenario> */
+       node web-pg-compare-harness.mjs <path to the js folder> <scenario> [<file of replies>]
+   "served" draws the page over replies the service made: {read: {earlier, later}}, each the text of one answer. */
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 class FakeNode {
@@ -124,7 +126,7 @@ if (scenario === "periods") {
     const s = model.buildSection(def(id), before, after);
     return { text: s.notes.map((n) => n.text || n).join("\n"), detail: s.notes.map((n) => n.detail || "").join("\n"), warns: s.notes.filter((n) => !n.quiet).length, labels: s.rows.map((r) => r[0]) };
   };
-  const held = (data) => good({ window_truncated: false, ...data });
+  const held = (data) => good({ range_start_held: true, ...data });
   const reply = (message, window_state = "all_clear", status = "empty", data = {}) => model.sideOf({ kind: "empty", status, message, data, hints: { window_truncated: window_state !== "all_clear", window_state } });
   const long = " " + "x".repeat(200);
   const writes = { checkpoints_timed: 12, checkpoints_requested: 3, checkpoint_write_time_ms: 50, buffers_written_checkpoint: 9, buffers_clean: 7, wal_bytes: 100 };
@@ -149,6 +151,12 @@ if (scenario === "periods") {
   const ran = (autovacuum) => held({ workers: { autovacuum }, window: { samples: 60, unreadable_samples: 0, peak_workers: 2, saturated_share: 0, longest_runs: [] } });
   out.off = { both: show("vacuum", off, off), later: show("vacuum", ran("on"), off), earlierRows: show("vacuum", ran("off"), ran("on")), on: show("vacuum", ran("on"), idle) };
   out.quiet = [show("io", held(hitsOnly), held(hitsOnly)), show("vacuum", idle, idle)];
+  const resetZero = held({ databases: [{ xact_commit: 0, xact_rollback: 0, counters_were_reset: true }] });
+  const settled = held({ databases: [{ xact_commit: 0, xact_rollback: 0 }] });
+  out.resets = [show("activity", resetZero, settled), show("activity", settled, resetZero)];
+  out.settled = show("activity", settled, settled);
+  const samePlan = good({ plans: [{ queryid: "1", plan_hash: "a", query_text: "select 1", total_duration_ms: 5 }] });
+  out.samePlan = show("plans", samePlan, samePlan);
   out.careful = [
     show("io", held(hitsOnly), good({ ...hitsOnly, window_truncated: true })),
     show("io", held(hitsOnly), good(hitsOnly)),
@@ -157,6 +165,11 @@ if (scenario === "periods") {
     show("vacuum", blind, blind),
     show("vacuum", reply("No sample." + long, "not_watched", "unavailable"), idle),
   ];
+} else if (scenario === "reads") {
+  out.reads = [...model.SECTIONS, model.CONFIG_SECTION, model.SAMPLED_WAITS].map((s) => s.read);
+} else if (scenario === "editorKeys") {
+  const derive = await import(pathToFileURL(root + "/derive.js").href);
+  out.keys = derive.deriveStats({ total: 1, range_start_held: true }).map((s) => s.key);
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
@@ -180,9 +193,10 @@ if (scenario === "periods") {
   out.back = model.compareQueryRoute(model.compareHref(state));
   out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
   out.other = model.compareQueryRoute("#/pg-query?server=s");
-} else if (["page", "sampled", "lastweek", "lastweekFailed", "configCut", "configCutOne", "configNotHeld", "configThrough", "configWatched"].includes(scenario)) {
+} else if (["page", "served", "sampled", "lastweek", "lastweekFailed", "configCut", "configCutOne", "configNotHeld", "configThrough", "configWatched"].includes(scenario)) {
   const lastWeek = scenario.startsWith("lastweek") || scenario === "configCut";
   const asked = [];
+  const served = scenario === "served" ? JSON.parse(readFileSync(process.argv[4], "utf8")) : null;
   globalThis.fetch = async (path, init) => {
     const u = new URL(path, "http://x");
     const tool = u.pathname.split("/").pop();
@@ -195,7 +209,7 @@ if (scenario === "periods") {
     if (tool === "get_pg_wait_stats" && scenario === "sampled") body = { status: "not_collected", message: "not this engine" };
     if (tool === "get_pg_wait_sampling") {
       const row = (queryid, ms) => ({ event_type: "IO", wait_event: "DataFileRead", queryid, estimated_wait_ms: ms });
-      body = { waits: later ? [row("1", 30), row("2", 20)] : [row("1", 10)] };
+      body = { waits: later ? [row("1", 30), null, row("2", 20)] : [row("1", 10)] };
     }
     const quiet = (hints, more = {}) => ({ status: "empty", message: "No setting changed. EMPTY-REPLY", hints, ...more });
     const cutHints = { effective_start: "2026-03-10T11:30:00Z", window_truncated: true, window_state: "partly_watched", truncation_note: "partial" };
@@ -217,7 +231,8 @@ if (scenario === "periods") {
       else if (scenario === "lastweekFailed" && !later) body = { status: "error", message: "config read broke" };
       else body = { truncated: later, changes };
     } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
-    return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+    const sent = served && served[tool] ? served[tool][later ? "later" : "earlier"] : JSON.stringify(body);
+    return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => sent };
   };
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
   const main = new FakeNode("main");

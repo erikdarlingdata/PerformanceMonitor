@@ -109,6 +109,16 @@ public static class CollectorWatchReader
         AND   (server_id = $1 OR server_id IS NULL)
         """;
 
+    private const string EnabledSql = """
+        SELECT enabled
+        FROM config.config_collector_schedules
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = $1 OR server_id IS NULL)
+        AND   enabled IS NOT NULL
+        ORDER BY server_id NULLS LAST
+        LIMIT 1
+        """;
+
     private const string RunTimeSql = """
         SELECT server_id, run_at_minute
         FROM config.config_collector_run_times
@@ -275,6 +285,17 @@ public static class CollectorWatchReader
         var held = await DataWindowFloor.GetAsync(
             postgres, [source], [serverName], from, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
         return held is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+    }
+
+    /// <summary>Whether the schedule has the collector on for this server: its own row, the fleet's, then the default (#13245).</summary>
+    public static async Task<bool> IsSwitchedOnAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, EnabledSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        return await command.ExecuteScalarAsync(cancellationToken) as bool?
+            ?? (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule) || schedule.DefaultEnabled);
     }
 
     private static async Task<List<Layer>> ReadLayersAsync(

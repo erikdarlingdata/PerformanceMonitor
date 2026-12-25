@@ -78,7 +78,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
             var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var sqlServerCollectors = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
                 .Select(d => d.Name)
                 .ToArray();
             Assert.True(sqlServerCollectors.Length > 30, "expected a realistic SQL Server catalog width");
@@ -270,7 +270,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
             var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var sqlServerCollectors = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
                 .Select(d => d.Name)
                 .ToArray();
 
@@ -336,7 +336,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
         NpgsqlConnection connection, string failedText, DateTime now, System.Threading.CancellationToken ct)
     {
         var ordered = CollectorCatalog.All
-            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
             .Select(d => d.Name)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
@@ -462,7 +462,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             await RegisterServerAsync(connection, ct);
             var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var sqlServerCollectors = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
                 .Select(d => d.Name)
                 .ToArray();
 
@@ -629,7 +629,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
     private static string[] SqlServerCollectorNames() =>
         CollectorCatalog.All
-            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer && !CollectorAddresses.IsNeededBy(d.Name))
             .Select(d => d.Name)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();

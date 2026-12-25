@@ -792,7 +792,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("-1", form.GetProperty("headingTabindex").GetString());
         Assert.Equal("SQL Server", form.GetProperty("engine").GetString());
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd" },
+            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "google_resource_name" },
             Strings(form.GetProperty("keys")));
         var values = form.GetProperty("values");
         Assert.Equal("charlie", values.GetProperty("host").GetString());
@@ -1211,6 +1211,8 @@ public sealed class AdminServerEditBehaviourTests
     [Theory]
     [InlineData("save:googletyped", "projects/test-project/instances/pg1")]
     [InlineData("save:googlecleared", null)]
+    [InlineData("save:googlesqltyped", "projects/test-project/instances/sql1")]
+    [InlineData("save:googlesqlcleared", null)]
     public void GoogleResourceNameBox_SendsTheTypedName_OrNullWhenCleared(string scenario, string? expected)
     {
         var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");

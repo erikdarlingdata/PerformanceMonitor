@@ -109,7 +109,7 @@ public sealed class RdsInstanceEventsIngestor
 
             if (events.Count > 0)
             {
-                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
+                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
                 events = events.Where(e => !stored.Contains((e.EventTimeUtc, e.SourceId, e.Message))).ToList();
             }
         }
@@ -163,13 +163,13 @@ public sealed class RdsInstanceEventsIngestor
 
     /// <summary>The identity of every stored event of this server from <paramref name="fromUtc"/> on, for the overlap the read repeats.</summary>
     internal static async Task<HashSet<(DateTime EventTimeUtc, string SourceId, string Message)>> GetStoredKeysAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime fromUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, DateTime fromUtc, CancellationToken cancellationToken)
     {
         var keys = new HashSet<(DateTime, string, string)>();
 
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT event_time, source_id, message FROM collect.pg_instance_events WHERE server_id = $1 AND event_time >= $2", connection);
+            $"SELECT event_time, source_id, message FROM collect.{collector.TargetTable} WHERE server_id = $1 AND event_time >= $2", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         /* event_time is a naive UTC timestamp: bound naive, so the compare never goes through the session's TimeZone. */

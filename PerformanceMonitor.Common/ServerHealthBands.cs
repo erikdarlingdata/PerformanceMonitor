@@ -1524,6 +1524,7 @@ namespace PerformanceMonitor.Common
             "pg_xmin_horizon",
             /* A row only when AWS reports a new control-plane event (#12144). */
             "pg_instance_events",
+            "instance_cloud_events",
         };
 
         /// <summary>

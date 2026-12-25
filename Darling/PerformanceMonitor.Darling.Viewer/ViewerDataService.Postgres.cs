@@ -772,7 +772,7 @@ LIMIT 1";
         try
         {
             await using var command = _dataSource.CreateCommand(
-                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
+                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses, m.google_resource_name, s.is_cloud_sql FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -811,23 +811,23 @@ LIMIT 1";
     /// serves. The page carries the window's count under the same limit so the note can say how many were left out.
     /// </summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceEventsPage> GetPgInstanceEventsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, null, limit, cancellationToken: cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, null, limit, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>The newest CloudWatch datapoint of each instance signal in the window (#12056), the <c>instance_signals</c> of <c>get_pg_instance_events</c>.</summary>
     public Task<IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow>> GetPgInstanceSignalsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>The newest cluster snapshot in the window (#12056), its members and queued maintenance, or null when none was stored in it.</summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot?> GetPgInstanceClusterAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>How the run that stored a cluster snapshot ended (#13143), or null when no run is logged for it.</summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterRun?> GetPgInstanceClusterRunAsync(
-        int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, cancellationToken);
+        int serverId, DateTime snapshotUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per

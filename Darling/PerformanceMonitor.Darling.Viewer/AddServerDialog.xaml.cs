@@ -111,9 +111,9 @@ public partial class AddServerDialog : Window
 
             /* #12299: the stored Azure resource id. A blank box on save clears it. */
             AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
-            GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
             PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
+        GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
         SqlServerEngineRadio.ToolTip = EngineLockedOnEditTooltip;
@@ -776,18 +776,11 @@ public partial class AddServerDialog : Window
             azureResourceId = resourceId;
         }
 
-        /* #13213: PostgreSQL only; a SQL Server row keeps whatever it already holds. */
-        var googleResourceName = _existing?.GoogleResourceName;
-        if (isPostgres)
+        var (googleResourceName, googleError) = ResolveGoogleResourceName(GoogleResourceNameBox.Text, isPostgres);
+        if (googleError is not null)
         {
-            var (resourceName, googleError) = ResolveGoogleResourceName(GoogleResourceNameBox.Text, isPostgres);
-            if (googleError is not null)
-            {
-                error = googleError;
-                return null;
-            }
-
-            googleResourceName = resourceName;
+            error = googleError;
+            return null;
         }
 
         /* #12875: PostgreSQL only; a SQL Server row keeps whatever it already holds. */

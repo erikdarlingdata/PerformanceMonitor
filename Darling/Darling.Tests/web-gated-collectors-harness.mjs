@@ -105,7 +105,7 @@ try {
   };
 
   const logged = { collector: "pg_database_stats", status: "HEALTHY", total_runs: 12, errors: 0, rows_stored: 40, last_success: "2026-01-02T00:00:00.0000000Z" };
-  const gated = { collector: "pg_wait_stats", status: "not_collected", message: "srv-a runs PostgreSQL. The pg_wait_stats collector does not run on that engine." };
+  const gated = { collector: "pg_wait_stats", status: "not_collected", message: "srv-a runs PostgreSQL, and the pg_wait_stats collector does not run on that engine." };
   const out = {
     withGated: await run(tabs.POSTGRES_TABS, "overview", { collectors: [logged, gated], sweep_pressure: {} }),
     withoutGated: await run(tabs.POSTGRES_TABS, "overview", { collectors: [logged], sweep_pressure: {} }),

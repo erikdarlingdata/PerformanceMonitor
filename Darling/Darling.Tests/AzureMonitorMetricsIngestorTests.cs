@@ -89,11 +89,11 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     internal static AzureMonitorMetricsIngestor Ingestor(NpgsqlDataSource store, FakeHandler handler, FakeCredential credential, DateTime now)
         => new(store, new HttpClient(handler), () => credential) { UtcNow = () => now };
 
-    internal static async Task<List<(string Source, string Metric, double Value, string Unit)>> StoredAsync(NpgsqlDataSource store, int serverId, CancellationToken ct)
+    internal static async Task<List<(string Source, string Metric, double Value, string Unit)>> StoredAsync(NpgsqlDataSource store, int serverId, CancellationToken ct, string table = "pg_instance_metrics")
     {
         var rows = new List<(string, string, double, string)>();
         await using var command = store.CreateCommand(
-            "SELECT source_id, metric_name, metric_value, unit FROM collect.pg_instance_metrics WHERE server_id = $1 ORDER BY metric_name, metric_time");
+            $"SELECT source_id, metric_name, metric_value, unit FROM collect.{table} WHERE server_id = $1 ORDER BY metric_name, metric_time");
         command.Parameters.AddWithValue(serverId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

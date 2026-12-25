@@ -1,0 +1,110 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary><c>get_instance_events</c> over a live store (#13241): the rows of the SQL Server tables, and the two reasons that a setup gives.</summary>
+// #1776 own-store: each test mints its store through ScratchPostgres.
+public sealed class InstanceEventsToolLiveTests
+{
+    private const int ServerId = 913241;
+    private const string ServerName = "g-sqlcloud";
+
+    [Fact]
+    public Task TheTool_ReturnsTheFourLists_FromTheSqlServerTablesOnly() => WithStoreAsync(isCloudSql: true, "projects/orders-project/instances/orders-db", async (connection, store, ct) =>
+    {
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "orders-db", ct);
+        await SeedAsync(connection, "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "postgres-row", ct);
+
+        var answer = await ReadAsync(store, ct);
+
+        Assert.Equal(("orders-db", "restart"), Assert.Single(answer.GetProperty("events").EnumerateArray().Select(e => (Text(e, "source_id"), Text(e, "event_kind")))));
+        Assert.Equal(("orders-db", "storage_free"), Assert.Single(answer.GetProperty("instance_signals").EnumerateArray().Select(e => (Text(e, "source_id"), Text(e, "metric")))));
+        var member = Assert.Single(answer.GetProperty("cluster_members").EnumerateArray());
+        Assert.Equal("orders-db", Text(member, "member_id"));
+        Assert.False(member.TryGetProperty("pending_reboot", out _));
+        Assert.Equal(("orders-db", "maintenance-version"), Assert.Single(answer.GetProperty("pending_maintenance").EnumerateArray().Select(e => (Text(e, "source_id"), Text(e, "action")))));
+    });
+
+    [Fact]
+    public Task AServerNotOnCloudSql_IsNotCollected() => WithStoreAsync(isCloudSql: false, null, async (_, store, ct) =>
+        Assert.Equal("not_collected", Text(await ReadAsync(store, ct), "status")));
+
+    [Fact]
+    public Task ACloudSqlServerWithoutAName_IsAPrecondition() => WithStoreAsync(isCloudSql: true, null, async (_, store, ct) =>
+    {
+        var answer = await ReadAsync(store, ct);
+
+        Assert.Equal("precondition", Text(answer, "events_status"));
+        Assert.Equal("precondition", Text(answer, "cluster_status"));
+        Assert.All(["events_note", "signals_note", "cluster_note", "pending_note"], note => Assert.Contains("edit_server", Text(answer, note), StringComparison.Ordinal));
+    });
+
+    private static string? Text(JsonElement element, string property) => element.GetProperty(property).GetString();
+
+    private static async Task<JsonElement> ReadAsync(NpgsqlDataSource store, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(await DarlingMcpInstanceEventsTools.GetInstanceEvents(store, ServerName, cancellationToken: ct));
+        return doc.RootElement.Clone();
+    }
+
+    private static async Task SeedAsync(NpgsqlConnection connection, string events, string metrics, string state, string source, CancellationToken ct)
+    {
+        var at = DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            $@"INSERT INTO collect.{events} (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+               VALUES ($1, $2, $3, $4, $2, 'cloudsql-instance', $5, 'restart', 'RESTART', 'test')",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, source);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            $@"INSERT INTO collect.{metrics} (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+               VALUES ($1, $2, $3, $4, $2, $5, 'storage_free', 5000, 'bytes')",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, source);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            $@"INSERT INTO collect.{state} (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
+               VALUES ($1, $2, $3, $4, 'member', $5, 'instance')",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, source);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            $@"INSERT INTO collect.{state} (collection_id, collection_time, server_id, server_name, row_kind, item_id, action, description)
+               VALUES ($1, $2, $3, $4, 'maintenance', $5, 'maintenance-version', 'test')",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, source);
+    }
+
+    private static async Task WithStoreAsync(bool isCloudSql, string? resourceName, Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the cloud instance tool test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.SqlServer, 17, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET is_cloud_sql = $2 WHERE server_id = $1", ServerId, isCloudSql);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, is_enabled) VALUES ($1, $2, $2, TRUE)", ServerId, ServerName);
+        if (resourceName is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE config.config_monitored_servers SET google_resource_name = $2 WHERE server_id = $1", ServerId, resourceName);
+        }
+
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await body(connection, store, ct);
+    }
+}

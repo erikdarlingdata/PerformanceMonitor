@@ -81,11 +81,12 @@ WHERE server_id = $1";
         int sqlMajorVersion;
         int postgresMajorVersion;
         bool? postgresIsInRecovery;
+        CollectorAddresses? addresses;
         try
         {
             /* #12033: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors answer not_collected
                here as they do in collection health. A NULL role (never probed) makes no claim. */
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -95,7 +96,8 @@ WHERE server_id = $1";
         /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
            for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
         var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
-        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery));
+        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
+            ?? CollectorAddresses.NotOnCloudMessage(serverName, engineKind, collectorName, addresses));
     }
 
     /// <summary>
@@ -257,8 +259,8 @@ WHERE server_id = ANY($1)";
         MonitoredEngineKind.IsPostgres(engineKind)
             ? McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. {toolName} reads SQL Server signals (CPU, memory, blocking, " +
-                "deadlocks, waits) that this engine does not collect, so it has no figures for this server and never will: any zero or " +
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and this read covers only SQL Server signals. This engine does not collect them (CPU, memory, blocking, " +
+                $"deadlocks, waits), so {toolName} has no figures for this server and never will: any zero or " +
                 "Healthy band would be a guess. Read this server through get_fleet_overview for its health card, and the get_pg_* reads " +
                 "(get_pg_database_stats, get_pg_deadlocks, get_pg_blocking, get_pg_cpu_utilization, get_pg_wait_stats) for the detail. " +
                 "This is a permanent engine capability gap, not a collection outage: checking collection health, " +
@@ -282,9 +284,8 @@ WHERE server_id = ANY($1)";
         engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition
             ? McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs on {CollectorEngineCapability.DescribeEngineEdition(engineEdition)} (EngineEdition {engineEdition}). " +
-                "The file I/O collector runs there, but an Azure SQL Database sees only its own database's files, so this server " +
-                "has no tempdb file I/O rows, and never will. " +
+                $"{serverName} runs on {CollectorEngineCapability.DescribeEngineEdition(engineEdition)} (EngineEdition {engineEdition}), where the file I/O collector reads only the database's own files, not tempdb. " +
+                "So this server has no tempdb file I/O rows, and never will. " +
                 "This is a permanent engine capability gap, not a collection outage: checking collection health, " +
                 "enabling a collector or starting a capture cannot change it.")
             : null;
@@ -415,8 +416,9 @@ ORDER BY server_name";
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
-                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)
+                    ?? CollectorAddresses.NotOnCloudMessage(serverName, engineKind, collectorName, addresses);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

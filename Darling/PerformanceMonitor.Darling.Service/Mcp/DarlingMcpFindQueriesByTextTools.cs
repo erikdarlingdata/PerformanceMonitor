@@ -1190,7 +1190,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         }
 
         string Message(string source) =>
-            $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. {source} is a SQL Server signal that this engine does not collect, so " +
+            $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and {source} comes only from SQL Server. This engine does not collect it, so " +
             "this server has no text there and never will: a search of it would answer nothing, which says nothing about the server's statements. " +
             "find_queries_by_text searches SQL Server targets only. Statement text for a PostgreSQL server is in get_pg_top_queries (set full_text to true " +
             "for the whole statement, not the 400-character preview). " +

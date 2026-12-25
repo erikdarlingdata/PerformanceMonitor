@@ -118,7 +118,7 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var store = new RdsStorePhase(null);
-        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
+        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, PgInstanceMetricsCollector.Instance, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);
         if (rows.Count == 0)
         {

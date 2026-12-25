@@ -45,6 +45,9 @@ fleet_sweep_watch_items,internal,no,fleet sweep watch items
 fleet_sweep_would_have_paged,internal,no,fleet sweep dry-run pages
 identity_capacity,collected,yes,
 index_object_stats,collected,yes,
+instance_cloud_events,collected,yes,
+instance_cloud_metrics,collected,yes,
+instance_cloud_state,collected,yes,
 job_history,collected,yes,
 job_history_category_coverage,internal,no,coverage of the job history rollup
 job_history_category_hourly,derived,derived,hourly job history by category

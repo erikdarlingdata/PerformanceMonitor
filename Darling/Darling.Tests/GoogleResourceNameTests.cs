@@ -44,7 +44,8 @@ public sealed class GoogleResourceNameTests
     [InlineData(CloudSql, true, null)]
     [InlineData(AlloyDb, true, null)]
     [InlineData("projects/example.com:orders-prod/instances/orders-db", true, null)]
-    [InlineData(CloudSql, false, GoogleResourceSettings.NeedsPostgresMessage)]
+    [InlineData(CloudSql, false, null)]
+    [InlineData(AlloyDb, false, GoogleResourceSettings.AlloyDbNeedsPostgresMessage)]
     [InlineData("projects/123456789012/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     [InlineData("projects/Orders-Prod/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
     [InlineData("projects/orders-prod\n/instances/orders-db", true, GoogleResourceSettings.InvalidResourceNameMessage)]
@@ -71,7 +72,10 @@ public sealed class GoogleResourceNameTests
     {
         Assert.Equal(GoogleResourceSettings.NoProjectListMessage, Plan(Row(), Set(CloudSql), GoogleProjectAllowlist.Empty).Error);
         Assert.Equal(GoogleResourceSettings.ProjectNotAllowedMessage, Plan(Row(), Set(CloudSql), OtherListed).Error);
-        Assert.Equal(GoogleResourceSettings.NeedsPostgresMessage, Plan(Row(engine: "sqlserver"), Set(CloudSql), Listed).Error);
+        Assert.Equal(GoogleResourceSettings.AlloyDbNeedsPostgresMessage, Plan(Row(engine: "sqlserver"), Set(AlloyDb), Listed).Error);
+        var (sqlServer, sqlServerError) = Plan(Row(engine: "sqlserver"), Set(CloudSql), Listed);
+        Assert.Null(sqlServerError);
+        Assert.Equal(CloudSql, sqlServer!.Sets.Single(s => s.Column == "google_resource_name").Value);
 
         var (plan, error) = Plan(Row(), Set(CloudSql), Listed);
         Assert.Null(error);

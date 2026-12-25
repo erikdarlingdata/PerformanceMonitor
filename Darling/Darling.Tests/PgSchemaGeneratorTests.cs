@@ -89,7 +89,8 @@ public sealed class PgSchemaGeneratorTests
         /* 104 since #12816: pg_security_checks (V403), a plain table. */
         /* 106 since #12875: pg_patroni_cluster and pg_patroni_history (V408), plain tables. */
         /* 109 since #12844: the three PgBouncer tables (V410), one hypertable and two plain tables. */
-        Assert.Equal(109, CollectorCatalog.All.Count);
+        /* 112 since #13241: the three instance_cloud tables (V415), plain tables. */
+        Assert.Equal(112, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -757,6 +758,9 @@ public sealed class PgSchemaGeneratorTests
             (410, PgBouncerPoolsCollector.Instance),
             (410, PgBouncerStatsCollector.Instance),
             (410, PgBouncerClientsCollector.Instance),
+            (415, InstanceCloudMetricsCollector.Instance),
+            (415, InstanceCloudEventsCollector.Instance),
+            (415, InstanceCloudStateCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would
@@ -764,7 +768,7 @@ public sealed class PgSchemaGeneratorTests
            from the catalog rather than written as a second literal. */
         Assert.Equal(
             CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql),
-            rungs.Length);
+            rungs.Count(r => ((ICollectorSchemaInfo)r.Item2).TargetEngine == CollectorTargetEngine.PostgreSql));
 
         /* A rung that creates two collectors' tables (V370, #12056: the events table and the CloudWatch signals table) is compared against
            both generated texts in the order they are listed here. */

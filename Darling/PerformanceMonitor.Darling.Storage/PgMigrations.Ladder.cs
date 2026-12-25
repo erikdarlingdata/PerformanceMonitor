@@ -1453,5 +1453,7 @@ END $$;";
         new Migration(PgGoogleResourceName.Version, "pg-google-resource-name", PgGoogleResourceName.MigrationSql),
         /* V414 (#13239): collect.pg_instance_cluster gains two nullable columns with no default and no backfill, a catalog change only. */
         new Migration(PgInstanceClusterState.Version, "pg-instance-cluster-state", PgInstanceClusterState.MigrationSql),
+        /* V415 (#13241): the three instance_cloud tables, new tables, so a rollback reads nothing differently. */
+        new Migration(InstanceCloudTables.Version, "instance-cloud", InstanceCloudTables.MigrationSql),
     };
 }

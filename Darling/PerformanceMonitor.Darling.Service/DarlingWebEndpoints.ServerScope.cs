@@ -111,6 +111,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_log_events",
         "/api/read/get_pg_log_summary",
         "/api/read/get_pg_instance_events",
+        "/api/read/get_instance_events",
         "/api/read/get_pg_disk_usage",
         "/api/read/get_pg_autovacuum_workers",
         "/api/read/get_pg_progress",
