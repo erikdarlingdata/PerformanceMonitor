@@ -179,7 +179,7 @@ public sealed class HeadroomLimitsSectionTests
     public void ADatabaseLeftOutAsDroppedGetsItsSentence_EvenWhenEveryFileRowWasLeftOut()
     {
         /* #10651: database_name names Gone, whose rows the reader left out as a dropped database's. */
-        var expected = $"No file size collection of Gone is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.";
+        var expected = $"No file size collection of Gone is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.";
         string NotInFiles(JsonElement section) =>
             section.GetProperty("assumptions").EnumerateArray()
                 .Single(a => a.GetProperty("key").GetString() == "database_not_in_files").GetProperty("sentence").GetString()!;
@@ -210,7 +210,7 @@ public sealed class HeadroomLimitsSectionTests
         var all = Section(DarlingMcpHeadroomLimits.Build(Facts([]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), null));
         Assert.DoesNotContain("files_not_collected", Keys(all));
         Assert.Equal(
-            $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.",
+            $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.",
             all.GetProperty("assumptions").EnumerateArray()
                 .Single(a => a.GetProperty("key").GetString() == "files_only_dropped_databases").GetProperty("sentence").GetString());
         Assert.Empty(Findings(all, "file_size"));

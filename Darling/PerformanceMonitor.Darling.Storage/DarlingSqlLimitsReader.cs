@@ -154,7 +154,7 @@ public static class SqlLimitsJudge
             if (files.Count == 0 && (request.Files.Count > 0 || facts.FilesLeftOutAsDropped))
             {
                 extra.Add(new("database_not_in_files",
-                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
+                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
             request = request with { Files = files, IdentityColumns = identity, InstanceFiles = request.Files };
@@ -162,7 +162,7 @@ public static class SqlLimitsJudge
         else if (request.Files.Count == 0 && facts.FilesLeftOutAsDropped)
         {
             extra.Add(new("files_only_dropped_databases",
-                string.Create(CultureInfo.InvariantCulture, $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.")));
+                string.Create(CultureInfo.InvariantCulture, $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.")));
         }
 
         var result = SqlLimitsEngine.Evaluate(request);
