@@ -124,7 +124,7 @@ public sealed class DarlingMcpPgLogEventTools
                    reason a log has nothing for a family and nothing else on this surface says so. */
                 var answer = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
-                    ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
                 if (answer is null)
@@ -392,7 +392,7 @@ public sealed class DarlingMcpPgLogEventTools
             {
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
-                    ?? await DarlingPgRdsOnlyStatus.GoogleLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await EmptyAnswerAsync(

@@ -79,20 +79,19 @@ public sealed class AzurePostgresTargetTests
     [InlineData("pg_deadlocks")]
     [InlineData("pg_plan_capture")]
     [InlineData("pg_log_events")]
-    public void LogReaders_AreAPermanentGapNamingAzure_OnAzure(string collector)
+    public void LogReaders_AreAPermanentGapOnHorizonDbOnly_OfTheTwoAzureServices(string collector)
     {
         Assert.False(CollectorCatalog.AppliesTo(CollectorCatalog.Find(collector)!, Azure));
         Assert.True(CollectorCatalog.AppliesTo(CollectorCatalog.Find(collector)!, SelfHosted));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage(
+            "azure-pg", 0, MonitoredEngineKind.AzurePostgres, collector, AwsRdsKind.None));
 
-        var message = CollectorEngineCapability.NotCollectedMessage(
-            "azure-pg", 0, MonitoredEngineKind.AzurePostgres, collector, AwsRdsKind.None);
+        var message = CollectorEngineCapability.HorizonDbServerLogGapMessage("horizon-pg", collector);
 
         Assert.NotNull(message);
-        Assert.Contains("Azure", message);
-        Assert.Contains("diagnostic settings", message);
+        Assert.Contains("HorizonDB", message, StringComparison.Ordinal);
         Assert.DoesNotContain("GRANT EXECUTE", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_read_server_files", message, StringComparison.Ordinal);
-        Assert.Contains("never will", message);
+        Assert.Null(CollectorEngineCapability.HorizonDbServerLogGapMessage("horizon-pg", "pg_statement_stats"));
     }
 
     [Theory]
