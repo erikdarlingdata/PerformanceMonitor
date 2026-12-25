@@ -105,6 +105,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
     public async Task OnCloudSql_TheAnswersAskForNothingGoogleRefuses()
     {
         const string refusal = "The SELECT permission was denied on the object 'syssessions'.";
+        await _duckDb.InitializeFromTemplateAsync();
         await SeedRunAsync(ReportCollector, Anchor.AddMinutes(-2), "SUCCESS", OffNote);
         await SeedRunAsync(SnapshotCollector, Anchor.AddMinutes(-1), "SUCCESS", null);
         await SeedRunAsync("running_jobs", Anchor.AddMinutes(-1), "PERMISSIONS", refusal);
