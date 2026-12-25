@@ -37,6 +37,8 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     private const string Subscription = "11111111-2222-3333-4444-555555555555";
     internal const string ResourceId = "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db";
     internal const string Host = "orders-db.postgres.database.azure.com";
+    internal const string HorizonResourceId = "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz";
+    internal const string HorizonHost = "orders-hz.ab12.cd34.eastus.horizondb.azure.com";
     private const string TokenText = "eyJ-token-text-that-must-never-be-logged";
     private static readonly DateTime Now = new(2026, 12, 20, 10, 5, 30, DateTimeKind.Utc);
 
@@ -146,6 +148,36 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
             Assert.Equal(
                 [("orders-db", "cpu_credits_remaining", 55.0, "count"), ("orders-db", "storage_free", 900.0, "bytes"), ("orders-db", "storage_percent", 40.5, "percent")],
                 await StoredAsync(store, 912393, ct));
+        });
+    }
+
+    [Fact]
+    public async Task AHorizonDbCluster_IsAskedForClusterFiguresWithoutAFilter_AndForNodeFiguresOfTheReadWriteNode()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            /* Azure fails a request that puts a role filter on a metric without that dimension, or asks for one with no one-minute grain. */
+            var handler = new FakeHandler(url =>
+            {
+                var filtered = Uri.UnescapeDataString(url).Contains("$filter=Role eq 'ReadWrite'", StringComparison.Ordinal);
+                var asked = url.Split('=', ',', '&');
+                if (asked.Contains("MaximumConnections") || asked.Contains("DatabaseSize") || filtered == asked.Contains("StorageUsed"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest);
+                }
+
+                return filtered
+                    ? Json(Metric("ActiveConnections", (At(3), "12")), Metric("BufferPoolCacheHitRatio", (At(3), "99.5")))
+                    : Json(Metric("StorageUsed", (At(2), "1000"), (At(3), "2000")), Metric("CommitLatency", (At(3), "850")));
+            });
+
+            var outcome = await Ingestor(store, handler, new FakeCredential(), Now).IngestAsync(912393, "orders-hz", HorizonHost, HorizonResourceId, ct);
+
+            Assert.Equal(4, outcome.Rows);
+            Assert.Equal(
+                [("orders-hz", "ActiveConnections", 12.0, "count"), ("orders-hz", "BufferPoolCacheHitRatio", 99.5, "percent"),
+                    ("orders-hz", "CommitLatency", 850.0, "microseconds"), ("orders-hz", "StorageUsed", 2000.0, "bytes")],
+                (await StoredAsync(store, 912393, ct)).OrderBy(r => r.Metric, StringComparer.Ordinal));
         });
     }
 

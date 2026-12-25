@@ -94,11 +94,14 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     }
 
     /// <summary>The activity log pages of one server over the span, and a note when more pages were left unread. The answer is asked
-    /// for named fields only, because the full event carries the caller's name, address and claims.</summary>
+    /// for named fields only, because the full event carries the caller's name, address and claims.
+    /// <para>A HorizonDB cluster's restart is an event of its pool, a child resource that a <c>resourceUri</c> filter is not documented to
+    /// return. So its resource group is read and the caller keeps the cluster's events.</para></summary>
     internal async Task<(IReadOnlyList<string> Pages, string? Note)> GetActivityLogAsync(
         string token, string resourceId, DateTime from, DateTime until, CancellationToken cancellationToken)
     {
-        var filter = $"eventTimestamp ge '{Iso(from)}' and eventTimestamp le '{Iso(until)}' and resourceUri eq '{resourceId}'";
+        var filter = $"eventTimestamp ge '{Iso(from)}' and eventTimestamp le '{Iso(until)}' and "
+            + (AzureResourceSettings.IsHorizonDbId(resourceId) ? $"resourceGroupName eq '{resourceId.Split('/')[4]}'" : $"resourceUri eq '{resourceId}'");
         /* A checked id starts with /subscriptions/{id}/. */
         string? url = ManagementHost + "/subscriptions/" + resourceId.Split('/')[2]
             + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + Uri.EscapeDataString(filter)

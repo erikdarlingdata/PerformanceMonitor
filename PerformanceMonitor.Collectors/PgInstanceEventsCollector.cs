@@ -32,7 +32,7 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
     }
 
     /// <param name="EventTime">The time the cloud provider stamped the event, UTC.</param>
-    /// <param name="SourceType">The source type, <c>db-instance</c> or <c>db-cluster</c> on AWS and <c>flexible-server</c> on Azure.</param>
+    /// <param name="SourceType">The source type, <c>db-instance</c> or <c>db-cluster</c> on AWS and <c>flexible-server</c> or <c>horizondb-cluster</c> on Azure.</param>
     /// <param name="SourceId">The instance or cluster identifier the event belongs to.</param>
     /// <param name="EventKind">failover, restart, parameter_change, maintenance, low_storage or other.</param>
     /// <param name="Categories">AWS's own category names, comma separated, or the Azure operation.</param>
