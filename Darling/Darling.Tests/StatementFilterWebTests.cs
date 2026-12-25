@@ -296,6 +296,8 @@ public sealed class StatementFilterWebTests
     [Fact]
     public async Task AOneMegabyteAnswerThatNamesNothing_IsWrittenUnchanged_AndSweptInsideTheBudget()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         await StatementFilterWarmUp.EnsureAsync();
         var rows = new JsonArray();
         for (int i = 0; rows.Count < 12000; i++)

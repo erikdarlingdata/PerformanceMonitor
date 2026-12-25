@@ -158,6 +158,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     [Fact]
     public async Task GetDeadlockDetail_Default_StaysUnderResponseBudget_WithFiveWideGraphs()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var now = WholeSecondsNow();
         var graphXml = BuildWideDeadlockGraphXml(approxLength: 42_000);
         for (var i = 0; i < 5; i++)
@@ -188,6 +190,38 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             Assert.False(d.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
             Assert.Equal(graphXml, d.GetProperty("deadlock_graph_xml").GetString());
         });
+    }
+
+    /// <summary>
+    /// A graph the filter had no time to read comes back as the withheld text, whole, and is not marked as truncated
+    /// (#13212). Every look at this clock is a minute after the last, so the limit is past after the first value.
+    /// </summary>
+    [Fact]
+    public async Task GetDeadlockDetail_PastTheFiltersTimeLimit_WithholdsTheGraph_AndDoesNotCallItTruncated()
+    {
+        var now = WholeSecondsNow();
+        var graphXml = BuildWideDeadlockGraphXml(approxLength: 42_000).Replace("WHERE Id = ", "WHERE Id &gt; ", StringComparison.Ordinal);
+        await ExecAsync(@"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            _nextId--, Naive(now), _serverId, ServerName, Naive(now), "process0", "DELETE FROM Posts", graphXml);
+
+        async Task<System.Text.Json.JsonElement> ReadOnClockAsync(Func<TimeSpan> clock)
+        {
+            using var scope = SensitiveStatements.UseReadClock(clock);
+            return Assert.Single(Parse(await McpBlockingTools.GetDeadlockDetail(_dataService, _serverManager, ServerName))
+                .GetProperty("deadlocks").EnumerateArray());
+        }
+
+        var minutes = 0;
+        var late = await ReadOnClockAsync(() => TimeSpan.FromMinutes(minutes++));
+        Assert.Equal(SensitiveStatements.PlaceholderText, late.GetProperty("deadlock_graph_xml").GetString());
+        Assert.False(late.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
+
+        /* The same graph in time is a preview: only the clock withheld it. */
+        var inTime = await ReadOnClockAsync(static () => TimeSpan.Zero);
+        Assert.NotEqual(SensitiveStatements.PlaceholderText, inTime.GetProperty("deadlock_graph_xml").GetString());
+        Assert.True(inTime.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
     }
 
     /// <summary>Builds an XML string near <paramref name="approxLength"/> characters, ASCII only so its

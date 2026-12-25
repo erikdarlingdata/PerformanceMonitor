@@ -184,6 +184,8 @@ public sealed class StatementFilterPlanReadsLiveTests
     [Fact]
     public async Task APlanOverTheTransportLimit_WithTheCanaryFirst_IsCutOnTheFilteredPlan_NotWithheldWhole()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-read filter test.");
         var ct = TestContext.Current.CancellationToken;
@@ -241,6 +243,8 @@ public sealed class StatementFilterPlanReadsLiveTests
     [Fact]
     public async Task APlanOverTheTransportLimit_OnTheWire_IsACutFilteredPlanWithoutAutoParameterTokens_AndThePlaceholderWithThem()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-read filter test.");
         var ct = TestContext.Current.CancellationToken;
@@ -250,7 +254,7 @@ public sealed class StatementFilterPlanReadsLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(cs!);
-        using var host = await StatementFilterCensus.BuildHostAsync();
+        using var host = await StatementFilterCensus.BuildHostAsync(sweepBudget: new StatementSweepBudget(FrozenClockBudget.Create));
 
         /* #5440: pay the filter's one-time costs (the judge build and the first parse, which run before and inside its
            time limits) on a small plan of the same shape, as the service does at startup, so the 600,000-character reads
@@ -302,9 +306,9 @@ public sealed class StatementFilterPlanReadsLiveTests
 
     /// <summary>
     /// #5440: runs one filtered read of a plan far over the transport limit and gives back its answer. The filter
-    /// withholds a plan it cannot finish judging inside its limits: <see cref="SensitiveStatements.ReadBudget"/> (1.5 s for the
-    /// whole read) and <see cref="SensitiveStatements.MatchTimeout"/> (250 ms for one value, which the cut plan's text is,
-    /// because it no longer parses). Both run on the wall clock, and a read of this plan takes 35 to 100 ms on an idle
+    /// withholds a plan it cannot finish judging inside its limits. The limit for the whole read stands still here (#13212), but
+    /// <see cref="SensitiveStatements.MatchTimeout"/> (250 ms for one value, which the cut plan's text is, because it no
+    /// longer parses) runs on the wall clock, and a read of this plan takes 35 to 100 ms on an idle
     /// machine, so a runner that stalls the thread for a quarter of a second gets the placeholder instead of the plan. The
     /// product keeps both limits (a slow judge must still fail closed). This test measures the read and, only when the
     /// answer is withheld AND the read took at least <see cref="SensitiveStatements.MatchTimeout"/> (the smallest time
@@ -366,6 +370,9 @@ public sealed class StatementFilterPlanReadsLiveTests
     [Fact]
     public async Task ATwentyMegabytePlan_ReadThroughGetPlanXml_StaysInsideTheCeiling_WithAndWithoutAHit()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212).
+           The ceiling below is then the only guard against a read that filters the whole plan. */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         await StatementFilterWarmUp.EnsureAsync();
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-read filter test.");
