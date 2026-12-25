@@ -132,7 +132,7 @@ ORDER BY w.collection_time";
         {
             if (s.TotalBytes is not { } total || total <= 0)
             {
-                /* #12299: an Azure Monitor row carries memory_percent (percent in use) and no bytes. Its reclaimable share is the rest of the
+                /* #12299: an Azure Monitor or Google Cloud Monitoring row carries memory_percent (percent in use) and no bytes. Its reclaimable share is the rest of the
                    percent, read minute by minute like the byte shares. No byte total is derived from it. */
                 if (s.MemoryPercent is { } percentUsed && s.TotalBytes is null)
                 {
@@ -399,7 +399,7 @@ ORDER BY w.collection_time";
             var azureMonitor = Says(PgTargetScorer.AzureMonitorKey);
             var googleReason = !Says(PgTargetScorer.GoogleMonitorKey) ? null
                 : Says(PgTargetScorer.IsAlloyDbKey) ? PgTargetScorer.HostMemoryReasonAlloyDbKey : PgTargetScorer.HostMemoryReasonGoogleNoRowsKey;
-            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora, azureMonitor, googleReason);
+            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora, azureMonitor, googleReason, Says(PgTargetScorer.IsGoogleKey));
             if (fromHostStats)
                 foreach (var f in facts)
                     if (f.Key == PgTargetFactKeys.HostMemoryPressure) f.Metadata[PgTargetScorer.HostSourceKey] = 1;
@@ -455,7 +455,7 @@ ORDER BY w.collection_time";
     /// <c>unavailable</c> fact with <c>reason_no_host_memory_source</c> is emitted. On Aurora zero rows is unknown (collector not yet run, or Performance
     /// Insights off) and nothing is emitted, since "unavailable" might mean "not yet". A missing registry fact is unknown too.
     /// </summary>
-    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false, string? googleReason = null)
+    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false, string? googleReason = null, bool isGoogle = false)
     {
         if (host.Samples == 0 && isAurora != false) return;
 
@@ -493,7 +493,7 @@ ORDER BY w.collection_time";
         pressure.Metadata[PgTargetScorer.HostMemoryMinReclaimableShareKey] = host.MinReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemoryMeanReclaimableShareKey] = host.MeanReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemorySustainSamplesKey] = PgTargetScorer.HostMemoryPressureSustainSamples;
-        /* #12299: a percent-only window (Azure Monitor) has no byte total, and none is made from the percent. */
+        /* #12299: a percent-only window (Azure Monitor or Google Cloud Monitoring) has no byte total, and none is made from the percent. */
         if (host.TotalMinBytes is { } totalMinBytes)
         {
             pressure.Metadata[PgTargetScorer.MemoryTotalMinBytesKey] = totalMinBytes;
@@ -502,6 +502,7 @@ ORDER BY w.collection_time";
         else
         {
             pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey] = 1;
+            if (isGoogle) pressure.Metadata[PgTargetScorer.IsGoogleKey] = 1;
         }
 
         if (host.SustainedMinReclaimableShare is { } sustained) pressure.Metadata[PgTargetScorer.HostMemorySustainedMinReclaimableShareKey] = sustained;

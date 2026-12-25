@@ -185,7 +185,7 @@ public static partial class PgTargetAdvice
             return new AdviceBlock(
                 Headline: $"{volume} is forecast to be full on {date}",
                 Investigation: "Cloud SQL adds disk by itself when automatic storage increase is on, and Darling does not read that setting. When it is off, " +
-                    $"PostgreSQL stops accepting writes at the limit. {volume} grows about {KnobBytes(growth)} a day, which reaches the present size on {date}. " +
+                    $"an instance that runs out of storage is stopped and goes offline. {volume} grows about {KnobBytes(growth)} a day, which reaches the present size on {date}. " +
                     "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
                 Remediation: "Check that automatic storage increase is on for the instance, and that its limit leaves room. " + Fix);
         }

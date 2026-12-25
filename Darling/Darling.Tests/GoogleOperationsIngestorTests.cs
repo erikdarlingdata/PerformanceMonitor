@@ -291,6 +291,9 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
             var memory = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostMemoryPressure);
             Assert.Equal(memoryPercent is null, memory.Metadata.ContainsKey("unavailable"));
             Assert.Equal(memoryPercent is null, memory.Metadata.ContainsKey(PgTargetScorer.HostMemoryReasonAlloyDbKey));
+            var advice = PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation;
+            Assert.Contains("Google", advice, StringComparison.Ordinal);
+            Assert.DoesNotContain("Azure", advice, StringComparison.Ordinal);
         });
     }
 }

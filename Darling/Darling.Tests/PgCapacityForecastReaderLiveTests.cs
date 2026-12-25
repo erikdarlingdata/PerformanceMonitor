@@ -141,4 +141,35 @@ public sealed class PgCapacityForecastReaderLiveTests
         Assert.Contains("47", disk.Sentence, StringComparison.Ordinal);
         Assert.Empty(disk.Volumes);
     }
+
+    [Fact]
+    public async Task AnAlloyDbClustersUsedStorage_IsInTheForecast_WithNoDiskDate()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the capacity forecast reader test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        const int serverId = 912773;
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, "alloydb-capacity", ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", serverId, MonitoredEngineKind.AlloyDbPostgres);
+
+        var asOf = DateTime.UtcNow.Date.AddHours(-12);
+        for (var ago = 5; ago >= 0; ago--)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit) "
+                + "VALUES ($1, $2, 912773, 'alloydb-capacity', $2, 'orders-primary', 'cluster_storage_used', $3, 'bytes')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(asOf.AddDays(-ago)), (47d - ago) * 1024 * 1024 * 1024);
+        }
+
+        var disk = PgCapacityForecast.BuildDisk(await DarlingPgCapacityForecastReader.ReadDiskAsync(source, serverId, asOf, ct), asOf);
+
+        Assert.Equal(PgCapacityReasons.AlloyDbStorageGrows, disk.Reason);
+        Assert.Contains("47", disk.Sentence, StringComparison.Ordinal);
+        Assert.Empty(disk.Volumes);
+    }
 }

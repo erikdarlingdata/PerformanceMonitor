@@ -63,8 +63,9 @@ internal sealed class GoogleMonitorMetricsIngestor
         var token = await client.GetTokenAsync(cancellationToken);
         var rows = new List<PgInstanceMetricsCollector.Row>();
 
-        /* Points by time. A metric split by a label, such as connections by database, is summed over its series. A negative value means "none". */
-        async Task<SortedDictionary<DateTime, double>> ReadAsync(string metric, bool ofCluster = false, bool perSecond = false)
+        /* Points by time. A metric split by a label, such as connections by database, is summed over its series,
+           and the lag, which has a series for each replica instance, takes the largest. A negative value means "none". */
+        async Task<SortedDictionary<DateTime, double>> ReadAsync(string metric, bool ofCluster = false, bool perSecond = false, bool largest = false)
         {
             var until = perSecond ? wholeMinute : now;
             var series = await client.GetSeriesAsync(token, name.Project, GoogleCloudClient.FilterOf(name, metric, ofCluster),
@@ -72,7 +73,8 @@ internal sealed class GoogleMonitorMetricsIngestor
             var byTime = new SortedDictionary<DateTime, double>();
             foreach (var point in series.SelectMany(points => points).Where(p => p.Value >= 0))
             {
-                byTime[point.Time] = byTime.GetValueOrDefault(point.Time) + point.Value;
+                var before = byTime.GetValueOrDefault(point.Time);
+                byTime[point.Time] = largest ? Math.Max(before, point.Value) : before + point.Value;
             }
 
             return byTime;
@@ -93,7 +95,7 @@ internal sealed class GoogleMonitorMetricsIngestor
             Add("cluster_storage_used", "bytes", await ReadAsync(Alloy + "cluster/storage/usage", ofCluster: true));
             Add("active_connections", "count", await ReadAsync(Alloy + "instance/postgres/total_connections"));
             Add("connections_limit", "count", await ReadAsync(Alloy + "instance/postgres/connections_limit"));
-            Add("replication_lag_maximum", "milliseconds", await ReadAsync(Alloy + "instance/postgres/replication/maximum_lag"));
+            Add("replication_lag_maximum", "milliseconds", await ReadAsync(Alloy + "instance/postgres/replication/maximum_lag", largest: true));
         }
         else
         {

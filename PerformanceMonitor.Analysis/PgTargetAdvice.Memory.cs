@@ -331,10 +331,12 @@ public static partial class PgTargetAdvice
         var sustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var s) ? s : (double?)null;
         var sustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
         var active = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemoryPeakActiveShareKey, out var a) ? a : (double?)null;
-        /* #12299: Azure Monitor reports memory_percent, percent in use, and no bytes: the shares are the rest of the percent and no byte total is
+        /* #12299: Azure Monitor and Google Cloud Monitoring report memory_percent, percent in use, and no bytes: the shares are the rest of the percent and no byte total is
            stated, because none was measured. */
         if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryPercentSourceKey) >= 1.0)
         {
+            var google = pressure.Metadata.GetValueOrDefault(PgTargetScorer.IsGoogleKey) > 0;
+            var (source, machine) = google ? ("Google Cloud Monitoring", "Cloud SQL instance") : ("Azure Monitor", "flexible server");
             var pctFired = pressure.BaseSeverity > 0;
             var pctSustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var ps) ? ps : (double?)null;
             var pctSustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
@@ -343,10 +345,10 @@ public static partial class PgTargetAdvice
                 Headline = pctFired
                     ? $"The host's free memory fell to {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total and stayed under {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} for {Num(pctSustain)} consecutive samples"
                     : $"The host's free memory reached a low of {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total, not sustained under the {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} line",
-                Investigation = "100 - memory_percent from pg_cpu_utilization, read from Azure Monitor (memory_percent is the share of the flexible server's memory in use, one average per minute). " +
+                Investigation = $"100 - memory_percent from pg_cpu_utilization, read from {source} (memory_percent is the share of the {machine}'s memory in use, one {(google ? "sample" : "average")} per minute). " +
                     $"Minimum {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))}, mean {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMeanReclaimableShareKey))} across {Num(samples)} rows." +
                     (pctSustained is { } pss ? $" The worst share held for {Num(pctSustain)} consecutive samples was {Share(pss)}: the graded figure." : $" No run of {Num(pctSustain)} consecutive samples exists, so nothing is graded.") +
-                    " Azure reports a percent and no byte figure, so no memory total is stated and the configured-memory composition check is not made for this server. " +
+                    $" {source} gives a percent and Darling stores no byte figure, so no memory total is stated and the configured-memory composition check is not made for this server. " +
                     "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
             };
         }

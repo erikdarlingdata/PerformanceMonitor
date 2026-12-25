@@ -238,7 +238,9 @@ public static class PgCapacityForecast
         }
         if (MonitoredEngineKind.IsAlloyDb(data.EngineKind))
         {
-            return NoDisk(PgCapacityReasons.AlloyDbStorageGrows, "AlloyDB storage grows by itself, so there is no disk date.");
+            var stored = data.Cloud.Rows.Where(r => r.Metric == "cluster_storage_used").MaxBy(r => r.AtUtc);
+            return NoDisk(PgCapacityReasons.AlloyDbStorageGrows, "AlloyDB storage grows by itself, so there is no disk date."
+                + (stored is null ? "" : $" Used: {PgSettingValue.FormatBytes((long)stored.Value)}."));
         }
         if ((data.EngineError ?? data.Cloud.Error ?? data.Host.Error) is { } error)
         {
