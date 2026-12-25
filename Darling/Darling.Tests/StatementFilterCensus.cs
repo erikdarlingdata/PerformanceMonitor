@@ -105,7 +105,8 @@ internal static class StatementFilterCensus
     /// <c>DarlingMcpHostService.RegisterToolServices</c>'s own parameter, not a hand-written registration. Null registers none.</para></summary>
     public static async Task<TestServer> BuildHostAsync(
         bool? gcf = false, IPseudonymKeySource? pseudonymKeys = null, ReadLatencyAccumulator? readLatency = null,
-        DarlingMcpWritePolicy.Effective writes = default, bool requireTokenWhenLoopbackOnly = false)
+        DarlingMcpWritePolicy.Effective writes = default, bool requireTokenWhenLoopbackOnly = false,
+        StatementSweepBudget? sweepBudget = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -115,6 +116,12 @@ internal static class StatementFilterCensus
         builder.Services.AddSingleton(postgres);
         // #5632: the mcp.dataDetail level the host serves, as the service registers it; FilterThroughHostAsync sets it per call.
         builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.Full));
+        /* A request to the test server does not run on the caller's logical flow, so a clock of the test's own is registered (#13212). */
+        if (sweepBudget is not null)
+        {
+            builder.Services.AddSingleton(sweepBudget);
+        }
+
         if (gcf is bool pinned)
         {
             builder.Services.AddSingleton<IGcfOutputFormat>(new FixedGcfOutputFormat(pinned));

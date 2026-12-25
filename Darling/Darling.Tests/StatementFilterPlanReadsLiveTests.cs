@@ -254,7 +254,7 @@ public sealed class StatementFilterPlanReadsLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(cs!);
-        using var host = await StatementFilterCensus.BuildHostAsync();
+        using var host = await StatementFilterCensus.BuildHostAsync(sweepBudget: new StatementSweepBudget(FrozenClockBudget.Create));
 
         /* #5440: pay the filter's one-time costs (the judge build and the first parse, which run before and inside its
            time limits) on a small plan of the same shape, as the service does at startup, so the 600,000-character reads
