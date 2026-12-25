@@ -994,7 +994,7 @@ public partial class ViewerServerTab
             ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
 
             ShowNote(PgInstanceSignalsNote, await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
-                "No instance signal was stored in this window.",
+                $"No {(_server.IsAzurePostgres ? "Azure Monitor" : "CloudWatch")} signal was stored in this window.",
                 _server.IsAzurePostgres
                     ? "No Azure Monitor signal was stored in this window. The collector reads Azure Monitor every 5 minutes. It needs the server's Azure "
                       + "resource id and the Monitoring Reader role. The Overview tab shows the collector's last run."
