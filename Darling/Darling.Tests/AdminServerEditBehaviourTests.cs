@@ -792,7 +792,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("-1", form.GetProperty("headingTabindex").GetString());
         Assert.Equal("SQL Server", form.GetProperty("engine").GetString());
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "google_resource_name" },
+            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "azure_resource_id", "google_resource_name" },
             Strings(form.GetProperty("keys")));
         var values = form.GetProperty("values");
         Assert.Equal("charlie", values.GetProperty("host").GetString());
@@ -1205,6 +1205,18 @@ public sealed class AdminServerEditBehaviourTests
 
         var body = Assert.Single(Patches(after)).GetProperty("body");
         Assert.Equal(JsonValueKind.Null, body.GetProperty("azure_resource_id").ValueKind);
+    }
+
+    // #13243: the form of a SQL Server entry has the Azure box too.
+    [Theory]
+    [InlineData("save:azuresqltyped", "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1")]
+    [InlineData("save:azuresqlcleared", null)]
+    public void AzureResourceIdBox_OfASqlServer_SendsTheTypedId_OrNullWhenCleared(string scenario, string? expected)
+    {
+        var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");
+
+        Assert.Equal(expected, body.GetProperty("azure_resource_id").GetString());
+        Assert.Equal(new[] { "azure_resource_id", "expected_modified_at" }, body.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
     }
 
     // #13213: typed text goes out trimmed and alone, and a cleared box over a stored name removes it.

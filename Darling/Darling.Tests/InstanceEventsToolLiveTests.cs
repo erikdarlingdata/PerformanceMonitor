@@ -56,6 +56,79 @@ public sealed class InstanceEventsToolLiveTests
         Assert.All(["events_note", "signals_note", "cluster_note", "pending_note"], note => Assert.Contains("edit_server", Text(answer, note), StringComparison.Ordinal));
     });
 
+    [Fact]
+    public Task AnAzureSqlServer_GivesItsRows_WithAnId_AndIsAPreconditionWithoutOne() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET host = 'orders-sql.database.windows.net' WHERE server_id = $1", ServerId);
+        var without = await ReadAsync(store, ct);
+        Assert.Equal("precondition", Text(without, "events_status"));
+        Assert.All(["events_note", "signals_note", "cluster_note", "pending_note"], note => Assert.Contains("Azure resource id", Text(without, note), StringComparison.Ordinal));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET azure_resource_id = $2 WHERE server_id = $1", ServerId,
+            "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql");
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "orders", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_state WHERE row_kind = 'maintenance'");
+
+        var answer = await ReadAsync(store, ct);
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("events").EnumerateArray()), "source_id"));
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("instance_signals").EnumerateArray()), "source_id"));
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("cluster_members").EnumerateArray()), "member_id"));
+        Assert.Null(Text(answer, "pending_maintenance_read_at"));
+        Assert.DoesNotContain("Google", answer.GetRawText(), StringComparison.Ordinal);
+        Assert.Null(Text(answer, "events_note"));
+
+        /* #13242: rows do not say that reading has stopped, so the note does, until a run reads again. */
+        async Task<string?> NoteAfterAsync(int logId, string status, string? message, int minutesAgo)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES ($1, $2, $3, 'instance_cloud_events', $4, 1, $5, 0, $6)",
+                logId, ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), status, message ?? string.Empty);
+            return Text(await ReadAsync(store, ct), "events_note");
+        }
+
+        Assert.Contains("the role is missing", await NoteAfterAsync(1, "PERMISSIONS", "the role is missing", 8), StringComparison.Ordinal);
+        var failed = await NoteAfterAsync(2, "ERROR", "text of a driver", 6);
+        Assert.Contains("ERROR", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("text of a driver", failed, StringComparison.Ordinal);
+        Assert.Null(await NoteAfterAsync(3, "SUCCESS", null, 4));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET azure_resource_id = NULL WHERE server_id = $1", ServerId);
+        Assert.Contains("Azure resource id", Text(await ReadAsync(store, ct), "events_note"), StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task AServerWithManyDatabases_KeepsItsEvents_AndSaysWhatWasLeftOff() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET host = 'orders-sql.database.windows.net', azure_resource_id = $2 WHERE server_id = $1", ServerId,
+            "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql");
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "db000", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+              SELECT collection_id, collection_time, server_id, server_name, event_time - make_interval(secs => n), source_type, source_id, event_kind, categories, message
+              FROM collect.instance_cloud_events, generate_series(1, 9) AS n");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+              SELECT collection_id, collection_time, server_id, server_name, metric_time, 'db' || lpad(d::text, 3, '0'), 'metric_' || m, metric_value, unit
+              FROM collect.instance_cloud_metrics, generate_series(1, 50) AS d, generate_series(1, 8) AS m");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_state (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
+              SELECT collection_id, collection_time, server_id, server_name, row_kind, 'db' || lpad(d::text, 3, '0'), role
+              FROM collect.instance_cloud_state, generate_series(1, 600) AS d WHERE row_kind = 'member'");
+
+        var answer = await ReadAsync(store, ct);
+        Assert.Equal(10, answer.GetProperty("events_returned").GetInt32());
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(answer.GetRawText()), 1, PerformanceMonitor.Common.McpResponseBudget.DefaultBytes);
+        Assert.InRange(answer.GetProperty("instance_signals").GetArrayLength(), 1, 400);
+        Assert.InRange(answer.GetProperty("cluster_members").GetArrayLength(), 1, 600);
+        Assert.Contains("401", Text(answer, "signals_note"), StringComparison.Ordinal);
+        Assert.Contains("601", Text(answer, "cluster_note"), StringComparison.Ordinal);
+    });
+
     private static string? Text(JsonElement element, string property) => element.GetProperty(property).GetString();
 
     private static async Task<JsonElement> ReadAsync(NpgsqlDataSource store, CancellationToken ct)

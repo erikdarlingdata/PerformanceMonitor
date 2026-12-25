@@ -25,6 +25,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// Storage, IOPS, connection, credit and replication lag figures of an Azure Database for PostgreSQL flexible server, or the like of
 /// an Azure HorizonDB cluster and its read-write node, from Azure Monitor into <c>collect.pg_instance_metrics</c>. Each run stores the newest one-minute average of each metric under Azure's own name.
+/// The figures of an Azure SQL server or managed instance go into <c>collect.instance_cloud_metrics</c> (<see cref="AzureSqlMetrics"/>).
 /// </summary>
 internal sealed class AzureMonitorMetricsIngestor
 {
@@ -82,6 +83,7 @@ internal sealed class AzureMonitorMetricsIngestor
     private readonly HttpClient _http;
     private readonly Func<TokenCredential> _credential;
     private readonly ILogger? _logger;
+    private readonly AzureSqlMetrics _sql = new();
 
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
@@ -95,9 +97,12 @@ internal sealed class AzureMonitorMetricsIngestor
     }
 
     public async Task<RdsIngestOutcome> IngestAsync(
-        int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken)
+        int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken,
+        CollectorDefinitionBase<PgInstanceMetricsCollector.Row>? into = null, string? database = null)
     {
-        if (AzureMonitorClient.Recheck(resourceId, host) is { } refusal)
+        into ??= PgInstanceMetricsCollector.Instance;
+        var isPostgres = into == PgInstanceMetricsCollector.Instance;
+        if (AzureMonitorClient.Recheck(resourceId, host, isPostgres) is { } refusal)
         {
             throw new AzureMonitorPreconditionException(refusal);
         }
@@ -108,26 +113,37 @@ internal sealed class AzureMonitorMetricsIngestor
         var from = now - ReadWindow;
         var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
         var token = await client.GetTokenAsync(cancellationToken);
-        var horizonDb = AzureResourceSettings.IsHorizonDbId(id);
-        var rows = Parse(await client.GetMetricsAsync(
-            token, id, NamesOf(horizonDb ? HorizonDbClusterMetrics : Metrics), from, now, cancellationToken), sourceId, now);
-        if (horizonDb)
+        List<PgInstanceMetricsCollector.Row> rows;
+        string? note = null;
+        if (isPostgres)
         {
-            rows.AddRange(Parse(await client.GetMetricsAsync(
-                token, id, NamesOf(HorizonDbNodeMetrics), from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter), sourceId, now));
+            var horizonDb = AzureResourceSettings.IsHorizonDbId(id);
+            rows = Parse(await client.GetMetricsAsync(
+                token, id, NamesOf(horizonDb ? HorizonDbClusterMetrics : Metrics), from, now, cancellationToken), sourceId, now);
+            if (horizonDb)
+            {
+                rows.AddRange(Parse(await client.GetMetricsAsync(
+                    token, id, NamesOf(HorizonDbNodeMetrics), from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter), sourceId, now));
+            }
+        }
+        else
+        {
+            (rows, note) = await _sql.ReadAsync(client, token, id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database), from, now, cancellationToken);
         }
 
         var store = new RdsStorePhase(null);
-        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, PgInstanceMetricsCollector.Instance, serverId, cancellationToken));
+        var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(
+            /* Azure can answer with the minute that the window starts in, so its stored twin is read too. */
+            _postgres, into, serverId, cancellationToken, from.AddMinutes(-1)));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);
         if (rows.Count == 0)
         {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
         }
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceMetricsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "Azure Monitor", cancellationToken));
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+            into, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "Azure Monitor", cancellationToken));
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
     }
 
     /// <summary>The newest usable point of each asked metric, not after <paramref name="until"/>. A metric with an error code or no
@@ -136,46 +152,13 @@ internal sealed class AzureMonitorMetricsIngestor
         string json, string sourceId, DateTime until)
     {
         var newest = new Dictionary<string, (DateTime Minute, double Value)>(StringComparer.Ordinal);
-        try
+        foreach (var (name, minute, value) in PointsOf(json, _ => "average"))
         {
-            using var document = JsonDocument.Parse(json);
-            foreach (var metric in Items(document.RootElement, "value"))
+            if (UnitOf(name) is { } unit && minute <= until && (unit != "percent" || value <= 100)
+                && (!newest.TryGetValue(name, out var kept) || minute > kept.Minute))
             {
-                var name = metric.TryGetProperty("name", out var n) && n.TryGetProperty("value", out var v) ? v.GetString() : null;
-                /* Azure sends errorCode "Success" on a metric that was read. */
-                if (name is null || (metric.TryGetProperty("errorCode", out var code) && code.ValueKind != JsonValueKind.Null && code.GetString() != "Success"))
-                {
-                    continue;
-                }
-
-                var unit = UnitOf(name);
-                if (unit is null)
-                {
-                    continue;
-                }
-
-                foreach (var series in Items(metric, "timeseries"))
-                {
-                    foreach (var point in Items(series, "data"))
-                    {
-                        if (point.TryGetProperty("timeStamp", out var ts)
-                            && DateTime.TryParse(ts.GetString(), CultureInfo.InvariantCulture,
-                                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var minute)
-                            && minute <= until
-                            && point.TryGetProperty("average", out var avg) && avg.ValueKind == JsonValueKind.Number
-                            && avg.TryGetDouble(out var value) && double.IsFinite(value) && value >= 0 && (unit != "percent" || value <= 100)
-                            && (!newest.TryGetValue(name, out var kept) || minute > kept.Minute))
-                        {
-                            newest[name] = (minute, value);
-                        }
-                    }
-                }
+                newest[name] = (minute, value);
             }
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-        {
-            /* No inner exception: its text can hold a piece of the answer. */
-            throw new InvalidOperationException("Azure Monitor sent an answer that is not a metrics list. The next run retries.");
         }
 
         var rows = new List<PgInstanceMetricsCollector.Row>(newest.Count);
@@ -188,6 +171,46 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         return rows;
+    }
+
+    /// <summary>Every finite point of zero or more in a metrics answer, read from the aggregation that <paramref name="aggregationOf"/>
+    /// names for the metric. A malformed answer throws without quoting it.</summary>
+    internal static List<(string Name, DateTime Minute, double Value)> PointsOf(string json, Func<string, string> aggregationOf)
+    {
+        var points = new List<(string, DateTime, double)>();
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            foreach (var metric in Items(document.RootElement, "value"))
+            {
+                var name = metric.TryGetProperty("name", out var n) && n.TryGetProperty("value", out var v) ? v.GetString() : null;
+                /* Azure sends errorCode "Success" on a metric that was read. */
+                if (name is null || (metric.TryGetProperty("errorCode", out var code) && code.ValueKind != JsonValueKind.Null && code.GetString() != "Success"))
+                {
+                    continue;
+                }
+
+                var aggregation = aggregationOf(name);
+                foreach (var point in Items(metric, "timeseries").SelectMany(series => Items(series, "data")))
+                {
+                    if (point.TryGetProperty("timeStamp", out var ts)
+                        && DateTime.TryParse(ts.GetString(), CultureInfo.InvariantCulture,
+                            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var minute)
+                        && point.TryGetProperty(aggregation, out var number) && number.ValueKind == JsonValueKind.Number
+                        && number.TryGetDouble(out var value) && double.IsFinite(value) && value >= 0)
+                    {
+                        points.Add((name, minute, value));
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            /* No inner exception: its text can hold a piece of the answer. */
+            throw new InvalidOperationException("Azure Monitor sent an answer that is not a metrics list. The next run retries.");
+        }
+
+        return points;
     }
 
     private static string? UnitOf(string name)

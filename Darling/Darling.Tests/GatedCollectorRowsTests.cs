@@ -77,6 +77,29 @@ public sealed class GatedCollectorRowsTests
 
     private static string? Message(string name) => name is "zz_gated" or "aa_gated" or "bb_logged_and_gated" or "sql_only" ? "gap: " + name : null;
 
+    [Theory]
+    [InlineData("orders-sql.database.windows.net", false, "/subscriptions/x", null, null)]
+    [InlineData("tcp:orders-mi.ab12cd.database.windows.net,1433", false, null, null, "Azure resource id")]
+    [InlineData("sql.example.test", true, null, "projects/p/instances/i", null)]
+    [InlineData("sql.example.test", true, null, null, "Google resource name")]
+    [InlineData("sql.example.test", false, null, null, "Azure SQL")]
+    [InlineData("orders.abc123.us-east-1.rds.amazonaws.com", false, null, null, null, true)]
+    [InlineData("orders-sql.database.windows.net", false, null, null, "Azure resource id", true)]
+    public void TheCloudCollectorsOfASqlServer_RunWithTheSettingOfItsCloud_AndOtherwiseNameWhatIsMissing(
+        string host, bool isCloudSql, string? azureId, string? googleName, string? missing, bool isAwsRds = false)
+    {
+        var addresses = new CollectorAddresses(null, null, googleName, isCloudSql, azureId, host, isAwsRds);
+        foreach (var name in new[] { "instance_cloud_metrics", "instance_cloud_events", "instance_cloud_state" })
+        {
+            Assert.Equal(missing is not null, CollectorAddresses.Missing(MonitoredEngineKind.SqlServer, addresses).Contains(name));
+            var message = CollectorAddresses.MissingMessage("orders", MonitoredEngineKind.SqlServer, name, addresses);
+            Assert.Equal(missing is not null, message?.Contains(missing!, StringComparison.Ordinal) == true);
+            var notOnCloud = CollectorAddresses.NotOnCloudMessage("orders", MonitoredEngineKind.SqlServer, name, addresses);
+            Assert.Equal(missing == "Azure SQL", notOnCloud is not null);
+            Assert.All(notOnCloud is null ? [] : new[] { "Cloud SQL", "Amazon RDS", "Azure SQL" }, cloud => Assert.Contains(cloud, notOnCloud!, StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public void AGatedCollectorAppears_ACollectedOneDoesNot_AndAGatedOneThatLoggedIsNotDuplicated()
     {

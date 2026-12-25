@@ -412,20 +412,27 @@ export function pgPendingMaintenanceNoteShort(data) {
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 
-/* #13241: the short notes of the four cloud panels of a SQL Server. On Google, cluster_status is "precondition" only when no resource name is set.
+/* #13241: the short notes of the four cloud panels of a SQL Server. On Google and Azure, cluster_status is "precondition" only when no resource name or id is set.
    On AWS the first sentence of each list's own note says what is missing. A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+const noteReason = (note) => String(note).split(/(?<=\.)\s/)[0];
 function cloudEmptyNoteShort(data, note) {
-  if (data.provider === "AWS") return note ? String(note).split(/(?<=\.)\s/)[0] : null;
-  if (data.cluster_status === "precondition") return "No Google resource name is set. Set it on the server's settings.";
-  return String(note || "").length > 80 ? "Google Cloud has nothing to show here. More detail says why." : null;
+  if (data.provider === "AWS") return note ? noteReason(note) : null;
+  if (data.cluster_status === "precondition") {
+    const setting = /Azure resource id/.test(String(data.cluster_note || "")) ? "Azure resource id" : "Google resource name";
+    return "No " + setting + " is set. Set it on the server's settings.";
+  }
+  return String(note || "").length > 80 ? "The cloud provider has nothing to show here. More detail says why." : null;
 }
 const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
   if (!data || !Array.isArray(data[rowsKey])) return null;
   return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
 };
-/* Over rows, the events note is there only when the collector no longer asks AWS, so the page shows it there too. */
-export const cloudEventsNoteShort = (data) =>
-  data && Array.isArray(data.events) && (data.events.length === 0 || data.events_note) ? cloudEmptyNoteShort(data, data.events_note) : null;
+/* Over rows, the events note is there only when the collector no longer reads the provider's list, so the page shows it there too. */
+export const cloudEventsNoteShort = (data) => {
+  if (!data || !Array.isArray(data.events)) return null;
+  if (data.events.length === 0) return cloudEmptyNoteShort(data, data.events_note);
+  return data.events_note ? noteReason(data.events_note) : null;
+};
 export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
 export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
 export function cloudMaintenanceNoteShort(data) {

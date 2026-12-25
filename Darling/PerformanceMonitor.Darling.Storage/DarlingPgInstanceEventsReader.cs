@@ -119,7 +119,8 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>
     /// The rows of the newest snapshot of <c>pg_instance_cluster</c> in the window (#12056). The collector writes the whole cluster shape and
-    /// queued maintenance at one <c>collection_time</c> per run, so an action AWS has finished is absent from the newest one.
+    /// queued maintenance at one <c>collection_time</c> per run, so an action AWS has finished is absent from the newest one. An Azure SQL
+    /// logical server can have 5,000 databases, each one row, so the limit holds them all.
     /// </summary>
     public const string ClusterSql = """
         SELECT
@@ -147,7 +148,7 @@ public static class DarlingPgInstanceEventsReader
                   AND   n.collection_time > $2
                   AND   n.collection_time <= $3)
         ORDER BY c.row_kind, c.item_id, c.action
-        LIMIT 500
+        LIMIT 6000
         """;
 
     /// <summary>The same four statements over the <c>instance_cloud</c> tables of a SQL Server target (#13241), which have the same columns.</summary>

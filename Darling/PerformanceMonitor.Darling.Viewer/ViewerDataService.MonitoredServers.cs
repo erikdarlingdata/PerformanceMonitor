@@ -271,7 +271,7 @@ GROUP BY s.server_id";
     /// </summary>
     private async Task AttachAzureResourceIdAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
-        if (!servers.Any(x => x.IsAzurePostgres))
+        if (!servers.Any(x => x.IsAzurePostgres || x.IsAzureSql))
         {
             return;
         }

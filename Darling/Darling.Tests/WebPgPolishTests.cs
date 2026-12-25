@@ -59,6 +59,7 @@ public sealed class WebPgPolishTests
         var r = Run();
 
         Assert.Equal("Events after the last read are missing: AWS refused.", r.GetProperty("cloudStopped").GetString());
+        Assert.Equal("Events after the last read are missing: Azure refused.", r.GetProperty("cloudStoppedOnAzure").GetString());
         Assert.Equal(JsonValueKind.Null, r.GetProperty("cloudReading").ValueKind);
         Assert.Equal("AWS refused.", r.GetProperty("cloudMaintenance").GetString());
     }

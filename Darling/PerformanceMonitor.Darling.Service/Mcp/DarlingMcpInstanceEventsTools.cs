@@ -30,23 +30,33 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpInstanceEventsTools
 {
-    /// <summary>The names of the two providers that these collectors read, and of their sources (#13242).</summary>
-    private sealed record Source(string Provider, string EventLog, string MetricSource, string Note)
+    /// <summary>The names of the providers that these collectors read, of their sources, and what each list holds.</summary>
+    private sealed record Source(string Provider, string EventLog, string MetricSource, string Note, string? ValueNote = null)
     {
+        private const string Counts = "total_events is the window's count under the kind filter and events_returned is this page. ";
+
         public static readonly Source Google = new("Google Cloud", "the Google Cloud operations list", "Google Cloud Monitoring",
             "event_time is when the operation ended, and the message has its start. The Google Cloud operations list holds actions and "
             + "maintenance, not a crash: get_server_properties shows when SQL Server last started. Backups, exports, and user and database changes are left out. "
-            + "It does not say what an update changed. total_events is the window's count under the kind filter and events_returned is this page. "
+            + "It does not say what an update changed. " + Counts
             + "A credential without the viewer role answers precondition, not an empty list.");
+
+        public static readonly Source Azure = new("Azure", "the Azure Activity Log", "Azure Monitor",
+            "event_time is the time Azure stamped on the event. The Azure Activity Log holds actions and "
+            + "maintenance, not a crash: get_server_properties shows when SQL Server last started. Events of the system databases are left out. "
+            + "It does not say what an update changed. " + Counts
+            + "A credential without the Monitoring Reader role answers precondition, not an empty list.",
+            "A value is the average over its period, in the unit shown. The connection and firewall counts are totals for the minute instead.");
 
         public static readonly Source Aws = new("AWS", "the RDS event list", "CloudWatch",
             "event_time is when AWS stamped the event. One restart sends two restart events, one before it and one after. A parameter event names no parameter: "
             + "pending_reboot on cluster_members says whether a change waits for a restart. A change of storage or instance class is kind other. "
-            + "total_events is the window's count under the kind filter and events_returned is this page.");
+            + Counts.TrimEnd(),
+            "A value is the average over its period, in the unit shown. The limit checks are the maximum, and the storage size and speed limits are settings.");
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_instance_events"), Description("Gets cloud events of a SQL Server on Amazon RDS or Cloud SQL, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals has the newest cloud metric values, cluster_members the instances and replicas, pending_maintenance the queued maintenance. Any other server is not_collected. Precondition names what is missing: AWS credentials or grants, or the Google resource name. On Cloud SQL a crash is not listed. <<GUIDE>> Gets what the RDS event list or the Google Cloud operations list recorded, the events no database connection can see. provider says which. Cloud SQL leaves out routine backups, exports, and user and database changes. For a PostgreSQL server use get_pg_instance_events. Each row is one event with event_time (UTC), source_type, source_id, event_kind, categories and message. An unknown event_kind is refused, not read as no events. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how to read the rest. The collector reads every 15 minutes and keeps a year. When the answer has no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. On RDS events_note also says over rows when the collector no longer asks AWS. instance_signals is read from CloudWatch or Google Cloud Monitoring every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. A metric with no entry is not zero. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty. cluster_members is the newest snapshot in the window, read every 15 minutes: member_id, role (instance or replica), instance_class (the size), storage_type, state, availability, observed_time and observed_age_minutes, and on RDS parameter_group_status and pending_reboot. cluster_note says why the list is empty. pending_maintenance is read in the same snapshot: source_id, action (maintenance-version is a newer version that is available), description, current_apply_date, auto_applied_after_date and opt_in_status. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known.")]
+    [McpServerTool(Name = "get_instance_events"), Description("Gets cloud events of a SQL Server on Amazon RDS, Azure SQL or Google Cloud SQL, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals has the newest cloud metric values, cluster_members the instances, replicas or databases, pending_maintenance the queued maintenance. Any other server is not_collected. Precondition names what is missing: AWS credentials or grants, the Azure resource id or the Google resource name. On Azure and Google a crash is not listed. <<GUIDE>> Gets what the RDS event list, the Azure Activity Log or the Google Cloud operations list recorded, the events no database connection can see. provider says which. Google leaves out routine backups, exports, and user and database changes. Azure leaves out events of the system databases. For a PostgreSQL server use get_pg_instance_events. Each row is one event with event_time (UTC: when the Google operation ended, or the time AWS or Azure stamped), source_type, source_id, event_kind, categories (on Azure and Google the operation name) and message. An unknown event_kind is refused, not read as no events. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how to read the rest. The collector reads every 15 minutes and keeps a year. When the answer has no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. events_note also says over rows when the collector no longer reads the provider's list. instance_signals is read from CloudWatch, Azure Monitor or Google Cloud Monitoring every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. A metric with no entry is not zero. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty. cluster_members is the newest snapshot in the window, read every 15 minutes: member_id, role (instance or replica on AWS and Google, primary or secondary on Azure), instance_class (the size), storage_type, state, availability, observed_time and observed_age_minutes, and on RDS parameter_group_status and pending_reboot. cluster_note says why the list is empty, and cluster_status is precondition when a setting, credentials or a grant is missing. pending_maintenance is always empty on Azure. On AWS and Google it is read in the same snapshot: source_id, action (maintenance-version is a newer version that is available), description, current_apply_date, auto_applied_after_date and opt_in_status. pending_maintenance_read_at (UTC) is the time of the newest snapshot when its run read the list, so an empty list with a time means nothing was queued then, and null means the list was not read or that is not known. Set the resource id, the resource name or an AWS role on the server's settings, or with edit_server.")]
     public static Task<string> GetInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -98,8 +108,11 @@ public sealed class DarlingMcpInstanceEventsTools
                 postgres, resolved.ServerId, windowStart, windowEnd, isSqlServer: true, cancellationToken: cancellationToken);
 
             var facts = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, resolved.ServerId, cancellationToken);
-            var isAws = facts.Addresses?.IsAwsRds == true;
-            var source = isAws ? Source.Aws : Source.Google;
+            var isAzure = facts.Addresses?.IsAzureSql == true;
+            var isAws = !isAzure && facts.Addresses?.IsAwsRds == true;
+            var source = isAzure ? Source.Azure : isAws ? Source.Aws : Source.Google;
+            var eventLogStart = char.ToUpperInvariant(source.EventLog[0]) + source.EventLog[1..];
+
             var nothingElse = signals.Count == 0 && cluster is null;
             string? eventsNote = null;
             string? eventsStatus = null;
@@ -118,11 +131,15 @@ public sealed class DarlingMcpInstanceEventsTools
 
             var missingName = MissingName(resolved.DisplayName, facts.EngineKind, facts.Addresses);
 
-            /* An RDS server needs no name. What it misses is in the note of each collector's run. Rows do not say that reading has stopped, so the events ask it over rows too. */
+            /* An RDS server needs no name. What it misses is in the note of each collector's run. */
             Task<string?> MissingAsync(string collector) => isAws
                 ? CollectorOutcomeStatements.DidNotLookReasonAsync(postgres, resolved.ServerId, collector, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken)
                 : Task.FromResult(missingName);
-            var missingEvents = page.Rows.Count > 0 && !isAws ? null : await MissingAsync("instance_cloud_events");
+            /* Rows do not say that reading has stopped, so the events ask it over rows too. */
+            var missingEvents = page.Rows.Count == 0
+                ? await MissingAsync("instance_cloud_events")
+                : await CollectorOutcomeStatements.StoppedReasonAsync(
+                    postgres, resolved.ServerId, "instance_cloud_events", windowEnd, missingName, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var missingSignals = signals.Count > 0 ? null : await MissingAsync("instance_cloud_metrics");
             var missingCluster = cluster is not null ? null : await MissingAsync("instance_cloud_state");
 
@@ -140,8 +157,10 @@ public sealed class DarlingMcpInstanceEventsTools
             var (clusterReason, clusterStatus) = cluster is not null ? (null, null)
                 : missingCluster is not null ? (missingCluster, "precondition")
                 : await ClusterReasonAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, logger, cancellationToken);
-            var (pendingNote, pendingReadAt) = await Shared.PendingNoteAsync(
-                postgres, resolved.ServerId, cluster, clusterReason, isGoogle: !isAws, logger, cancellationToken, isSqlServer: true);
+            var (pendingNote, pendingReadAt) = isAzure && clusterReason is null
+                ? ("Darling reads no maintenance list from Azure.", null)
+                : await Shared.PendingNoteAsync(
+                    postgres, resolved.ServerId, cluster, clusterReason, isGoogle: !isAws, logger, cancellationToken, isSqlServer: true);
 
             if (page.Rows.Count == 0)
             {
@@ -168,7 +187,7 @@ public sealed class DarlingMcpInstanceEventsTools
                         read.QuietUnlessCut(
                             factual: $"No cloud event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
                             + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
-                            coveredClaim: $". {char.ToUpperInvariant(source.EventLog[0])}{source.EventLog[1..]} recorded none, "
+                            coveredClaim: $". {eventLogStart} recorded none, "
                             + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."),
                         read.AsHints());
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
@@ -217,20 +236,29 @@ public sealed class DarlingMcpInstanceEventsTools
                 events_note = eventsNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
-                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, isAws ? AwsValueNote : null),
+                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote),
                 cluster_members = Shared.MemberRows(cluster, windowEnd, isGoogle: !isAws),
                 cluster_status = clusterStatus,
-                cluster_note = Shared.ClusterNote(cluster, clusterReason, isGoogle: !isAws),
+                cluster_note = isAzure && cluster is not null
+                    ? "cluster_members is the newest snapshot in the window: each database of the server, or the managed instance, with its role, size, state and "
+                      + "availability as Azure lists them. observed_time is when Azure was asked and observed_age_minutes is its age against the window end."
+                    : Shared.ClusterNote(cluster, clusterReason, isGoogle: !isAws),
                 pending_maintenance = Shared.MaintenanceRows(cluster),
                 pending_note = pendingNote,
                 pending_maintenance_read_at = pendingReadAt is { } readAt ? McpHelpers.FormatUtcInstant(readAt) : null,
             }, McpHelpers.JsonOptions)!.AsObject();
 
-            /* Google reports neither for a Cloud SQL instance. */
+            /* Neither Google nor Azure reports these for a SQL Server. */
             foreach (var member in isAws ? [] : payload["cluster_members"]!.AsArray().OfType<JsonObject>())
             {
                 member.Remove("parameter_group_status");
                 member.Remove("pending_reboot");
+            }
+
+            if (responseByteBudget is int whole)
+            {
+                CapPerDatabase(payload, "instance_signals", "signals_note", "source_id", whole / 4);
+                CapPerDatabase(payload, "cluster_members", "cluster_note", "member_id", whole / 4);
             }
 
             var json = responseByteBudget is not int budget ? payload.ToJsonString(McpHelpers.JsonOptions) : McpResponseBudget.CapArray(
@@ -253,13 +281,27 @@ public sealed class DarlingMcpInstanceEventsTools
         }
     }
 
-    private const string AwsValueNote =
-        "A value is the average over its period, in the unit shown. The limit checks are the maximum, and the storage size and speed limits are settings.";
+    /// <summary>Holds a list that grows with the databases of a server to its part of the reply, so the events keep theirs. The note says what was left off.</summary>
+    private static void CapPerDatabase(JsonObject payload, string arrayKey, string noteKey, string sortKey, int budgetBytes)
+    {
+        var rows = payload[arrayKey]!.AsArray().ToList();
+        JsonArray First(int n) => new(rows.Take(n).Select(r => r?.DeepClone()).ToArray());
+        var (kept, _) = McpResponseBudget.FitPrefix(rows.Count, n => First(n).ToJsonString(McpHelpers.JsonOptions), budgetBytes);
+        if (kept == rows.Count)
+        {
+            return;
+        }
 
-    /// <summary>The setting to fill in, for a server on Cloud SQL with no Google resource name. Null for any other server.</summary>
+        payload[arrayKey] = First(kept);
+        payload[noteKey] = $"{payload[noteKey]?.GetValue<string>()} Only the first {kept} of {rows.Count} are here, sorted by {sortKey}, to leave room for "
+            + "the events. A server entry with its database set answers for that database alone.";
+    }
+
+    /// <summary>The setting to fill in, for a server on Cloud SQL or Azure SQL without its resource name or id. Null for any other server.</summary>
     private static string? MissingName(string serverName, string? engineKind, CollectorAddresses? addresses) =>
-        addresses?.IsCloudSql == true && CollectorAddresses.MissingMessage(serverName, engineKind, "instance_cloud_events", addresses) is { } missing
-            ? missing + " Set the Google resource name on the server's settings, or with edit_server."
+        addresses is not null && (addresses.IsCloudSql == true || addresses.IsAzureSql)
+        && CollectorAddresses.MissingMessage(serverName, engineKind, "instance_cloud_events", addresses) is { } missing
+            ? $"{missing} Set the {(addresses.IsAzureSql ? "Azure resource id" : "Google resource name")} on the server's settings, or with edit_server."
             : null;
 
     /// <summary>Why no metric is stored: the engine, the collector's own refusal, else what its range says. Null when it was read and watched.</summary>

@@ -20,13 +20,17 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The optional addresses stored for one server in <c>config_monitored_servers</c>, and the collectors that run only when theirs is set (#12875).
 /// A null instance means the addresses were not read, which makes no claim. A null or blank address means none is set.
-/// The Google resource name is the SQL Server one (#13241): it counts only with <paramref name="IsCloudSql"/>, which is null until a connect reports it.
-/// A SQL Server with <paramref name="IsAwsRds"/> needs no address (#13242): its RDS endpoint names it.
+/// On a SQL Server the Azure resource id counts only with an Azure SQL <paramref name="Host"/> (#13243), and the Google resource name only with
+/// <paramref name="IsCloudSql"/> (#13241), which is null until a connect reports it. A SQL Server with <paramref name="IsAwsRds"/> needs no address
+/// (#13242): its RDS endpoint names it.
 /// </summary>
 public sealed record CollectorAddresses(
     string? PatroniUrls, string? PgBouncerAddresses, string? GoogleResourceName = null, bool? IsCloudSql = null, string? AzureResourceId = null, string? Host = null,
     bool? IsAwsRds = null)
 {
+    /// <summary>True for the host of an Azure SQL logical server or managed instance (#13243).</summary>
+    public bool IsAzureSql => AzureResourceSettings.IsAzureSqlHost(Host);
+
     /// <summary>The columns <see cref="Read"/> takes, in its order, with <c>config_monitored_servers</c> aliased <c>m</c> and <c>servers</c> aliased <c>s</c>.</summary>
     public const string Columns = "m.patroni_urls, m.pgbouncer_addresses, m.google_resource_name, s.is_cloud_sql, m.azure_resource_id, m.host, s.is_aws_rds";
 
@@ -82,7 +86,7 @@ public sealed record CollectorAddresses(
     /// <summary>The collectors that a server with these addresses does not run.</summary>
     public static IEnumerable<string> Missing(string? engineKind, CollectorAddresses? addresses) =>
         addresses is null ? []
-            : !MonitoredEngineKind.IsPostgres(engineKind) ? addresses.IsAwsRds == true ? [] : addresses.IsCloudSql == true && !string.IsNullOrWhiteSpace(addresses.GoogleResourceName) ? [] : s_cloud
+            : !MonitoredEngineKind.IsPostgres(engineKind) ? RunsCloud(addresses) ? [] : s_cloud
             : s_needs.Where(n => string.IsNullOrWhiteSpace(n.Value(addresses))).SelectMany(n => n.Collectors)
                 .Concat(MonitoredEngineKind.IsAzurePostgres(engineKind) && !AzureLogText.HasLogFiles(addresses.AzureResourceId) ? s_azureLogCollectors : []);
 
@@ -90,18 +94,23 @@ public sealed record CollectorAddresses(
     public static string? MissingMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
         NotOnCloudMessage(serverName, engineKind, collectorName, addresses) is { } notOnCloud ? notOnCloud
             : !Missing(engineKind, addresses).Contains(collectorName, StringComparer.Ordinal) ? null
-            : s_cloud.Contains(collectorName, StringComparer.Ordinal) ? $"No Google resource name is set for {serverName}."
+            : s_cloud.Contains(collectorName, StringComparer.Ordinal) ? $"No {(addresses!.IsAzureSql ? "Azure resource id" : "Google resource name")} is set for {serverName}."
             : s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
                 ? AzureResourceSettings.IsHorizonDbId(addresses!.AzureResourceId) || AzureResourceSettings.IsHorizonDbHost(addresses.Host)
                     ? CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName)
                     : $"No azure_resource_id is set for {serverName}, so its server log files are not read."
             : $"No {s_needs.First(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal)).Label} address is set for {serverName}.";
 
+    /// <summary>Whether a SQL Server has what the reader of its cloud needs. The host decides before the flags, which are those of the last connect.</summary>
+    private static bool RunsCloud(CollectorAddresses addresses) =>
+        addresses.IsAzureSql ? !string.IsNullOrWhiteSpace(addresses.AzureResourceId)
+            : addresses.IsAwsRds == true || (addresses.IsCloudSql == true && !string.IsNullOrWhiteSpace(addresses.GoogleResourceName));
+
     /// <summary>The permanent half of <see cref="MissingMessage"/>: a SQL Server on no cloud these collectors read, so no setting would start them.</summary>
     public static string? NotOnCloudMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
-        addresses is { IsCloudSql: not true, IsAwsRds: not true } && !MonitoredEngineKind.IsPostgres(engineKind) && s_cloud.Contains(collectorName, StringComparer.Ordinal)
+        addresses is { IsCloudSql: not true, IsAwsRds: not true, IsAzureSql: false } && !MonitoredEngineKind.IsPostgres(engineKind) && s_cloud.Contains(collectorName, StringComparer.Ordinal)
             ? addresses is { IsCloudSql: null, IsAwsRds: null }
-                ? $"No connection to {serverName} has worked yet, so it is not known whether it is on Google Cloud SQL or Amazon RDS. The {collectorName} collector runs only there."
-                : $"{serverName} is not on Google Cloud SQL or Amazon RDS, so the {collectorName} collector does not run there."
+                ? $"No connection to {serverName} has worked yet, so it is not known whether it is on Google Cloud SQL, Amazon RDS or Azure SQL. The {collectorName} collector runs only there."
+                : $"{serverName} is not on Google Cloud SQL, Amazon RDS or Azure SQL, so the {collectorName} collector does not run there."
             : null;
 }

@@ -16,15 +16,15 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>#13241, #13242: the Cloud Instance sub-tab of Configuration Changes, what the Google Cloud or AWS APIs say about a SQL Server instance.</summary>
+/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the provider's APIs say about a SQL Server on Google Cloud SQL, Azure SQL (#13243) or Amazon RDS (#13242).</summary>
 public partial class ViewerServerTab
 {
-    private bool IsSqlServerOnRds => !_server.IsPostgres && _server.AwsRdsKind != AwsRdsKind.None;
+    private bool IsSqlServerOnRds => !_server.IsPostgres && !_server.IsAzureSql && _server.AwsRdsKind != AwsRdsKind.None;
 
     /// <summary>Each of the three parts reads and fails on its own, so one refused read leaves the others with their rows.</summary>
     private async Task LoadCloudInstanceAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
-        if (!_server.IsCloudSql && !IsSqlServerOnRds)
+        if (!_server.IsCloudSql && !_server.IsAzureSql && !IsSqlServerOnRds)
         {
             if (CloudInstanceTab.IsSelected && CloudInstanceTab.Parent is TabControl tabs)
             {
@@ -59,17 +59,19 @@ public partial class ViewerServerTab
             _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit, isSqlServer: true));
         ClientStep(timer, "Cloud instance events grid build", () => CloudEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
-        var stopped = page.Rows.Count > 0 ? await CloudNotLookedAsync("instance_cloud_events", endUtc) : null;
+        var stopped = page.Rows.Count > 0 ? await _dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc) : null;
         ShowNote(CloudEventsNote, stopped is not null
             ? new PanelNoteText($"Events after the last read are missing: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
             : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
                 IsSqlServerOnRds
                     ? "When is the time AWS stamped on the event. One restart sends two events, one before it and one after."
-                    : "When is the time Google stamped on the event.")
-            : GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
+                    : $"When is the time {(_server.IsAzureSql ? "Azure" : "Google")} stamped on the event.")
+            : AzureEventsIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
                 "No restart, failover or change was stored in this window.",
-                IsSqlServerOnRds
+                _server.IsAzureSql
+                    ? "The Azure Activity Log held none, or the collector has not read the window yet. It needs the Monitoring Reader role on the server or instance."
+                    : IsSqlServerOnRds
                     ? "The RDS event list held none, or the collector has not read the window yet. It needs rds:DescribeEvents and rds:DescribeDBInstances."
                     : "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
@@ -85,9 +87,11 @@ public partial class ViewerServerTab
         ShowNote(CloudSignalsNote, rows.Count > 0
             ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}, the newest reading of each metric in the window.",
                 "Every row carries its own time and age. A metric that stopped publishing keeps its last reading.")
-            : GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
-                IsSqlServerOnRds ? "No CloudWatch signal was stored in this window." : "No Google Cloud Monitoring signal was stored in this window.",
-                IsSqlServerOnRds
+            : AzureResourceIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
+                $"No {(_server.IsAzureSql ? "Azure Monitor" : IsSqlServerOnRds ? "CloudWatch" : "Google Cloud Monitoring")} signal was stored in this window.",
+                _server.IsAzureSql
+                    ? "The collector reads Azure Monitor and needs the Monitoring Reader role on the server or instance."
+                    : IsSqlServerOnRds
                     ? "The collector reads CloudWatch and needs cloudwatch:GetMetricData and rds:DescribeDBInstances."
                     : "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
                 startUtc, endUtc));
@@ -102,12 +106,23 @@ public partial class ViewerServerTab
 
         if (snapshot is null || rows.Count == 0)
         {
-            ShowNote(CloudStateNote, GoogleInstancesNameNote(_server, 0) ?? await CloudEmptyNoteAsync("instance_cloud_state",
+            ShowNote(CloudStateNote, AzureInstancesIdNote(_server, 0) ?? GoogleInstancesNameNote(_server, 0) ?? await CloudEmptyNoteAsync("instance_cloud_state",
                 "No instance snapshot was stored in this window.",
-                IsSqlServerOnRds
+                _server.IsAzureSql
+                    ? "The collector reads the databases of the server, or the managed instance, from Azure and needs the Monitoring Reader role on it."
+                    : IsSqlServerOnRds
                     ? "The collector reads the instance and its maintenance from AWS and needs rds:DescribeDBInstances and rds:DescribePendingMaintenanceActions."
                     : "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
+            return;
+        }
+
+        /* Azure gives no maintenance list, so the note names only the members. */
+        if (_server.IsAzureSql)
+        {
+            ShowNote(CloudStateNote, new PanelNoteText(
+                $"Collected at {PgDisplay.Timestamp(snapshot.CollectionTimeUtc)}: {CountText.Plural(snapshot.Members.Count, "database or instance", "databases or instances")}.",
+                "Darling reads no maintenance list from Azure."));
             return;
         }
 

@@ -3808,7 +3808,7 @@
                             <TextBlock Grid.Row="1" x:Name="TraceFlagChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No trace flag changes. It takes two samples to see a change."/>
                         </Grid>
                     </TabItem>
-                    <!-- #13241, #13242: what the cloud provider's APIs say about the instance. LoadCloudInstanceAsync shows the tab on Cloud SQL and Amazon RDS only. -->
+                    <!-- #13241, #13242, #13243: what the provider's APIs say. LoadCloudInstanceAsync shows the tab on Google Cloud SQL, Amazon RDS and Azure SQL only. -->
                     <TabItem x:Name="CloudInstanceTab" Header="Cloud Instance" Visibility="Collapsed">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="8">

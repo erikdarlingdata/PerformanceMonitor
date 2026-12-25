@@ -46,6 +46,11 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     /// <summary>The most activity log pages one run reads.</summary>
     internal const int MaxActivityLogPages = 10;
 
+    /// <summary>The most database list pages one run reads.</summary>
+    internal const int MaxDatabasePages = 50;
+
+    private const string SqlApiVersion = "2023-08-01";
+
     private const string MonitoringReaderNote =
         "Azure Monitor refused the read. The credential needs the Monitoring Reader role on the server or its resource group.";
 
@@ -66,10 +71,10 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     }
 
     /// <summary>The checks that run before any token or HTTP call. Null when the stored id may be read, else the sentence that names the failed check.</summary>
-    internal static string? Recheck(string? resourceId, string host)
+    internal static string? Recheck(string? resourceId, string host, bool isPostgres = true)
     {
         var id = AzureResourceSettings.Normalize(resourceId);
-        if (AzureResourceSettings.Validate(id, isPostgres: true, host) is { } problem)
+        if (AzureResourceSettings.Validate(id, isPostgres, host) is { } problem)
         {
             return "The stored Azure resource id no longer passes its checks, so Azure Monitor was not read: " + problem;
         }
@@ -82,13 +87,14 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         return null;
     }
 
-    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span, of the series that
+    /// <summary>The body of one metrics answer: the one-minute <paramref name="aggregation"/> of <paramref name="metricNames"/> over the span, of the series that
     /// <paramref name="filter"/> selects. Azure refuses a filter when one of the metrics lacks its dimension. Every failure throws and quotes no body.</summary>
     internal Task<string> GetMetricsAsync(
-        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken, string? filter = null)
+        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken, string? filter = null,
+        string aggregation = "Average")
     {
         var url = ManagementHost + resourceId + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=" + metricNames
-            + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until)
+            + "&interval=PT1M&aggregation=" + aggregation + "&timespan=" + Iso(from) + "/" + Iso(until)
             + (filter is null ? "" : "&$filter=" + Uri.EscapeDataString(filter));
         return GetAsync(token, url, cancellationToken);
     }
@@ -141,6 +147,33 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
 
         return pages;
     }
+
+    /// <summary>The metrics that Azure offers for a resource (#13243). A metrics request that names any other one is refused as a whole.</summary>
+    internal Task<string> GetMetricDefinitionsAsync(string token, string resourceId, CancellationToken cancellationToken)
+        => GetAsync(token, ManagementHost + resourceId + "/providers/Microsoft.Insights/metricDefinitions?api-version=2018-01-01", cancellationToken);
+
+    /// <summary>Every page of an Azure SQL logical server's database list, or a fault: half a list would show databases as gone.</summary>
+    internal async Task<IReadOnlyList<string>> GetSqlDatabasesAsync(string token, string serverId, CancellationToken cancellationToken)
+    {
+        string? url = ManagementHost + serverId + "/databases?api-version=" + SqlApiVersion;
+        var pages = new List<string>();
+        while (url is not null)
+        {
+            if (pages.Count == MaxDatabasePages)
+            {
+                throw new InvalidOperationException($"Azure's database list has more than {MaxDatabasePages} pages, so it was not stored.");
+            }
+
+            var body = await GetAsync(token, url, cancellationToken);
+            pages.Add(body);
+            url = NextLinkOf(body);
+        }
+
+        return pages;
+    }
+
+    internal Task<string> GetSqlManagedInstanceAsync(string token, string instanceId, CancellationToken cancellationToken)
+        => GetAsync(token, ManagementHost + instanceId + "?api-version=" + SqlApiVersion, cancellationToken);
 
     /// <summary>The next page's address, or null. The token goes with it, so any other host than the management one is refused.</summary>
     private static string? NextLinkOf(string body)

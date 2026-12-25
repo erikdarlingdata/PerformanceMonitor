@@ -122,6 +122,7 @@ console.log(JSON.stringify({
   someFigures: note([{ ...none, tup_returned: 5 }, { ...none, sessions: 0, tup_returned: 5 }]),
   noRows: note([]),
   cloudStopped: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: "Events after the last read are missing: AWS refused. Grant it." }),
+  cloudStoppedOnAzure: activity.cloudEventsNoteShort({ provider: "Azure", events: [{}], events_note: "Events after the last read are missing: Azure refused. Grant it." }),
   cloudReading: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: null }),
   cloudMaintenance: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read. AWS refused. Grant it." }),
 }));

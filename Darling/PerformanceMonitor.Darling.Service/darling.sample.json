@@ -193,10 +193,11 @@
   // Example: [ "arn:aws:iam::123456789012:role/darling-monitor", "123456789012" ]
   "allowedAwsRoles": [],
 
-  // Azure Monitor (#12299): how the service signs in to read CPU and memory for an Azure Database for PostgreSQL flexible server,
+  // Azure Monitor (#12299): how the service signs in to read Azure's metrics and events for an Azure SQL or Azure PostgreSQL server,
   // and which Azure subscriptions a server's "azureResourceId" may name. A server's resource id (/subscriptions/{guid}/resourceGroups/{group}/
   // providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}) is set per server from the web, MCP or "azureResourceId" in "servers"; its server
-  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web or MCP is refused unless
+  // name must be the first label of the host, which must end .postgres.database.azure.com. For Azure SQL the id ends
+  // Microsoft.Sql/servers/{name} or Microsoft.Sql/managedInstances/{name}, and the host ends .database.windows.net. An id saved from the web or MCP is refused unless
   // its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id). The desktop viewer
   // cannot read this list, so it stores an id as typed, and the service reads Azure only for a listed subscription.
   // "credential": "chain" (default: environment, workload identity, then managed identity), "managedIdentity" (optional "clientId" for a

@@ -1091,7 +1091,7 @@ ORDER BY d.host, d.database";
             return (null, Invalid(awsListRefusal));
         }
 
-        /* #12299: the Azure resource id of a flexible server. Blank is "not set"; the shape, PostgreSQL only, the host and the name match are
+        /* #12299, #13243: the Azure resource id. Blank is "not set"; the shape, the engine of its service, the host and the name match are
            AzureResourceSettings' own; and, from the web and MCP, its subscription must be on the list. */
         if (obj["azure_resource_id"] is not null && TryGetString(obj, "azure_resource_id") is null)
         {

@@ -53,9 +53,40 @@ LIMIT 1";
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        return await ReasonAtEndAsync(postgres, serverId, collectorName, windowEndUtc, commandTimeoutSeconds,
+            (_, note) => CollectorHealthClassifier.DidNotLookReason(note), null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Why the rows of a window can end before the window does: the setting that the collector needs is not set, or its run at the end of the window did
+    /// not look, was refused or failed (#13242). Null when it read. A cloud whose failed runs are logged as PERMISSIONS or ERROR gets its reason here.
+    /// </summary>
+    public static async Task<string?> StoppedReasonAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowEndUtc, string? missingSetting, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        return await ReasonAtEndAsync(postgres, serverId, collectorName, windowEndUtc, commandTimeoutSeconds,
+            (status, note) => CollectorHealthClassifier.DidNotLookReason(note) ?? status switch
+            {
+                "PERMISSIONS" when !string.IsNullOrWhiteSpace(note) => note,
+                /* The text of an error is the provider's or a driver's, so it stays in the log. */
+                "PERMISSIONS" or "ERROR" => $"The last {collectorName} run ended as {status}. The collection log names the failure.",
+                _ => null,
+            }, missingSetting, cancellationToken);
+    }
+
+    private static async Task<string?> ReasonAtEndAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowEndUtc, int commandTimeoutSeconds,
+        Func<string?, string?, string?> reasonOf, string? missingSetting, CancellationToken cancellationToken)
+    {
         var end = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified);
         var (reason, at) = await ReadAsync(LatestCollectorOutcomeSql, false);
-        return reason is null || at <= end ? reason : (await ReadAsync(CollectorOutcomeAsOfSql, true)).Reason;
+        if (at <= end)
+        {
+            return missingSetting ?? reason;
+        }
+
+        return reason is null && missingSetting is null ? null : (await ReadAsync(CollectorOutcomeAsOfSql, true)).Reason;
 
         async Task<(string? Reason, DateTime At)> ReadAsync(string sql, bool bounded)
         {
@@ -70,7 +101,7 @@ LIMIT 1";
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return await reader.ReadAsync(cancellationToken)
-                ? (CollectorHealthClassifier.DidNotLookReason(reader.IsDBNull(1) ? null : reader.GetString(1)), reader.GetDateTime(2))
+                ? (reasonOf(reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)), reader.GetDateTime(2))
                 : default;
         }
     }

@@ -15,6 +15,7 @@ using Amazon.CloudWatch;
 using Amazon.RDS;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
@@ -263,7 +264,7 @@ public sealed class RdsInstanceMetricsIngestor
         command.Parameters.AddWithValue(serverId);
         if (sinceUtc is { } since)
         {
-            command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(since, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(since, DateTimeKind.Unspecified));
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

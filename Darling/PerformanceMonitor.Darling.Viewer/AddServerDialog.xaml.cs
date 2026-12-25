@@ -104,8 +104,6 @@ public partial class AddServerDialog : Window
             PostgresEngineRadio.IsChecked = true;
             PortBox.Text = existing.Port > 0 ? existing.Port.ToString(CultureInfo.InvariantCulture) : "";
 
-            /* #12299: the stored Azure resource id. A blank box on save clears it. */
-            AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
             PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
 
@@ -113,6 +111,7 @@ public partial class AddServerDialog : Window
            it says whether one is set. */
         AwsRoleBox.Text = existing.AwsRoleArn ?? "";
         AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
+        AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
         GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
@@ -755,18 +754,11 @@ public partial class AddServerDialog : Window
             return null;
         }
 
-        /* #12299: the Azure resource id belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
-        var azureResourceId = _existing?.AzureResourceId;
-        if (isPostgres)
+        var (azureResourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);
+        if (azureError is not null)
         {
-            var (resourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);
-            if (azureError is not null)
-            {
-                error = azureError;
-                return null;
-            }
-
-            azureResourceId = resourceId;
+            error = azureError;
+            return null;
         }
 
         var (googleResourceName, googleError) = ResolveGoogleResourceName(GoogleResourceNameBox.Text, isPostgres);
