@@ -26,9 +26,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12021: <c>get_collector_readiness</c> leaves out a PostgreSQL collector the server's stored facts keep out, as the runner's
-/// <c>CollectorCatalog.AppliesTo</c> skip does: the four writer-only collectors on a read replica, and <c>pg_io_stats</c> on a PostgreSQL older
+/// <c>CollectorCatalog.AppliesTo</c> skip does: the writer-only collectors on a read replica, and <c>pg_io_stats</c> on a PostgreSQL older
 /// than 16. A skipped collector writes no log row, so before this it waited for ever and the first full cycle never came. A fact no connect has
-/// reported yet (NULL) keeps the collector due, and a replica that is promoted gets the four back from its next connect.
+/// reported yet (NULL) keeps the collector due, and a replica that is promoted gets them back from its next connect.
 /// </summary>
 public sealed class CollectorReadinessPostgresGateLiveTests
 {
@@ -72,7 +72,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
 
         Assert.Contains("runs PostgreSQL 12.", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
 
-        /* A major the sweep does not name is still a known role: a replica on 18 skips the four, and a writer on 18 skips nothing. */
+        /* A major the sweep does not name is still a known role: a replica on 18 skips the writer-only ones, and a writer on 18 skips nothing. */
         Assert.Equal(reader.OrderBy(n => n), Gated(18, true).OrderBy(n => n));
         Assert.All(WriterOnly.Append("pg_io_stats"), name => Assert.DoesNotContain(name, Gated(18, false)));
 
@@ -104,7 +104,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             await RegisterServerAsync(connection, 12021002, "pg-writer-15", 15, false, ct);
 
             /* Every collector the runner would dispatch on each server gets a good cycle since the start. The runner's own gate (AppliesTo) decides which, so
-               the reader has none of the four and the PostgreSQL 15 writer has no pg_io_stats, and neither writes a log row for them. */
+               the reader has none of the writer-only ones and the PostgreSQL 15 writer has no pg_io_stats, and neither writes a log row for them. */
             var skipped = 0;
             foreach (var (serverId, name, target) in new[] { (12021001, "pg-reader", Target(16, true)), (12021002, "pg-writer-15", Target(15, false)) })
             {
@@ -161,7 +161,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.All(WriterOnly, name => Assert.Contains(name, unreported));
             Assert.Contains("pg_io_stats", unreported);
 
-            /* The connect reports a PostgreSQL 16 replica: the four are not waiting, pg_io_stats is (16 has pg_stat_io). */
+            /* The connect reports a PostgreSQL 16 replica: the writer-only ones are not waiting, pg_io_stats is (16 has pg_stat_io). */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, true, ct);
             var replica = await WaitingCollectorsAsync(postgres, start, now, ct);
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, replica));
@@ -188,7 +188,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.Equal(withAddress.Count + pgBouncer.Length, withBoth.Count);
             Assert.All(pgBouncer, name => Assert.Contains(name, withBoth));
 
-            /* A failover promotes it, and the next connect reports the writer: the four are due again. */
+            /* A failover promotes it, and the next connect reports the writer: they are due again. */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, false, ct);
             var promoted = await WaitingCollectorsAsync(postgres, start, now, ct);
             Assert.All(WriterOnly, name => Assert.Contains(name, promoted));

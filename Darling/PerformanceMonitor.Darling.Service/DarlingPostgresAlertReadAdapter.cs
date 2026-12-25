@@ -896,9 +896,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
-    /// cadence ($4 minutes, at least 2) before that run. A gone standby is left out when, since 15 minutes before it went, as many
-    /// standbys of its instance joined as left: a replacement, or a node seen for less than 15 minutes (#13226, #13234). An AlloyDB
-    /// node name is the instance name plus a random ending, so the ending is cut off to find the instance.
+    /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
+    /// So is one that another standby of its instance replaced (#13234): each join replaces one leave, from 15 minutes before that leave on.
+    /// An AlloyDB node name is the instance name plus a random ending, so the ending is cut off to find the instance.
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
     /// <c>$1</c> is the server id. One clock-only row when no standby is stored clears a standing alert. A NULL clock is no sample.
@@ -935,13 +935,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             FROM agg AS a
             CROSS JOIN clock AS c
         ),
-        judged AS (
+        lasting AS (
             SELECT k.*,
-                   (SELECT count(*) FILTER (WHERE o.gone AND o.last_seen >= k.last_seen - INTERVAL '15 minutes')
-                         > count(*) FILTER (WHERE o.first_seen > k.last_seen - INTERVAL '15 minutes')
-                    FROM known AS o
-                    WHERE o.instance = k.instance) AS unreplaced
+                   row_number() OVER (PARTITION BY instance, gone ORDER BY last_seen DESC, application_name, client_addr) AS leaves
             FROM known AS k
+            WHERE NOT k.gone OR k.last_seen - k.first_seen >= INTERVAL '15 minutes'
+        ),
+        judged AS (
+            SELECT l.*,
+                   l.leaves > (SELECT count(*)
+                               FROM lasting AS o
+                               WHERE o.instance = l.instance
+                               AND   o.first_seen > l.last_seen - INTERVAL '15 minutes') AS unreplaced
+            FROM lasting AS l
         )
         SELECT
             c.newest,

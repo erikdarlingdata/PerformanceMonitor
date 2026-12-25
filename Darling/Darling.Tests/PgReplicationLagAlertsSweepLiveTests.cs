@@ -315,33 +315,31 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
     }
 
     /// <summary>
-    /// An AlloyDB read pool update starts a node with a new name and then removes the old one, and a replica can return under its
-    /// name with another address (#13234). A pool of two that gets one node back is short of one, and another instance's new node replaces nothing.
+    /// Each standby is its name, the minute it joined and the minute it left (0 = still connected). An AlloyDB pool update starts a node
+    /// with a new name and then removes the old one, and a replica can return under its name with another address (#13234).
     /// </summary>
     [Theory]
-    [InlineData(new[] { "c-pool-b5c974b0-v7v4" }, new[] { "c-pool-5f7e3a97-7bcp" }, 0)]
-    [InlineData(new[] { "replica1" }, new[] { "replica1" }, 0)]
-    [InlineData(new[] { "c-pool-b5c974b0-v7v4", "c-pool-b5c974b0-x2k9" }, new[] { "c-pool-5f7e3a97-7bcp", "c-pool-5f7e3a97-m4qd" }, 0)]
-    [InlineData(new[] { "c-pool-b5c974b0-v7v4", "c-pool-b5c974b0-x2k9" }, new[] { "c-pool-5f7e3a97-7bcp" }, 2)]
-    [InlineData(new[] { "c-pool-b5c974b0-v7v4" }, new[] { "c-other-5f7e3a97-7bcp" }, 1)]
-    public async Task Lag_AGoneStandby_IsMissedOnlyWithoutAReplacementOfItsInstance(string[] old, string[] replacements, int alerts)
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-pool-5f7e3a97-7bcp -14 0", 0)]
+    [InlineData("replica1 -60 -12, replica1 -14 0", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -40, c-pool-5f7e3a97-7bcp -42 0, c-pool-b5c974b0-x2k9 -60 -26, c-pool-5f7e3a97-m4qd -28 0", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-pool-b5c974b0-x2k9 -60 -12, c-pool-5f7e3a97-7bcp -14 0", 1)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-other-5f7e3a97-7bcp -14 0", 1)]
+    [InlineData("c-one-650fcd99-zhcb-rep -20 -18, c-one-eef6cd11-20jf-rep -13 -12", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -14, c-pool-5f7e3a97-7bcp -13 -12", 1)]
+    public async Task Lag_AGoneStandby_IsMissedOnlyWithoutAReplacementOfItsInstance(string standbys, int alerts)
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            foreach (var minute in new[] { -60, -13, -12 })
+            var address = 10;
+            foreach (var standby in standbys.Split(", "))
             {
-                for (var i = 0; i < old.Length; i++)
+                var parts = standby.Split(' ');
+                var (joined, left) = (int.Parse(parts[1], CultureInfo.InvariantCulture), int.Parse(parts[2], CultureInfo.InvariantCulture));
+                address++;
+                foreach (var minute in left == 0 ? new[] { joined, -9, -8, -7, -6, -5 } : new[] { joined, left })
                 {
-                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, old[i], $"10.0.0.{10 + i}");
-                }
-            }
-
-            for (var minute = -14; minute <= -5; minute++)
-            {
-                for (var i = 0; i < replacements.Length; i++)
-                {
-                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, replacements[i], $"10.0.0.{20 + i}");
+                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, parts[0], $"10.0.0.{address}");
                 }
             }
 
