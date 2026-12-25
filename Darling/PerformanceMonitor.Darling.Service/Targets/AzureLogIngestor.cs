@@ -251,6 +251,7 @@ internal sealed class AzureLogIngestor
         var unreadable = 0;
         var foreignZone = 0;
         var otherFormat = false;
+        var verbosity = format.Verbosity;
         foreach (var part in parts)
         {
             var rest = part;
@@ -264,14 +265,21 @@ internal sealed class AzureLogIngestor
                     continue;
                 }
 
-                if (AzureLogText.Read(line, format.LogLinePrefix, format.Verbosity, out var session, out var foreign) is not { } entry)
+                if (AzureLogText.Read(line, format.LogLinePrefix, verbosity, out var session, out var foreign) is not { } entry)
                 {
                     foreignZone += foreign ? 1 : 0;
                     unreadable += foreign ? 0 : 1;
                     continue;
                 }
 
-                otherFormat |= AzureLogText.ShowsVerbose(entry, format.Verbosity);
+                /* The setting changed since it was read. A deadlock or plan after this line is read once, so it cannot wait for the next run. */
+                if (AzureLogText.ShowsVerbose(entry, verbosity))
+                {
+                    otherFormat = true;
+                    verbosity = PgLogErrorVerbosity.Verbose;
+                    entry = AzureLogText.Read(line, format.LogLinePrefix, verbosity, out session, out _) ?? entry;
+                }
+
                 var azures = IsAzures(entry, session, azureSessions);
                 if (azures && received.Remove(session, out var opening))
                 {

@@ -64,11 +64,11 @@ internal static class AzureLogText
     }
 
     /// <summary>
-    /// Whether a record shows that the server writes the SQLSTATE before each message while <paramref name="verbosity"/> says it does not.
+    /// Whether a record shows that the server writes the SQLSTATE before each message while <paramref name="verbosity"/> does not say so.
     /// The file has no LOCATION line, which is the sign that <see cref="PgLogEntryAssembler.SawTheOtherFormat"/> looks for.
     /// </summary>
     public static bool ShowsVerbose(PgLogEntry entry, PgLogErrorVerbosity verbosity) =>
-        verbosity is PgLogErrorVerbosity.Default or PgLogErrorVerbosity.Terse
+        verbosity != PgLogErrorVerbosity.Verbose
         && entry.Severity == "LOG" && entry.Message.StartsWith("00000: ", StringComparison.Ordinal);
 
     /// <summary>The text PostgreSQL itself logs for the record in the line, or null when the line does not fit.</summary>

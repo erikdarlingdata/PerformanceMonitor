@@ -194,6 +194,22 @@ public sealed class AzureLogIngestorLiveTests : IDisposable
     }
 
     [Fact]
+    public async Task AfterTheServerTurnsVerbose_TheSameReadStillStoresTheDeadlock()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            var server = new LogServer(_now);
+            server.Files[FileName(0)] = Record("pg_deadlocks", 11)
+                + Line(77, "LOG:  00000: parameter \\\"log_error_verbosity\\\" changed to \\\"verbose\\\"")
+                + Record("pg_deadlocks", 12).Replace("ERROR:  ", "ERROR:  40P01: ", StringComparison.Ordinal);
+            Assert.Equal(2, (await RunAsync(Runner(store, server), "pg_deadlocks", ct)).Rows);
+            await RunAsync(Runner(store, server), "pg_log_events", ct);
+            Assert.Equal(1, await ScalarAsync<long>(
+                store, $"SELECT count(*) FROM collect.pg_log_events WHERE server_id = {ServerId} AND sqlstate = '40P01' AND message = 'deadlock detected'", ct));
+        });
+    }
+
+    [Fact]
     public async Task AzuresOwnConnections_AreLeftOut_AndTheOthersStay()
     {
         await WithStoreAsync(async (store, ct) =>
