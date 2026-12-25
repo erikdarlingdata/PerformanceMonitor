@@ -589,6 +589,10 @@ export function emptyCaveat(res, noteShown) {
   return (rangeCut(h) && !noteShown) || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
 }
 
+/** #13245: a collector that did not run in a range that ends now is one the reader can look into, so the line points at the collectors. */
+const withCollectorsPointer = (line, hints) =>
+  hints.range_ends_now === true && / collector did not run in this range, /.test(line) ? line + " Check the Collectors panel." : line;
+
 /**
  * #12805: the one short sentence for an empty reply whose message is too long for a panel, or null when the message is shown as it is
  * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
@@ -598,7 +602,7 @@ export function longEmptyLine(res, emptyText, noteShown) {
   const message = res && typeof res.message === "string" ? res.message : "";
   /* #13185: the service says in one sentence that the range lies before the server was added, or before this panel's data. */
   const line = res && res.hints ? res.hints.range_line : null;
-  if (typeof line === "string" && line) return plainText(line);
+  if (typeof line === "string" && line) return withCollectorsPointer(plainText(line), res.hints);
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
   if (res.status === "unavailable") {
@@ -608,6 +612,11 @@ export function longEmptyLine(res, emptyText, noteShown) {
       const note = typeof res.hints.truncation_note === "string" ? plainText(firstSentence(res.hints.truncation_note)) : "";
       if (note) return note.length > LONG_EMPTY ? "The store holds no data for this window." : note;
       return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
+    }
+    /* #13245: no run fell in the range, which the note says. A run that failed there has another state and points at the collectors. */
+    if (res.hints && res.hints.window_state === "not_watched" && typeof res.hints.truncation_note === "string") {
+      const note = plainText(firstSentence(res.hints.truncation_note));
+      if (note && note.length <= LONG_EMPTY) return withCollectorsPointer(note, res.hints);
     }
     /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
     return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
