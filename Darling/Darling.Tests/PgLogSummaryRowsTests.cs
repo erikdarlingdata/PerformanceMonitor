@@ -110,6 +110,20 @@ public sealed class PgLogSummaryRowsTests
     }
 
     [Fact]
+    public void ALockWait_SaysItsModeItsObjectAndItsTable_AndFiltersOnlyWithATable()
+    {
+        var rows = PgLogSummaryRows.Build(Summary(locks: List(
+            new Reader.LockWait("orders", 3, "ShareLock", "transaction"),
+            new Reader.LockWait(null, 2, "AccessExclusiveLock", "tuple of relation", 16384, 5),
+            new Reader.LockWait(null, 1, "ExclusiveLock", "advisory lock"))));
+
+        Assert.Equal(
+            new[] { "ShareLock on transaction, table orders", "AccessExclusiveLock on tuple of relation 16384 of database 5", "ExclusiveLock on advisory lock" },
+            rows.Select(r => r.Name));
+        Assert.Equal(new[] { true, false, false }, rows.Select(r => r.Filter is not null));
+    }
+
+    [Fact]
     public void AFilter_SurvivesOnlyWhileARowStillCarriesIt()
     {
         var rows = Everything();

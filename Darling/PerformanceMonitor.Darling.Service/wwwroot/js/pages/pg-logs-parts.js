@@ -104,6 +104,10 @@ const linkCell = (route, changes, value, name, present) => (present ? filterLink
 /* A sign-in row counts one client, or the lines with none recorded. */
 const clientOf = (r) => r.client_address ?? NO_CLIENT;
 
+/* #13193: the table's name, else its number. A wait on a transaction can be for a row of a table the log did not name. */
+const lockRelation = (r) =>
+  r.relation_recorded ? r.relation_name : r.relation_oid != null ? r.relation_oid + " of database " + r.database_oid : !r.lock_object || r.lock_object === "transaction" ? NOT_RECORDED : "—";
+
 function listSpecs(d, route) {
   const named = (key, filter, label, nameOf = (r) => r.name) => ({
     key,
@@ -150,7 +154,9 @@ function listSpecs(d, route) {
       key: "lock_waits",
       title: "Lock Waits",
       columns: [
-        { label: "Relation", cell: (r) => node(txt(r.relation_name)) },
+        { label: "Lock", cell: (r) => node(r.lock_mode ?? NOT_RECORDED) },
+        { label: "Waited For", wrap: true, cell: (r) => node(r.lock_object ?? NOT_RECORDED) },
+        { label: "Relation", wrap: true, cell: (r) => node(lockRelation(r)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
       ],
     },

@@ -439,7 +439,16 @@ public sealed class DarlingMcpPgLogEventTools
                 /* mcp.dataDetail masks by key name, and would mask the text for a missing value too: null says it here. */
                 failed_sign_ins = summary.FailedSignIns.Rows.Select(x => new { user_name = x.User, database = x.Database ?? DarlingPgLogSummaryReader.NotRecorded, database_recorded = x.Database is not null, client_address = x.Client, count = x.Count, first = x.First, last = x.Last }),
                 failed_sign_ins_note = summary.SignInsNotCountable ? DarlingPgLogSummaryReader.SignInsNotCountableNote : null,
-                lock_waits = summary.LockWaits.Rows.Select(x => new { relation_name = x.Relation ?? DarlingPgLogSummaryReader.NotRecorded, count = x.Count }),
+                lock_waits = summary.LockWaits.Rows.Select(x => new
+                {
+                    relation_name = x.Relation ?? DarlingPgLogSummaryReader.NotRecorded,
+                    relation_recorded = x.Relation is not null,
+                    lock_mode = x.Mode,
+                    lock_object = x.Kind,
+                    relation_oid = x.RelationOid,
+                    database_oid = x.DatabaseOid,
+                    count = x.Count,
+                }),
                 /* One row per statement shape, by rank: the stored statement identity stays inside the store (#4004). */
                 temp_files = summary.TempFiles.Rows.Select((x, i) => new { statement = i + 1, database = x.Database ?? DarlingPgLogSummaryReader.NotRecorded, database_recorded = x.Database is not null, count = x.Count, bytes = x.Bytes, last = x.Last }),
                 checkpoints = new { count = summary.Checkpoints },

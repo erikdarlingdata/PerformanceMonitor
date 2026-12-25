@@ -45,7 +45,19 @@ public static class DarlingPgLogSummaryReader
     public sealed record ErrorGroup(string? SqlState, string ExampleMessage, long Count, DateTime First, DateTime Last, int Databases);
     public sealed record Named(string? Name, long Count, long Errors);
     public sealed record SignIn(string? User, string? Database, string? Client, long Count, DateTime First, DateTime Last);
-    public sealed record LockWait(string? Relation, long Count);
+    /// <summary>One group of lock wait events (#13193). The oids are set only when no table is named.</summary>
+    /// <param name="Kind">The kind of object in PostgreSQL's words ("transaction", "tuple of relation"), never which one.</param>
+    public sealed record LockWait(string? Relation, long Count, string? Mode = null, string? Kind = null, long? RelationOid = null, long? DatabaseOid = null)
+    {
+        /// <summary>The group in one line, for a surface with one cell for it.</summary>
+        public string Describe()
+        {
+            if (Mode is null) return Relation ?? NotRecorded;
+            var number = RelationOid is null ? string.Empty : FormattableString.Invariant($" {RelationOid} of database {DatabaseOid}");
+            return $"{Mode} on {Kind}{number}{(Relation is null ? string.Empty : $", table {Relation}")}";
+        }
+    }
+
     public sealed record TempFile(string? Database, long Count, long Bytes, DateTime Last);
     public sealed record Autovacuum(long Runs, long DurationMs, long PagesRemoved);
 
@@ -81,6 +93,14 @@ public static class DarlingPgLogSummaryReader
     private const string SignInMessagePattern =
         """^((("trust"|password|GSSAPI|SSPI|Ident|Peer|PAM|BSD|LDAP|certificate|RADIUS|OAuth bearer) )?authentication failed for user "|no pg_hba\.conf entry for |pg_hba\.conf rejects |role ".*" (does not exist|is not permitted to log in)|role with OID [0-9]+ does not exist|connection requires a valid client certificate|empty password returned by client|no PostgreSQL user name specified in startup packet)""";
 
+    /* #13193: the parts of a lock wait line, "process N still waiting for MODE on OBJECT after N ms". What is left after the strip is the
+       object's wording without its numbers. The table of a row lock is on the first context line. */
+    private const string LockModePattern = "^process [0-9]+ [a-z ]+ ([A-Z][A-Za-z]*Lock) on ";
+    private const string LockStripPattern =
+        @"^process [0-9]+ [a-z ]+ [A-Z][A-Za-z]*Lock on |( by rearranging queue order)? after [0-9.]+ ms$| [\[(]?-?[0-9]+([,/][0-9]+)*[\])]?";
+    private const string LockRelationPattern = "relation ([0-9]{1,10} of database [0-9]{1,10}) ";
+    private const string LockContextPattern = """(?n)\Awhile [a-z ]+ tuple \([0-9]+,[0-9]+\) in relation "(.+)"$""";
+
     private static readonly int[] s_stepSeconds =
         { 1, 2, 3, 4, 5, 8, 10, 15, 20, 30, 40, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1800, 2400, 3600, 5400, 7200, 10800 };
 
@@ -102,11 +122,14 @@ public static class DarlingPgLogSummaryReader
         WITH distinct_events AS (
             SELECT DISTINCT ON (e.raw_line_hash COLLATE "C")
                 e.raw_line_hash, e.collection_time, e.occurred_at, e.family COLLATE "C" AS family, e.sqlstate COLLATE "C" AS sqlstate, e.database_name COLLATE "C" AS database_name, e.user_name COLLATE "C" AS user_name, e.application_name COLLATE "C" AS application_name,
-                e.relation_name COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
+                COALESCE(e.relation_name, CASE WHEN e.family = 'lock_wait' THEN substring(e.context FROM '{{LockContextPattern}}') END) COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
                 ({{DarlingPgLogEventReader.SeverityRankSql}}) >= 4 AS is_error,
                 (COALESCE(e.sqlstate IN ('28P01', '28000'), false)
                  OR (e.sqlstate IS NULL AND e.severity = 'FATAL' AND e.message ~ '{{SignInMessagePattern}}')) AS is_signin,
                 (e.family = 'checkpoint' AND e.message LIKE '%point complete%') AS checkpoint_done,
+                CASE WHEN e.family = 'lock_wait' THEN substring(e.message FROM '{{LockModePattern}}') END COLLATE "C" AS lock_mode,
+                CASE WHEN e.family = 'lock_wait' THEN regexp_replace(e.message, '{{LockStripPattern}}', '', 'g') END COLLATE "C" AS lock_object,
+                CASE WHEN e.family = 'lock_wait' THEN substring(e.message FROM '{{LockRelationPattern}}') END COLLATE "C" AS lock_relation,
                 e.client_address COLLATE "C" AS client_address
             FROM pg_log_events AS e
             WHERE e.server_id = $1
@@ -184,8 +207,31 @@ public static class DarlingPgLogSummaryReader
          FROM cube WHERE is_signin GROUP BY user_name, database_name, signin_client
          ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default", signin_client LIMIT $10)
         UNION ALL
-        (SELECT 'lock', relation_name, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
-         FROM ev WHERE family = 'lock_wait' GROUP BY relation_name ORDER BY COUNT(*) DESC, relation_name COLLATE "default" LIMIT $10)
+        /* k2 is the mode, client the kind of object, bytes and duration the relation's and its database's oid. */
+        (SELECT 'lock', relation_name, lock_mode, 0, COUNT(*), 0, NULL, NULL, 0,
+                split_part(lock_relation, ' ', 1)::bigint, split_part(lock_relation, ' ', 4)::bigint, 0, (COUNT(*) OVER ())::int, lock_kind
+         FROM (SELECT relation_name, lock_mode,
+                      CASE WHEN relation_name IS NULL AND lock_object ~ '^((extension|page|tuple) of )?relation of database$' THEN lock_relation END AS lock_relation,
+                      CASE WHEN lock_mode IS NULL THEN NULL
+                           ELSE CASE lock_object
+                               WHEN 'relation of database' THEN 'relation'
+                               WHEN 'extension of relation of database' THEN 'extension of relation'
+                               WHEN 'page of relation of database' THEN 'page of relation'
+                               WHEN 'tuple of relation of database' THEN 'tuple of relation'
+                               WHEN 'transaction' THEN 'transaction'
+                               WHEN 'virtual transaction' THEN 'virtual transaction'
+                               WHEN 'speculative token of transaction' THEN 'speculative token'
+                               WHEN 'object of class of database' THEN 'object'
+                               WHEN 'user lock' THEN 'user lock'
+                               WHEN 'advisory lock' THEN 'advisory lock'
+                               WHEN 'remote transaction of subscription of database' THEN 'remote transaction'
+                               WHEN 'pg_database.datfrozenxid of database' THEN 'pg_database.datfrozenxid'
+                               ELSE 'another kind of object'
+                           END
+                      END AS lock_kind
+               FROM ev WHERE family = 'lock_wait') AS w
+         GROUP BY relation_name, lock_mode, lock_kind, lock_relation
+         ORDER BY COUNT(*) DESC, relation_name COLLATE "default", lock_mode, lock_kind, lock_relation LIMIT $10)
         UNION ALL
         (SELECT 'temp', MIN(database_name COLLATE "default"), NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
                 (COUNT(*) OVER ())::int, NULL
@@ -279,7 +325,10 @@ public static class DarlingPgLogSummaryReader
                 case "user": users.Add(new Named(k1, n, reader.GetInt64(5))); break;
                 case "database": databases.Add(new Named(k1, n, reader.GetInt64(5))); break;
                 case "signin": signIns.Add(new SignIn(k1, k2, reader.IsDBNull(13) ? null : reader.GetString(13), n, first, last)); break;
-                case "lock": locks.Add(new LockWait(k1, n)); break;
+                case "lock":
+                    locks.Add(new LockWait(k1, n, k2, reader.IsDBNull(13) ? null : reader.GetString(13),
+                        reader.IsDBNull(9) ? null : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetInt64(10)));
+                    break;
                 case "temp": temps.Add(new TempFile(k1, n, reader.GetInt64(9), last)); break;
                 case "checkpoint": checkpoints = n; break;
                 case "uncoded": uncoded = true; break;
@@ -303,7 +352,8 @@ public static class DarlingPgLogSummaryReader
             Cut("user", users.OrderByDescending(x => x.Count).ThenBy(x => x.Name, StringComparer.Ordinal)),
             Cut("database", databases.OrderByDescending(x => x.Count).ThenBy(x => x.Name, StringComparer.Ordinal)),
             Cut("signin", signIns.OrderByDescending(x => x.Count).ThenBy(x => x.User, StringComparer.Ordinal)),
-            Cut("lock", locks.OrderByDescending(x => x.Count).ThenBy(x => x.Relation, StringComparer.Ordinal)),
+            Cut("lock", locks.OrderByDescending(x => x.Count).ThenBy(x => x.Relation, StringComparer.Ordinal)
+                .ThenBy(x => x.Mode, StringComparer.Ordinal).ThenBy(x => x.Kind, StringComparer.Ordinal).ThenBy(x => x.DatabaseOid).ThenBy(x => x.RelationOid)),
             Cut("temp", temps.OrderByDescending(x => x.Bytes).ThenByDescending(x => x.Count)),
             checkpoints,
             autovacuum)

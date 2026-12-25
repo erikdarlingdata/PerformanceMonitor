@@ -310,22 +310,22 @@ public sealed class PgLogSummaryLiveTests
         }
     }
 
-    /// <summary>Log lines through the shipped classifier into the store, all at one time inside the window.</summary>
+    /// <summary>Log entries through the shipped classifier into the store, all at one time inside the window. A second line is the entry's companion.</summary>
     private static async Task StoreAsync(NpgsqlConnection connection, DateTime at, string[] messages, CancellationToken ct)
     {
         var stamp = at.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
-        var body = string.Concat(messages.Select((m, i) => $"{stamp} UTC [{4100 + i}] {m}\n"));
+        var body = string.Concat(messages.Select((m, i) => $"{stamp} UTC [{4100 + i}] {m.Replace("\n", $"\n{stamp} UTC [{4100 + i}] ", StringComparison.Ordinal)}\n"));
         var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
         Assert.Equal(messages.Length, events.Count);
         foreach (var e in events)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate,
-                                             database_name, user_name, application_name, message, raw_line_hash)
-                  VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $2::timestamp, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::text)",
+                                             database_name, user_name, application_name, message, raw_line_hash, context)
+                  VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $2::timestamp, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::text, $13::text)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(e.OccurredAtUtc), ServerId, ServerName, e.Family, e.Severity,
                 (object?)e.SqlState ?? DBNull.Value, (object?)e.DatabaseName ?? DBNull.Value, (object?)e.UserName ?? DBNull.Value,
-                (object?)e.ApplicationName ?? DBNull.Value, e.Message, e.RawLineHash);
+                (object?)e.ApplicationName ?? DBNull.Value, e.Message, e.RawLineHash, (object?)e.Context ?? DBNull.Value);
         }
     }
 
@@ -404,6 +404,61 @@ public sealed class PgLogSummaryLiveTests
         Assert.Equal(5, rows.Sum(r => r.GetProperty("count").GetInt64()));
         Assert.Contains(rows, r => r.GetProperty("user_name").GetString() == "alice");
         Assert.DoesNotContain(rows, r => r.GetProperty("user_name").GetString() == "frank");
+    });
+
+    /// <summary>#13193: each object as PostgreSQL words it. A number that differs on every wait never splits a group.</summary>
+    [Fact]
+    public Task LockWaits_AreGroupedByModeObjectAndTable() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await StoreAsync(connection, end.AddMinutes(-10),
+        [
+            "LOG:  process 101 still waiting for ShareLock on transaction 809 after 1000.123 ms\nCONTEXT:  while updating tuple (0,7) in relation \"orders\"",
+            "LOG:  process 101 acquired ShareLock on transaction 809 after 2000.456 ms\nCONTEXT:  while updating tuple (0,7) in relation \"orders\"",
+            "LOG:  process 102 still waiting for ShareLock on transaction 811 after 1000.100 ms\nCONTEXT:  while inserting index tuple (3,12) in relation \"orders\"",
+            "LOG:  process 103 still waiting for ShareLock on transaction 812 after 1000.100 ms",
+            "LOG:  process 104 still waiting for AccessExclusiveLock on relation 16384 of database 5 after 1000.100 ms",
+            "LOG:  process 105 avoided deadlock for AccessExclusiveLock on relation 16384 of database 5 by rearranging queue order after 1000.100 ms",
+            "LOG:  process 106 still waiting for AccessExclusiveLock on relation 16390 of database 5 after 1000.100 ms",
+            "LOG:  process 107 still waiting for ExclusiveLock on extension of relation 16384 of database 5 after 1000.100 ms",
+            "LOG:  process 108 still waiting for ExclusiveLock on page 4 of relation 16384 of database 5 after 1000.100 ms",
+            "LOG:  process 109 still waiting for ExclusiveLock on tuple (0,7) of relation 16384 of database 5 after 1000.100 ms",
+            "LOG:  process 110 detected deadlock while waiting for ExclusiveLock on tuple (9,1) of relation 16384 of database 5 after 1000.100 ms",
+            "LOG:  process 111 still waiting for ShareLock on virtual transaction 3/44 after 1000.100 ms",
+            "LOG:  process 112 still waiting for ShareLock on speculative token 1 of transaction 820 after 1000.100 ms",
+            "LOG:  process 113 still waiting for AccessShareLock on object 2200 of class 2615 of database 5 after 1000.100 ms",
+            "LOG:  process 114 still waiting for ExclusiveLock on user lock [5,1,2] after 1000.100 ms",
+            "LOG:  process 115 still waiting for ExclusiveLock on advisory lock [5,0,42,1] after 1000.100 ms",
+            "LOG:  process 116 acquired ExclusiveLock on advisory lock [5,0,43,1] after 1200.100 ms",
+            "LOG:  process 117 still waiting for ShareLock on remote transaction 900 of subscription 16500 of database 5 after 1000.100 ms",
+            "LOG:  process 118 still waiting for ExclusiveLock on pg_database.datfrozenxid of database 5 after 1000.100 ms",
+            "LOG:  process 119 still waiting for ExclusiveLock on unrecognized locktag type 14 after 1000.100 ms",
+        ], ct);
+
+        var json = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), top: 25, cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        static string Text(JsonElement row, string name) => row.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v.ToString() : "-";
+        var none = DarlingPgLogSummaryReader.NotRecorded;
+        Assert.Equal(
+            new[]
+            {
+                "ShareLock|transaction|orders|-|-|3",
+                $"AccessExclusiveLock|relation|{none}|16384|5|2",
+                $"ExclusiveLock|advisory lock|{none}|-|-|2",
+                $"ExclusiveLock|tuple of relation|{none}|16384|5|2",
+                $"AccessExclusiveLock|relation|{none}|16390|5|1",
+                $"AccessShareLock|object|{none}|-|-|1",
+                $"ExclusiveLock|another kind of object|{none}|-|-|1",
+                $"ExclusiveLock|extension of relation|{none}|16384|5|1",
+                $"ExclusiveLock|page of relation|{none}|16384|5|1",
+                $"ExclusiveLock|pg_database.datfrozenxid|{none}|-|-|1",
+                $"ExclusiveLock|user lock|{none}|-|-|1",
+                $"ShareLock|remote transaction|{none}|-|-|1",
+                $"ShareLock|speculative token|{none}|-|-|1",
+                $"ShareLock|transaction|{none}|-|-|1",
+                $"ShareLock|virtual transaction|{none}|-|-|1",
+            },
+            doc.RootElement.GetProperty("lock_waits").EnumerateArray().Select(r => string.Join('|',
+                new[] { "lock_mode", "lock_object", "relation_name", "relation_oid", "database_oid", "count" }.Select(n => Text(r, n)))));
     });
 
     [Theory]
