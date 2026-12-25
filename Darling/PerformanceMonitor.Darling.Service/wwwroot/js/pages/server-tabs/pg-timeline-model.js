@@ -65,6 +65,17 @@ const withFindingAsMessage = (res) => {
     : res;
 };
 
+/* Instance events carry the signals and the cluster beside them, so a list with no event can be a data answer: `events_status` and `events_note` say
+   why it is empty, and with no `events_status` it is a quiet one (#13135). */
+const withEventsStatus = (res) => {
+  const body = res && res.kind === "data" ? res.data : null;
+  if (!body || !Array.isArray(body.events) || body.events.length || body.truncated === true) return res;
+  return {
+    kind: "empty", status: body.events_status || "empty", message: plainText(body.events_note || ""), notHeld: !!body.events_status,
+    hints: { window_truncated: body.window_truncated === true }, data: body,
+  };
+};
+
 /* A server logs only the autovacuum runs its settings ask for, so no logged run is not no run (#12904). */
 const NONE_LOGGED = "None logged";
 
@@ -194,7 +205,7 @@ export function buildTimeline(reads, window) {
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
       marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
-    markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
+    markerRow("events", "Instance events", "#ce93d8", withEventsStatus(reads.events), "instance events",
       marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
     markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",
       marksOf(rowsOf(reads.alerts, "alerts"), "alert_time", (r) => (r.metric_name || "Alert") + (r.severity ? " (" + r.severity + ")" : ""))

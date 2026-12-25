@@ -1002,7 +1002,7 @@ ON CONFLICT (hour) DO UPDATE SET built_at = EXCLUDED.built_at;";
     /// The hours to build: $1 the floor (<see cref="FloorHour"/>), $2 the cap per kind (<see cref="ChooseBuilds"/>).
     /// "Now" is the STORE's clock, as the trigger reads, to drop service skew (#5582). The cap is also per blocked, so
     /// a writer on the newest hours does not starve older ones. A failed hour waits for <c>retry_at</c> (#5867).
-    /// <c>top_only</c> ignores the comparison sequence and <c>cmp_only</c> the trend sequence, which the next tick handles.
+    /// <c>top_only</c> ignores the comparison and trend sequences and <c>cmp_only</c> the trend sequence, which the next tick handles.
     /// </summary>
     public const string PlanSql = @"
 WITH bounds AS

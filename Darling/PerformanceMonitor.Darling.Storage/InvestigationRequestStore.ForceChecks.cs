@@ -156,15 +156,14 @@ RETURNING route_id, server_id, server_name";
     private sealed record ForceCheckCandidate(long CalledId, Guid RequestId, int ServerId, string Database, long QueryId, long PlanId,
         DateTime ForcedAt, string? BeforeForcedPlan, int HighestOpened, bool HasOpen, DateTime[] PassStarts);
 
-    /// <summary>
-    /// The plan-force check sweep (#5632): opens at most one check request per force, never while an earlier check of that
-    /// force is open or claimed. It never counts against the route's caps and never changes a force. Returns the checks opened.
-    /// </summary>
-    private async Task<int> SweepForceChecksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
-        CancellationToken cancellationToken)
+    /// <summary>A check that is due, with its numbers.</summary>
+    private sealed record ForceCheckRead(ForceCheckCandidate Force, int No, JsonObject Content);
+
+    /// <summary>The forces that may get a check (<see cref="DueForceChecksSql"/>).</summary>
+    private async Task<List<ForceCheckCandidate>> ForceCheckCandidatesAsync(NpgsqlConnection connection, DateTime now, CancellationToken cancellationToken)
     {
         var candidates = new List<ForceCheckCandidate>();
-        await using (var command = Command(connection, transaction, DueForceChecksSql, P(now)))
+        await using (var command = Command(connection, null, DueForceChecksSql, P(now)))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -183,7 +182,14 @@ RETURNING route_id, server_id, server_name";
             }
         }
 
-        var opened = 0;
+        return candidates;
+    }
+
+    /// <summary>The numbers of each check that is due: at most one per force, and none while an earlier check of that force is open or
+    /// claimed.</summary>
+    private async Task<List<ForceCheckRead>> ReadForceChecksAsync(List<ForceCheckCandidate> candidates, DateTime now, CancellationToken cancellationToken)
+    {
+        var checks = new List<ForceCheckRead>();
         foreach (var candidate in candidates)
         {
             if (candidate.HasOpen || DueForceCheck(candidate.ForcedAt, now, candidate.PassStarts, candidate.HighestOpened) is not { } due)
@@ -191,11 +197,27 @@ RETURNING route_id, server_id, server_name";
                 continue;
             }
 
+            checks.Add(new ForceCheckRead(candidate, due.No, await ForceCheckContentAsync(candidate, due.No, due.Trigger, now, cancellationToken)));
+        }
+
+        return checks;
+    }
+
+    /// <summary>
+    /// The plan-force check sweep (#5632): opens the check requests <see cref="ReadForceChecksAsync"/> read the numbers of. A check another
+    /// sweep opened first is skipped. It never counts against the route's caps and never changes a force. Returns the checks opened.
+    /// </summary>
+    private async Task<int> OpenForceChecksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<ForceCheckRead> checks, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var opened = 0;
+        foreach (var (candidate, no, content) in checks)
+        {
             var checkId = Guid.NewGuid();
             int routeId, serverId;
             string serverName;
             await using (var insert = Command(connection, transaction, OpenForceCheckSql, P(checkId), P(candidate.RequestId), P(now),
-                P(candidate.CalledId), P((short)due.No)))
+                P(candidate.CalledId), P((short)no)))
             await using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
             {
                 if (!await returned.ReadAsync(cancellationToken))
@@ -212,17 +234,17 @@ RETURNING route_id, server_id, server_name";
             await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(checkId), P(candidate.RequestId));
 
             await ExecAsync(connection, transaction, CopyFollowUpAlertsSql, cancellationToken, P(checkId), P(candidate.RequestId));
-            var content = await ForceCheckContentAsync(candidate, serverName, due.No, due.Trigger, now, cancellationToken);
+            content["force"]!["server_name"] = serverName;
             await ExecAsync(connection, transaction, EvidenceUpsertSql, cancellationToken,
                 P(checkId), P(ForceCheckEvidenceSection), P("ready"), P(content.ToJsonString()), P(now));
             await JournalAsync(connection, transaction, now, checkId, routeId, serverId, InvestigationEvents.FollowUp, "service", null,
                 new JsonObject
                 {
                     ["force_check_of"] = candidate.CalledId,
-                    ["check_no"] = due.No,
+                    ["check_no"] = no,
                     ["trigger"] = InvestigationEvents.ForceCheckTrigger,
                 }.ToJsonString(),
-                InvestigationEvents.ForceCheckOnceKey(candidate.CalledId, due.No), cancellationToken);
+                InvestigationEvents.ForceCheckOnceKey(candidate.CalledId, no), cancellationToken);
             opened++;
         }
 
@@ -270,9 +292,9 @@ RETURNING route_id, server_id, server_name";
 
     /// <summary>
     /// The numbers of one check (#5632), frozen at open, with the gap between average and maximum duration of the forced plan
-    /// on both sides of the force.
+    /// on both sides of the force. <c>force.server_name</c> is filled in when the check opens.
     /// </summary>
-    private async Task<JsonObject> ForceCheckContentAsync(ForceCheckCandidate force, string serverName, int checkNo, string trigger, DateTime now,
+    private async Task<JsonObject> ForceCheckContentAsync(ForceCheckCandidate force, int checkNo, string trigger, DateTime now,
         CancellationToken cancellationToken)
     {
         var read = await DarlingForcedPlanStateReader.ReadAsync(_dataSource, force.ServerId, DatabaseFilter.One(force.Database), force.QueryId,
@@ -349,7 +371,7 @@ RETURNING route_id, server_id, server_name";
             ["force"] = new JsonObject
             {
                 ["server_id"] = force.ServerId,
-                ["server_name"] = serverName,
+                ["server_name"] = null,
                 ["database"] = force.Database,
                 ["query_id"] = force.QueryId,
                 ["plan_id"] = force.PlanId,

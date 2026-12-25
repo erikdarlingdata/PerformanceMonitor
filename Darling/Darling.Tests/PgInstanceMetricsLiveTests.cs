@@ -275,7 +275,7 @@ public sealed class PgInstanceMetricsLiveTests
 
             /* Nothing stored and nothing read: the answer names the missing grant rather than reading as a quiet instance. */
             var answer = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
-            Assert.Contains(RdsCloudWatchReader.GetMetricDataAction, answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains(RdsCloudWatchReader.GetMetricDataAction, answer.GetProperty("signals_note").GetString(), StringComparison.Ordinal);
 
             /* With an event stored the answer carries the events and says the same in signals_note. */
             await DarlingMcpTestData.ExecAsync(

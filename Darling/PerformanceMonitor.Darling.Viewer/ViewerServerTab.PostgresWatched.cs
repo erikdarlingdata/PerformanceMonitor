@@ -15,6 +15,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 public partial class ViewerServerTab
 {
+    /// <summary>Test seam: answers the watched range read, given the range's start, in place of the store.</summary>
+    internal Func<DateTime, Task<WatchVerdict>>? PgWatchedReadOverride { get; set; }
+
     /// <summary>
     /// #12948: whether the collector behind an empty panel watched the range. Null when nothing is asked: the panel has rows, or an
     /// engine gap or an offline server answers first. A load superseded during the read stops here (#8549).
@@ -26,10 +29,31 @@ public partial class ViewerServerTab
             return null;
         }
 
-        var verdict = await Timed(timer, $"{collectorName} watched range read",
-            _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
+        var verdict = await Timed(timer, $"{collectorName} watched range read", PgWatchedReadOverride is { } read
+            ? read(startUtc)
+            : _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
         ViewerReadScope.Current.ThrowIfCancellationRequested();
         return verdict;
+    }
+
+    /// <summary>Why an empty maintenance list is no count of none: the cluster collector's newest run was refused, or that run could not be read.
+    /// Null when the run read the list.
+    /// A long note shows only its first sentence, so the answer is a clause that ends it. The reason after it is in the hover (#13135).</summary>
+    private async Task<string?> PgMaintenanceNotReadAsync(ViewerLoadTimer? timer)
+    {
+        try
+        {
+            var (status, error, at) = await Timed(timer, "pg_instance_cluster last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_instance_cluster"));
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
+            return CollectorOutcomeNote(_server.DisplayName, "pg_instance_cluster", status, error, at) is { } refused
+                ? "the queued maintenance was not read. " + refused
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Instance Cluster", $"pg_instance_cluster last run read failed: {ex.Message}");
+            return "it is not known whether the queued maintenance was read. The collector's last run could not be read.";
+        }
     }
 
     /// <summary>#12948: a healthy note's short and full text, both replaced by the judge's sentence when the range was not watched to its end.</summary>

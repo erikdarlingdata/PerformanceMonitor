@@ -67,6 +67,11 @@ const cutModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [
 ], truncated: true }) }, window);
 /* #12904: a page whose only runs fell before a picked start is a data answer with no events. */
 const noRuns = mod.buildTimeline({ ...answers, vacuum: data({ events: [] }) }, window).rows.find((r) => r.key === "autovacuum");
+/* #13135: the full payload with no event, for a range nobody watched and for a quiet one. */
+const eventsRow = (body) => mod.buildTimeline({ ...answers, events: data({ events: [], events_returned: 0, truncated: false, window_truncated: false, instance_signals: [], ...body }) }, window)
+  .rows.find((r) => r.key === "events").note;
+const eventsUnwatched = eventsRow({ events_status: "unavailable", events_note: "The collector did not run in this range." });
+const eventsQuiet = eventsRow({ events_status: null, events_note: "No control-plane event was stored." });
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
 
@@ -95,6 +100,7 @@ console.log(JSON.stringify({
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
   autovacuumNone: noRuns.note,
+  eventsUnwatched, eventsQuiet,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   schema: row("schema").markers.map((m) => m.text),
