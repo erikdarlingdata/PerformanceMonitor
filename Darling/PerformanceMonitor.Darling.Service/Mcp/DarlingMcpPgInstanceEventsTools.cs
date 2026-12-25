@@ -81,10 +81,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 postgres, resolved.ServerId, windowStart, windowEnd, kindFilter, limit + 1, cancellationToken: cancellationToken);
 
             /* #12056: the newest CloudWatch datapoint per signal in the same window, a sibling field of the events. */
-            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken: cancellationToken);
 
             /* #12056: the newest cluster snapshot in the window, another sibling field. */
-            var cluster = await DarlingPgInstanceEventsReader.GetClusterAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
+            var cluster = await DarlingPgInstanceEventsReader.GetClusterAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken: cancellationToken);
 
             string? eventsNote = null;
             string? eventsStatus = null;
@@ -387,7 +387,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         DarlingPgInstanceEventsReader.PgInstanceClusterRun? run;
         try
         {
-            run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(postgres, serverId, cluster.CollectionTimeUtc, cancellationToken);
+            run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(postgres, serverId, cluster.CollectionTimeUtc, cancellationToken: cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -817,17 +817,17 @@ LIMIT 1";
     /// <summary>The newest CloudWatch datapoint of each instance signal in the window (#12056), the <c>instance_signals</c> of <c>get_pg_instance_events</c>.</summary>
     public Task<IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow>> GetPgInstanceSignalsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken: cancellationToken);
 
     /// <summary>The newest cluster snapshot in the window (#12056), its members and queued maintenance, or null when none was stored in it.</summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot?> GetPgInstanceClusterAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken: cancellationToken);
 
     /// <summary>How the run that stored a cluster snapshot ended (#13143), or null when no run is logged for it.</summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterRun?> GetPgInstanceClusterRunAsync(
         int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, cancellationToken);
+        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per

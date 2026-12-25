@@ -167,7 +167,7 @@ public static class DarlingPgInstanceEventsReader
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default, bool isSqlServer = false)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var members = new List<PgInstanceClusterMemberRow>();
         var maintenance = new List<PgInstanceMaintenanceRow>();
@@ -233,7 +233,7 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>The run that stored the snapshot, or null when no run is logged for it.</summary>
     public static async Task<PgInstanceClusterRun?> GetClusterRunAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default, bool isSqlServer = false)
+        NpgsqlDataSource dataSource, int serverId, DateTime snapshotUtc, bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         await using var command = dataSource.CreateCommand(isSqlServer ? SqlServerClusterRunSql : ClusterRunSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -258,7 +258,7 @@ public static class DarlingPgInstanceEventsReader
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default, bool isSqlServer = false)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var rows = new List<PgInstanceSignalRow>();
 
@@ -295,7 +295,7 @@ public static class DarlingPgInstanceEventsReader
         string? eventKind,
         int limit,
         bool excludeOther = false,
-        CancellationToken cancellationToken = default, bool isSqlServer = false)
+        bool isSqlServer = false, CancellationToken cancellationToken = default)
     {
         var rows = new List<PgInstanceEventRow>();
         var windowTotal = 0;
