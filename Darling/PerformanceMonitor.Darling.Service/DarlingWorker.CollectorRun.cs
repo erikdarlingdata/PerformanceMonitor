@@ -870,6 +870,17 @@ public sealed partial class DarlingWorker
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
+        catch (PgBouncerLoginException ex)
+        {
+            /* #12844: PgBouncer refused the console login. A setup step, so PERMISSIONS with the console's own text. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: {Message}",
+                server.Config.DisplayName, collectorName, ex.Message);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
         catch (PatroniSetupException ex)
         {
             /* #12875: the address is not Patroni's, or is another cluster's. A setup step, so PERMISSIONS with the fault's own text. */

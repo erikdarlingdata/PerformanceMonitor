@@ -266,6 +266,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_autovacuum_health 11111 FanOut server_name",
         "get_pg_autovacuum_workers 11111 FanOut server_name",
         "get_pg_blocking 11111 FanOut server_name",
+        "get_pg_bouncer 11111 FanOut server_name",
         "get_pg_buffer_usage 11111 FanOut server_name",
         "get_pg_capacity_forecast 11111 FanOut server_name",
         "get_pg_checkpoint_trend 11111 FanOut server_name",

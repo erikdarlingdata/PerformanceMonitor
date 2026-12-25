@@ -133,7 +133,7 @@ function withoutKeys(spec, keys) {
   return { ...spec, series: keep(spec.series), columns: keep(spec.columns) };
 }
 
-/* `intro` (#6439): an optional `{ text, when }`. An empty full-width slot is put before the panels and gets the notice only once the
+/* `intro` (#6439): an optional `{ text, when }`, or `{ strip, when }` with a function that builds the strip from the data. An empty full-width slot is put before the panels and gets the notice only once the
    read's data passes `when(data)`, so a sentence about what the cards below draw is shown only when they draw it. */
 export function fanout(read, params, specs, intro = null) {
   for (const spec of specs) {
@@ -157,7 +157,7 @@ export function fanout(read, params, specs, intro = null) {
     const res = await readToolWithinKeptHistory(read, params, signal, plotPx > 0 ? { plotPx } : undefined);
     if (res.kind === "aborted") return;
     if (introNode && res.kind === "data" && intro.when(res.data)) {
-      mount(introNode, [captionStrip(intro.text)]);
+      mount(introNode, [intro.strip ? intro.strip(res.data) : captionStrip(intro.text)]);
     }
     /* #7410: panels over one read that all come back empty share one message, so the first says it and the rest point at it. The pointer says "the panel that says why" because span panels can sit side by side, so the
        first one may be to the left rather than above. A panel that shows its own emptyWins sentence does not say the message, so it neither

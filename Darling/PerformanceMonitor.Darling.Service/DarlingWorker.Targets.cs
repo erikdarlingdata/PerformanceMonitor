@@ -2029,6 +2029,9 @@ LIMIT 1";
         ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
         ["pg_patroni_cluster"] = (r, s, ct) => r.IngestPgPatroniClusterAsync(s, ct),
         ["pg_patroni_history"] = (r, s, ct) => r.IngestPgPatroniHistoryAsync(s, ct),
+        ["pg_pgbouncer_pools"] = (r, s, ct) => r.IngestPgPgBouncerPoolsAsync(s, ct),
+        ["pg_pgbouncer_stats"] = (r, s, ct) => r.IngestPgPgBouncerStatsAsync(s, ct),
+        ["pg_pgbouncer_clients"] = (r, s, ct) => r.IngestPgPgBouncerClientsAsync(s, ct),
     };
 
     private DispatchEntry CaptureReadThatStartsAStoppedSession(

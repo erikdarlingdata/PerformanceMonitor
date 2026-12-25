@@ -338,7 +338,7 @@ public sealed class DarlingCliCommandsTests
         /* #12099, #12096, #12100: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, and pg_disk_usage reads the local pg_wal and the WAL archiver, which an Aurora cluster does not have, and pg_host_stats reads the host through the system_stats extension, which an Aurora cluster does not allow, so an Aurora writer skips those three. Every other PostgreSQL collector still applies. */
         /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
         Assert.Equal(
-            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_predicate_stats", "pg_standby_stats" },
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_pgbouncer_clients", "pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_predicate_stats", "pg_standby_stats" },
             skipped.Order(StringComparer.Ordinal));
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
@@ -359,7 +359,7 @@ public sealed class DarlingCliCommandsTests
            (#12056) are Aurora or RDS only, so a stock target skips those five instead, and and pg_wait_insights (#12055) is Aurora only too, so a writer skips pg_standby_stats (#12099), a seventh (pg_disk_usage, #12096, applies to a stock target). */
         var line = DarlingCliCommands.FormatProbeLine("stock-writer", probe);
         /* #12875: and the two Patroni collectors, which need an address. */
-        Assert.Contains($"{expected - 9} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains($"{expected - 12} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", line, StringComparison.Ordinal);
     }
 

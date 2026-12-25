@@ -87,8 +87,9 @@ public sealed class PgSchemaGeneratorTests
         /* 102 since #12769: pg_connection_stats (V400), a hypertable, so the hypertable count rises by one. */
         /* 103 since #12809: pg_schema_changes (V402), a hypertable, so the hypertable count rises by one. */
         /* 104 since #12816: pg_security_checks (V403), a plain table. */
-        /* 106 since #12875: pg_patroni_cluster (V408), a hypertable, and pg_patroni_history, a plain table. */
-        Assert.Equal(106, CollectorCatalog.All.Count);
+        /* 106 since #12875: pg_patroni_cluster and pg_patroni_history (V408), plain tables. */
+        /* 109 since #12844: the three PgBouncer tables (V410), one hypertable and two plain tables. */
+        Assert.Equal(109, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -753,6 +754,9 @@ public sealed class PgSchemaGeneratorTests
             (403, PgSecurityChecksCollector.Instance),
             (408, PgPatroniClusterCollector.Instance),
             (408, PgPatroniHistoryCollector.Instance),
+            (410, PgBouncerPoolsCollector.Instance),
+            (410, PgBouncerStatsCollector.Instance),
+            (410, PgBouncerClientsCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

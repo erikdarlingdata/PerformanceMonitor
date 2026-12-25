@@ -125,6 +125,8 @@ public static class AlertFamily
         /* #12875: a Patroni cluster's leader and members, the replication lag alert's room. */
         ["PostgreSQL Cluster No Leader"] = Performance,
         ["PostgreSQL Cluster Member Down"] = Performance,
+        /* #12844: clients queued at PgBouncer, the connection saturation alert's room. */
+        ["PgBouncer Clients Waiting"] = Performance,
         /* #12274: a PostgreSQL volume low on free space is the PostgreSQL twin of "Volume Free Space", the same room. */
         ["PostgreSQL Low Storage"] = Performance,
 

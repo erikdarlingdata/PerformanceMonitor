@@ -499,7 +499,7 @@ ORDER BY server_name";
         return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion);
     }
 
-    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027) and Patroni addresses (#12875), for the per-server collection-health gate. $1 server_id.</summary>
+    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027) and collector addresses (#12875), for the per-server collection-health gate. $1 server_id.</summary>
     public const string ServerEngineGateSql = CollectorOutcomeStatements.ServerEngineGateSql;
 
     /// <summary>
@@ -530,7 +530,7 @@ ORDER BY server_name";
         var postgresMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
         bool? inRecovery = reader.IsDBNull(6) ? null : reader.GetBoolean(6);
         return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion, postgresMajorVersion, inRecovery,
-            new CollectorAddresses(reader.IsDBNull(7) ? null : reader.GetString(7)));
+            CollectorAddresses.Read(reader, 7));
     }
 
     /// <summary>

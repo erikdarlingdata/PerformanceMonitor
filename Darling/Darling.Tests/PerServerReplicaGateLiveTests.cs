@@ -95,10 +95,12 @@ public sealed class PerServerReplicaGateLiveTests
         }
     }
 
-    /// <summary>#12875: once the Patroni address is removed, the old failed runs of its collectors count as failing on no fleet or per-server read, and the
-    /// message names no engine gap. While the address is set they do count.</summary>
-    [Fact]
-    public async Task ARemovedPatroniAddress_TakesItsOldFailedRunsOutOfEveryHealthRead()
+    /// <summary>#12875, #12844: once the Patroni or PgBouncer address is removed, the old failed runs of its collectors count as failing on no fleet or
+    /// per-server read, and the message names no engine gap. While the address is set they do count.</summary>
+    [Theory]
+    [InlineData("patroni_urls", "https://pg1:8008", "Patroni address", "pg_patroni_cluster", "pg_patroni_history")]
+    [InlineData("pgbouncer_addresses", "pg1:6432", "PgBouncer address", "pg_pgbouncer_pools", "pg_pgbouncer_stats")]
+    public async Task ARemovedAddress_TakesItsOldFailedRunsOutOfEveryHealthRead(string column, string address, string named, string first, string second)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the per-server address gate test.");
         var ct = TestContext.Current.CancellationToken;
@@ -108,9 +110,9 @@ public sealed class PerServerReplicaGateLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await ExecuteAsync(connection, "INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, postgres_major_version, is_in_recovery, created_date, modified_date) VALUES (12027001, 'pg-failover', 'pg-failover', TRUE, 'postgres', 17, FALSE, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')", ct);
-        await ExecuteAsync(connection, "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES (12027001, 'pg-failover', 'patroni.example.test', 'https://pg1:8008')", ct);
+        await ExecuteAsync(connection, "INSERT INTO config_monitored_servers (server_id, name, host, " + column + ") VALUES (12027001, 'pg-failover', 'pg.example.test', '" + address + "')", ct);
         await LogAsync(connection, "pg_database_stats", ct);
-        await ExecuteAsync(connection, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, error_message, duration_ms, rows_collected) SELECT 900 + n, (now() AT TIME ZONE 'UTC') - make_interval(hours => n), 12027001, 'pg-failover', c, 'ERROR', 'address 1: HTTP 500.', 10, 0 FROM generate_series(1, 5) AS n CROSS JOIN LATERAL (VALUES (CASE WHEN n % 2 = 0 THEN 'pg_patroni_cluster' ELSE 'pg_patroni_history' END)) AS v(c)", ct);
+        await ExecuteAsync(connection, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, error_message, duration_ms, rows_collected) SELECT 900 + n, (now() AT TIME ZONE 'UTC') - make_interval(hours => n), 12027001, 'pg-failover', c, 'ERROR', 'address 1: HTTP 500.', 10, 0 FROM generate_series(1, 5) AS n CROSS JOIN LATERAL (VALUES (CASE WHEN n % 2 = 0 THEN '" + first + "' ELSE '" + second + "' END)) AS v(c)", ct);
 
         async Task<(int Fleet, int ViewerFleet, int ViewerTab)> FailingAsync()
         {
@@ -127,13 +129,75 @@ public sealed class PerServerReplicaGateLiveTests
         }
 
         Assert.Equal((2, 2, 2), await FailingAsync());
-        Assert.DoesNotContain("pg_patroni_cluster", (await NotCollectedAsync(postgres, false, ct)).Keys);
+        Assert.DoesNotContain(first, (await NotCollectedAsync(postgres, false, ct)).Keys);
 
-        await ExecuteAsync(connection, "UPDATE config_monitored_servers SET patroni_urls = ' ' WHERE server_id = 12027001", ct);
+        await ExecuteAsync(connection, "UPDATE config_monitored_servers SET " + column + " = ' ' WHERE server_id = 12027001", ct);
 
         Assert.Equal((0, 0, 0), await FailingAsync());
         var removed = await NotCollectedAsync(postgres, false, ct);
-        Assert.All(new[] { "pg_patroni_cluster", "pg_patroni_history" }, name => Assert.Contains("Patroni address", removed[name], StringComparison.Ordinal));
+        Assert.All(new[] { first, second }, name => Assert.Contains(named, removed[name], StringComparison.Ordinal));
+    }
+
+    /// <summary>#12844: Amazon RDS runs no Patroni, so its collectors are not collected there with or without an address, and no message asks for one.
+    /// PgBouncer can sit in front of RDS, so its collectors are due once their address is set.</summary>
+    [Fact]
+    public async Task AnRdsServer_IsGatedForPatroniWithOrWithoutAnAddress_AndNotForPgBouncer()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the RDS address gate test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecuteAsync(connection, "INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, is_aws_rds, postgres_major_version, is_in_recovery, created_date, modified_date) VALUES (12027001, 'pg-failover', 'pg-failover', TRUE, 'postgres', TRUE, 17, FALSE, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')", ct);
+        await ExecuteAsync(connection, "INSERT INTO config_monitored_servers (server_id, name, host) VALUES (12027001, 'pg-failover', 'pg.example.test')", ct);
+        await LogAsync(connection, "pg_database_stats", ct);
+        string[] patroni = ["pg_patroni_cluster", "pg_patroni_history"];
+
+        foreach (var addressed in new[] { false, true })
+        {
+            if (addressed)
+            {
+                await ExecuteAsync(connection, "UPDATE config_monitored_servers SET patroni_urls = 'https://pg1:8008', pgbouncer_addresses = 'pg1:6432' WHERE server_id = 12027001", ct);
+            }
+
+            var gated = (await FleetEngineGatedCollectors.ReadAsync(postgres, 30, ct))[ServerId];
+            var messages = await NotCollectedAsync(postgres, false, ct);
+            Assert.All(patroni, name =>
+            {
+                Assert.Contains(name, gated);
+                Assert.Contains("self-hosted", messages[name], StringComparison.Ordinal);
+                Assert.DoesNotContain("address", messages[name], StringComparison.Ordinal);
+            });
+            Assert.Equal(!addressed, gated.Contains("pg_pgbouncer_pools"));
+            Assert.Equal(!addressed, messages.ContainsKey("pg_pgbouncer_pools"));
+        }
+    }
+
+    /// <summary>#12844: the fleet form lists a server with no address under <c>not_applicable</c>, and one with an address and no run as <c>no_run_in_window</c>.</summary>
+    [Theory]
+    [InlineData("pg_patroni_cluster", "patroni_urls")]
+    [InlineData("pg_pgbouncer_pools", "pgbouncer_addresses")]
+    public async Task TheFleetForm_ListsAServerWithNoAddressAsNotApplicable(string collector, string column)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the fleet address gate test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecuteAsync(connection, "INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, postgres_major_version, is_in_recovery, created_date, modified_date) SELECT id, name, name, TRUE, 'postgres', 17, FALSE, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC' FROM (VALUES (12027001, 'pg-none'), (12027002, 'pg-set')) AS v(id, name)", ct);
+        await ExecuteAsync(connection, "INSERT INTO config_monitored_servers (server_id, name, host, " + column + ") VALUES (12027001, 'pg-none', 'a.example.test', NULL), (12027002, 'pg-set', 'b.example.test', 'https://pg1:8008')", ct);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, "*", collector_name: collector, cancellationToken: ct));
+        var root = doc.RootElement;
+        Assert.Equal("pg-none", Assert.Single(root.GetProperty("not_applicable").EnumerateArray()).GetProperty("server_name").GetString());
+        var due = Assert.Single(root.GetProperty("servers").EnumerateArray());
+        Assert.Equal("pg-set", due.GetProperty("server_name").GetString());
+        Assert.Equal("no_run_in_window", due.GetProperty("outcome").GetString());
+        Assert.Equal(1, root.GetProperty("servers_with_no_run").GetInt32());
     }
 
     /// <summary>The collectors the tool lists as <c>not_collected</c>, with their messages.</summary>

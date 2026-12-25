@@ -141,6 +141,9 @@ public static class CollectorEngineCapability
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
             ["pg_patroni_cluster"] = "the cluster and member state Patroni's REST API reports for a self-hosted server",
             ["pg_patroni_history"] = "the timeline history Patroni's REST API reports for a self-hosted server",
+            ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
+            ["pg_pgbouncer_stats"] = "the traffic totals PgBouncer's admin console reports",
+            ["pg_pgbouncer_clients"] = "the client connections PgBouncer's admin console reports",
             ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
@@ -303,9 +306,12 @@ public static class CollectorEngineCapability
                                     {
                                         /* #12875: an operator sets the Patroni addresses, so they vary. The collectors' own gate shuts the managed kinds out. */
                                         foreach (var patroniUrls in new string?[] { null, "set" })
+                                        /* #12844: an operator sets the PgBouncer addresses, so they vary. */
+                                        foreach (var pgBouncer in new string?[] { null, "set" })
                                         yield return new CollectorTargetInfo
                                         {
                                             PatroniUrls = patroniUrls,
+                                            PgBouncerAddresses = pgBouncer,
                                             Engine = CollectorTargetEngine.PostgreSql,
                                             IsAurora = isAurora,
                                             IsAzurePostgres = isAzurePostgres,
@@ -644,6 +650,14 @@ public static class CollectorEngineCapability
         return false;
     }
 
+    /// <summary>How an Amazon RDS for PostgreSQL target is named in a not-collected message.</summary>
+    private const string PostgresRdsDescription = "Amazon RDS for PostgreSQL";
+
+    /// <summary>False when no PostgreSQL target of this kind on Amazon RDS runs <paramref name="definition"/>. No claim (true) for any other server.</summary>
+    private static bool IsCollectedOnPostgresRds(ICollectorSchemaInfo definition, string? engineKind, AwsRdsKind kind) =>
+        kind == AwsRdsKind.None || !MonitoredEngineKind.IsPostgres(engineKind)
+        || TargetsWithEngineKind(engineKind).Any(t => t.IsAwsRds && CollectorCatalog.AppliesTo(definition, t));
+
     /// <summary>
     /// Web or Express only refines the RDS fact, because the edition limit is Amazon RDS's (#6893).
     /// </summary>
@@ -718,13 +732,15 @@ public static class CollectorEngineCapability
             return notOffered;
         }
 
-        if (!IsCollectedOnEngineKind(definition, engineKind))
+        /* #12844: Amazon RDS for PostgreSQL has the plain "postgres" kind, so the stored RDS fact says which collectors it shuts out (Patroni's). */
+        var kindRuns = IsCollectedOnEngineKind(definition, engineKind);
+        if (!kindRuns || !IsCollectedOnPostgresRds(definition, engineKind, awsRdsKind))
         {
             /* "runs X" rather than "is an X target", because the descriptions are noun phrases and one of them
                starts with a vowel — an indefinite article in the template would read "a Aurora PostgreSQL".
                Article agreement belongs in the template or nowhere, never in a per-entry special case that
                the next entry gets wrong; the same reasoning the capture-path phrasing already follows. */
-            var engine = $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. ";
+            var engine = $"{serverName} runs {(kindRuns ? PostgresRdsDescription : MonitoredEngineKind.DescribeEngineKind(engineKind))}. ";
 
             /* TWO reasons a collector is a kind gap, and they must not be described with one sentence
                (#2532). A DIALECT mismatch is stopped by the dispatch gate's engine half before the
@@ -881,7 +897,7 @@ public static class CollectorEngineCapability
             return null;
         }
 
-        var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? "Amazon RDS for PostgreSQL" : MonitoredEngineKind.DescribeEngineKind(engineKind);
+        var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? PostgresRdsDescription : MonitoredEngineKind.DescribeEngineKind(engineKind);
         var why = MonitoredEngineKind.IsAzurePostgres(engineKind)
             ? "it is not in azure.extensions and CREATE EXTENSION answers that it is not available"
             : "the extension is not in pg_available_extensions";

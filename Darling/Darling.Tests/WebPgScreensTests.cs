@@ -6,8 +6,10 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -77,5 +79,29 @@ public sealed class WebPgScreensTests
         Assert.EndsWith("B", r.GetProperty("tempAxis")[0].GetString(), System.StringComparison.Ordinal);
         Assert.StartsWith("The advice", r.GetProperty("basis").GetString(), System.StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noBasis").ValueKind);
+    }
+
+    [Fact]
+    public void ThePgBouncerPanels_HideWithNoAddress_AndWordTheirRows()
+    {
+        var r = Run();
+        string?[] Texts(string name) => r.GetProperty(name).EnumerateArray().Select(e => e.GetString()).ToArray();
+
+        Assert.Equal(Enumerable.Repeat<string?>("none", 6), Texts("bouncerShown"));
+        Assert.Equal(new[] { "session, paused", "transaction" }, Texts("bouncerModes"));
+        var failed = Texts("bouncerFailed");
+        Assert.Equal(7, failed.Length);
+        Assert.Contains("failure line", failed[0], StringComparison.Ordinal);
+        Assert.Contains("failure detail", failed[0], StringComparison.Ordinal);
+        Assert.Contains("1 of 40", failed[3], StringComparison.Ordinal);
+        Assert.Contains("shared port", failed[4], StringComparison.Ordinal);
+        Assert.Contains("1 of 30", failed[4], StringComparison.Ordinal);
+        Assert.Contains("No client", failed[5], StringComparison.Ordinal);
+        Assert.Contains("counts", failed[5], StringComparison.Ordinal);
+        Assert.Equal(new[] { "sev-Warning", null, null }, Texts("bouncerWaits"));
+        Assert.Equal(new[] { "All other groups", "active" }, Texts("bouncerStates"));
+        Assert.Equal(
+            new[] { "Database|PgBouncer", "Database|PgBouncer", "State|PgBouncer" },
+            r.GetProperty("bouncerFirst").EnumerateArray().Select(p => p[0].GetString() + "|" + p[1].GetString()).ToArray());
     }
 }

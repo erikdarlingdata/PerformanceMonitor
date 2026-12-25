@@ -768,7 +768,7 @@ LIMIT 1";
         try
         {
             await using var command = _dataSource.CreateCommand(
-                "SELECT s.is_in_recovery, m.patroni_urls FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
+                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -778,7 +778,7 @@ LIMIT 1";
             }
 
             bool? inRecovery = reader.IsDBNull(0) ? null : reader.GetBoolean(0);
-            return (inRecovery, new CollectorAddresses(reader.IsDBNull(1) ? null : reader.GetString(1)));
+            return (inRecovery, CollectorAddresses.Read(reader, 1));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -885,6 +885,29 @@ LIMIT 1";
         await Task.WhenAll(snapshot, run, history, historyRun);
         var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
         return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);
+    }
+
+    /// <summary>Whether a PgBouncer address is stored for the server, and the pools to show for the window (#12844).</summary>
+    public async Task<(bool HasAddress, DarlingPgBouncerReader.PoolsView Pools)> GetPgBouncerPresenceAsync(
+        int serverId, string server, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var address = DarlingPgBouncerReader.HasAddressAsync(_dataSource, serverId, cancellationToken);
+        var newest = DarlingPgBouncerReader.GetPoolsViewAsync(_dataSource, serverId, server, startUtc, endUtc, cancellationToken);
+        await Task.WhenAll(address, newest);
+        return (await address, await newest);
+    }
+
+    /// <summary>The other PgBouncer reads of the window (#12844), the same reads <c>get_pg_bouncer</c> serves.</summary>
+    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, DarlingPgBouncerReader.TrafficPage Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run)> GetPgBouncerAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        var consoles = DarlingPgBouncerReader.GetConsolesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var waiting = DarlingPgBouncerReader.GetWaitingAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var traffic = DarlingPgBouncerReader.GetTrafficAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var clients = DarlingPgBouncerReader.GetClientsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var run = DarlingPgBouncerReader.GetNewestRunAsync(_dataSource, serverId, endUtc, cancellationToken);
+        await Task.WhenAll(consoles, waiting, traffic, clients, run);
+        return (await consoles, await waiting, await traffic, await clients, await run);
     }
 
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>

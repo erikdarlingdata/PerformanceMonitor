@@ -158,6 +158,7 @@ internal static class WebDataStartNote
         /* The other PostgreSQL reads whose answers count or compare over the window (#11400). The tool's own note names answer
            fields and tables, so the page draws this one. Cron, progress and subscriptions are sparse (CollectorRunsByRead). */
         ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
+        ["get_pg_bouncer"] = "pg_pgbouncer_pools",
         ["get_pg_cron_jobs"] = "pg_cron_job_runs",
         ["get_pg_disk_usage"] = "pg_disk_usage",
         ["get_pg_host_stats"] = "pg_host_stats",
@@ -220,6 +221,7 @@ internal static class WebDataStartNote
     internal static readonly IReadOnlyDictionary<string, string[]> CompositeSourcesByRead = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         ["get_blocking"] = ["blocked_process_reports", "dmv_blocking_snapshots"],
+        ["get_pg_bouncer"] = ["pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_pgbouncer_clients"],
     };
 
     /// <summary>
@@ -318,6 +320,7 @@ internal static class WebDataStartNote
         ["get_pg_autovacuum_health"] = "tables_with_pending_maintenance",
         ["get_pg_autovacuum_workers"] = null,
         ["get_pg_blocking"] = "blocking_sampled",
+        ["get_pg_bouncer"] = null,
         ["get_pg_checkpoint_trend"] = "ok",
         ["get_pg_connection_trend"] = "ok",
         ["get_pg_connections"] = "ok",

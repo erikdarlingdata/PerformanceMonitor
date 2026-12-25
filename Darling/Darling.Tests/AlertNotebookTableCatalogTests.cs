@@ -100,6 +100,13 @@ public sealed class AlertNotebookTableCatalogTests
         return RunNode("alert-notebook-harness.mjs", PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "views.js"), scenario);
     }
 
+    /// <summary>The column keys of a read's catalog table that a row of the real tool's answer does not carry.</summary>
+    internal static string[] TableKeysNotOn(string read, JsonElement row) =>
+        TryRun("catalog").GetProperty("catalog").GetProperty(read).GetProperty("table").GetProperty("columns").EnumerateArray()
+            .Select(c => c.GetProperty("key").GetString()!)
+            .Where(key => !row.TryGetProperty(key, out _))
+            .ToArray();
+
     private static string ReadFieldsJs => PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js");
 
     /// <summary>What the page's real <c>resolveReadTable</c> gives each whole cell (params included, so a catalog choice that

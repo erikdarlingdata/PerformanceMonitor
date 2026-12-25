@@ -220,6 +220,19 @@ public static class PostgresAlertEvaluator
         "running custom bootstrap script", "starting after custom bootstrap",
     };
 
+    /// <summary>#12844: clients of a PgBouncer pool wait for a server connection. One finding per pool.</summary>
+    public const string PgBouncerWaitingMetric = "PgBouncer Clients Waiting";
+
+    public const string PgBouncerWaitingClearedTitle = PgBouncerWaitingMetric + " Cleared";
+
+    public const long PgBouncerWaitMicroseconds = 10_000_000;
+
+    /// <summary>Half of PgBouncer's default <c>query_wait_timeout</c>.</summary>
+    public const long PgBouncerCriticalWaitMicroseconds = 60_000_000;
+
+    public const int PgBouncerBreachSamples = 2;
+    public const int PgBouncerClearSamples = 2;
+
     /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
     public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
 
@@ -593,6 +606,60 @@ public static class PostgresAlertEvaluator
             findings.Add(new Finding(
                 PatroniMemberDownMetric, AlertSeverityLevel.Warning, member.Name,
                 member.Gone ? "not listed" : member.State!, "running", body, 1, 0));
+        }
+
+        return findings;
+    }
+
+    /// <summary>#12844: the subject of a pool. With more than one address set it names the address, so two pools never share a key.</summary>
+    public static string PgBouncerSubject(string database, string user, string address, bool manyAddresses) =>
+        $"{database} for {user}" + (manyAddresses ? $" on {address}" : "");
+
+    /// <summary>#12844: one finding per pool with a client waiting 10 seconds or more, Critical from 60. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePgBouncerWaiting(PostgresPgBouncerRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var pool in read.Pools)
+        {
+            if (pool.ClientsWaiting is not { } waiting || waiting < 1 || pool.MaxWaitUs is not { } waitUs || waitUs < PgBouncerWaitMicroseconds)
+            {
+                continue;
+            }
+
+            var seconds = waitUs / 1_000_000;
+            var clients = string.Create(CultureInfo.InvariantCulture, $"{waiting:N0} {(waiting == 1 ? "client waits" : "clients wait")}");
+            var body = string.Create(CultureInfo.InvariantCulture,
+                $"{clients} for a server connection in pool {pool.Database} for {pool.User}, the longest for {seconds:N0} s.");
+            if (read.ManyAddresses)
+            {
+                body += $" PgBouncer address: {pool.Address}.";
+            }
+
+            if (pool.ServersInUse is { } inUse && pool.PoolSize is { } size)
+            {
+                body += string.Create(CultureInfo.InvariantCulture, $" {inUse:N0} of {size:N0} server connections are in use.");
+            }
+
+            if (pool.Paused == true)
+            {
+                body += " The database is paused, so no query runs until RESUME.";
+            }
+
+            body += " Look for long transactions that hold connections, or raise pool_size.";
+            findings.Add(new Finding(
+                PgBouncerWaitingMetric,
+                waitUs >= PgBouncerCriticalWaitMicroseconds ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+                PgBouncerSubject(pool.Database, pool.User, pool.Address, read.ManyAddresses),
+                string.Create(CultureInfo.InvariantCulture, $"{waiting:N0} waiting, longest {seconds:N0} s"),
+                string.Create(CultureInfo.InvariantCulture, $"{PgBouncerWaitMicroseconds / 1_000_000} s"),
+                body,
+                seconds,
+                PgBouncerWaitMicroseconds / 1_000_000));
         }
 
         return findings;

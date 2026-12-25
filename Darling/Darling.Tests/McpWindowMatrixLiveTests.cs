@@ -427,6 +427,7 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
         /* #7609: a fleet read of one query_hash across every server (no server_name to probe a collector table for), so it is in the NoNotice group with the other fleet reads. */
         ["get_query_fleet_summary"] = NoNotice,
         ["get_pg_blocking"] = UnavailableBare,
+        ["get_pg_bouncer"] = NoNotice,
         ["get_pg_buffer_usage"] = SnapshotSearch,
         ["get_pg_column_stats"] = NewestPerKey,
         ["get_pg_database_stats"] = UnavailableBare,

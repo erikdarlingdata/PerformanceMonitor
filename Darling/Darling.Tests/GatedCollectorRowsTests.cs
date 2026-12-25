@@ -305,15 +305,16 @@ public sealed class GatedCollectorRowsLiveTests
             var expectedGated = CollectorCatalog.All
                 .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
                 .Select(d => d.Name).Where(n => n != "pg_wait_stats")
-                .Union(CollectorAddresses.Missing(MonitoredEngineKind.Postgres, new CollectorAddresses(null))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+                .Union(CollectorAddresses.Missing(MonitoredEngineKind.Postgres, new CollectorAddresses(null, null))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
             // #12289, #12296: pg_cpu_utilization and pg_wait_insights run on plain RDS, whose kind is this same "postgres", so the kind no longer gates them.
             // This server has no run of either on record, which is what a self-hosted server looks like, so they are still listed as not collected.
             Assert.Contains("pg_cpu_utilization", expectedGated);
             Assert.Contains("pg_wait_insights", expectedGated);
             // #12027: the stored major (15) rides the per-server read too, so pg_io_stats (PostgreSQL 16 or later) is listed as the fleet form lists it.
             Assert.Contains("pg_io_stats", expectedGated);
-            // #12875: this server has no Patroni address.
+            // #12875, #12844: this server has no Patroni and no PgBouncer address.
             Assert.Contains("pg_patroni_cluster", expectedGated);
+            Assert.Contains("pg_pgbouncer_pools", expectedGated);
 
             foreach (var full in new[] { false, true })
             {
@@ -336,7 +337,7 @@ public sealed class GatedCollectorRowsLiveTests
                         Assert.Equal(
                             CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15)
                             ?? CollectorEngineCapability.RdsEndpointGapMessage(server, MonitoredEngineKind.Postgres, name, ranRecently: false)
-                            ?? CollectorAddresses.MissingMessage(server, MonitoredEngineKind.Postgres, name, new CollectorAddresses(null)),
+                            ?? CollectorAddresses.MissingMessage(server, MonitoredEngineKind.Postgres, name, new CollectorAddresses(null, null)),
                             row.GetProperty("message").GetString());
                     }
                 }

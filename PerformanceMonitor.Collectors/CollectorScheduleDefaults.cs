@@ -487,6 +487,9 @@ public static class CollectorScheduleDefaults
         ["pg_instance_cluster"] = new(15, 30),
         ["pg_patroni_cluster"] = new(1, 30),
         ["pg_patroni_history"] = new(5, 365),
+        ["pg_pgbouncer_pools"] = new(1, 30),
+        ["pg_pgbouncer_stats"] = new(1, 30),
+        ["pg_pgbouncer_clients"] = new(5, 30),
         /* #12096, #12097 WAL archiving and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces). FIVE MINUTES: a failing archive_command
            or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
            DAYS of retention: the growth fact reads a day and the read shows a short trend. */
