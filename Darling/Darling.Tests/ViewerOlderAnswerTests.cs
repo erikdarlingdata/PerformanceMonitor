@@ -469,6 +469,20 @@ public sealed class ViewerOlderAnswerTests
         reads[4].SetException(new InvalidOperationException("older"));
         await older;
         ShowsOnly("third");
+
+        /* A tab load's section waits for its turn while a newer load runs from start to end. */
+        var sections = (ViewerServerTab.PgSection[])typeof(ViewerServerTab).GetMethod("PgConnectionSections", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        newer = Load(1);
+        Answer(6, "fourth");
+        await newer;
+        var queued = sections[1].Load();
+        if (reads.Count > 7)
+        {
+            Answer(7, "queued");
+        }
+
+        await queued;
+        ShowsOnly("fourth");
     });
 
     [Fact]

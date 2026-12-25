@@ -166,6 +166,34 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
         }
     }
 
+    /// <summary>#13135: the members are stored though AWS refused the maintenance call, and the note does not count an unread list as none.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS")]
+    [InlineData("SUCCESS")]
+    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status)
+    {
+        var end = DateTime.UtcNow;
+        await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                var at = DarlingMcpTestData.Naive(end.AddMinutes(-5));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.pg_instance_cluster (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
+VALUES (1, $1, $2, $3, 'member', 'solo', 'writer')", at, ServerId, ServerName);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, $5)", at, ServerId, ServerName, status,
+                    status == "SUCCESS" ? "" : "The role is not authorized to perform rds:DescribePendingMaintenanceActions.");
+            },
+            note =>
+            {
+                var text = note("PgInstanceClusterNote").Text;
+                Assert.Contains("1 member", text, StringComparison.Ordinal);
+                Assert.Equal(status == "SUCCESS", text.Contains("0 queued maintenance actions", StringComparison.Ordinal));
+                Assert.Equal(status != "SUCCESS", text.Contains("rds:DescribePendingMaintenanceActions", StringComparison.Ordinal));
+            });
+    }
+
     private static async Task LoadAsync(
         string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string Hover)>> check)
     {

@@ -1725,6 +1725,7 @@ export const POSTGRES_TABS = [
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
           emptyText: "No control-plane event in this window.",
+          noteKey: "events_note",
         },
         {
           title: "Instance Signals",

@@ -36,6 +36,14 @@ public partial class ViewerServerTab
         return verdict;
     }
 
+    /// <summary>The reason the collector's newest run recorded for a named skip, such as a refused grant, or null for any other run (#13135).</summary>
+    private async Task<string?> PgRefusedNoteAsync(string collectorName, ViewerLoadTimer? timer)
+    {
+        var (status, error, at) = await Timed(timer, $"{collectorName} last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, collectorName));
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
+        return CollectorOutcomeNote(_server.DisplayName, collectorName, status, error, at);
+    }
+
     /// <summary>#12948: a healthy note's short and full text, both replaced by the judge's sentence when the range was not watched to its end.</summary>
     internal static (string Short, string Full) PgRangeNote(WatchVerdict? watched, string shortText, string fullText) =>
         watched?.Sentence is { } sentence ? (sentence, sentence) : (shortText, fullText);

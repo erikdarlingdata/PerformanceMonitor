@@ -21,12 +21,17 @@ public partial class ViewerServerTab
 {
     private const int PgConnectionGroupLimit = 25;
 
-    private PgSection[] PgConnectionSections(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
-    [
-        Section("connection trend", PgConnectionTrendNote, 2, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
-        Section("connections", PgConnectionsNote, () => LoadPgConnectionGroupsAsync(startUtc, endUtc, timer), PgConnectionsGrid),
-        Section("session endings", PgSessionEndingsNote, 2, () => LoadPgSessionEndingsAsync(startUtc, endUtc, timer), PgSessionEndingsGrid),
-    ];
+    private PgSection[] PgConnectionSections(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        /* #13135: a section can wait for its turn, so its place in the order is taken here, where its range is fixed. */
+        var ticket = _pgConnectionGroupReads.Begin();
+        return
+        [
+            Section("connection trend", PgConnectionTrendNote, 2, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
+            Section("connections", PgConnectionsNote, () => LoadPgConnectionGroupsAtAsync(ticket, startUtc, endUtc, timer), PgConnectionsGrid),
+            Section("session endings", PgSessionEndingsNote, 2, () => LoadPgSessionEndingsAsync(startUtc, endUtc, timer), PgSessionEndingsGrid),
+        ];
+    }
 
     private async Task LoadPgConnectionTrendAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
@@ -68,9 +73,16 @@ public partial class ViewerServerTab
     internal Func<DateTime, Task<(DarlingPgConnectionStatsReader.PgConnectionTotals? Totals, List<DarlingPgConnectionStatsReader.PgConnectionGroup> Groups)>>? PgConnectionGroupsReadOverride { get; set; }
 
     /// <summary>The Connections grid. A load that a newer one overtook writes nothing, and its failure says nothing (#13135).</summary>
-    private async Task LoadPgConnectionGroupsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    private Task LoadPgConnectionGroupsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null) =>
+        LoadPgConnectionGroupsAtAsync(_pgConnectionGroupReads.Begin(), startUtc, endUtc, timer);
+
+    private async Task LoadPgConnectionGroupsAtAsync(int ticket, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-        var ticket = _pgConnectionGroupReads.Begin();
+        if (!_pgConnectionGroupReads.IsLatest(ticket))
+        {
+            return;
+        }
+
         try
         {
             await ShowPgConnectionGroupsAsync(ticket, startUtc, endUtc, timer);
@@ -147,6 +159,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            PgConnectionsGrid.ItemsSource = null;
             PerformanceMonitor.Ui.EmptyState.SetMessage(PgConnectionsNote, ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Connections", null, clock.ElapsedMilliseconds, ex, hasRange: true));
         }
     }
