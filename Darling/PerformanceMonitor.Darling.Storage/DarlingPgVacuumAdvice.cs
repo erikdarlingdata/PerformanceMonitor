@@ -277,7 +277,8 @@ WHERE server_id = $1";
         }
 
         var engine = await readEngine(cancellationToken);
-        var managed = rdsSettings || MonitoredEngineKind.IsAurora(engine.EngineKind) || MonitoredEngineKind.IsAzurePostgres(engine.EngineKind) || engine.AwsRdsKind != AwsRdsKind.None;
+        var managed = rdsSettings || MonitoredEngineKind.IsAurora(engine.EngineKind) || MonitoredEngineKind.IsAzurePostgres(engine.EngineKind)
+            || MonitoredEngineKind.IsGooglePostgres(engine.EngineKind) || engine.AwsRdsKind != AwsRdsKind.None;
 
         var result = PgVacuumRecommendations.Build(
             tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table),

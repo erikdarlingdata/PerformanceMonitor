@@ -94,7 +94,8 @@ internal static class DarlingGatedCollectorRows
                 {
                     collector = n,
                     status = NotCollectedStatus,
-                    message = CollectorEngineCapability.NotCollectedMessage(ServerName, EngineEdition, EngineKind, n, AwsRdsKind, ExtensionsNotOffered, SqlMajorVersion, PostgresMajorVersion, PostgresIsInRecovery)
+                    message = GooglePostgresCloudGap.Message(ServerName, EngineKind, n)
+                        ?? CollectorEngineCapability.NotCollectedMessage(ServerName, EngineEdition, EngineKind, n, AwsRdsKind, ExtensionsNotOffered, SqlMajorVersion, PostgresMajorVersion, PostgresIsInRecovery)
                         ?? CollectorAddresses.MissingMessage(ServerName, EngineKind, n, Addresses),
                 })
                 .ToList();
@@ -268,7 +269,8 @@ internal static class DarlingGatedCollectorRows
             loggedRows.Select(r => r.CollectorName).ToHashSet(StringComparer.Ordinal),
             /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see. Rows lists
                only a collector with no log row, so "ranRecently: false" here is the run record: a server that ran it has a row and is left out. */
-            name => CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, name, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)
+            name => GooglePostgresCloudGap.Message(serverName, engineKind, name)
+                ?? CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, name, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)
                 ?? CollectorEngineCapability.RdsEndpointGapMessage(serverName, engineKind, name, ranRecently: false)
                 ?? CollectorAddresses.MissingMessage(serverName, engineKind, name, addresses));
     }

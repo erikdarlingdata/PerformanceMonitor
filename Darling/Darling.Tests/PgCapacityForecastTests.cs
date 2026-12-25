@@ -190,6 +190,17 @@ public sealed class PgCapacityForecastTests
         Assert.NotNull(first.LimitAtUtc);
     }
 
+    [Theory]
+    [InlineData(MonitoredEngineKind.CloudSqlPostgres)]
+    [InlineData(MonitoredEngineKind.AlloyDbPostgres)]
+    public void Google_IsNotToldToCreateSystemStats(string kind)
+    {
+        var disk = PgCapacityForecast.Build(Data(engine: kind), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.NoData, disk.Reason);
+        Assert.Contains("Google Cloud", disk.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("system_stats", disk.Sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Azure_WithNoRowsOrNoSize_SaysWhy()
     {

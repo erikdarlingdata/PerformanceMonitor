@@ -336,6 +336,10 @@ public static class PgCapacityForecast
         {
             return NoDisk(PgCapacityReasons.NoData, "No Azure storage metrics are stored. A disk date needs the server's Azure resource id.");
         }
+        if (series.Count == 0 && MonitoredEngineKind.IsGooglePostgres(data.EngineKind))
+        {
+            return NoDisk(PgCapacityReasons.NoData, "No disk date: this server's disk figures are in Google Cloud Monitoring, and Darling does not read them.");
+        }
         if (series.Count == 0)
         {
             return NoDisk(PgCapacityReasons.NoHostStatistics,

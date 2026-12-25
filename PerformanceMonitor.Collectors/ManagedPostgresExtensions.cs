@@ -19,11 +19,20 @@ namespace PerformanceMonitor.Collectors;
 /// </summary>
 public static class ManagedPostgresExtensions
 {
+    private static readonly IReadOnlySet<string> s_none = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>The extensions Google Cloud SQL and AlloyDB do not offer (#13195). Both offer pg_qualstats and pg_wait_sampling.</summary>
+    private static readonly IReadOnlySet<string> s_unofferedOnGoogle = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "system_stats",
+        "pg_stat_kcache",
+    };
+
     /// <summary>
     /// The extensions Azure Database for PostgreSQL, Amazon RDS for PostgreSQL and Aurora PostgreSQL do not offer. Their
     /// allowed-extension lists omit them and CREATE EXTENSION answers 'is not available' (#12286 Azure, #12271 RDS and Aurora).
     /// </summary>
-    public static readonly IReadOnlySet<string> Unoffered = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly IReadOnlySet<string> s_unofferedOnAzureAndAws = new HashSet<string>(StringComparer.Ordinal)
     {
         "system_stats",
         "pg_stat_kcache",
@@ -31,20 +40,33 @@ public static class ManagedPostgresExtensions
         "pg_wait_sampling",
     };
 
-    /// <summary>The names in <see cref="Unoffered"/> that <paramref name="definition"/> declares it reads, or an empty list.</summary>
-    public static List<string> UnofferedBy(ICollectorSchemaInfo? definition) =>
-        definition is null
-            ? new List<string>()
-            : definition.RequiredPgExtensions.Where(r => Unoffered.Contains(r.ExtensionName)).Select(r => r.ExtensionName).ToList();
+    /// <summary>
+    /// The extensions the platform does not offer: empty for a self-hosted or an unknown one. RDS for PostgreSQL has the plain
+    /// <c>postgres</c> kind, so <paramref name="isAwsRds"/> says it.
+    /// </summary>
+    public static IReadOnlySet<string> UnofferedOn(string? engineKind, bool isAwsRds) =>
+        MonitoredEngineKind.IsGooglePostgres(engineKind) ? s_unofferedOnGoogle
+        : MonitoredEngineKind.IsAzurePostgres(engineKind) || MonitoredEngineKind.IsAurora(engineKind)
+            || (isAwsRds && MonitoredEngineKind.IsPostgres(engineKind)) ? s_unofferedOnAzureAndAws
+        : s_none;
+
+    /// <summary>The names in <see cref="UnofferedOn"/> that <paramref name="definition"/> declares it reads, or an empty list.</summary>
+    public static List<string> UnofferedBy(ICollectorSchemaInfo? definition, string? engineKind, bool isAwsRds)
+    {
+        if (definition is null)
+        {
+            return new List<string>();
+        }
+
+        var unoffered = UnofferedOn(engineKind, isAwsRds);
+        return definition.RequiredPgExtensions.Where(r => unoffered.Contains(r.ExtensionName)).Select(r => r.ExtensionName).ToList();
+    }
 
     /// <summary>
-    /// True when <paramref name="definition"/> has no source at all on a managed service. <c>pg_wait_sampling</c> declares its
+    /// True when <paramref name="definition"/> has no source at all on the platform. <c>pg_wait_sampling</c> declares its
     /// extension but is not one of these: without the extension it reads the service's own sampler (#3604, #12055).
     /// </summary>
-    public static bool HasNoSourceOnManaged(ICollectorSchemaInfo definition) =>
+    public static bool HasNoSourceOn(ICollectorSchemaInfo definition, string? engineKind, bool isAwsRds) =>
         !string.Equals(definition.Name, PgWaitSamplingCollector.Instance.Name, StringComparison.Ordinal)
-        && UnofferedBy(definition).Count > 0;
-
-    /// <summary>True for an Aurora, Azure or Amazon RDS PostgreSQL target.</summary>
-    public static bool IsManaged(CollectorTargetInfo target) => target.IsAurora || target.IsAzurePostgres || target.IsAwsRds;
+        && UnofferedBy(definition, engineKind, isAwsRds).Count > 0;
 }

@@ -197,7 +197,8 @@ public sealed partial class ViewerDataService
         {
             /* #12033: the stored role gates a read replica's writer-only collectors, which run on no replica and so write no log row. The
                PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
-            var engineGap = CollectorEngineCapability.NotCollectedMessage(
+            var engineGap = GooglePostgresCloudGap.Message(server.DisplayName, server.EngineKind, definition.Name)
+                ?? CollectorEngineCapability.NotCollectedMessage(
                 server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, server.AwsRdsKind, extensionsNotOffered,
                 postgresIsInRecovery: postgresIsInRecovery)
                 ?? RdsEndpointGap(server, definition.Name, rdsEndpointRan);

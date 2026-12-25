@@ -396,10 +396,10 @@ public sealed class CollectorDatabaseScopeRungTests
         Assert.Equal(2, sqlQuery.Parameters.Count);
         Assert.DoesNotContain("KeepMe", sqlQuery.Text, StringComparison.Ordinal);
 
-        var (_, pgQuery) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=aurora", excluded, new[] { "KeepMe", PostgresTargetProvider.ManagedMaintenanceDatabase });
+        var (_, pgQuery) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=aurora", excluded, new[] { "KeepMe", "rdsadmin" });
         Assert.Contains("datname IN (@scope_db_0, @scope_db_1)", pgQuery.Text, StringComparison.Ordinal);
         Assert.Contains("datname NOT IN (@excl_db_0)", pgQuery.Text, StringComparison.Ordinal);
-        Assert.Contains($"datname <> '{PostgresTargetProvider.ManagedMaintenanceDatabase}'", pgQuery.Text, StringComparison.Ordinal);
+        Assert.Contains("'rdsadmin'", pgQuery.Text, StringComparison.Ordinal);
 
         /* A null scope builds the pre-#3477 plan on both engines. */
         var (_, unscopedSql) = SqlServerTargetProvider.Instance.BuildDatabaseListPlan("Server=sql1", excluded, null);

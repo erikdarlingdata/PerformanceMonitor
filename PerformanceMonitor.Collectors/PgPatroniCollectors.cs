@@ -58,7 +58,7 @@ public sealed class PgPatroniClusterCollector : PostgresCollectorDefinitionBase<
     public override bool AppliesTo(CollectorTargetInfo target) => PatroniApplies(target);
 
     internal static bool PatroniApplies(CollectorTargetInfo target) =>
-        !target.IsAurora && !target.IsAwsRds && !target.IsAzurePostgres && !string.IsNullOrWhiteSpace(target.PatroniUrls);
+        !target.IsAurora && !target.IsAwsRds && !target.IsAzurePostgres && !target.IsGooglePostgres && !string.IsNullOrWhiteSpace(target.PatroniUrls);
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 

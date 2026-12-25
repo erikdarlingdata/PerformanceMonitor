@@ -535,9 +535,8 @@ public sealed class PgLongRunningQueryExclusionLiveTests
             var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var captureAt = now.AddMinutes(-1);
             var collectionId = CollectionIdGenerator.Next();
-            const string platformDatabase = PerformanceMonitor.Darling.Service.Targets.PostgresTargetProvider.ManagedMaintenanceDatabase;
-            await PlantAsync(connection, collectionId, captureAt, backendId: 1, pid: 7001, "psql", "rdsadmin", durationMs: 10_549 * 60_000L, ct, databaseName: platformDatabase);
-            await PlantAsync(connection, collectionId, captureAt, backendId: 2, pid: 7002, "psql", "rdsadmin", durationMs: 300 * 60_000L, ct, databaseName: platformDatabase);
+            await PlantAsync(connection, collectionId, captureAt, backendId: 1, pid: 7001, "psql", "rdsadmin", durationMs: 10_549 * 60_000L, ct, databaseName: "rdsadmin");
+            await PlantAsync(connection, collectionId, captureAt, backendId: 2, pid: 7002, "psql", "cloudsqladmin", durationMs: 300 * 60_000L, ct, databaseName: "cloudsqladmin");
             await PlantAsync(connection, collectionId, captureAt, backendId: 3, pid: 7003, "psql", "analyst", durationMs: 90 * 60_000L, ct, databaseName: "appdb");
             await PlantAsync(connection, collectionId, captureAt, backendId: 4, pid: 7004, "psql", "analyst", durationMs: 80 * 60_000L, ct, databaseName: null);
 

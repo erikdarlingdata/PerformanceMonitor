@@ -397,7 +397,8 @@ public sealed class PgVacuumRecommendationsTests
         Assert.All(items, i =>
         {
             Assert.Null(i.Sql);
-            Assert.Contains("parameter group / server parameters", i.Summary, StringComparison.Ordinal);
+            Assert.Contains("parameter group", i.Summary, StringComparison.Ordinal);
+            Assert.Contains("Google Cloud", i.Summary, StringComparison.Ordinal);
             Assert.DoesNotContain("ALTER SYSTEM", i.Summary, StringComparison.Ordinal);
         });
         Assert.Equal(2, items.Count);

@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// judges <c>log_autoanalyze_min_duration</c> (<see cref="Facet.Companion"/>).</para>
 /// <para>Plan capture's settings are listed but not re-judged (<c>get_pg_plan_capture_readiness</c> judges them).
 /// <c>lc_messages</c> matters to every row because the parsers match English text.</para>
-/// <para>Hosting flavour comes from any <c>rds.*</c> GUC in the snapshot, not the registry: self-hosted and RDS need opposite
-/// remedies (<c>ALTER SYSTEM</c> plus reload, or a parameter group where <c>ALTER SYSTEM</c> is refused).</para>
+/// <para>Hosting flavour comes from the provider's own GUCs in the snapshot (<c>rds.*</c>, <c>azure.*</c>, <c>cloudsql.*</c>, <c>alloydb.*</c>),
+/// not the registry: a self-hosted server takes <c>ALTER SYSTEM</c> plus a reload, and a managed service refuses it.</para>
 /// </summary>
 public static class DarlingPgLoggingAudit
 {
@@ -92,13 +92,15 @@ public static class DarlingPgLoggingAudit
     public sealed record ReadinessSetting(string Setting, string? Value, string? Source, string ReadinessFacet);
 
     /// <param name="CapturedAt">The snapshot's collection time — the one stamp every row shares.</param>
-    /// <param name="Managed">True when the snapshot carries <c>rds.*</c> parameters.</param>
+    /// <param name="Managed">True when the snapshot carries a managed service's own parameters.</param>
+    /// <param name="HostingName">Who runs the server, in the words a reader sees.</param>
     /// <param name="HostingEvidence">What the flavour decision rested on.</param>
     /// <param name="Facets">One per judged setting, in the order an operator reaches for them.</param>
     /// <param name="JudgedByReadiness">The plan-capture settings, listed not judged.</param>
     public sealed record Result(
         DateTime CapturedAt,
         bool Managed,
+        string HostingName,
         string HostingEvidence,
         IReadOnlyList<Facet> Facets,
         IReadOnlyList<ReadinessSetting> JudgedByReadiness);
@@ -152,27 +154,51 @@ public static class DarlingPgLoggingAudit
 
         /* The hosting flavour, from evidence in the rows rather than from a registry token that cannot
            separate RDS from self-hosted. Counted so the response can say how much evidence there was. */
-        var rdsParameters = byName.Keys.Count(n => n.StartsWith("rds.", StringComparison.Ordinal));
-        var managed = rdsParameters > 0;
-        var hostingEvidence = managed
-            ? $"{CountText.Plural(rdsParameters, "rds.* parameter")} in the snapshot, which only RDS and Aurora carry - remedies are "
-              + "worded for a parameter group, where ALTER SYSTEM is refused."
-            : "no rds.* parameter in the snapshot, so this is not RDS or Aurora - remedies are worded as ALTER "
+        int Named(string prefix) => byName.Keys.Count(n => n.StartsWith(prefix, StringComparison.Ordinal));
+        var (rds, azure, cloudSql, alloyDb) = (Named("rds."), Named("azure."), Named("cloudsql."), Named("alloydb."));
+        var hosting = rds > 0 ? Hosting.Aws
+            : cloudSql + alloyDb > 0 ? Hosting.Google
+            : azure > 0 ? Hosting.Azure
+            : Hosting.SelfHosted;
+        var hostingEvidence = hosting switch
+        {
+            Hosting.Aws => $"{CountText.Plural(rds, "rds.* parameter")} in the snapshot, which only RDS and Aurora carry - remedies are "
+              + "worded for a parameter group, where ALTER SYSTEM is refused.",
+            Hosting.Google => $"{CountText.Plural(cloudSql + alloyDb, alloyDb > 0 ? "alloydb.* or cloudsql.* parameter" : "cloudsql.* parameter")} in the snapshot, which only "
+              + "Google Cloud SQL and AlloyDB carry - remedies are worded for database flags, because ALTER SYSTEM is refused.",
+            Hosting.Azure => $"{CountText.Plural(azure, "azure.* parameter")} in the snapshot, which only Azure Database for PostgreSQL carries - remedies are "
+              + "worded for server parameters, because ALTER SYSTEM is refused.",
+            _ => "no rds.*, azure.*, cloudsql.* or alloydb.* parameter in the snapshot, so this is none of those services - remedies are worded as ALTER "
               + "SYSTEM plus a reload. If this server IS managed by a provider that hides its own parameters, "
-              + "translate each remedy to that provider's parameter surface.";
+              + "translate each remedy to that provider's parameter surface.",
+        };
 
         var deadlockTimeout = Describe(byName, "deadlock_timeout");
 
         var facets = new List<Facet>(JudgedSettings.Count)
         {
-            MinDurationStatement(byName, managed),
-            LockWaits(byName, managed, deadlockTimeout),
-            TempFiles(byName, managed),
-            AutovacuumMinDuration(byName, managed),
-            Checkpoints(byName, managed),
-            Connections(byName, managed),
-            Disconnections(byName, managed),
+            MinDurationStatement(byName, hosting),
+            LockWaits(byName, hosting, deadlockTimeout),
+            TempFiles(byName, hosting),
+            AutovacuumMinDuration(byName, hosting),
+            Checkpoints(byName, hosting),
+            Connections(byName, hosting),
+            Disconnections(byName, hosting),
         };
+
+        /* #13195: Azure and Google let no SQL read the server log, so the lines are for the provider's own log view. */
+        var logView = hosting switch
+        {
+            Hosting.Google => "Google Cloud Logging",
+            Hosting.Azure => "the Azure server logs",
+            _ => null,
+        };
+        if (logView is not null)
+        {
+            facets = facets
+                .Select(f => f with { Consumer = $"NOT READ - Darling cannot read this server's log. The lines go to {logView}, where you can read them." })
+                .ToList();
+        }
 
         var readiness = ReadinessSettings
             .Select(s => byName.TryGetValue(s.Setting, out var row)
@@ -180,13 +206,29 @@ public static class DarlingPgLoggingAudit
                 : new ReadinessSetting(s.Setting, null, null, s.ReadinessFacet))
             .ToList();
 
-        return new Result(capturedAt, managed, hostingEvidence, facets, readiness);
+        var hostingName = hosting switch
+        {
+            Hosting.Aws => "managed (RDS/Aurora)",
+            Hosting.Google => "managed (Google Cloud)",
+            Hosting.Azure => "managed (Azure)",
+            _ => "self-hosted",
+        };
+        return new Result(capturedAt, hosting != Hosting.SelfHosted, hostingName, hostingEvidence, facets, readiness);
+    }
+
+    /// <summary>Who runs the server, which decides where a setting is changed.</summary>
+    private enum Hosting
+    {
+        SelfHosted,
+        Aws,
+        Azure,
+        Google,
     }
 
     /* ───────────────────────── the facets ───────────────────────── */
 
     private static Facet MinDurationStatement(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_min_duration_statement";
         var row = Find(byName, Setting);
@@ -241,14 +283,14 @@ public static class DarlingPgLoggingAudit
                          + "auto_explain.log_min_duration is the separate threshold for plans and is judged by "
                          + ReadinessTool + ".",
             CostNote: cost,
-            Remedy: Remedy(Setting, "1000", row, managed, verdict, alreadyRight: verdict == Partial),
+            Remedy: Remedy(Setting, "1000", row, hosting, verdict, alreadyRight: verdict == Partial),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet LockWaits(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed,
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting,
         string deadlockTimeout)
     {
         const string Setting = "log_lock_waits";
@@ -276,14 +318,14 @@ public static class DarlingPgLoggingAudit
                       + "already lock-bound, and on one that is, the volume is itself the finding. Do not lower "
                       + "deadlock_timeout to make this fire sooner: that is also how often the deadlock "
                       + "detector runs, and it is a lock-heavy operation in its own right.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet TempFiles(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_temp_files";
         var row = Find(byName, Setting);
@@ -330,7 +372,7 @@ public static class DarlingPgLoggingAudit
                       + "get_pg_database_stats still carries the spill FINDING from the counters.",
             Recommended: "0 (every spill), or a kilobyte threshold on a workload that spills small files constantly.",
             CostNote: cost,
-            Remedy: Remedy(Setting, "0", row, managed, verdict, alreadyRight: verdict is Instrumented or Partial),
+            Remedy: Remedy(Setting, "0", row, hosting, verdict, alreadyRight: verdict is Instrumented or Partial),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
@@ -387,7 +429,7 @@ public static class DarlingPgLoggingAudit
     };
 
     private static Facet AutovacuumMinDuration(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_autovacuum_min_duration";
         var row = Find(byName, Setting);
@@ -479,8 +521,8 @@ public static class DarlingPgLoggingAudit
                 : "0 (every run).",
             CostNote: cost,
             Remedy: verdict == Unknown
-                ? Remedy(Setting, "0", unreadableRow, managed, verdict, alreadyRight: false)
-                : Remedy(toSet, "0", managed, alreadyRight: verdict == Instrumented),
+                ? Remedy(Setting, "0", unreadableRow, hosting, verdict, alreadyRight: false)
+                : Remedy(toSet, "0", hosting, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row),
@@ -492,7 +534,7 @@ public static class DarlingPgLoggingAudit
     }
 
     private static Facet Checkpoints(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_checkpoints";
         var row = Find(byName, Setting);
@@ -518,14 +560,14 @@ public static class DarlingPgLoggingAudit
                       + "checkpoint_timeout (five minutes by default) unless something requests one. That is "
                       + "negligible. A server reporting off has it set that way in a file or parameter group, "
                       + "or is on a major before 15 where off was the default.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet Connections(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_connections";
         var row = Find(byName, Setting);
@@ -558,14 +600,14 @@ public static class DarlingPgLoggingAudit
                       + "connection per request, it is a line per request, and that volume is itself the "
                       + "finding: the pool that is missing. On 18 the list form narrows the lines to the "
                       + "stages you want.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet Disconnections(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_disconnections";
         var row = Find(byName, Setting);
@@ -587,7 +629,7 @@ public static class DarlingPgLoggingAudit
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "The same profile as log_connections: one line per session end, nothing on a pooled "
                       + "workload, a line per request on an unpooled one.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
@@ -744,7 +786,7 @@ public static class DarlingPgLoggingAudit
     /// </summary>
     private static string Remedy(
         string setting, string recommendedLiteral,
-        DarlingPgLoggingAuditReader.PgLoggingSettingRow? row, bool managed, string verdict, bool alreadyRight)
+        DarlingPgLoggingAuditReader.PgLoggingSettingRow? row, Hosting hosting, string verdict, bool alreadyRight)
     {
         if (verdict == Unknown)
         {
@@ -755,7 +797,7 @@ public static class DarlingPgLoggingAudit
                   + "raw row, and the remedy depends on what it actually says.";
         }
 
-        return Remedy(new[] { (setting, row) }, recommendedLiteral, managed, alreadyRight);
+        return Remedy(new[] { (setting, row) }, recommendedLiteral, hosting, alreadyRight);
     }
 
     /// <summary>
@@ -764,7 +806,7 @@ public static class DarlingPgLoggingAudit
     /// </summary>
     private static string Remedy(
         IReadOnlyList<(string Setting, DarlingPgLoggingAuditReader.PgLoggingSettingRow? Row)> settings,
-        string recommendedLiteral, bool managed, bool alreadyRight)
+        string recommendedLiteral, Hosting hosting, bool alreadyRight)
     {
         if (alreadyRight)
         {
@@ -775,9 +817,19 @@ public static class DarlingPgLoggingAudit
         var restart = settings.Any(s => string.Equals(s.Row?.Context, "postmaster", StringComparison.Ordinal));
         var perBackend = settings.Any(s => s.Row?.Context is "superuser-backend" or "backend");
 
-        if (managed)
+        var changes = string.Join(" and ", settings.Select(s => $"{s.Setting} = {recommendedLiteral}"));
+        if (hosting is Hosting.Google or Hosting.Azure)
         {
-            return $"Set {string.Join(" and ", settings.Select(s => $"{s.Setting} = {recommendedLiteral}"))} in the DB parameter group and apply it. On Aurora the "
+            return $"Set {changes} as {(hosting == Hosting.Google ? "a database flag on the instance (console, gcloud or API)" : "a server parameter (portal or az CLI)")}. "
+                   + "ALTER SYSTEM is refused there. "
+                   + (restart
+                       ? "This setting needs a restart."
+                       : "This setting applies without a restart" + (perBackend ? ", to connections opened after it." : "."));
+        }
+
+        if (hosting == Hosting.Aws)
+        {
+            return $"Set {changes} in the DB parameter group and apply it. On Aurora the "
                    + "cluster parameter group covers every instance and an instance-level group overrides it "
                    + "per instance. ALTER SYSTEM is refused on RDS and Aurora. "
                    + (restart

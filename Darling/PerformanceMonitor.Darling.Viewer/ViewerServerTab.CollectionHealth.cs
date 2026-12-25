@@ -218,7 +218,8 @@ public partial class ViewerServerTab
             if (gated.Contains(row.CollectorName))
             {
                 row.EngineGated = true;
-                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
+                row.EngineNotCollectedMessage = GooglePostgresCloudGap.Message(serverName, engineKind, row.CollectorName)
+                    ?? CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
                     ?? CollectorAddresses.MissingMessage(serverName, engineKind, row.CollectorName, addresses);
             }
         }

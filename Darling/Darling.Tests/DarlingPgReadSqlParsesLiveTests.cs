@@ -79,8 +79,6 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "DarlingPgColumnStatsReader.EvidenceStatusList",
         /* #12246: the database name shown for the shared relations row, a label and not a statement. */
         "DarlingPgDatabaseReader.SharedRelationsLabel",
-        /* #8970: a database name, spliced into the Long-Running Query read as a string literal. Not a statement, and the read it is spliced into is in the parse-checked population. */
-        "DarlingPgSessionStatesReader.ManagedMaintenanceDatabase",
         /* #7616: the pg_blocking capture predicate and the FROM ... WHERE clause built on it, spliced into PgBlockingCaptureCountsSql and
            PgBlockingCaptureCountsByServerSql (both in the parse-checked population). Not statements, and verified where they are spliced. */
         "DarlingPgBlockingReader.PgBlockingCaptureFilter",

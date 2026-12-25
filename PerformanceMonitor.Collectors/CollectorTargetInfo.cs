@@ -126,6 +126,15 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public bool IsAzurePostgres { get; init; }
 
+    /// <summary>True when the target is Google Cloud SQL for PostgreSQL, probed at connect (#13195). Fixed by the engine kind <c>cloudsql-postgres</c>.</summary>
+    public bool IsCloudSqlPostgres { get; init; }
+
+    /// <summary>True when the target is Google AlloyDB for PostgreSQL, probed at connect (#13195). Fixed by the engine kind <c>alloydb-postgres</c>.</summary>
+    public bool IsAlloyDb { get; init; }
+
+    /// <summary>True for either of Google's two managed PostgreSQL services (#13195).</summary>
+    public bool IsGooglePostgres => IsCloudSqlPostgres || IsAlloyDb;
+
     /// <summary>
     /// The Azure resource id stored for a PostgreSQL flexible server (V390, #12299), or null. <c>pg_cpu_utilization</c> applies to an
     /// Azure server only when this is set, because Azure Monitor is read by that id. A gate that reads it is varied by

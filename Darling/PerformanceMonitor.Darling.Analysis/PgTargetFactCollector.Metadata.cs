@@ -60,6 +60,7 @@ WHERE server_id = $1";
                 {
                     ["is_aurora"] = MonitoredEngineKind.IsAurora(kind) ? 1 : 0,
                     [PgTargetScorer.IsAzureKey] = MonitoredEngineKind.IsAzurePostgres(kind) ? 1 : 0,
+                    [PgTargetScorer.IsGoogleKey] = MonitoredEngineKind.IsGooglePostgres(kind) ? 1 : 0,
                     /* #12299: an Azure flexible server with a stored resource id has a CPU and memory source, Azure Monitor. The config table is
                        read only for that id, never for display. */
                     [PgTargetScorer.AzureMonitorKey] = MonitoredEngineKind.IsAzurePostgres(kind) && !reader.IsDBNull(2) && reader.GetBoolean(2) ? 1 : 0,

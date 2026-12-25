@@ -82,7 +82,7 @@ public static class ServerCertificateTrustFailure
                 "The server's certificate chain is not trusted by this machine and it was not issued to the name used to connect, "
                 + "so add the issuing CA to the system trust store and connect with a name the certificate covers",
             Verdict.Rejected =>
-                "This machine rejected the server's certificate, so check that it is current and issued by a CA in the system trust store",
+                "This machine rejected the server's certificate, so check that it is current, issued to the name used to connect and issued by a CA in the system trust store",
             Verdict.RejectedAndNameMismatch =>
                 "This machine rejected the server's certificate and it was not issued to the name used to connect, "
                 + "so check that it is current and issued by a CA in the system trust store and connect with a name the certificate covers",

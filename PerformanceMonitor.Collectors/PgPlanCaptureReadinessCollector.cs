@@ -144,6 +144,7 @@ WITH settings AS (
            coalesces a NULL to false, the direction that never presents a precondition this cannot prove as met. */ @"
         {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
         {{IS_AZURE}}::boolean                                                    AS is_azure,
+        {{IS_GOOGLE}}::boolean                                                   AS is_google,
         current_setting('logging_collector', true)                               AS logging_collector,
         coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'EXECUTE'), false) AS read_file_granted,
         coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE'), false) AS current_logfile_granted,
@@ -160,6 +161,7 @@ probe AS (
         s.is_aurora,
         s.self_hosted,
         s.is_azure,
+        s.is_google,
         s.logging_collector,
         s.log_dest,
         s.read_file_granted,
@@ -531,7 +533,7 @@ SELECT
        being loaded, for message_locale's reason: the deadlock and log-event reads depend on all three with no auto_explain in
        the picture. No row at all on Aurora or RDS, where the log arrives through the provider's API and none of the three
        applies. logging_collector is restart-only; log_destination takes a reload; the grant takes neither. */ @"
-    NOT p.is_azure AND p.collector_on AND p.dest_readable AND p.read_file_granted,
+    NOT p.is_azure AND NOT p.is_google AND p.collector_on AND p.dest_readable AND p.read_file_granted,
     'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
         || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
         || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
@@ -542,6 +544,9 @@ SELECT
             THEN '" + AzureLogCaptureLimitPrefix + @"Azure keeps logging_collector off and owns pg_read_file, so the server log '
                  || 'cannot be read from SQL (it ships only through diagnostic settings or the server logs download), and no '
                  || 'grant changes that. No plan is captured from this target.'
+        WHEN p.is_google
+            THEN '" + GoogleLogCaptureLimitPrefix + @"Google sends the server log to Cloud Logging and closes pg_read_file, so SQL cannot read '
+                 || 'the log, and no grant changes that. No plan is captured from this target.'
         WHEN p.collector_on AND p.dest_readable AND p.read_file_granted
             THEN 'logging_collector is on, log_destination lists stderr, csvlog or jsonlog, and the monitoring login can execute '
                  || 'pg_read_file(text, bigint, bigint). That is a precondition being met, not a claim that anything was read.'
@@ -560,7 +565,7 @@ SELECT
              || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
     END
 FROM probe AS p
-WHERE p.self_hosted OR p.is_azure";
+WHERE p.self_hosted OR p.is_azure OR p.is_google";
 
     public override string Name => "pg_plan_capture_readiness";
 
@@ -583,6 +588,9 @@ WHERE p.self_hosted OR p.is_azure";
     /// <summary>#12641: how the <c>log_capture</c> detail opens on Azure Database for PostgreSQL, where the server log is out of SQL's reach.</summary>
     public const string AzureLogCaptureLimitPrefix = "Engine limit on Azure Database for PostgreSQL, not a setting you can change. ";
 
+    /// <summary>#13195: the same on Google Cloud SQL and AlloyDB.</summary>
+    public const string GoogleLogCaptureLimitPrefix = "Engine limit on Google Cloud, not a setting you can change. ";
+
     /// <summary>
     /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail
     /// picks the file by modification time without it, which is wrong for a <c>log_filename</c> pattern that does not sort
@@ -597,11 +605,12 @@ WHERE p.self_hosted OR p.is_azure";
     {
         ArgumentNullException.ThrowIfNull(context);
         /* #12102: the log_capture facet is judged for a self-hosted target only. */
-        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds && !context.Target.IsAzurePostgres;
+        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds && !context.Target.IsAzurePostgres && !context.Target.IsGooglePostgres;
         return new(QueryText
             .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{IS_AZURE}}", context.Target.IsAzurePostgres ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_GOOGLE}}", context.Target.IsGooglePostgres ? "true" : "false", StringComparison.Ordinal)
             .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));
     }
 
