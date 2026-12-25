@@ -257,7 +257,7 @@ Give the account these roles on the project:
 
 Turn on these APIs in the project: Cloud Monitoring, Cloud Logging, and Cloud SQL Admin or AlloyDB.
 
-Google allows 60 log reads a minute for a project. For each server, Darling uses 2 every 5 minutes and 1 more every hour.
+Google allows 60 log reads a minute for a project. For each server, Darling uses at least 2 every 5 minutes and 1 more every hour. A busy log needs more, up to 10 in one read.
 
 Google bills reads of Cloud Monitoring by the number of time series returned, and gives a free amount each month. See [Google's prices](https://cloud.google.com/products/observability/pricing).
 

@@ -200,7 +200,7 @@ To collect execution plans, set these database flags:
 
 `get_pg_plan_capture_readiness` says which of these are missing.
 
-Log lines arrive in Cloud Logging up to about a minute late, so each read stops 2 minutes before the current time. Google keeps the log for 30 days by default. Google allows 60 log reads a minute for a project. For each server, Darling uses 2 every 5 minutes and 1 more every hour.
+Log lines arrive in Cloud Logging up to about a minute late, so each read stops 2 minutes before the current time. Google keeps the log for 30 days by default. Google allows 60 log reads a minute for a project. For each server, Darling uses at least 2 every 5 minutes and 1 more every hour. A busy log needs more, up to 10 in one read.
 
 Darling does not collect:
 

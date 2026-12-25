@@ -65,6 +65,9 @@ internal static class GoogleLogReader
 
     private static readonly Regex PlanMessage = new(@"^duration: [0-9.]+ ms  plan:\s*\z", RegexOptions.CultureInvariant);
 
+    /// <summary>Under <c>log_error_verbosity = verbose</c> the SQLSTATE of a plan, behind AlloyDB's source mark.</summary>
+    private const string PlanSqlState = "00000: ";
+
     /// <summary>AlloyDB writes the source file and line ahead of a message.</summary>
     private static readonly Regex SourceMark = new(@"^\[(?<file>[^\]\s:]+):[0-9]+\]  ", RegexOptions.CultureInvariant);
 
@@ -347,6 +350,11 @@ internal static class GoogleLogReader
 
             string? file = null;
             var header = isAlloyDb ? WithoutSourceMark(first, head, out file) : first;
+            if (header.AsSpan(head.TextIndex).StartsWith(PlanSqlState, StringComparison.Ordinal))
+            {
+                header = header.Remove(head.TextIndex, PlanSqlState.Length);
+            }
+
             if (head.Label != "LOG" || !PlanMessage.IsMatch(header[head.TextIndex..]) || (isAlloyDb && file != "auto_explain.c"))
             {
                 continue;

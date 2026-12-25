@@ -62,13 +62,16 @@ public sealed class GoogleLogReaderTests
     });
 
     private static Task<GoogleLogRead> Read(
-        GoogleCloudClientTests.FakeHandler handler, GoogleLogPart part, bool alloyDb = false, DateTime? position = null)
+        GoogleCloudClientTests.FakeHandler handler, GoogleLogPart part, bool alloyDb = false, DateTime? position = null, GoogleLogFormat? format = null)
         => GoogleLogReader.ReadAsync(
             new GoogleCloudClient(new HttpClient(handler), new GoogleCloudClientTests.FakeToken().Get, GoogleCloudClient.RequestTimeout),
-            Token, Name(alloyDb), part, position, Now, Format(alloyDb), TestContext.Current.CancellationToken);
+            Token, Name(alloyDb), part, position, Now, format ?? Format(alloyDb), TestContext.Current.CancellationToken);
 
     private static Task<GoogleLogRead> Read(GoogleLogPart part, bool alloyDb, params (DateTime Time, string Text)[] lines)
-        => Read(new GoogleCloudClientTests.FakeHandler(_ => GoogleCloudClientTests.Json(Page(lines.OrderBy(line => line.Time)))), part, alloyDb);
+        => Read(part, alloyDb, Format(alloyDb), lines);
+
+    private static Task<GoogleLogRead> Read(GoogleLogPart part, bool alloyDb, GoogleLogFormat format, (DateTime Time, string Text)[] lines)
+        => Read(new GoogleCloudClientTests.FakeHandler(_ => GoogleCloudClientTests.Json(Page(lines.OrderBy(line => line.Time)))), part, alloyDb, format: format);
 
     private static string FilterIn(GoogleCloudClientTests.FakeHandler handler)
     {
@@ -151,6 +154,35 @@ public sealed class GoogleLogReaderTests
 
         Assert.Equal(3, read.UnreadablePlans);
         Assert.Equal(44, Assert.Single(read.Entries).Pid);
+    }
+
+    [Theory]
+    [InlineData(false, "Unknown")]
+    [InlineData(false, "Default")]
+    [InlineData(false, "Verbose")]
+    [InlineData(true, "Unknown")]
+    [InlineData(true, "Default")]
+    [InlineData(true, "Verbose")]
+    public async Task UnderVerbose_APlanAndADeadlockAreReadWithoutTheirSqlState(bool alloyDb, string verbosity)
+    {
+        string? Mark(string mark) => alloyDb ? mark : null;
+        var lines = new[]
+        {
+            Line(alloyDb, At, 41, 1, "LOG:  00000: duration: 3.0 ms  plan:\n{\n  \"Query Text\": \"SELECT 1\"\n}", mark: Mark("auto_explain.c:415")),
+            Line(alloyDb, At, 41, 2, "LOCATION:  explain_ExecutorEnd, auto_explain.c:415"),
+            Line(alloyDb, At.AddSeconds(1), 42, 1, "ERROR:  40P01: deadlock detected", mark: Mark("deadlock.c:1145")),
+            Line(alloyDb, At.AddSeconds(1), 42, 2, "DETAIL:  Process 42 waits for ShareLock on transaction 7; blocked by process 41."),
+            Line(alloyDb, At.AddSeconds(1), 42, 3, "LOCATION:  DeadLockReport, deadlock.c:1145"),
+            Line(alloyDb, At.AddSeconds(1), 42, 4, "STATEMENT:  SELECT 2"),
+        };
+        var format = Format(alloyDb) with { Verbosity = Enum.Parse<PgLogErrorVerbosity>(verbosity) };
+
+        var plan = Assert.Single((await Read(GoogleLogPart.Plans, alloyDb, format, lines)).Entries);
+        Assert.StartsWith("duration: 3.0 ms  plan:\n{", plan.Message, StringComparison.Ordinal);
+
+        var deadlock = Assert.Single((await Read(GoogleLogPart.Records, alloyDb, format, lines)).Entries, entry => entry.Severity == "ERROR");
+        Assert.EndsWith("deadlock detected", deadlock.Message, StringComparison.Ordinal);
+        Assert.Equal("SELECT 2", deadlock.Statement);
     }
 
     [Fact]
