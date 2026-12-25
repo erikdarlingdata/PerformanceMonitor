@@ -191,6 +191,25 @@ public sealed class PgLogSummaryLiveTests
         Assert.Single(rows, r => r.TryGetProperty("user_name", out var u) && u.ValueKind == JsonValueKind.String);
     });
 
+    [Fact]
+    public Task TheExampleOfAnErrorGroup_ReachesOnlyACallerWithFullDetail() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await InsertAsync(connection, end.AddMinutes(-30), "x1", "23505", "shop", null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_log_events SET message = $2::text WHERE server_id = $1::int AND raw_line_hash = 'x1'", ServerId, "INSERT INTO accounts VALUES ('zebra-41')");
+
+        var answer = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct);
+        string Example(McpDataDetail detail)
+        {
+            using var summary = JsonDocument.Parse(McpDataDetailMasker.ForAnswer(detail).Answer(answer));
+            return Assert.Single(summary.RootElement.GetProperty("errors").EnumerateArray()).GetProperty("example_message").GetString()!;
+        }
+
+        Assert.Contains("zebra-41", Example(McpDataDetail.Full), StringComparison.Ordinal);
+        Assert.DoesNotContain("zebra-41", Example(McpDataDetail.MaskLiterals), StringComparison.Ordinal);
+        Assert.DoesNotContain("accounts", Example(McpDataDetail.MetadataOnly), StringComparison.Ordinal);
+    });
+
     /// <summary>One user and database with an address, without one, and with one on the second copy only.</summary>
     [Fact]
     public Task ASignInRowWithoutAnAddress_FiltersTheLinesToItsOwnCount() => WithServerAsync(async (connection, source, end, ct) =>
