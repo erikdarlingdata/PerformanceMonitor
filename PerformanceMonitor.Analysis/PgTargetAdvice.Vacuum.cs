@@ -568,7 +568,7 @@ public static partial class PgTargetAdvice
             "refuses to let that one be disabled). A convention check on its own; when PG_AUTOVACUUM_BACKLOG " +
             "co-fires the consequence is measured.",
         Remediation:
-            "Turn it back on: autovacuum = on in postgresql.conf and SELECT pg_reload_conf(); (no restart), or on a managed service, set it in your provider's parameter group or server parameters, which applies it. If it was " +
+            "Turn it back on: autovacuum = on in postgresql.conf and SELECT pg_reload_conf(); (no restart), or on a managed service, set it " + ManagedSettings + ", which applies it. If it was " +
             "switched off because a run hurt a workload, the answer is per-table cost settings or a lower scale factor " +
             "on that table, never the global switch. Counter-objective: autovacuum's I/O returns.");
 
