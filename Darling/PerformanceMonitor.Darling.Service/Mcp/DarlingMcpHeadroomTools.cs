@@ -1589,7 +1589,7 @@ public sealed class DarlingMcpHeadroomTools
             var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
             if (unmet is not null) return new(null, unmet);
             var message = read.CpuHours.Count == 0
-                ? $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. The cpu_utilization collector has not run in it."
+                ? $"No CPU sample in the {lookback_days}-day window ending {Format(windowEnd)}, so there is nothing to project from. CPU use was not collected in it."
                 : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {lookback_days}-day window ending {Format(windowEnd)}: {CountText.Plural(read.CpuHours.Count, "hour")} {(read.CpuHours.Count == 1 ? "holds" : "hold")} CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from.");
             return new(null, McpHelpers.Status("unavailable", message)) { NoCountedCpuHour = new(resolved, windowEnd, read, message) };
         }
