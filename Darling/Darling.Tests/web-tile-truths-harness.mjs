@@ -585,26 +585,26 @@ try {
         note.offsetHeight = px;
         return note;
       };
-      const settle = (note, postgres, id = "activity") => {
+      const settle = (note, postgres, id = "io") => {
         const slot = new FakeNode("div");
         serverPage.settleNoteHeight(slot, note, { id }, postgres);
         return slot.style["--tab-note-height"] ?? null;
       };
 
       realLocal.rememberEngine("srv-note-height-pg", true);
-      const firstVisit = await firstFrame("srv-note-height-pg", "activity");
-      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisit = await firstFrame("srv-note-height-pg", "activity");
-      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisitChanged = await firstFrame("srv-note-height-pg", "activity");
-      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisitNoNote = await firstFrame("srv-note-height-pg", "activity");
+      const firstVisit = await firstFrame("srv-note-height-pg", "io");
+      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisit = await firstFrame("srv-note-height-pg", "io");
+      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisitChanged = await firstFrame("srv-note-height-pg", "io");
+      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisitNoNote = await firstFrame("srv-note-height-pg", "io");
 
       /* A height drawn under the other engine's key is not the PostgreSQL tab's. */
-      realLocal.rememberEngine("srv-note-height-pg-io", true);
-      settle(drewNote(130), false, "io");
-      const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
+      realLocal.rememberEngine("srv-note-height-pg-waits", true);
+      settle(drewNote(130), false, "waits");
+      const otherEngine = await firstFrame("srv-note-height-pg-waits", "waits");
 
       /* The page's own write: a card answers a page that reserved the note for a server remembered as PostgreSQL, the page draws the note slot the harness gives a measured
          height, and the height is stored under that engine and tab and held on the page's slot. */
@@ -629,15 +629,15 @@ try {
       const pgCard = { server_name: "srv-note-write", display_name: "srv-note-write", is_online: true, collector_count: 4, band: "green", status: "Healthy", is_postgres: true };
       realLocal.rememberEngine("srv-note-write", true);
       tabNoteSlotHeight = 84;
-      const writePage = startPage("srv-note-write", "activity");
+      const writePage = startPage("srv-note-write", "io");
       const written = { before: writePage.before, after: await writePage.answer(pgCard) };
-      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true));
-      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", false));
+      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true));
+      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", false));
 
       /* A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note, so the reserve the first frame held is given up. */
       const sqlCard = { server_name: "srv-note-flip", display_name: "srv-note-flip", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
       realLocal.rememberEngine("srv-note-flip", true);
-      const flipPage = startPage("srv-note-flip", "activity");
+      const flipPage = startPage("srv-note-flip", "io");
       const flipped = { before: flipPage.before, after: await flipPage.answer(sqlCard) };
 
       return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine, written, flipped };
@@ -882,13 +882,13 @@ try {
         return main.children[2].className;
       };
       const result = {
-        pgActivity: slotClass("srv-note-pg", "activity"),
+        pgWaits: slotClass("srv-note-pg", "waits"),
         pgIo: slotClass("srv-note-pg", "io"),
         pgOverview: slotClass("srv-note-pg", "overview"),
         pgQueries: slotClass("srv-note-pg", "queries"),
-        sqlActivity: slotClass("srv-note-sql", "activity"),
+        sqlIo: slotClass("srv-note-sql", "io"),
         sqlQueries: slotClass("srv-note-sql", "queries"),
-        unknownActivity: slotClass("srv-note-unseen", "activity"),
+        unknownIo: slotClass("srv-note-unseen", "io"),
         unknownQueries: slotClass("srv-note-unseen", "queries"),
       };
       // Lets the reads these renders start park on the held fleet read before the finally clears the gate.
