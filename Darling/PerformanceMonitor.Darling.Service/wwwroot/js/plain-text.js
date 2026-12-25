@@ -453,6 +453,9 @@ export function plainText(text) {
     /Here the window starts at baseline_start, so the baseline holds only the part from effective_start to baseline_end\./g,
     "Here the window starts before the baseline period, so the baseline holds only the part the store has.",
   );
+  /* #13186: the Pending Maintenance notes that say why its list is empty. */
+  t = t.replace(/^pending_maintenance is NOT read\b/, "The maintenance list was not read");
+  t = t.replace(/\bwhether pending_maintenance was read\b/g, "whether the maintenance list was read");
   /* #6750: the empty-baseline sentence and the cut-recent-window sentences that follow it. */
   t = t.replace(
     /Here effective_start is at or after baseline_end, so the baseline holds no hours: timeouts and errors are flagged on recent runs alone, and a cost flag can come only from an interval that ran before baseline_end and was collected after it\./g,
@@ -566,7 +569,7 @@ const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 a
 /** The longest message an empty strip shows whole (#12805). A longer one is cut to one sentence, with the full text behind "More detail". */
 const LONG_EMPTY = 110;
 /** What an empty answer says when a panel's own "nothing here" sentence would claim more than the read does. */
-const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped", "has not stored a cycle", "nothing to collect"];
+const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped", "has not stored a cycle", "nothing to collect", "samples were unreadable"];
 
 /** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
 export function firstSentence(text) {

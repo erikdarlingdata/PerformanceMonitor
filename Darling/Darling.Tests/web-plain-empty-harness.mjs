@@ -247,6 +247,45 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.azureNoSignals = await azure([], "not_collected");
 }
 
+/* #13186: panels of a PostgreSQL tab over one tool's canned answer: the text, the grid's rows and the class of the note's strip. */
+{
+  const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const pgPanel = async (tab, tool, reply, title) => {
+    globalThis.fetch = async (url) => ({ ok: true, status: 200, headers: { get: () => null },
+      text: async () => JSON.stringify(String(url).includes(tool) ? reply : { status: "unavailable", message: "n/a" }) });
+    const nodes = [];
+    const walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n) nodes.push(n); };
+    walk(POSTGRES_TABS.find((t) => t.id === tab).build("example-pg-01", { hours: 6, label: "last 6 hours", server: "example-pg-01" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const panel = nodes.flatMap((n) => n.findAll((x) => x.attrs["data-title"] === title))[0];
+    const body = panel.findAll((x) => String(x.className).includes("panel-body"))[0];
+    const strips = body.findAll((x) => /^strip /.test(String(x.className)));
+    return { text: body.textContent, strip: strips.length ? strips[0].className : "", stripText: strips.length ? strips[0].textContent : "" };
+  };
+  const cluster = (members, maintenance, pendingNote) => ({
+    events_returned: 0, events_status: null, events_note: null, events: [], instance_signals: [], signals_note: "SIGNALS-REASON",
+    cluster_members: members, cluster_status: null, cluster_note: "cluster_members is the newest cluster snapshot. pending_reboot is true when a change waits.",
+    pending_maintenance: maintenance, pending_note: pendingNote,
+  });
+  const full = cluster([{ member_id: "orders-db-1", role: "writer", pending_reboot: true }], [{ action: "system-update" }], "pending_maintenance holds the actions AWS has queued.");
+  const refused = cluster([{ member_id: "orders-db-1", role: "writer", pending_reboot: false }], [], "pending_maintenance is NOT read: the run that stored this snapshot ended as DEGRADED. Grant the action.");
+  out.clusterNote = await pgPanel("activity", "get_pg_instance_events", full, "Cluster Members");
+  out.pendingNote = await pgPanel("activity", "get_pg_instance_events", full, "Pending Maintenance");
+  out.pendingRefused = await pgPanel("activity", "get_pg_instance_events", refused, "Pending Maintenance");
+
+  const idle = (unreadable) => "No autovacuum worker ran in 300 readable samples of the 6-hour window ending 2026-12-20T10:00:00Z. Autovacuum is on with up to 3 workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples)."
+    + (unreadable ? " 60 of the 360 samples were unreadable (the login could not see other backends) and are not counted." : "");
+  const workers = (reply) => pgPanel("vacuum", "get_pg_autovacuum_workers", reply, "Autovacuum Workers");
+  out.workersWatched = await workers({ status: "empty", message: idle(false), hints: { window_state: "all_clear" } });
+  out.workersUnreadable = await workers({ status: "empty", message: idle(true), hints: { window_state: "all_clear" } });
+  out.workersCut = await workers({ status: "empty", message: idle(false), hints: { window_state: "partly_watched", truncation_note: "Only 09:00 to 10:00 was watched, and nothing was found in it." } });
+  out.workersUnwatched = await workers({ status: "unavailable", message: "No autovacuum worker sample in the 6-hour window ending 2026-12-20T10:00:00Z. The pg_autovacuum_workers collector runs every minute, so a server it has not reached yet has none.", hints: null });
+  out.workersEarlier = await workers({ active: [], window: { samples: 360, longest_runs: [{ relation: "public.orders" }] } });
+
+  const sequences = (n) => pgPanel("activity", "get_pg_sequence_capacity", { sequences: [], summary: { not_readable: n }, not_readable: [] }, "Sequence Capacity");
+  out.sequencesNotReadable = await sequences(2);
+}
+
 /* #7410 pass 4: an empty alert list that hid dismissed alerts says so in words; any other empty reply keeps its text. */
 {
   const { emptyAlertsStrip } = await import(pathToFileURL(root + "/pages/alerts.js").href);

@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord, plainEmptyStrip } from "../../util.js";
+import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord, plainEmptyStrip, parseUtc, snapshotAgeSubtitle } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { panelShell } from "./shared.js";
 
@@ -18,6 +18,19 @@ export const SERVER_CONFIG_COLUMNS = [
   { key: "is_dynamic", label: "Dynamic", format: "bool" },
   { key: "is_advanced", label: "Advanced", format: "bool" },
 ];
+
+/* By default the service checks hourly and stores a new copy once the last one is a day old: at most 25 hours, plus an hour for a slow check. */
+const SETTINGS_COPY_LATE_MS = 26 * 3600 * 1000;
+
+/** #13188: the Server Configuration heading: the copy's age and when a new copy is stored. The reply does not carry the time of the last check
+    or the schedule, so the text says "by default" and never that the settings were checked. Null when the reply has no readable `captured_at`. */
+export function settingsCopySubtitle(data) {
+  const aged = snapshotAgeSubtitle("latest snapshot", data);
+  if (!aged) return null;
+  return aged + (Date.now() - parseUtc(data.captured_at).getTime() > SETTINGS_COPY_LATE_MS
+    ? ". By default a new copy is stored at least once a day. This one is older, so a setting may have changed since."
+    : ". By default a new copy is stored within about an hour of a setting change, and at least once a day.");
+}
 
 /* The WPF Database Configuration grid's columns in its order and wording, less its per-row Collected column:
    the read stamps one captured_at on the whole snapshot, so the panel subtitle carries it instead. */

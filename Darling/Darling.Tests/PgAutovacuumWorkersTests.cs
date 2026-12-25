@@ -330,6 +330,7 @@ WHERE false");
         await DarlingMcpTestData.RegisterServerAsync(connection, 912_134, "avw-idle", ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, 912_135, "avw-blind", ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, 912_136, "avw-none", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_137, "avw-between", ct);
 
         var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         /* The idle server: samples with no worker, taken by a login that can see every backend. */
@@ -338,6 +339,10 @@ WHERE false");
         await WindowFloorLiveHarness.SeedWatchedAsync(connection, "avw-idle", "pg_autovacuum_workers", now.AddHours(-25), now, ct);
         /* The blind server: the same shape, but the login could not see other backends, so zero is not a measurement. */
         await InsertAsync(connection, ct, 912_135, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3, readable: false);
+        /* A worker caught between two transactions has no start time, and it did run. */
+        await InsertAsync(connection, ct, 912_137, now.AddMinutes(-2), 703, null, null, null, null, false, null, 1, 3);
+        await InsertAsync(connection, ct, 912_137, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, "avw-between", "pg_autovacuum_workers", now.AddHours(-25), now, ct);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         async Task<JsonElement> ReadAsync(string server)
@@ -356,6 +361,9 @@ WHERE false");
 
         var none = await ReadAsync("avw-none");
         Assert.Equal("unavailable", none.GetProperty("status").GetString());
+
+        var between = await ReadAsync("avw-between");
+        Assert.Equal(1, between.GetProperty("window").GetProperty("peak_workers").GetInt32());
 
         /* An empty reply names the setting only in its text, and the compare page looks for these words. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_autovacuum_workers SET autovacuum_on = false WHERE server_id = $1", 912_134);

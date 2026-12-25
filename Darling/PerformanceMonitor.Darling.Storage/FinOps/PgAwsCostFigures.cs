@@ -61,11 +61,17 @@ public static class PgAwsCostFigures
         _ => check,
     };
 
-    /// <summary>One line per check that gives no answer or only information. An ok or finding check has no line: its rows say it.</summary>
-    public static IReadOnlyList<string> ScreenLines(IEnumerable<PgAwsCostCheck> checks) => checks
-        .Where(c => c.Status is Info or Unavailable or Precondition)
-        .Select(c => $"{CheckLabel(c.Check)}: {c.Message}")
-        .ToList();
+    /// <summary>One line per check that gives no answer or only information, and then one per ok check too (#13186), because the screen
+    /// does not say <see cref="NoFindingsText"/> beside them. A finding check has no line: its rows say it.</summary>
+    public static IReadOnlyList<string> ScreenLines(IEnumerable<PgAwsCostCheck> checks)
+    {
+        var all = checks.ToList();
+        static bool Says(PgAwsCostCheck c) => c.Status is Info or Unavailable or Precondition;
+        return all
+            .Where(c => Says(c) || (c.Status == Ok && all.Any(Says)))
+            .Select(c => $"{CheckLabel(c.Check)}: {c.Message ?? "no saving found."}")
+            .ToList();
+    }
 
     public const string ServerlessClass = "db.serverless";
     public const string IoOptimizedStorage = "aurora-iopt1";

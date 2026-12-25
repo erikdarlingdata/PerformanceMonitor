@@ -57,6 +57,8 @@ table.data th .sort-ind { display: inline-block; min-width: 1em; font-size: 0.8e
 .mute-form { padding: 12px 16px; margin-bottom: 12px; }
 .mute-field { display: block; margin: 6px 0; }
 .mute-label { display: block; font-size: 12px; opacity: 0.8; }
+/* #13188: the display above outranks the browser's own [hidden] rule, so a hidden label needs this one. */
+.mute-label[hidden] { display: none; }
 .mute-input { width: 100%; max-width: 420px; }
 .mute-schedule { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--border, #444); border-radius: 4px; }
 .mute-days { margin: 6px 0; }
