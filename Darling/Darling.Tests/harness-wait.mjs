@@ -8,3 +8,13 @@ const turn = () => new Promise((r) => {
 });
 
 export const turns = async (n) => { for (let i = 0; i < n; i++) await turn(); };
+
+/* A download revokes its object URL 10 s later. That timer must not keep the process alive once the scenarios have ended. */
+export const letLongTimersGo = () => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const timer = real(fn, ms, ...args);
+    if (ms >= 10000) timer.unref();
+    return timer;
+  };
+};

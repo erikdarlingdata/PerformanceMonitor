@@ -90,7 +90,8 @@ public sealed class QueryStoreReplicaConnectionTestTests : IDisposable
     [Fact]
     public async Task AnUnreachableHost_ThroughTheRealSqlConnection_IsAnErrorNotAnException()
     {
-        /* The default seam opens a SqlConnection, as collection does. A closed local port refuses at once. */
+        /* The default seam opens a SqlConnection, as collection does. SqlClient retries a closed port until the connect timeout. */
+        MonitoredServerConnection.SqlConnectTimeoutSeam.Value = 3;
         var server = Server("127.0.0.1,1");
 
         var (host, error, _) = await DarlingServerConnector.ProbeQueryStoreReplicaAsync(server, false, null, CancellationToken.None);

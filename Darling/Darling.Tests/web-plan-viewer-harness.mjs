@@ -3,6 +3,7 @@
        node web-plan-viewer-harness.mjs <path to the js folder> <scenario>
    Only the DOM, fetch, the clipboard and the download plumbing are stand-ins. */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 import { readFileSync } from "node:fs";
 
 class FakeNode {
@@ -28,6 +29,7 @@ const downloads = [];
 globalThis.document = { body, createElement: (t) => new FakeNode(t), createTextNode: (t) => new FakeText(t) };
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const clip = [];

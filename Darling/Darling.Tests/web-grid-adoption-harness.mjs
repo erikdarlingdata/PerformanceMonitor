@@ -3,6 +3,7 @@
    as one line of JSON. GridAdoptionBehaviourTests starts it as
        node web-grid-adoption-harness.mjs <path to the js folder> <scenario> */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 
 class FakeNode {
   constructor(tag) { this.style = {}; this.classList = { add: (c) => { this.className = (this.className + " " + c).trim(); }, remove: (c) => { this.className = this.className.split(" ").filter((x) => x !== c).join(" "); } }; this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.value = ""; }
@@ -30,6 +31,7 @@ globalThis.document = { activeElement: null, body, createElement: (t) => new Fak
 const origCreate = URL.createObjectURL;
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const setNav = (v) => Object.defineProperty(globalThis, "navigator", { value: v, configurable: true, writable: true });

@@ -19,6 +19,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 public static class MonitoredServerConnection
 {
+    /// <summary>Test seam: the SQL Server connect timeout in seconds, for the current async flow. Production never sets it.</summary>
+    internal static readonly System.Threading.AsyncLocal<int?> SqlConnectTimeoutSeam = new();
+
     public static string BuildConnectionString(MonitoredServer server, string? resolvedPassword = null)
     {
         if (server is null)
@@ -37,7 +40,7 @@ public static class MonitoredServerConnection
             DataSource = PerformanceMonitor.Common.ServerHostSetting.TcpDataSource(server.Host),
             InitialCatalog = string.IsNullOrWhiteSpace(server.Database) ? "master" : server.Database,
             ApplicationName = PerformanceMonitor.Common.MonitorApplicationNames.Darling,
-            ConnectTimeout = 15,
+            ConnectTimeout = SqlConnectTimeoutSeam.Value ?? 15,
             CommandTimeout = 60,
             TrustServerCertificate = server.TrustServerCertificate,
             MultipleActiveResultSets = true,

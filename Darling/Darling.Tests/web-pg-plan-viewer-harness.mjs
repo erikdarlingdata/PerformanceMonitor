@@ -3,6 +3,7 @@
        node web-pg-plan-viewer-harness.mjs <path to the js folder> <scenario>
    Only the DOM, the clipboard and the download plumbing are stand-ins; fetch is a counter that must stay at 0. */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 
 class FakeNode {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.style = {}; }
@@ -24,6 +25,7 @@ const downloads = [];
 globalThis.document = { body, createElement: (t) => new FakeNode(t), createTextNode: (t) => new FakeText(t) };
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const clip = [];
