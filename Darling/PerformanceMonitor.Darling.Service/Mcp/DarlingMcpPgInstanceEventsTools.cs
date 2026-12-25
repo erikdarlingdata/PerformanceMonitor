@@ -90,6 +90,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             string? eventsStatus = null;
             string? gateStatus = null;
             var nothingElse = signals.Count == 0 && cluster is null;
+            McpWindowNotice? emptyNotice = null;
 
             if (page.Rows.Count == 0)
             {
@@ -117,10 +118,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             if (page.Rows.Count == 0)
             {
-                /* A quiet event list that holds signals is still an answer with the signals in it: low local storage on an instance that
-                   has had no event is the case the signals exist for. So is a role with CloudWatch but not rds:DescribeEvents (#12056):
-                   the gate answer then rides in events_note, and only a read with no signal, no cluster snapshot and no maintenance
-                   answers with the gate alone. A gate answer (not collected, a refused grant, a failed run) keeps its own shape.
+                /* #12056: a quiet or refused event list beside stored signals is still an answer, its reason in events_note.
                    #13135: with nothing stored, the short answer speaks for all lists only where the other two were read and watched too.
                    events_status is the status word the events alone would answer with, null when the list is a true quiet one. */
                 if (gateStatus is not null)
@@ -136,18 +134,19 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 }
                 else
                 {
-                    var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
+                    var read = await DarlingMcpWindowNotice.ReadEventAsync(
                         () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                         null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                         watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                    emptyNotice = read;
                     var own = McpHelpers.Status(
                         "empty",
-                        emptyNotice.QuietUnlessCut(
+                        read.QuietUnlessCut(
                             factual: $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
                             + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". AWS recorded none, "
                             + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."),
-                        emptyNotice.AsHints());
+                        read.AsHints());
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
@@ -158,7 +157,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     }
 
                     eventsNote = PreconditionMessage(answer);
-                    eventsStatus = emptyNotice.WindowState is null or "all_clear" ? null : StatusWord(answer);
+                    eventsStatus = read.WindowState is null or "all_clear" ? null : StatusWord(answer);
                 }
             }
 
@@ -166,7 +165,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows.ToList();
 
             /* The floor is the earlier of the coverage probe and the oldest event shown: the first run stores events from before itself. */
-            var notice = await DarlingMcpWindowNotice.ReadEventAsync(
+            var notice = emptyNotice ?? await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "pg_instance_events", logger: logger, cancellationToken: cancellationToken);
 
