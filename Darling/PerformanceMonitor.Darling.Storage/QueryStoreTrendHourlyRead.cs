@@ -25,7 +25,7 @@ public static class QueryStoreTrendHourlyRead
     /// <summary>What a surface calls this source, beside <see cref="QueryStoreTrendRouting.SourceWord"/>'s words.</summary>
     public const string SourceWord = "interval totals";
 
-    /// <summary>The most closed hours read from the interval table. More of them (a fill still running) cost more than today's route.</summary>
+    /// <summary>The most closed hours read from the interval table. More of them (a fill still running) cost more than the older route.</summary>
     public const int MaxClosedHoursFromIntervalTable = 6;
 
     /// <summary>A statement of this read gets at most this long, so a slow try adds no more than that before the older route answers.</summary>
@@ -78,7 +78,7 @@ FROM hours";
 
     /// <summary>
     /// $1 server, $2/$3 range, $4 databases or NULL, $5 the built hours, $6 the other hours. A row with no interval start gives a point with no time,
-    /// and the reader then leaves the range to today's route. The interval table is read per run of hours with the bounds the hourly build uses.
+    /// and the reader then leaves the range to the older route. The interval table is read per run of hours with the bounds the hourly build uses.
     /// </summary>
     internal static readonly string PointsSql = $@"
 WITH parts AS
@@ -179,7 +179,7 @@ FROM rated
 ORDER BY point_time NULLS FIRST";
 
     /// <summary>
-    /// The points of [<paramref name="startUtc"/>, <paramref name="endUtc"/>), or null where today's route answers: no table, a start before the
+    /// The points of [<paramref name="startUtc"/>, <paramref name="endUtc"/>), or null where the older route answers: no table, a start before the
     /// tables' history, too many hours not built, no index for the hours not built, a row with no interval start, or a failed read, which
     /// <paramref name="onFailed"/> gets for the caller's log. An empty list is a quiet range.
     /// </summary>

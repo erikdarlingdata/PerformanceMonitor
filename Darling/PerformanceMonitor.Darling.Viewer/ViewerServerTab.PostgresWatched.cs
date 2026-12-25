@@ -15,6 +15,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 public partial class ViewerServerTab
 {
+    /// <summary>Test seam: answers the watched range read, given the range's start, in place of the store.</summary>
+    internal Func<DateTime, Task<WatchVerdict>>? PgWatchedReadOverride { get; set; }
+
     /// <summary>
     /// #12948: whether the collector behind an empty panel watched the range. Null when nothing is asked: the panel has rows, or an
     /// engine gap or an offline server answers first. A load superseded during the read stops here (#8549).
@@ -26,10 +29,37 @@ public partial class ViewerServerTab
             return null;
         }
 
-        var verdict = await Timed(timer, $"{collectorName} watched range read",
-            _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
+        var verdict = await Timed(timer, $"{collectorName} watched range read", PgWatchedReadOverride is { } read
+            ? read(startUtc)
+            : _dataService.JudgePgWatchedAsync(collectorName, _server.ServerId, startUtc, endUtc, BannerTime));
         ViewerReadScope.Current.ThrowIfCancellationRequested();
         return verdict;
+    }
+
+    /// <summary>Why an empty maintenance list is no count of none: the run that stored the snapshot was refused or failed, or no run is known for it
+    /// (#13143). Null when the run read the list.
+    /// A long note shows only its first sentence, so the answer is a clause that ends it. The reason after it is in the hover (#13135).</summary>
+    private async Task<string?> PgMaintenanceNotReadAsync(DateTime snapshotUtc, ViewerLoadTimer? timer)
+    {
+        try
+        {
+            var run = await Timed(timer, "pg_instance_cluster snapshot run read", _dataService.GetPgInstanceClusterRunAsync(_server.ServerId, snapshotUtc));
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
+            if (run is null)
+            {
+                return "it is not known whether the queued maintenance was read. No finished run is on record for this snapshot.";
+            }
+
+            return run.ReadMaintenance
+                ? null
+                : "the queued maintenance was not read. " + (CollectorOutcomeNote(_server.DisplayName, "pg_instance_cluster", run.Status, run.ErrorMessage, run.LoggedUtc)
+                    ?? $"The run that stored this snapshot ended as {run.Status} at {BannerTime(run.LoggedUtc)}: {run.ErrorMessage}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Instance Cluster", $"pg_instance_cluster snapshot run read failed: {ex.Message}");
+            return "it is not known whether the queued maintenance was read. The run that stored this snapshot could not be read.";
+        }
     }
 
     /// <summary>#12948: a healthy note's short and full text, both replaced by the judge's sentence when the range was not watched to its end.</summary>

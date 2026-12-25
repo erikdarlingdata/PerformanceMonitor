@@ -464,9 +464,8 @@ ORDER BY server_name";
                    and reads HEALTHY until its last productive cycle ages past the FAILING cutoff.
 
                    rows_in_prior_7d and the finding are null unless the flag is true. The rows figure is
-                   rows_stored above, which on a regressed row is entirely pre-regression because a named
-                   skip stores nothing; served under its own name only where that reading holds, so the
-                   name cannot claim a scope the row does not support. last_productive_at rides
+                   rows_stored above, served under its own name only when no refused run stored rows
+                   (#13143), so the name cannot claim a scope the row does not support. last_productive_at rides
                    unconditionally — "when did this last store anything" is worth answering on every row.
 
                    Composed from the shared classifier, like output_finding and note_summary above, so no
@@ -484,7 +483,9 @@ ORDER BY server_name";
                    N=3 boundary it is exactly what says how close this collector is to it. */
                 regressed_from_productive = r.AnyRegression,
                 last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),
-                rows_in_prior_7d = r.AnyRegression ? r.RowsStored : (long?)null,
+                rows_in_prior_7d = r.AnyRegression && !(r.RegressedFromProductive && CollectorHealthClassifier.StoresRowsWhileRefused(r.LastNonSkipTime, r.LastProductiveTime))
+                    ? r.RowsStored
+                    : (long?)null,
                 regression_finding = r.AnyRegressionFinding,
                 zero_row_success_runs = r.TrailingZeroRowSuccessRuns,
                 /* #1837: what a NON-failing run reported — an enumeration that came back with 0 items,

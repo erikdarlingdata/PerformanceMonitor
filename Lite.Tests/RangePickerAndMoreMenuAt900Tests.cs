@@ -24,6 +24,7 @@ using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -130,7 +131,7 @@ public sealed class RangePickerAndMoreMenuAt900Tests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "data-start-test", DisplayName = "data-start-test", IsEnabled = true };
             var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
             var now = DateTime.UtcNow;

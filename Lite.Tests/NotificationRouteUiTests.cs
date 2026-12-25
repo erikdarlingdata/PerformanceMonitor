@@ -243,7 +243,7 @@ public sealed class NotificationRouteUiTests : IDisposable
         _tempDirs.Add(dir);
         Directory.CreateDirectory(dir);
         using var initializer = new DuckDbInitializer(Path.Combine(dir, "lite.duckdb"));
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var secrets = new FakeRouteSecrets();
         var store = new DuckDbNotificationRouteStore(initializer, () => new[] { 7101 }, secrets.Access);
 
@@ -279,7 +279,7 @@ public sealed class NotificationRouteUiTests : IDisposable
         _tempDirs.Add(dir);
         Directory.CreateDirectory(dir);
         using var initializer = new DuckDbInitializer(Path.Combine(dir, "lite.duckdb"));
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var store = new DuckDbNotificationRouteStore(initializer, () => new[] { 7101 }, new FakeRouteSecrets().Access);
 
         /* The combo item's tag is what a pick saves; a typed spelling in the exact box saves the same text. */

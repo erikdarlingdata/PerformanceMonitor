@@ -865,7 +865,7 @@ public sealed partial class DarlingWorker
                 server.Config.DisplayName, collectorName);
 
             await LogRunAsync(
-                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
+                server, runtime, collectorName, "PERMISSIONS", ex.RowsStored, runClock.ElapsedMilliseconds, 0,
                 RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions),
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;

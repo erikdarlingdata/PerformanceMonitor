@@ -28,7 +28,7 @@ public sealed class McpMuteRuleWriteTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "McpMuteRuleWriteTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbMuteRuleStore(_initializer);
         _service = new MuteRuleService(_store, new AppLoggerAdapter<MuteRuleService>());
     }

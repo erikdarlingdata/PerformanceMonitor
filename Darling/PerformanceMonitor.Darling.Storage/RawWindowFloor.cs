@@ -152,8 +152,19 @@ public static class RawWindowFloor
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
-        await using var command = postgres.CreateCommand(FloorSql(table));
-        command.CommandTimeout = commandTimeoutSeconds;
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        return await GetAsync(connection, table, serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>The same floor on an open connection with no failed transaction, for a caller that holds one: a second connection could wait
+    /// for a pool that has none left (#13136).</summary>
+    public static async Task<DateTime?> GetAsync(
+        NpgsqlConnection connection, Table table, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        await using var command = new NpgsqlCommand(FloorSql(table), connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified), not the bare value: Npgsql infers timestamptz from Kind=Utc and PostgreSQL
            then zone-shifts the window against the store's NAIVE timestamp columns — the convention every other

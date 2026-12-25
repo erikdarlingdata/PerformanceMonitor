@@ -44,7 +44,7 @@ public sealed class LiteMcpDeadlockDetailPage12930Tests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "DeadlockPage_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "tool.duckdb"));
-        _duckDb.InitializeAsync().GetAwaiter().GetResult();
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _service = new LocalDataService(_duckDb);
         _serverManager = new ServerManager(_tempDir);
         var connection = new ServerConnection { ServerName = ServerName, DisplayName = ServerName };

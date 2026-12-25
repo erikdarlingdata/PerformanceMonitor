@@ -62,6 +62,13 @@ public static class DarlingPgInstanceEventsReader
         IReadOnlyList<PgInstanceClusterMemberRow> Members,
         IReadOnlyList<PgInstanceMaintenanceRow> Maintenance);
 
+    /// <summary>How the run that stored a cluster snapshot ended (#13143).</summary>
+    public sealed record PgInstanceClusterRun(string Status, string? ErrorMessage, DateTime LoggedUtc)
+    {
+        /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only.</summary>
+        public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal);
+    }
+
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>
     public readonly record struct PgInstanceEventsPage(IReadOnlyList<PgInstanceEventRow> Rows, int WindowTotal);
 
@@ -179,6 +186,44 @@ public static class DarlingPgInstanceEventsReader
         }
 
         return collectedAt is null ? null : new PgInstanceClusterSnapshot(collectedAt.Value, members, maintenance);
+    }
+
+    /// <summary>
+    /// The run that stored one snapshot (#13143). A run is logged after its rows are written, so it is the first one logged at or after the
+    /// snapshot and before the next one. $1 server_id, $2 the snapshot's collection_time.
+    /// </summary>
+    public const string ClusterRunSql = """
+        SELECT l.status, l.error_message, l.collection_time
+        FROM collection_log AS l
+        WHERE l.server_id = $1
+        AND   l.collector_name = 'pg_instance_cluster'
+        AND   l.collection_time >= $2
+        AND   l.collection_time < COALESCE((
+                  SELECT MIN(n.collection_time)
+                  FROM pg_instance_cluster AS n
+                  WHERE n.server_id = $1
+                  AND   n.collection_time > $2), 'infinity'::timestamp)
+        ORDER BY l.collection_time, l.log_id
+        LIMIT 1
+        """;
+
+    /// <summary>The run that stored the snapshot, or null when no run is logged for it.</summary>
+    public static async Task<PgInstanceClusterRun?> GetClusterRunAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime snapshotUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand(ClusterRunSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(snapshotUtc, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        return await reader.ReadAsync(cancellationToken)
+            ? new PgInstanceClusterRun(
+                reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc))
+            : null;
     }
 
     private static DateTime? Utc(NpgsqlDataReader reader, int ordinal)

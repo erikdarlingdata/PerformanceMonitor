@@ -75,7 +75,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         public DarlingCollectorRunner Runner = null!;
         public List<(LogLevel Level, string Message)> Logged = [];
 
-        public static async Task<Rig> OpenAsync(CancellationToken ct)
+        public static async Task<Rig> OpenAsync(CancellationToken ct, bool oneStoreConnection = false)
         {
             var rig = new Rig();
             rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
@@ -85,7 +85,10 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
                 await PgMigrations.MigrateAsync(migrate, ct);
             }
 
-            rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).UseLoggerFactory(rig.Logger).Build();
+            var store = oneStoreConnection
+                ? new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MinPoolSize = 0, MaxPoolSize = 1, Timeout = 2 }.ConnectionString
+                : rig.Scratch.ConnectionString;
+            rig.Source = new NpgsqlDataSourceBuilder(store).UseLoggerFactory(rig.Logger).Build();
             rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), new CapturingLogger(rig.Logged));
             return rig;
         }
@@ -101,7 +104,8 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
     /// minutes ago. <paramref name="writeFaultsOn"/> throws from the per-database write hook (after the stage);
     /// <paramref name="readFaultsOn"/> throws from the database's read (before the stage).</summary>
     private static async Task RunAsync(
-        Rig rig, string? writeFaultsOn, string? readFaultsOn, CancellationToken token, string? idleDatabase = null)
+        Rig rig, string? writeFaultsOn, string? readFaultsOn, CancellationToken token, string? idleDatabase = null,
+        Action<string>? onRead = null)
     {
         var stamp = new DateTimeOffset(DateTime.UtcNow.AddMinutes(-5), TimeSpan.Zero);
         object[] Row(long id)
@@ -126,7 +130,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
                 [Alpha] = idleDatabase == Alpha ? Array.Empty<object[]>() : new[] { Row(1) },
                 [Zeta] = idleDatabase == Zeta ? Array.Empty<object[]>() : new[] { Row(2) },
             },
-            readFaultsOn);
+            readFaultsOn, onRead);
         rig.Runner.TargetProviderOverrideForTests = _ => provider;
         rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { Alpha, Zeta });
         rig.Runner.PerDatabaseWriteFaultForTests = db =>
@@ -196,6 +200,53 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         Assert.Contains(QueryStoreBackfillState.HoleKeyPrefix + Alpha, state.Keys);
         Assert.DoesNotContain(QueryStoreBackfillState.HoleKeyPrefix + Zeta, state.Keys);
         Assert.True(rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads >= 2);
+    }
+
+    /// <summary>
+    /// #13142: the loop holds the pool's only connection, so each database's watermark read and hole record must use that one. When the
+    /// store drops it during alpha's read, zeta's watermark read must run again, or zeta's old watermark records no hole.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WithOneStoreConnection_EachDatabasesWatermarkHoleAndRowsStillLand(bool droppedDuringAlphasRead)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13142 Azure loop test.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, oneStoreConnection: true);
+
+        await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
+        {
+            await connection.OpenAsync(token);
+            await using var seed = new NpgsqlCommand(
+                "INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, collection_time, database_name, query_id, plan_id, last_execution_time)"
+                + " VALUES (1, @s, 'h', @t, 'zeta', 1, 2, @t);",
+                connection);
+            seed.Parameters.AddWithValue("s", LiveServerId);
+            seed.Parameters.AddWithValue("t", DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-2), DateTimeKind.Unspecified));
+            await seed.ExecuteNonQueryAsync(token);
+        }
+
+        await RunAsync(
+            rig, writeFaultsOn: null, readFaultsOn: null, token,
+            idleDatabase: droppedDuringAlphasRead ? Alpha : null,
+            onRead: database =>
+            {
+                if (droppedDuringAlphasRead && database == Alpha)
+                {
+                    SsrsExecutionLogRunnerLiveTests.DropStoreConnections(rig.Scratch.ConnectionString);
+                }
+            });
+
+        var state = await rig.Runner.GetCollectorStateAsync(LiveServerId, QueryStoreBackfillState.StateCollectorName, token);
+        Assert.Contains(QueryStoreBackfillState.HoleKeyPrefix + Zeta, state.Keys);
+        Assert.DoesNotContain(QueryStoreBackfillState.HoleKeyPrefix + Alpha, state.Keys);
+
+        await using var read = rig.Source.CreateCommand(
+            "SELECT string_agg(database_name || ':' || n, ',' ORDER BY database_name)"
+            + " FROM (SELECT database_name, count(*) AS n FROM collect.query_store_stats WHERE server_id = $1 GROUP BY database_name) AS d");
+        read.Parameters.AddWithValue(LiveServerId);
+        Assert.Equal(droppedDuringAlphasRead ? "zeta:2" : "alpha:1,zeta:2", await read.ExecuteScalarAsync(token) as string);
     }
 
     /// <summary>
@@ -307,14 +358,14 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
             Func<TState, Exception?, string> formatter) => sink.Add((logLevel, formatter(state, exception)));
     }
 
-    private sealed class FakeTargetProvider(Dictionary<string, object[][]> rowsByDatabase, string? readFaultOn) : ITargetProvider
+    private sealed class FakeTargetProvider(Dictionary<string, object[][]> rowsByDatabase, string? readFaultOn, Action<string>? onRead) : ITargetProvider
     {
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
 
         public DbConnection CreateConnection(string connectionString) => new FakeConnection(connectionString, rowsByDatabase);
 
         public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) =>
-            new FakeCommand((FakeConnection)connection, readFaultOn, query.Text.Contains("#text_fetch_text", StringComparison.Ordinal));
+            new FakeCommand((FakeConnection)connection, readFaultOn, onRead, query.Text.Contains("#text_fetch_text", StringComparison.Ordinal));
 
         public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -345,7 +396,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
         protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
-    private sealed class FakeCommand(FakeConnection owner, string? readFaultOn, bool textFetch) : DbCommand
+    private sealed class FakeCommand(FakeConnection owner, string? readFaultOn, Action<string>? onRead, bool textFetch) : DbCommand
     {
         [System.Diagnostics.CodeAnalysis.AllowNull]
         public override string CommandText { get; set; } = string.Empty;
@@ -367,6 +418,7 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
 
         private DbDataReader Open()
         {
+            onRead?.Invoke(owner.DatabaseName);
             if (readFaultOn is not null && owner.DatabaseName == readFaultOn)
             {
                 throw new InvalidOperationException("injected read failure for " + readFaultOn);

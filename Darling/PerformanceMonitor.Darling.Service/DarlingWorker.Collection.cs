@@ -157,28 +157,32 @@ public sealed partial class DarlingWorker
         {
             try
             {
-                await using var migrateConnection = await postgres.OpenConnectionAsync(StoreSessionNames.Startup, stoppingToken);
-                /* MigrateAsync (logger overload) also best-effort sets the database-default search_path to
-                   collect/config for every future connection (V8 security split); a least-privilege BYO
-                   login that cannot ALTER DATABASE is warned, not failed — the managed connection strings
-                   carry Search Path regardless. */
-                var applied = await PgMigrations.MigrateAsync(migrateConnection, _logger, startRecorder, stoppingToken);
-                _logger.LogInformation("Postgres store ready (schema v{Version}, {Applied} migration(s) applied)",
-                    StorageVersion.SchemaVersion, applied);
-                startRecorder.StoreReady();
+                await using (var migrateConnection = await postgres.OpenConnectionAsync(StoreSessionNames.Startup, stoppingToken))
+                {
+                    /* MigrateAsync (logger overload) also best-effort sets the database-default search_path to
+                       collect/config for every future connection (V8 security split); a least-privilege BYO
+                       login that cannot ALTER DATABASE is warned, not failed — the managed connection strings
+                       carry Search Path regardless. */
+                    var applied = await PgMigrations.MigrateAsync(migrateConnection, _logger, startRecorder, stoppingToken);
+                    _logger.LogInformation("Postgres store ready (schema v{Version}, {Applied} migration(s) applied)",
+                        StorageVersion.SchemaVersion, applied);
+                    startRecorder.StoreReady();
+                    /* #4961: this install's id, made (or read back) now that the schema is current and before any worker
+                       starts. Inside this try, on the same connection, so a failure to make it is retried and triaged exactly
+                       like a failed migration. The CLI and the Viewer only read the row. */
+                    _installId = await StoreInstallId.EnsureAsync(migrateConnection, _logger, stoppingToken);
+                    _logger.LogInformation("Install id {InstallId}", _installId);
+                    /* #5450: the newest collection time already in the store, read NOW — the schema is current and no
+                       collector has written yet — so the gap the service was down for can be raised once the alert
+                       engine exists. Best effort: a failed read loses one alert and must not fail or retry the start. */
+                    collectionGapReport = await ReadCollectionGapAsync(migrateConnection, stoppingToken);
+                    /* #9432: the upgrade run file beside the install, recorded now that the schema is current. A run written while the store was down
+                       lands here at the next start. Failure-isolated inside: it never fails or retries the start. */
+                    await TryRecordUpgradeRunAsync(migrateConnection, AppContext.BaseDirectory, stoppingToken);
+                }
+
+                /* #13142: the flush leases its own store connection, so it runs once the one above is back in the pool. */
                 await startRecorder.FlushAsync(postgres, _logger, stoppingToken);
-                /* #4961: this install's id, made (or read back) now that the schema is current and before any worker
-                   starts. Inside this try, on the same connection, so a failure to make it is retried and triaged exactly
-                   like a failed migration. The CLI and the Viewer only read the row. */
-                _installId = await StoreInstallId.EnsureAsync(migrateConnection, _logger, stoppingToken);
-                _logger.LogInformation("Install id {InstallId}", _installId);
-                /* #5450: the newest collection time already in the store, read NOW — the schema is current and no
-                   collector has written yet — so the gap the service was down for can be raised once the alert
-                   engine exists. Best effort: a failed read loses one alert and must not fail or retry the start. */
-                collectionGapReport = await ReadCollectionGapAsync(migrateConnection, stoppingToken);
-                /* #9432: the upgrade run file beside the install, recorded now that the schema is current. A run written while the store was down
-                   lands here at the next start. Failure-isolated inside: it never fails or retries the start. */
-                await TryRecordUpgradeRunAsync(migrateConnection, AppContext.BaseDirectory, stoppingToken);
                 break;
             }
             catch (Exception ex) when (ex is not OperationCanceledException

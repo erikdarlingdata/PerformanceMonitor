@@ -52,6 +52,7 @@ public enum McpDataDetailClass
 /// <item><term>object and database names, counts, durations, waits, times, program names</term><description>kept /
 /// kept (not listed here)</description></item>
 /// </list>
+/// A name that is harmless in another tool is in <see cref="McpDataDetailToolFields"/> instead (#13141).
 /// A name is matched after <see cref="Normalize"/> (lower case, no <c>_ - .</c> or blanks).
 /// </summary>
 public static class McpDataDetailKeys
@@ -120,6 +121,8 @@ public static class McpDataDetailKeys
             // get_query_store_regressions (#10842): why a row's compiled_parameters is null. A failed live fetch puts the monitored
             // server's error text in it ("Login failed for user '...'"), so it is judged as error text is.
             "compiled_parameters_note",
+            // get_query_store_hints (#13141): a hint's text, whose OPTIMIZE FOR (@p = ...) holds literals.
+            "query_hint_text",
         }),
         (McpDataDetailClass.ParameterValue, new[]
         {
@@ -148,6 +151,10 @@ public static class McpDataDetailKeys
             "set_by", "closed_by", "decided_by", "opened_by", "saved_by", "modified_by", "author",
             // Who wrote a record (a known-pattern entry's author and last editor, #6334).
             "created_by", "updated_by",
+            // #13141: who marked, dismissed or removed a PerfCast record, who recorded a change, and who revoked a personal token.
+            "marked_by", "dismissed_again_by", "removed_by", "recorded_by", "revoked_by",
+            // get_pg_cron_jobs (#13141): the role a job runs as.
+            "run_as",
             // get_long_running_queries (the trace-based reader): the login that ran the statement.
             "server_principal_name",
             // get_pg_blocking: the chain root's role.

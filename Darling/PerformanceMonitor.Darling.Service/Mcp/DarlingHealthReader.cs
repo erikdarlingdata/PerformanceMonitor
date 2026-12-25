@@ -481,7 +481,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
-        async Task<List<DailySummaryReadRow>> RunRangeAsync(
+        async Task<List<DailySummaryReadRow>> ReadStatementAsync(
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             var rows = new List<DailySummaryReadRow>();
@@ -512,6 +512,14 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 }
             }
 
+            return rows;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<DailySummaryReadRow>> RunRangeAsync(
+            string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
+        {
+            var rows = await ReadStatementAsync(sql, scope, start, end, ct);
             return scope is null
                 ? rows
                 : AddGraphDeadlocks(rows, await DailySummaryAzureMasterScope.GraphDeadlocksByDayAsync(
@@ -628,7 +636,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         NpgsqlDataSource postgres, int serverId, DateTime fromUtc, DateTime toUtc,
         IReadOnlyList<string>? separatelyMonitored = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
-        async Task<List<DailySummaryReadRow>> ReadAsync(string sql, IReadOnlyList<string>? scope)
+        async Task<List<DailySummaryReadRow>> ReadStatementAsync(string sql, IReadOnlyList<string>? scope)
         {
             var results = new List<DailySummaryReadRow>();
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
@@ -655,6 +663,13 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 }
             }
 
+            return results;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<DailySummaryReadRow>> ReadAsync(string sql, IReadOnlyList<string>? scope)
+        {
+            var results = await ReadStatementAsync(sql, scope);
             return scope is null
                 ? results
                 : AddGraphDeadlocks(results, await DailySummaryAzureMasterScope.GraphDeadlocksByDayAsync(

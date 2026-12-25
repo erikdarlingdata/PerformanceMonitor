@@ -138,6 +138,7 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="LogFromUtc">Where the run history starts, or null when unknown.</param>
 /// <param name="ServerAddedUtc">When the server was added, or null when unknown.</param>
 /// <param name="RowsStored">Rows the good runs in the range stored, or null when none recorded a count.</param>
+/// <param name="RefusedRowsStored">Rows the refused (PERMISSIONS) runs in the range stored.</param>
 /// <param name="MaxCatchup">How far back a catching-up run reads at most, or null for no limit.</param>
 /// <param name="PriorOkUtc">The last good run at most a day before the start, asked only when
 /// <see cref="NeedsPriorRun"/>, and null when a lost run follows it.</param>
@@ -175,7 +176,8 @@ public sealed record WatchedRange(
     bool NextOkFresh = false,
     long FreshHoleCount = 0,
     DateTime? FreshHoleFromUtc = null,
-    DateTime? FreshHoleToUtc = null)
+    DateTime? FreshHoleToUtc = null,
+    long RefusedRowsStored = 0)
 {
     /// <summary>With fewer good runs than this the median says nothing about the collector's pace.</summary>
     private const int RunsForTypical = 4;
@@ -206,6 +208,10 @@ public sealed record WatchedRange(
 
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
+
+    /// <summary>Whether a run stored rows, or may have, so that where the stored rows start can change the verdict.</summary>
+    public bool CanHaveLostRows =>
+        RefusedRowsStored > 0 || (RowsStored != 0 && (LastOkUtc ?? PriorOkUtc) is not null);
 
     /// <summary>
     /// The verdict, first match wins. <paramref name="formatTime"/> writes a UTC instant for the screen (null: UTC, as the MCP
@@ -238,6 +244,12 @@ public sealed record WatchedRange(
             return new(WatchKind.NotHeld, "The run history no longer covers this range, so it cannot show whether anything was watched.");
         }
 
+        /* A refused run can store part of its rows. With none of them left, the refusal is not why the range is empty (#13143). */
+        if (OkRuns == 0 && RefusedRowsStored > 0 && !(HeldFromUtc <= EndUtc))
+        {
+            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+        }
+
         /* Failed runs in the range outweigh a good one before it, unless a later run caught up (#12948). */
         if (OkRuns == 0 && !(OtherRuns > 0 ? endCaughtUp : ends))
         {
@@ -255,7 +267,7 @@ public sealed record WatchedRange(
         }
 
         /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. */
-        var storedNothing = RowsStored == 0;
+        var storedNothing = RowsStored == 0 && RefusedRowsStored == 0;
         /* A run before or after the range can be the one that covers it (#13018). */
         var notStored = OkRuns == 0
             ? $"The store no longer holds the {CollectorName} collector's rows from the time of this range."

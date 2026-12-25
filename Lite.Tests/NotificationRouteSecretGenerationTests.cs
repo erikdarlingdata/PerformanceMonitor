@@ -53,7 +53,7 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "lite.duckdb");
         _initializer = new DuckDbInitializer(_dbPath);
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = NewStore();
     }
 

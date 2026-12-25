@@ -1279,11 +1279,11 @@ internal sealed class CollectorHealth
 
     /// <summary>
     /// The sentence a regressed collector carries, or null when it is not one (#3819), from the shared formatter.
-    /// <see cref="RowsStored"/> is entirely pre-regression on a regressed row, because a named skip stores nothing.
+    /// A refused run can store part of its rows (#13143), and the sentence then says so.
     /// </summary>
     public string? RegressedFinding => RegressedFromProductive
         ? CollectorHealthClassifier.FormatRegressedFromProductiveFinding(
-            RowsStored, LastNonSkipTime, CurrentStatus)
+            RowsStored, LastNonSkipTime, CurrentStatus, LastProductiveTime)
         : null;
 
     /* ── Produced then stopped (#3885) ────────────────────────────────────────────────────────────

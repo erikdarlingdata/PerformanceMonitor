@@ -159,7 +159,7 @@ public sealed class StoreLockHolderTests
         {
             var sink = new List<(LogLevel Level, string Message)>();
             using var initializer = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"), new SkipLogger(sink));
-            await initializer.InitializeAsync();
+            await initializer.InitializeFromTemplateAsync();
             sink.Clear();
             var now = new DateTime(2026, 10, 11, 12, 0, 0, DateTimeKind.Utc);
             initializer.UtcNow = () => now;

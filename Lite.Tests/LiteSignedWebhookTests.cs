@@ -51,7 +51,7 @@ public sealed class LiteSignedWebhookTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteSignedWebhookTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbNotificationRouteStore(_db, () => new[] { 7101 }, _secrets.Access);
         App.GenericWebhookEnabled = false;
         App.GenericWebhookUrl = "";

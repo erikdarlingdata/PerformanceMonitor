@@ -36,7 +36,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
 
     private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
         "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
-        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
         "pg_connection_stats", "pg_lock_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_plan_capture", "pg_wraparound_tables", "pg_sequence_capacity",
         "pg_disk_usage", "pg_cron_job_runs", "pg_wraparound_stats"];
 
@@ -47,6 +47,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ["PgPredicateStatsNote"] = "pg_qualstats",
         ["PgCapturedPlansNote"] = "auto_explain",
         ["PgCronJobsNote"] = "cron.job_run_details",
+        ["PgInstanceSignalsNote"] = "cloudwatch:GetMetricData",
+        ["PgInstanceClusterNote"] = "rds:DescribePendingMaintenanceActions",
     };
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
@@ -85,6 +87,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgDiskUsageAsync", "PgDiskUsageNote", "No disk usage snapshot was collected for this server in this window.", false),
         ("LoadPgCronJobsAsync", "PgCronJobsNote", "No pg_cron job or finished run was collected for this server in this window.", false),
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
+        ("LoadPgInstanceEventsAsync", "PgInstanceSignalsNote", "No CloudWatch signal was stored in this window.", true),
+        ("LoadPgInstanceEventsAsync", "PgInstanceClusterNote", "No cluster snapshot was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
         ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", true),
@@ -160,6 +164,63 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                     }
                 }));
         }
+    }
+
+    /// <summary>#13143: refused runs that stored members which are purged by now do not read as a range with no snapshot.</summary>
+    [Fact]
+    public async Task PurgedMembersOfRefusedRuns_DoNotReadAsNeverStored()
+    {
+        var end = DateTime.UtcNow.AddDays(-40);
+        await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                    ServerId, DarlingMcpTestData.Naive(end.AddDays(-3)));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, 'PERMISSIONS', 1, 'refused')", DarlingMcpTestData.Naive(end.AddMinutes(-5)), ServerId, ServerName);
+            },
+            note => Assert.DoesNotContain("No cluster snapshot was stored", note("PgInstanceClusterNote").Text, StringComparison.Ordinal));
+    }
+
+    /// <summary>#13135, #13143: the members are stored though the maintenance call failed, and the note goes by the run that stored them, not by a
+    /// newer one.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS", null)]
+    [InlineData("SUCCESS", null)]
+    [InlineData("ERROR", null)]
+    [InlineData("SUCCESS", "PERMISSIONS")]
+    [InlineData("PERMISSIONS", "SUCCESS")]
+    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status, string? newerStatus)
+    {
+        var end = DateTime.UtcNow;
+        await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                var at = DarlingMcpTestData.Naive(end.AddMinutes(-5));
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.pg_instance_cluster (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
+VALUES (1, $1, $2, $3, 'member', 'solo', 'writer')", at, ServerId, ServerName);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, $5)", at, ServerId, ServerName, status,
+                    status == "SUCCESS" ? "" : "The role is not authorized to perform rds:DescribePendingMaintenanceActions.");
+                if (newerStatus is not null)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES (2, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, '')", DarlingMcpTestData.Naive(end.AddMinutes(-1)), ServerId, ServerName, newerStatus);
+                }
+            },
+            note =>
+            {
+                var (text, hover) = note("PgInstanceClusterNote");
+                Assert.Contains("1 member", text, StringComparison.Ordinal);
+                Assert.Equal(status == "SUCCESS", text.Contains("0 queued maintenance actions", StringComparison.Ordinal));
+                Assert.Equal(status != "SUCCESS", text.Contains("the queued maintenance was not read", StringComparison.Ordinal));
+                /* The line shows one sentence, so the missing permission is in the hover. */
+                Assert.Equal(status != "SUCCESS", hover.Contains("rds:DescribePendingMaintenanceActions", StringComparison.Ordinal));
+            });
     }
 
     private static async Task LoadAsync(

@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -407,6 +408,81 @@ public sealed class ViewerOlderAnswerTests
         await UntilAsync(() => statuses.Count > 0);
         await SettleAsync();
         Assert.Single(statuses);
+    });
+
+    /// <summary>#13135: the connections grid has two reads, the groups and then why it is empty. All of them are held.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderConnectionsLoad_WritesNeitherTheGridNorTheNote(bool regroup) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.Postgres)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<(DarlingPgConnectionStatsReader.PgConnectionTotals?, List<DarlingPgConnectionStatsReader.PgConnectionGroup>)>>();
+        var watched = new List<TaskCompletionSource<WatchVerdict>>();
+        tab.PgConnectionGroupsReadOverride = _ =>
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        };
+        tab.PgWatchedReadOverride = _ =>
+        {
+            watched.Add(new());
+            return watched[^1].Task;
+        };
+        var grid = (DataGrid)tab.FindName("PgConnectionsGrid");
+        var note = (TextBlock)tab.FindName("PgConnectionsNote");
+        var grouping = (ComboBox)tab.FindName("PgConnectionGroupByCombo");
+        Task Load(int day) => (Task)typeof(ViewerServerTab).GetMethod("LoadPgConnectionGroupsAsync", Private)!.Invoke(tab, [Day.AddDays(day), Day.AddDays(day + 1), null])!;
+        void Answer(int read, params string[] names) =>
+            reads[read].SetResult((null, [.. names.Select(name => new DarlingPgConnectionStatsReader.PgConnectionGroup(name, 1, 0, 0, null, 1, Day))]));
+        void ShowsOnly(string name)
+        {
+            Assert.Equal(name, Assert.Single(grid.ItemsSource.Cast<PgDisplay.ConnectionRow>()).Name);
+            Assert.Equal(string.Empty, note.Text);
+        }
+
+        /* The older load waits for its note while the newer one draws. */
+        var older = Load(0);
+        Answer(0);
+        await UntilAsync(() => watched.Count == 1);
+        grouping.SelectedIndex = regroup ? 1 : grouping.SelectedIndex;
+        var newer = Load(regroup ? 0 : 1);
+        Answer(1, "first");
+        await newer;
+        watched[0].SetResult(new WatchVerdict(WatchKind.NotWatched, "The older range was not watched."));
+        await older;
+        ShowsOnly("first");
+
+        /* The older load's rows arrive last, and then its failure does. */
+        older = Load(0);
+        newer = Load(1);
+        Answer(3, "second");
+        await newer;
+        Answer(2, "older");
+        await older;
+        ShowsOnly("second");
+
+        older = Load(0);
+        newer = Load(1);
+        Answer(5, "third");
+        await newer;
+        reads[4].SetException(new InvalidOperationException("older"));
+        await older;
+        ShowsOnly("third");
+
+        /* A tab load's section waits for its turn while a newer load runs from start to end. */
+        var sections = (ViewerServerTab.PgSection[])typeof(ViewerServerTab).GetMethod("PgConnectionSections", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        newer = Load(1);
+        Answer(6, "fourth");
+        await newer;
+        var queued = sections[1].Load();
+        if (reads.Count > 7)
+        {
+            Answer(7, "queued");
+        }
+
+        await queued;
+        ShowsOnly("fourth");
     });
 
     [Fact]
