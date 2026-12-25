@@ -987,6 +987,16 @@ public partial class ViewerServerTab
                     : "Its storage, I/O and connection figures are not read from Google Cloud Monitoring. ")
                 + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
 
+    /// <summary>The empty Deadlocks, Log Events or Captured Plans note of a Google server with no resource name stored (#13228), whose server
+    /// log is not read. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleLogNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                "Not collected: this server's Google resource name is not set.",
+                "Its server log is not read from Google Cloud Logging. "
+                + "Set the Google resource name on the server's settings and the collector reads it from the next run.");
+
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
@@ -1165,7 +1175,7 @@ public partial class ViewerServerTab
             + "also needs log_autoanalyze_min_duration for automatic analyze runs). "
             + "It is also what an unreadable log, a log_timezone that is neither UTC nor a named zone, or a non-English lc_messages looks "
             + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those.");
-        ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
+        ShowNote(PgLogEventsNote, GoogleLogNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
@@ -1544,14 +1554,14 @@ public partial class ViewerServerTab
         var orphans = rows.Count(r => r.QueryId == 0);
 
         ShowNote(PgCapturedPlansNote, rows.Count == 0
-            ? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
+            ? GoogleLogNote(_server, rows.Count) ?? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
                 "No plans have been captured. The Plan Capture Readiness panel says what is missing.",
                 "No captured plans. The Plan Capture Readiness panel says which precondition is missing - "
                 + "usually auto_explain is not loaded, or the monitoring login cannot read the server log. "
                 + "That read needs an explicit GRANT EXECUTE on pg_read_file(text, bigint, bigint) on top of "
                 + "pg_monitor. pg_read_server_files is not needed: EXECUTE reads files under the data "
-                + "directory and under an absolute log_directory. On Aurora and RDS there is no filesystem to read, so this "
-                + "panel stays empty by design.", startUtc, endUtc, timer, setupInText: true)
+                + "directory and under an absolute log_directory. Aurora, RDS, Cloud SQL and AlloyDB need no "
+                + "such grant: their log is read through the cloud provider.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by total time. "
               + "Captures counts how often a plan was seen, which is not how often it ran."
               + (orphans > 0
@@ -1642,7 +1652,7 @@ public partial class ViewerServerTab
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
             + "lc_messages leaves the messages in English.");
-        ShowNote(PgDeadlocksNote, PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
+        ShowNote(PgDeadlocksNote, GoogleLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
                 : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");

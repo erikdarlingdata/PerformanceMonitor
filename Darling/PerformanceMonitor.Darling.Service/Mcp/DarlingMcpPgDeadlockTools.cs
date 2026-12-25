@@ -33,7 +33,7 @@ public sealed class DarlingMcpPgDeadlockTools
         + "the deadlock happened - a genuine repeat appears as its own row with different "
         + "process IDs. What a given value MEANS depends on the transport: reading the log file "
         + "directly re-reads an overlapping tail, so times_seen climbs while the report stays "
-        + "in the window and is a property of that read window. On RDS and Aurora the log API "
+        + "in the window and is a property of that read window. On RDS, Aurora, Cloud SQL and AlloyDB the cloud log API "
         + "is consume-once, so times_seen is normally 1 and a low value there is the ordinary "
         + "state rather than a partial count. It is not guaranteed to be 1 there either: the "
         + "collector saves its resume position, so a restart resumes where the last read "
