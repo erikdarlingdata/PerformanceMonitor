@@ -30,7 +30,7 @@ export { pgQueryIdLink, withPgQueryLinks } from "../pg-query-link.js";
 export function codeDisclosure(rawText) {
   if (rawText == null || rawText === "") return document.createTextNode("—");
   const text = withheldDisplayText(rawText); /* #7548: the stored marker reads as words; every other text is shown as stored. */
-  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100 });
+  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100, whole: text });
 }
 
 /**

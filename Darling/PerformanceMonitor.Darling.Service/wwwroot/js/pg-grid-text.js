@@ -123,10 +123,11 @@ export function logFamilyWord(family) {
   return words[0].toUpperCase() + words.slice(1);
 }
 
-/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip. */
+/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip.
+ *  A text with no short word shows its own first sentence, which the paragraph repeats (`detailRepeats`, #13252). */
 export function detailColumn(key, label, word, hint, extra) {
   const short = (row) => word(row[key]);
-  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, ...extra };
+  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, detailRepeats: (row) => short(row) === firstSentence(row[key]), ...extra };
 }
 
 /**

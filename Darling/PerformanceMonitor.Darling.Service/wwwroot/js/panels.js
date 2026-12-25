@@ -68,6 +68,9 @@ import {
   noteStrip,
   chartNote,
   disclosure,
+  cellText,
+  cellFilterText,
+  flatText,
   markPartialSubtitle,
   applyDataSubtitle,
   localizeIsoText,
@@ -690,11 +693,11 @@ function gridTools(desc, cols, tbody) {
   /* Copy all and the CSV carry the rows the column filters leave showing, in the order shown. */
   const trs = () => allTrs().filter((tr) => !filteredOut.has(tr));
   /* The text a cell copies: the column's copyValue(row) when it has one (a custom-render cell whose visible text is a
-     summary), else the text shown. */
+     summary), else the cell's own text, once for a cell that opens to it (cellText). */
   const textOf = (tr, i) => {
     const c = cols[i];
     const row = trRow.get(tr);
-    return c && typeof c.copyValue === "function" && row ? String(c.copyValue(row) ?? "") : tr.children[i].textContent;
+    return c && typeof c.copyValue === "function" && row ? String(c.copyValue(row) ?? "") : cellText(tr.children[i]);
   };
   const textRows = (list) => list.map((tr) => [...tr.children].map((_, i) => textOf(tr, i)));
   /* Copy row and Copy table leave out a `copy: false` column (a control column such as a checkbox); the picked-cell
@@ -751,7 +754,7 @@ function gridTools(desc, cols, tbody) {
         return { i, c, raw, textOnly };
       })
       .filter(Boolean);
-    const lines = [keep.map((k) => k.c.label), ...list.map((tr, ri) => keep.map((k) => (k.textOnly ? tr.children[k.i].textContent : k.raw[ri])))];
+    const lines = [keep.map((k) => k.c.label), ...list.map((tr, ri) => keep.map((k) => (k.textOnly ? cellText(tr.children[k.i]) : k.raw[ri])))];
     try {
       downloadCsv(csvFileName(desc.title ?? desc.sortId ?? desc.id ?? desc.rowsKey), toCsv(lines));
       say("Exported " + list.length + " row" + (list.length === 1 ? "" : "s") + ".");
@@ -772,13 +775,15 @@ function gridTools(desc, cols, tbody) {
 /* Column filters (#4843). Every column that has text to match carries a small header button (`filter: false` on a
    column or the descriptor opts out; a `copy: false` control column has none) that opens a text box above the
    table. Typing alone is a case-insensitive substring match of the cell's rendered text, so it matches what the
-   user sees, a list-valued cell included. A comma in Contains separates alternatives (a cell holding any of them
+   user sees, a list-valued cell included. A cell that opens to its whole text (a statement) is matched on that text once, on
+   one line, the typed text on one line too (#13252). A comma in Contains separates alternatives (a cell holding any of them
    matches), and Does not contain, offered wherever Contains is, passes a cell holding none of them (a blank cell
    passes), as on the desktop (#11288). A small "Match" list beside the box offers the desktop's other operators
    for the column's kind (the kind the sort decides, sortKindOf): a number column adds Equals, Not equals, >, >=, <
    and <=, which compare the SAME raw value the sort orders by (sortKeyOf over columnValue), never the formatted text,
    so "> 900" does not match "1,000" the way a string comparison would; a text column adds Equals, Not equals, Starts
-   with and Ends with (a comma separates alternatives); a time column offers only the two empty tests. Is empty and Is
+   with and Ends with (a comma separates alternatives, and Equals and Not equals also compare a statement cell with
+   everything typed, because a statement holds commas of its own); a time column offers only the two empty tests. Is empty and Is
    not empty work on every column: a cell is empty when its raw value is null, undefined, "", blank, NaN or an empty
    list (a column drawn by display() or render() with no value of its own is empty when it shows nothing or the
    dash); 0 and false are values, and a literal "-" is a value. Several filters combine with AND. A row that fails is display:none and is recorded
@@ -923,12 +928,13 @@ function containsTerms(t) {
 }
 
 /* Whether one cell passes one filter. `kind` is the column's sort kind, `text` the rendered cell text, `raw` the
-   value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. */
-function filterPasses(op, kind, term, c, raw, text) {
+   value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. `whole` marks
+   `text` as the one-line whole text of a cell that opens (cellFilterText). */
+function filterPasses(op, kind, term, c, raw, text, whole) {
   if (op === "isEmpty") return filterCellEmpty(c, raw, text);
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
-  const t = String(term).trim().toLowerCase();
+  const t = (whole ? flatText(term) : String(term).trim()).toLowerCase();
   if (op === "contains" || op === "notContains") {
     /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
        not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
@@ -949,6 +955,7 @@ function filterPasses(op, kind, term, c, raw, text) {
   }
   const terms = t.split(",").map((x) => x.trim()).filter(Boolean);
   if (!terms.length) return true;
+  if (whole) terms.push(t); // a statement's own commas are not separators
   if (op === "equals") return terms.some((x) => lower === x);
   if (op === "notEquals") return terms.every((x) => lower !== x);
   if (op === "startsWith") return terms.some((x) => lower.startsWith(x));
@@ -1040,9 +1047,10 @@ function gridFilter(desc, cols, head, tbody) {
         const td = tr.children[i];
         if (!td) return true;
         const raw = trRow.has(tr) ? columnValue(trRow.get(tr), cols[i]) : undefined;
-        if (textOn && !filterPasses(op, kind, term, cols[i], raw, td.textContent)) return true;
+        const { text, whole } = cellFilterText(td);
+        if (textOn && !filterPasses(op, kind, term, cols[i], raw, text, whole)) return true;
         if (!vals) return false;
-        const cell = listCell(cols[i], raw, td.textContent);
+        const cell = listCell(cols[i], raw, text);
         return !valuePasses(vals, cell.blank, cell.text);
       });
       if (out) filteredOut.add(tr);
@@ -1135,7 +1143,7 @@ function gridFilter(desc, cols, head, tbody) {
     return collectValues(
       Array.from(tbody.children, (tr) => {
         const td = tr.children[i];
-        return listCell(c, trRow.has(tr) ? columnValue(trRow.get(tr), c) : undefined, td ? td.textContent : "");
+        return listCell(c, trRow.has(tr) ? columnValue(trRow.get(tr), c) : undefined, td ? cellFilterText(td).text : "");
       })
     );
   }
@@ -1657,13 +1665,16 @@ function cell(row, c) {
   if (c.name) return el("td", { class: cls.join(" ") || null }, [clampText(text, { expandable: false, path: c.path === true })]);
   if (c.clamp) return el("td", { class: cls.join(" ") || null }, [clampText(text, { minChars: c.clampMin })]);
   /* #6154: `detailKey` names a field of the same row that holds the long explanation. The cell shows only its short value and the
-     explanation opens under it on a click (a <details>, so the keyboard works), so a row stays one line tall. Text that is the same
+     explanation opens under it on a click (a <details>, so the keyboard works), so a row stays one line tall. `detailRepeats` (true, or a
+     function of the row) says the short value is the explanation's own start, so Copy and the filter read the explanation alone (#13252). Text that is the same
      for every row belongs in the column's `hint` (the header tooltip) instead. */
   if (c.detailKey) {
     const full = getPath(row, c.detailKey);
     if (typeof full === "string" && full !== "") {
-      const detail = el("p", { class: "cell-detail-text", text: plainText(full) });
-      const box = disclosure(text, detail, { max: c.detailMax || 60, cell: true });
+      const words = plainText(full);
+      const detail = el("p", { class: "cell-detail-text", text: words });
+      const repeats = typeof c.detailRepeats === "function" ? c.detailRepeats(row) : c.detailRepeats === true;
+      const box = disclosure(text, detail, { max: c.detailMax || 60, cell: true, whole: repeats ? words : null });
       return el("td", { class: cls.join(" ") || null }, [box]);
     }
   }

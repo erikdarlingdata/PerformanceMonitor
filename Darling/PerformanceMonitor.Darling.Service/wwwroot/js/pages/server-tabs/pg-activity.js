@@ -693,7 +693,7 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   { key: "observed", label: "Observed", mono: true, display: (row) => (planFacetUnconfirmed(row) ? "not listed" : row.observed ?? "—"), sortValue: (row) => row.observed },
   detailColumn("detail", "What it means and the fix", (text) => firstSentence(text, 110) || null,
     "The first sentence of what this setting does to plan capture and how to change it. Click for the full text.",
-    { wrap: true, detailMax: 120, cellClass: () => "flow-cell" }),
+    { wrap: true, detailRepeats: true, detailMax: 120, cellClass: () => "flow-cell" }),
   { key: "last_observed", label: "Last Seen", format: "time", small: true },
 ];
 
@@ -718,9 +718,9 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
   /* #7539: Recommended and Unlocks show their first sentence and open the whole text on a click, as Cost and remedy does, and all three run the text
      through plainText: the service words these for an MCP client ("through get_pg_top_queries"), and a web reader has no tool to call. */
   detailColumn("recommended", "Recommended", (text) => firstSentence(plainText(text), 70) || null,
-    "The first sentence of what to set. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
+    "The first sentence of what to set. Click for the full text.", { wrap: true, detailRepeats: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
   detailColumn("unlocks", "Unlocks", (text) => firstSentence(plainText(text), 70) || null,
-    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-mid" }),
+    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailRepeats: true, detailMax: 70, cellClass: () => "flow-cell flow-mid" }),
   {
     key: "remedy",
     label: "Cost and remedy",
