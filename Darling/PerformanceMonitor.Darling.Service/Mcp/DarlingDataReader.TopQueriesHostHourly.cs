@@ -273,7 +273,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<List<TopQueryRow>?> TryReadTopQueriesHostHourlyAsync(
         NpgsqlDataSource postgres, HostHourlyMid mid, string sql, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        int minMaxDop, ServerClock clock, CancellationToken cancellationToken)
+        int minMaxDop, ServerClock clock, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
@@ -293,6 +293,7 @@ internal static partial class DarlingDataReader
             BindTopQueriesParameters(command, serverId, startUtc, endUtc, top, databases, minMaxDop, candidates);
             AddTimestamp(command, mid.MidStart);
             AddTimestamp(command, mid.MidEnd);
+            keys?.Bind(command);
             return await ReadTopQueryPageAsync(command, clock, cancellationToken);
         });
     }

@@ -142,12 +142,13 @@ internal static partial class DarlingDataReader
     /// over a set of databases. The list predicate (as in <see cref="DatabaseFilter.Clause"/>) is in every statement of every tier,
     /// including each <see cref="TopFill"/> refill round, so a refill never pulls a row from an unchosen database.
     /// <para>#13200: <paramref name="byQuery"/> gives one row per database and query hash on the raw tier, the grain the hourly tier has.</para>
+    /// <para>#13236: <paramref name="keys"/> keeps the ranking pass to those pairs of database and query hash. It takes no part in the choice of the tier.</para>
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<TopQueriesReadResult> GetTopQueriesByCpuRoutedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
         bool rollUpByHostObject = false, int minMaxDop = 0, TopRanking ranking = TopRanking.Cpu, CancellationToken cancellationToken = default,
-        QueryTagFilter? tags = null, DateTime? nowUtc = null, bool byQuery = false)
+        QueryTagFilter? tags = null, DateTime? nowUtc = null, bool byQuery = false, TopKeyFilter? keys = null)
     {
     #pragma warning restore CA1068
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
@@ -203,7 +204,7 @@ internal static partial class DarlingDataReader
         if (tier == RetentionTier.Hourly)
         {
             var ceiling = HourlyEndCeiling(coverage, TopQueriesHourlyRelation(coverage, ioRoute, startUtc), startUtc);
-            var (hourlyRows, firstBucket) = await GetTopQueriesByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
+            var (hourlyRows, firstBucket) = await GetTopQueriesByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, keys, cancellationToken);
             return new TopQueriesReadResult(hourlyRows, RetentionTier.Hourly, HourlyFirstBucket: firstBucket, HourlyCeiling: ceiling, IoRoute: ioRoute);
         }
 
@@ -212,17 +213,17 @@ internal static partial class DarlingDataReader
         var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
         /* #2235: same parameters, same columns, different GROUP BY — see TopQueriesByHostObjectSql. */
         /* #5984: the query tag filter sits in the ranking pass (and, rolled up, in the wide pass), ahead of the cap. */
-        var rawSql = QueryTagReadJoin.Apply(
-            TopRankings.Apply(rollUpByHostObject ? TopQueriesByHostObjectSql : byQuery ? TopQueriesByQuerySql : TopQueriesSql, ranking, hourly: false), serverId, tags);
+        var rawSql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(
+            TopRankings.Apply(rollUpByHostObject ? TopQueriesByHostObjectSql : byQuery ? TopQueriesByQuerySql : TopQueriesSql, ranking, hourly: false), keys, TopKeyFilter.Anchor.QueryRank), serverId, tags);
         /* #9164: a window with whole hours the hourly host rollup holds ranks them from the rollup and reads raw only for the edges.
            The answer is the raw answer, row for row; a hole in the rollup (or a store below V287) reads the raw statement below. */
         var hostMid = PlanTopQueriesHostHourlyMid(startUtc, endUtc, nowUtc ?? DateTime.UtcNow);
         if (hostMid is not null)
         {
-            var hostHourlySql = QueryTagReadJoin.Apply(
-                TopRankings.ApplyHostHourly(rollUpByHostObject ? TopQueriesByHostObjectHostHourlySql : byQuery ? TopQueriesByQueryHostHourlySql : TopQueriesHostHourlySql, ranking), serverId, tags);
+            var hostHourlySql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(
+                TopRankings.ApplyHostHourly(rollUpByHostObject ? TopQueriesByHostObjectHostHourlySql : byQuery ? TopQueriesByQueryHostHourlySql : TopQueriesHostHourlySql, ranking), keys, TopKeyFilter.Anchor.QueryRank), serverId, tags);
             var routedRows = await TryReadTopQueriesHostHourlyAsync(
-                postgres, hostMid, hostHourlySql, serverId, startUtc, endUtc, top, databases, minMaxDop, clock, cancellationToken);
+                postgres, hostMid, hostHourlySql, serverId, startUtc, endUtc, top, databases, minMaxDop, clock, keys, cancellationToken);
             if (routedRows is not null)
             {
                 return new TopQueriesReadResult(routedRows, RetentionTier.Raw, rawForced, RetentionNotice: retentionNotice, ReadsForcedRaw: readsForcedRaw) { ServedByHostHourly = true };
@@ -236,6 +237,7 @@ internal static partial class DarlingDataReader
         await using var command = postgres.CreateCommand(rawSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         BindTopQueriesParameters(command, serverId, startUtc, endUtc, top, databases, minMaxDop, candidates);
+        keys?.Bind(command);
         return await ReadTopQueryPageAsync(command, clock, cancellationToken);
         });
 
@@ -355,7 +357,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<(List<TopQueryRow> Rows, DateTime? FirstBucket)> GetTopQueriesByCpuHourlyAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc,
-        int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
+        int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.query_stats_io_hourly itself — one relation, no successor, no stitch — and
            selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
@@ -372,7 +374,7 @@ internal static partial class DarlingDataReader
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
             .Replace(CeilingPlaceholder, ceiling is null ? "" : CeilingClause(8), StringComparison.Ordinal);
-        sql = QueryTagReadJoin.Apply(sql, serverId, tags);
+        sql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(sql, keys, TopKeyFilter.Anchor.QueryRank), serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
             postgres, relation,
@@ -403,6 +405,7 @@ internal static partial class DarlingDataReader
                 AddTimestamp(command, ceiling.Value);
             }
 
+            keys?.Bind(command);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {

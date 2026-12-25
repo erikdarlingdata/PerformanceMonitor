@@ -18,6 +18,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Tests;
 using Xunit;
 
 namespace Darling.Tests;
@@ -119,6 +120,14 @@ public sealed class DroppedDatabaseTopQueriesLiveTests
         using (threeDocument)
         {
             Assert.Equal(new[] { "LiveDb", "OtherDb", "GoneDb" }, three.Select(q => q.GetProperty("database_name").GetString()!).ToArray());
+        }
+
+        /* #13236: a key in a dropped database is answered like any other. */
+        var keyed = Page(await TopRankingLiveTests.WebReadAsync(
+            dataSource, "get_top_queries_by_cpu", $"?server={serverName}&hours=168&by_query=true&keys=" + Uri.EscapeDataString("""[["GoneDb","0xQGone1"],["LiveDb","0xQLive1"]]""")), out var keyedDocument);
+        using (keyedDocument)
+        {
+            Assert.Equal(new[] { "GoneDb", "LiveDb" }, keyed.Select(q => q.GetProperty("database_name").GetString()!).Order(StringComparer.Ordinal).ToArray());
         }
 
         /* A named database is read as asked, and is not marked. */

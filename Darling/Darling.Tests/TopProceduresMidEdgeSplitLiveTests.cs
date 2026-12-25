@@ -85,20 +85,44 @@ public sealed class TopProceduresMidEdgeSplitLiveTests
         {
             await SeedAsync(connection, seedStart, end, ct);
 
-            foreach (var view in new[] { TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+            async Task RefreshAsync()
             {
-                await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-                refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, seedStart.AddHours(-1));
-                refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, end);
-                await refresh.ExecuteNonQueryAsync(ct);
+                foreach (var view in new[] { TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
+                {
+                    await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+                    refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, seedStart.AddHours(-1));
+                    refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, end);
+                    await refresh.ExecuteNonQueryAsync(ct);
+                }
             }
 
+            await RefreshAsync();
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             foreach (var window in Windows)
             {
                 var start = end.AddHours(-window.StartHoursBack).AddMinutes(window.StartMinute);
                 var windowEnd = end.AddHours(-window.EndHoursBack).AddMinutes(window.EndMinute);
                 await AssertWindowAsync(source, window, start, windowEnd, ct);
+            }
+
+            /* #13236: the web Compare grid's read of named procedures, one of them with no database, on the mid route and on raw alone. */
+            await RunAsync(connection, """
+                INSERT INTO collect.procedure_stats
+                    (collection_id, collection_time, server_id, server_name, schema_name, object_name, object_type, delta_execution_count,
+                     delta_worker_time, delta_elapsed_time, last_execution_time, sample_interval_seconds)
+                SELECT collection_id + 50000, collection_time, server_id, server_name, schema_name, object_name, object_type, delta_execution_count,
+                       delta_worker_time, delta_elapsed_time, last_execution_time, sample_interval_seconds
+                FROM collect.procedure_stats
+                WHERE object_name = 'usp_A'
+                """, ct);
+            await RefreshAsync();
+            var keyedEnd = end.AddHours(-2).AddMinutes(-20);
+            foreach (var (hours, byMid) in new[] { (24, true), (1, false) })
+            {
+                var routed = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(source, ServerId, keyedEnd.AddHours(-hours), keyedEnd, Top, DatabaseFilter.All, TopRanking.Cpu, ct);
+                Assert.Equal(byMid, routed.ServedByHourlyMid);
+                await WebTopCompareByQueryLiveTests.AssertKeyedAsync(
+                    scratch, "get_top_procedures_by_cpu", $"?server={ServerName}&hours={hours}&as_of={keyedEnd:yyyy-MM-ddTHH:mm:ssZ}", $"{hours} hours");
             }
 
             bodySucceeded = true;
