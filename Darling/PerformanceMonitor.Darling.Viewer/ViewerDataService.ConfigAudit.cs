@@ -63,7 +63,7 @@ public sealed partial class ViewerDataService
         return ConfigAudit.Build(factsByKey, totalMemoryMb == 0 ? providerMemoryMb ?? 0 : totalMemoryMb).Select(r => new ConfigAuditGridRow(r)).ToList();
     }
 
-    private static double AuditMemoryMb(IReadOnlyDictionary<string, Fact> factsByKey, int? engineEdition, long? physicalMemoryMb) =>
+    private static double AuditMemoryMb(Dictionary<string, Fact> factsByKey, int? engineEdition, long? physicalMemoryMb) =>
         ServerHardwareScope.AuditPhysicalMemoryMb(
             factsByKey.TryGetValue("MEMORY_TOTAL_PHYSICAL_MB", out var memFact) ? memFact.Value : 0, engineEdition, physicalMemoryMb);
 
