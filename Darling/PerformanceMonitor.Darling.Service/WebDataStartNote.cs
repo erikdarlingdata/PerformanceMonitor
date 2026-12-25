@@ -754,7 +754,7 @@ internal static class WebDataStartNote
             }
 
             if (range.OkRuns == 0 && range.LastOkUtc is null && end < DateTime.UtcNow.AddMinutes(-5)
-                && await FirstRunAfterAsync(postgres, collector, resolved.ServerId, resolved.ServerName, start, end, cancellationToken) is { } first)
+                && await FirstRowAfterAsync(postgres, collector, resolved.ServerId, end, cancellationToken) is { } first)
             {
                 return Explained(payload, DataStartsAt(first), "not_held", dataStart: first);
             }
@@ -785,17 +785,14 @@ internal static class WebDataStartNote
         }
     }
 
-    /// <summary>The collector's first good run or row when it comes after the range, else null.</summary>
-    private static async Task<DateTime?> FirstRunAfterAsync(
-        NpgsqlDataSource postgres, string collector, int serverId, string serverName, DateTime start, DateTime end, CancellationToken cancellationToken)
+    /// <summary>The panel's oldest row when it comes after the range and no good run or row does before, else null.</summary>
+    private static async Task<DateTime?> FirstRowAfterAsync(
+        NpgsqlDataSource postgres, string collector, int serverId, DateTime end, CancellationToken cancellationToken)
     {
         var source = DataWindowFloor.Source.ForSparseCollectorRuns(collector, DarlingRetention.EffectivePurgeRetentionDays(collector, 1));
-        return await DataWindowFloor.GetAsync(
-                postgres, [source], [serverName], start, DateTime.UtcNow, StorageCommandDeadlines.McpReadSeconds, goodRunsOnly: true, cancellationToken) is { } first
-            && first > end
-            && !await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, serverId, start, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
-                ? first
-                : null;
+        return await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, serverId, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            ? null
+            : await DataWindowFloor.OldestRowAsync(postgres, source, serverId, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
     }
 
     /// <summary>The answer with <paramref name="line"/> as its reason. A null <paramref name="state"/> is a range that was watched. Without
