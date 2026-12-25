@@ -37,7 +37,7 @@ public sealed class WebTopCompareByQueryLiveTests
         public double TotalMs => Executions * AvgDurationMs;
     }
 
-    private sealed record Page(Row[] Rows, bool Truncated, string Json);
+    private sealed record Page(Row[] Rows, bool Truncated, string Json, ILookup<(string Database, string Hash), string?> Texts);
 
     /// <summary>One web read through a fresh data source (coverage and availability are cached per source).</summary>
     private static async Task<Page> ReadAsync(
@@ -71,15 +71,18 @@ public sealed class WebTopCompareByQueryLiveTests
             rows.EnumerateArray().Select(r => new Row(
                 r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_hash").GetString() ?? "", r.GetProperty("execution_count").GetInt64(),
                 r.GetProperty(duration).ValueKind == JsonValueKind.Number ? r.GetProperty(duration).GetDouble() : 0)).ToArray(),
-            root.GetProperty("truncated").GetBoolean(), rows.GetRawText());
+            root.GetProperty("truncated").GetBoolean(), rows.GetRawText(),
+            rows.EnumerateArray().ToLookup(
+                r => (r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_hash").GetString() ?? ""),
+                r => r.TryGetProperty("query_text", out var text) ? text.GetString() : null));
     }
 
-    /// <summary>The whole plain list added up per query, heaviest first. A row with no duration adds no weight to the average.</summary>
+    /// <summary>The whole plain list added up per query.</summary>
     private static Row[] AddUp(Page plain) =>
         plain.Rows.GroupBy(r => (r.Database, r.Hash)).Select(g =>
         {
-            var weight = g.Where(r => r.AvgDurationMs > 0).Sum(r => r.Executions);
-            return new Row(g.Key.Database, g.Key.Hash, g.Sum(r => r.Executions), weight == 0 ? 0 : g.Sum(r => r.TotalMs) / weight);
+            var executions = g.Sum(r => r.Executions);
+            return new Row(g.Key.Database, g.Key.Hash, executions, executions == 0 ? 0 : g.Sum(r => r.TotalMs) / executions);
         }).ToArray();
 
     /// <summary>The same queries in the same order. The averages may differ by the rounding of the rows <see cref="AddUp"/> adds.</summary>
@@ -95,7 +98,8 @@ public sealed class WebTopCompareByQueryLiveTests
 
     /// <summary>
     /// 40 query ids in 15 pairs of database and hash, so a query has two or three plans with their own outcome and replica, one of them with no
-    /// averages at all. Every statement get_query_store_top can choose answers the top 4 queries with all their plans in them.
+    /// averages at all. Every statement get_query_store_top can choose answers the top 4 queries with all their plans in them, and names a
+    /// query whose newest id has no stored text by the text of another id.
     /// </summary>
     [Fact]
     public async Task QueryStore_CutsWholeQueries_WhicheverStatementAnswers()
@@ -123,6 +127,14 @@ public sealed class WebTopCompareByQueryLiveTests
                        avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id
                 FROM collect.query_store_interval_wide
                 """);
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+                SELECT server_id, database_name, query_id, 'SELECT ' || query_id, max(collection_time)
+                FROM collect.query_store_interval_wide AS w
+                WHERE database_name = 'db0'
+                OR    query_id < (SELECT max(o.query_id) FROM collect.query_store_interval_wide AS o WHERE o.database_name = w.database_name AND o.query_hash = w.query_hash)
+                GROUP BY server_id, database_name, query_id
+                """);
 
             async Task CheckAsync(string statement, int hours, DateTime end, params (string Name, string Value)[] more)
             {
@@ -146,6 +158,8 @@ public sealed class WebTopCompareByQueryLiveTests
                 var all = await ReadAsync(scratch, "get_query_store_top", "srv1", hours, end, whole.Length, byQuery: true, more);
                 Assert.Equal(whole.Length, all.Rows.Length);
                 Assert.False(all.Truncated, statement);
+                Assert.Contains(plain.Texts, g => g.Any(string.IsNullOrEmpty) && !g.All(string.IsNullOrEmpty));
+                Assert.All(plain.Texts.Where(g => !g.All(string.IsNullOrEmpty)), g => Assert.Contains(Assert.Single(all.Texts[g.Key]), g.Where(t => !string.IsNullOrEmpty(t))));
             }
 
             var end = QueryStoreTopDailyReadLiveTests.End;

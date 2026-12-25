@@ -216,21 +216,21 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>#13200: <see cref="QueryStoreTopRankedHead"/> with one row per database and query hash: every plan, outcome and replica row of
-    /// the query is summed before the ranking and the cut. A row without a figure adds no weight to that average. <c>query_id</c> is the
-    /// query's newest, whose text the tail shows.</summary>
+    /// the query is summed before the ranking and the cut.</summary>
     private const string QueryStoreTopRankedByQueryHead = $$"""
-        ranked AS (
+        by_query AS (
             SELECT
                 database_name,
                 MAX(query_id) AS query_id,
+                MIN(query_id) AS lowest_query_id,
                 CAST(NULL AS bigint) AS plan_id,
                 query_hash,
                 CAST(NULL AS text) AS execution_type_desc,
                 MAX(module_name) AS module_name,
                 CAST(NULL AS text) AS replica_role,
                 CAST(SUM(execution_count) AS bigint) AS total_executions,
-                {{QueryStoreWeightedAverage.RankByDuration}} / NULLIF(SUM(execution_count) FILTER (WHERE avg_duration_us IS NOT NULL), 0) / 1000.0 AS avg_duration_ms,
-                SUM(CAST(avg_cpu_time_us AS double precision) * execution_count) / NULLIF(SUM(execution_count) FILTER (WHERE avg_cpu_time_us IS NOT NULL), 0) / 1000.0 AS avg_cpu_time_ms,
+                {{QueryStoreWeightedAverage.DurationUs}} / 1000.0 AS avg_duration_ms,
+                {{QueryStoreWeightedAverage.CpuTimeUs}} / 1000.0 AS avg_cpu_time_ms,
                 {{QueryStoreWeightedAverage.LogicalReads}} AS avg_logical_reads,
                 {{QueryStoreWeightedAverage.LogicalWrites}} AS avg_logical_writes,
                 {{QueryStoreWeightedAverage.PhysicalReads}} AS avg_physical_reads,
@@ -245,6 +245,43 @@ internal static partial class DarlingDataReader
             GROUP BY database_name, query_hash
             ORDER BY {{QueryStoreWeightedAverage.RankByDuration}} DESC, database_name, query_hash
             LIMIT $8
+        ),
+
+        """ + QueryStoreTopByQueryTextIdSql;
+
+    /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
+    /// stored. The collector writes a new id's runtime rows before its text.</summary>
+    private const string QueryStoreTopByQueryTextIdSql = """
+        ranked AS (
+            SELECT
+                g.database_name,
+                CASE WHEN EXISTS
+                          (
+                              SELECT 1
+                              FROM query_store_text AS x
+                              WHERE x.server_id = $1
+                              AND   x.database_name = g.database_name
+                              AND   x.query_id = g.query_id
+                              AND   x.query_sql_text IS NOT NULL
+                          )
+                     THEN g.query_id
+                     ELSE g.lowest_query_id
+                END AS query_id,
+                g.plan_id,
+                g.query_hash,
+                g.execution_type_desc,
+                g.module_name,
+                g.replica_role,
+                g.total_executions,
+                g.avg_duration_ms,
+                g.avg_cpu_time_ms,
+                g.avg_logical_reads,
+                g.avg_logical_writes,
+                g.avg_physical_reads,
+                g.avg_rowcount,
+                g.last_execution_time,
+                g.query_plan_hash
+            FROM by_query AS g
         ),
 
         """;
@@ -504,18 +541,19 @@ internal static partial class DarlingDataReader
             ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_hash
             LIMIT $10
         ),
-        ranked AS (
+        by_query AS (
             SELECT
                 database_name,
                 MAX(query_id) AS query_id,
+                MIN(query_id) AS lowest_query_id,
                 CAST(NULL AS bigint) AS plan_id,
                 query_hash,
                 CAST(NULL AS text) AS execution_type_desc,
                 MAX(module_name) AS module_name,
                 CAST(NULL AS text) AS replica_role,
                 CAST(SUM(ec) AS bigint) AS total_executions,
-                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec) FILTER (WHERE duration_wsum IS NOT NULL), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec) FILTER (WHERE cpu_wsum IS NOT NULL), 0) / 1000.0 AS avg_cpu_time_ms,
+                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
+                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
                 CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
                 CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
@@ -536,7 +574,7 @@ internal static partial class DarlingDataReader
             GROUP BY database_name, query_hash
         ),
 
-        """;
+        """ + QueryStoreTopByQueryTextIdSql;
 
     /// <summary>#13200: a finished top statement (raw, interval table, daily, hourly edges or start hours) with its rank step grouped by
     /// database and query hash. The arms that read the rows and the tail stay as they are. Call it before the tag and self-statement edits,

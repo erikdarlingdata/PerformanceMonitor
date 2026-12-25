@@ -288,10 +288,10 @@ internal static partial class DarlingDataReader
                 COALESCE(l.query_text, d.query_text) AS query_text
             FROM
             (
-                SELECT DISTINCT ON (q.database_name, q.query_hash, q.host_object_name)
+                SELECT DISTINCT ON (q.database_name, q.query_hash, o.host_object_name)
                     q.database_name,
                     q.query_hash,
-                    q.host_object_name,
+                    o.host_object_name,
                     q.query_text,
                     q.query_text_digest
                 FROM query_stats AS q
@@ -299,13 +299,13 @@ internal static partial class DarlingDataReader
                     ON  COALESCE(q.query_hash, '') = COALESCE(o.query_hash, '')
                     AND q.database_name IS NOT DISTINCT FROM o.database_name
                     AND q.query_hash IS NOT DISTINCT FROM o.query_hash
-                    AND q.host_object_name IS NOT DISTINCT FROM o.host_object_name
+                    {(byQuery ? "" : "AND q.host_object_name IS NOT DISTINCT FROM o.host_object_name")}
                 WHERE q.server_id = $1
                 AND   q.collection_time > $2
                 AND   q.collection_time <= $3
                 AND   EXISTS (SELECT 1 FROM orphans)
                 AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
-                ORDER BY q.database_name, q.query_hash, q.host_object_name, q.collection_time DESC, q.collection_id DESC
+                ORDER BY q.database_name, q.query_hash, o.host_object_name, q.collection_time DESC, q.collection_id DESC
             ) AS l
             LEFT JOIN query_text_dim AS d ON d.digest = l.query_text_digest
         ),
