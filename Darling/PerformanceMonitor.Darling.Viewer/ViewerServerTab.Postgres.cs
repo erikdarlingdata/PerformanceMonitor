@@ -394,7 +394,11 @@ public partial class ViewerServerTab
         var rows = rowsTask.Result;
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL CPU grid build", () => PgCpuGrid.ItemsSource = rows);
+        ClientStep(timer, "PostgreSQL CPU grid build", () =>
+        {
+            PgCpuMemoryColumn.Visibility = rows.Any(r => r.MemoryPercent is not null) ? Visibility.Visible : Visibility.Collapsed;
+            PgCpuGrid.ItemsSource = rows;
+        });
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
@@ -966,8 +970,17 @@ public partial class ViewerServerTab
                 "This is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its storage, I/O and connection "
                 + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
+    /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
+    internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No events: this server's Azure resource id is not set.",
+                "This is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its restarts and changes are not read "
+                + "from the Azure Activity Log. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
+
     /// <summary>
-    /// AWS control-plane events for an Aurora or RDS instance and the newest CloudWatch metrics (#12056). The collectors
+    /// AWS control-plane events for an Aurora or RDS instance, or the Azure Activity Log of an Azure server, and the newest CloudWatch metrics (#12056). The collectors
     /// have separate gates, and the metrics show low local storage even when there are no events.
     /// </summary>
     private async Task LoadPgInstanceEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
@@ -984,12 +997,15 @@ public partial class ViewerServerTab
 
             var (eventsShort, eventsFull) = PgRangeNote(await PgWatchedAsync("pg_instance_events", page.Rows.Count, startUtc, endUtc, timer),
                 "No control-plane event was stored in this window.",
-                "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
+                _server.IsAzurePostgres
+                    ? "No control-plane event was stored in this window. The Azure Activity Log recorded none, or the collector has not read the window yet. "
+                      + "It holds actions on the server, not a restart by the platform or a crash. It needs the Monitoring Reader role."
+                    : "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
-            ShowNote(PgInstanceEventsNote, PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
+            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time AWS stamped on the event.");
+                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : "AWS")} stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))

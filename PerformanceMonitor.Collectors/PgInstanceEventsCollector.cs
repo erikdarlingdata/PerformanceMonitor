@@ -14,10 +14,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Control-plane events of an Aurora or RDS PostgreSQL instance: failover, restart, parameter change, maintenance, low storage
+/// Control-plane events of an Aurora, RDS or Azure flexible PostgreSQL server: failover, restart, parameter change, maintenance, low storage
 /// (#12056). Twins: a SQL Server target's service starts and Availability Group failovers.
 /// <para>There is no SQL, as a connection cannot see a failover or restart: the source is RDS <c>DescribeEvents</c>, under the
-/// log and Performance Insights readers' role. The worker dispatches to
+/// log and Performance Insights readers' role, or the Azure Activity Log. The worker dispatches to
 /// <c>DarlingCollectorRunner.IngestPgInstanceEventsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.
 /// They satisfy the interface and let <see cref="PgSchemaGenerator"/> emit the table.</para>
 /// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there and the read reports not collected,
@@ -31,12 +31,12 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
     {
     }
 
-    /// <param name="EventTime">The time AWS stamped the event, UTC.</param>
-    /// <param name="SourceType">The AWS source type, <c>db-instance</c> or <c>db-cluster</c>.</param>
+    /// <param name="EventTime">The time the cloud provider stamped the event, UTC.</param>
+    /// <param name="SourceType">The source type, <c>db-instance</c> or <c>db-cluster</c> on AWS and <c>flexible-server</c> on Azure.</param>
     /// <param name="SourceId">The instance or cluster identifier the event belongs to.</param>
     /// <param name="EventKind">failover, restart, parameter_change, maintenance, low_storage or other.</param>
-    /// <param name="Categories">AWS's own category names, comma separated.</param>
-    /// <param name="Message">AWS's event text.</param>
+    /// <param name="Categories">AWS's own category names, comma separated, or the Azure operation.</param>
+    /// <param name="Message">AWS's event text, or this service's own sentence for an Azure operation.</param>
     public readonly record struct Row(
         System.DateTime EventTime,
         string SourceType,
@@ -61,9 +61,10 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
 
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Aurora and RDS PostgreSQL. <c>IsAurora</c> is probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host
+    /// <summary>Aurora and RDS PostgreSQL, and an Azure flexible server with a resource id. <c>IsAurora</c> is probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host
     /// for a PostgreSQL target (<c>DarlingServerConnector</c>), so a stock PostgreSQL server is neither.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
@@ -79,7 +80,7 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
         throw new System.NotSupportedException(
-            $"{Name} has no SQL route. It is always dispatched through the RDS control-plane reader "
+            $"{Name} has no SQL route. It is always dispatched through the cloud control-plane readers "
             + "(DarlingCollectorRunner.IngestPgInstanceEventsAsync). This method exists only to satisfy "
             + "ICollectorDefinition<TRow> and PgSchemaGenerator's DDL generation.");
 

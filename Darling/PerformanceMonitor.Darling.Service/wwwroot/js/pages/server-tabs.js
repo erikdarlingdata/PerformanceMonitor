@@ -1292,6 +1292,7 @@ export const POSTGRES_TABS = [
           emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role.",
           /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
+          hideEmptySeries: true,
           atTime: false,
         }
       ),
@@ -1706,7 +1707,7 @@ export const POSTGRES_TABS = [
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ), server, ctx),
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
-         maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
+         maintenance, low storage), or the Azure Activity Log, the events no database connection can see. A stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
       /* #13135: an empty panel's note says why it is empty (not watched, purged, refused, or AWS reported none), so its own line claims none of these. */
       /* One read, two panels: the events, then the CloudWatch signals the same read carries (the newest datapoint of each metric,
@@ -1717,7 +1718,7 @@ export const POSTGRES_TABS = [
         {
           title: "Instance Events",
           emptyLine: true,
-          subtitle: "newest 50, from AWS",
+          subtitle: "newest 50, from AWS or Azure",
           viz: "table",
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
@@ -1748,7 +1749,7 @@ export const POSTGRES_TABS = [
           emptyText: "No cluster snapshot to show in this window.",
           ownCollector: true,
           noteKey: "cluster_note",
-          statusKey: "events_status",
+          statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
         {
@@ -1760,7 +1761,7 @@ export const POSTGRES_TABS = [
           emptyText: "No pending maintenance to show in this window.",
           ownCollector: true,
           noteKey: "pending_note",
-          statusKey: "events_status",
+          statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
       ]),

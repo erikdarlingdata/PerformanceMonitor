@@ -915,6 +915,7 @@ export const READ_FIELDS = {
         { key: "cpu_percent", label: "CPU %", format: "num1" },
         { key: "peak_cpu_percent", label: "Peak CPU %", format: "num1" },
         { key: "acu_utilization_percent", label: "ACU %", format: "num1" },
+        { key: "memory_percent", label: "Memory %", format: "num1" },
       ],
     },
     line: {
@@ -926,6 +927,7 @@ export const READ_FIELDS = {
       series: [
         { key: "cpu_percent", label: "CPU %" },
         { key: "acu_utilization_percent", label: "ACU %" },
+        { key: "memory_percent", label: "Memory %" },
       ],
     },
   },

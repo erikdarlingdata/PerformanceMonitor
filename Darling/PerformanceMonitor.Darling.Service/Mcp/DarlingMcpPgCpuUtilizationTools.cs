@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -31,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgCpuUtilizationTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_cpu_utilization"), Description("Gets instance-level CPU for a PostgreSQL target, bucketed (bucket_minutes) to as_of, from AWS Performance Insights (Aurora and Amazon RDS; self-hosted is not_collected) or Azure Monitor (Azure flexible server, by resource id). cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling - on Serverless v2 that moves, so 100% is often a scale-up, not saturation. acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure; null ACU means no sample, never headroom. Host-memory bytes are null when unmeasured; memory_samples_in_bucket is the count. <<GUIDE>> Gets instance-level CPU utilization over time for a PostgreSQL/Aurora target, from AWS Performance Insights, bucketed to a point budget the same way get_cpu_utilization is (the TrendBuckets contract) rather than one row per raw 1-minute sample. hours_back reaches 720 (30 days). Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it. An Azure flexible server is read from Azure Monitor by its stored Azure resource id (cpu_percent there is a share of fixed compute and is the saturation figure, acu_utilization_percent is null); with no resource id stored this answers precondition and names the setting. cpu_percent is os.cpuUtilization.total.avg, which is percent of the capacity CURRENTLY ALLOCATED: on Aurora Serverless v2 that allocation moves, so 100% is routinely a scale-up rather than saturation. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the CONFIGURED ACU ceiling and is the saturation figure - band and alert on that one. Both are reported per bucket as the AVERAGE of the bucket's samples, with peak_cpu_percent/peak_acu_utilization_percent holding the single busiest sample, so a saturation minute is never averaged away by a wide bucket; a null ACU figure means no capacity sample in that bucket, never headroom. The same row also carries the HOST'S MEMORY from Performance Insights' os.memory.* counters, in bytes: memory_total_bytes, memory_cached_bytes, memory_buffers_bytes and configured_memory_bytes are the bucket's average; memory_free_bytes and memory_active_bytes are its WORST sample (minimum free, maximum active) rather than an average, so a brief pressure spike survives a wide bucket - the figures the PG_HOST_MEMORY_PRESSURE and CONFIG_PG_MEMORY_OVERCOMMIT facts are measured against (get_analysis_facts source=pg_memory). Every memory figure is null on a row written before memory was collected or an endpoint without os.memory.*, and null means not measured, never zero memory; memory_samples_in_bucket says how many samples carried it." + McpHelpers.UtcSampleTimeDescription)]
+    [McpServerTool(Name = "get_pg_cpu_utilization"), Description("Gets instance-level CPU for a PostgreSQL target, bucketed (bucket_minutes) to as_of, from AWS Performance Insights (Aurora and Amazon RDS; self-hosted is not_collected) or Azure Monitor (Azure flexible server, by resource id). cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling - on Serverless v2 that moves, so 100% is often a scale-up, not saturation. acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure; null ACU means no sample, never headroom. Host-memory bytes are null when unmeasured; memory_samples_in_bucket is the count. <<GUIDE>> Gets instance-level CPU utilization over time for a PostgreSQL/Aurora target, from AWS Performance Insights, bucketed to a point budget the same way get_cpu_utilization is (the TrendBuckets contract) rather than one row per raw 1-minute sample. hours_back reaches 720 (30 days). Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it. An Azure flexible server is read from Azure Monitor by its stored Azure resource id (cpu_percent there is a share of fixed compute and is the saturation figure, acu_utilization_percent is null); with no resource id stored this answers precondition and names the setting. memory_percent is the bucket's highest percent of memory in use, on an Azure server only, where the memory byte columns are null. On Aurora and RDS cpu_percent is os.cpuUtilization.total.avg, which is percent of the capacity CURRENTLY ALLOCATED: on Aurora Serverless v2 that allocation moves, so 100% is routinely a scale-up rather than saturation. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the CONFIGURED ACU ceiling and is the saturation figure - band and alert on that one. Both are reported per bucket as the AVERAGE of the bucket's samples, with peak_cpu_percent/peak_acu_utilization_percent holding the single busiest sample, so a saturation minute is never averaged away by a wide bucket; a null ACU figure means no capacity sample in that bucket, never headroom. The same row also carries the HOST'S MEMORY from Performance Insights' os.memory.* counters, in bytes: memory_total_bytes, memory_cached_bytes, memory_buffers_bytes and configured_memory_bytes are the bucket's average; memory_free_bytes and memory_active_bytes are its WORST sample (minimum free, maximum active) rather than an average, so a brief pressure spike survives a wide bucket - the figures the PG_HOST_MEMORY_PRESSURE and CONFIG_PG_MEMORY_OVERCOMMIT facts are measured against (get_analysis_facts source=pg_memory). Every memory figure is null on a row written before memory was collected or an endpoint without os.memory.*, and null means not measured, never zero memory; memory_samples_in_bucket says how many samples carried it." + McpHelpers.UtcSampleTimeDescription)]
     public static Task<string> GetPgCpuUtilization(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -105,6 +106,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     emptyNotice.AsHints()), cancellationToken, windowEnd.AddHours(-hours_back));
             }
 
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, resolved.ServerId, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_cpu_utilization", resolved.ServerName, windowEnd.AddHours(-hours_back), windowEnd, emptyAnswer: false, logger, cancellationToken);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
@@ -119,7 +121,12 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                 bucket = TrendBuckets.Word(bucketMinutes),
                 bucket_minutes = bucketMinutes,
                 aggregate_note = TrendBuckets.LevelNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
-                note = "cpu_percent is os.cpuUtilization.total.avg from AWS Performance Insights - percent "
+                note = MonitoredEngineKind.IsAzurePostgres(engineKind)
+                     ? "cpu_percent and memory_percent come from Azure Monitor. cpu_percent is a share of the "
+                     + "server's fixed compute size and is the saturation figure. memory_percent is the share of "
+                     + "memory in use, the bucket's highest sample. Azure Monitor reports no memory in bytes and "
+                     + "an Azure server has no ACU, so those columns are always null here."
+                     : "cpu_percent is os.cpuUtilization.total.avg from AWS Performance Insights - percent "
                      + "of the capacity CURRENTLY ALLOCATED, not of a fixed ceiling. On Aurora Serverless "
                      + "v2 the allocation is re-sized continuously, so a 1-vCPU instance reads 100% "
                      + "whenever one core is busy for a minute, which is the routine trigger for scaling "
@@ -149,6 +156,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     memory_active_bytes = p.Memory?.ActiveBytes,
                     configured_memory_bytes = p.Memory?.ConfiguredBytes,
                     memory_samples_in_bucket = p.MemorySamples,
+                    memory_percent = p.MemoryPercent is { } memoryPercent ? Math.Round(memoryPercent, 1) : (double?)null,
                 }),
             }, McpHelpers.JsonOptions), notice);
         }

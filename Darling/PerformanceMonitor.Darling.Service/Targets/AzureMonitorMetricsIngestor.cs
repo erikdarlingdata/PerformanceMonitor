@@ -78,7 +78,7 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var id = AzureResourceSettings.Normalize(resourceId)!;
-        var sourceId = id[(id.LastIndexOf('/') + 1)..];
+        var sourceId = id[(id.LastIndexOf('/') + 1)..].ToLowerInvariant();
         var now = UtcNow();
         var from = now - ReadWindow;
         var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);

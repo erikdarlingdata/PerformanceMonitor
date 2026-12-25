@@ -68,7 +68,8 @@ internal static class DarlingPgRdsOnlyStatus
     /// null for every other target (a stored id makes the read an ordinary empty or unavailable one). A failed read makes no claim.
     /// </summary>
     internal static async Task<string?> AzureResourceIdMissingAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken,
+        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Azure Monitor")
     {
         try
         {
@@ -87,7 +88,7 @@ internal static class DarlingPgRdsOnlyStatus
                 return null;
             }
 
-            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its CPU, memory, storage, I/O and connection figures are not read from Azure Monitor. "
+            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its {lacking}. "
                 + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collectors read them from the next run. "
                 + "Nothing else is missing: the engine does support this read.";
         }

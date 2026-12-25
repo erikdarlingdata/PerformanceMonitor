@@ -537,6 +537,13 @@ public static class PgCapacityForecast
             return Nothing(PgCapacityReasons.Stale, $"The newest max_connections setting is older than {RecentSampleDays} days.") with { LimitAtUtc = settings.AtUtc };
         }
 
+        /* The read stops at the last UTC midnight, so a server added today has samples and no row here. */
+        if (data.Connections.Rows.Count == 0)
+        {
+            return Nothing(PgCapacityReasons.TooLittleHistory,
+                $"No full UTC day of connection samples in the last {DarlingPgCapacityForecastReader.ConnectionDays} days. A day counts once it is over.") with { LimitAtUtc = limitAt };
+        }
+
         /* reserved_connections is PostgreSQL 16 and later, where 0 is its default. */
         _ = long.TryParse(settings.Reserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reserved);
         return Project(Name, "connections", WeeklyPeaks(data.Connections.Rows), max - superuser - reserved, ConnectionWindows, FlatConnectionsPerDay, asOfUtc)

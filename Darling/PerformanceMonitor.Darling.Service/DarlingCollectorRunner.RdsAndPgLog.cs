@@ -891,19 +891,39 @@ LIMIT 1";
             outcome.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }
 
+    private Targets.AzureActivityLogIngestor? _azureEvents;
+
+    internal Targets.AzureActivityLogIngestor PublishedAzureEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureEvents, () => new Targets.AzureActivityLogIngestor(
+            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
+
     /// <summary>
-    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only
-    /// route, since a failover or restart is not visible from a database connection. The collector's own gate
+    /// The control-plane events of an Aurora or RDS PostgreSQL target from RDS <c>DescribeEvents</c> (#12056), or of an Azure
+    /// flexible server with a resource id from the Azure Activity Log. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
     /// (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
-        var ingestor = PublishedRdsEventsIngestor();
-
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var started = Stopwatch.GetTimestamp();
+
+        if (server.Target.IsAzurePostgres)
+        {
+            var azure = await PublishedAzureEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.Config.AzureResourceId, cancellationToken);
+            var (azureSqlMs, azureStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+            var azureNote = azure.Rows == 0 ? "no new Azure Activity Log event this cycle" : null;
+
+            return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
+                azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        var ingestor = PublishedRdsEventsIngestor();
 
         var outcome = await ingestor.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);

@@ -437,7 +437,7 @@ internal static partial class AlertNotebookEndpoint
            through their context (#8323's pattern): a PostgreSQL target gets the PostgreSQL cells and no SQL Server read, an
            engine that cannot be resolved gets both. Only these metrics pay the registry read; a SQL Server target's cells
            are exactly what they were.
-           #8555: the CPU Resolved notebook does the same, so a SQL Server target has no Instance CPU (Performance Insights) cell
+           #8555: the CPU Resolved notebook does the same, so a SQL Server target has no Instance CPU cell
            and a PostgreSQL target has no SQL Server CPU read. */
         var resolvedFiring = trimmedMetric is null ? null : ResolvedMetricOf(trimmedMetric);
         var enginePickedMetric = EnginePickedResolutionMetric(resolvedFiring);

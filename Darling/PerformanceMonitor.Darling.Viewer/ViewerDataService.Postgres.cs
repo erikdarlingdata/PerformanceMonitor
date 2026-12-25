@@ -550,6 +550,8 @@ LIMIT 1";
         /// <summary>The UTC instant <see cref="Time"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime SampleTimeUtc { get; init; }
         public required double CpuPercent { get; init; }
+        /// <summary>Percent of memory in use, from Azure Monitor. Null on Aurora and RDS.</summary>
+        public double? MemoryPercent { get; init; }
     }
 
     public async Task<List<PgCpuUtilizationRow>> GetPgCpuUtilizationHistoryAsync(
@@ -565,6 +567,7 @@ LIMIT 1";
                 Time = ViewerTimeHelper.FormatForDisplay(s.SampleTimeUtc, "yyyy-MM-dd HH:mm"),
                 SampleTimeUtc = s.SampleTimeUtc,
                 CpuPercent = s.CpuPercent,
+                MemoryPercent = s.MemoryPercent,
             })
             .ToList();
     }

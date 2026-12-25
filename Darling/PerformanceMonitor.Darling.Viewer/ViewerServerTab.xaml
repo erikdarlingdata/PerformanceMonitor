@@ -5134,6 +5134,7 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="160" SortMemberPath="SampleTimeUtc"/>
                         <DataGridTextColumn Header="CPU %" Binding="{Binding CpuPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn x:Name="PgCpuMemoryColumn" Header="Memory %" Binding="{Binding MemoryPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110" Visibility="Collapsed"/>
                     </DataGrid.Columns>
                 </DataGrid>
 

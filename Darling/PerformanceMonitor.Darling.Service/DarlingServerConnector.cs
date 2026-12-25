@@ -832,7 +832,8 @@ FROM pg_catalog.pg_control_system() AS s";
                 QueryStoreReplicaError: replicaError,
                 QueryStoreReplicaErrorKind: replicaErrorKind,
                 QueryStoreReplicaIgnoredOnAzureSqlDb: replicaIgnored,
-                MissingGrantsNote: missingGrants);
+                MissingGrantsNote: missingGrants,
+                GateTarget: runtime.Target);
         }
         catch (OperationCanceledException)
         {
@@ -1250,13 +1251,16 @@ public sealed record ConnectionProbeResult(
     string? ErrorKind = null,
     string? QueryStoreReplicaErrorKind = null,
     /* #12297: Azure Database for PostgreSQL, probed at connect, so test_connect and the registry stamp the same engine kind. Trailing and defaulted, like the fields above. */
-    bool IsAzurePostgres = false)
+    bool IsAzurePostgres = false,
+    /* The target the connect built. It holds the settings some collectors need besides the engine (an Azure resource id, PgBouncer and Patroni
+       addresses, an RDS endpoint). Null for a failure and for a result built without one. Never write it to an answer: it names addresses. */
+    CollectorTargetInfo? GateTarget = null)
 {
     /// <summary>
-    /// Rebuilds the gate's view of this target from the fields <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
-    /// reads, so a count derived from it is exact.
+    /// The gate's view of this target, so a count derived from <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
+    /// is exact. A result with no <see cref="GateTarget"/> is rebuilt from its own fields.
     /// </summary>
-    public CollectorTargetInfo ToTargetInfo() => new()
+    public CollectorTargetInfo ToTargetInfo() => GateTarget ?? new()
     {
         Engine = Engine,
         IsAzureSqlDb = IsAzureSqlDb,
