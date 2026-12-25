@@ -113,6 +113,14 @@
             </StackPanel>
             <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
 
+            <!-- #13213: the Google resource name of a Cloud SQL or AlloyDB instance. Clearing the box on an edit clears the stored name. -->
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                <TextBlock Text="Google resource:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBox x:Name="GoogleResourceNameBox" Width="360" AutomationProperties.Name="Google resource name"
+                         ToolTip="Optional. The Google resource name of the instance. Cloud SQL: projects/{project}/instances/{instance}. AlloyDB: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. The service reads Google Cloud Monitoring only if the project is listed in googleCloud.allowedProjects in darling.json, or a server in darling.json names it. Blank means none."/>
+            </StackPanel>
+            <TextBlock x:Name="GoogleResourceNameNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
+
             <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                 <TextBlock Text="Patroni addresses:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="PatroniUrlsBox" Width="360"
