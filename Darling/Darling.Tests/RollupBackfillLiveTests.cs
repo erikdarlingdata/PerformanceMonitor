@@ -524,10 +524,7 @@ public sealed class RollupBackfillLiveTests
 
         var probe = await RollupBackfill.ProbeAsync(connection, view, "query_stats", "collection_time", ct);
 
-        /* Both counts in ONE statement, and compared as a RATIO rather than against a separately-timed read:
-           the aggregate's refresh policy is live and materializes more buckets between any two round trips,
-           which made an equality assertion flake (56 vs 76 on the first run). The ratio is what carries the
-           meaning anyway — a bucket count must be far smaller than a row count. */
+        /* The ratio carries the meaning: a bucket count must be far smaller than a row count. */
         await using var counts = new NpgsqlCommand(
             $"SELECT count(*), count(DISTINCT bucket) FROM collect.{view}", connection);
         await using var reader = await counts.ExecuteReaderAsync(ct);
@@ -943,9 +940,6 @@ WHERE NOT EXISTS (SELECT 1 FROM collect.{view} AS h WHERE h.bucket = src.b)",
 
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
         Assert.True(await RawArmedAsync(connection, "query_stats", ct));
-
-        /* Stand the scheduler down before this scratch database is force-dropped underneath it. */
-        await UnscheduleAllJobsAsync(connection, ct);
     }
 
     /// <summary>

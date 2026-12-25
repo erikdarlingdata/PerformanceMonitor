@@ -553,13 +553,16 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         var logger = new ListLogger();
         var now = Now;
 
+        /* Each blocked step waits 1 s for its lock. The steps that must succeed keep the product's wait. */
         /* Arm: a reader holding the legacy table blocks the ACCESS EXCLUSIVE ADD CONSTRAINT through every retry. */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Legacy} IN ACCESS SHARE MODE", ct);
             var armed = await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, now, logger, TimeSpan.FromMilliseconds(100), ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, armed.Outcome);
             Assert.False((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckPresent);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -568,10 +571,12 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         /* Validate: SHARE UPDATE EXCLUSIVE conflicts with itself (an autovacuum, a concurrent index build). */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Legacy} IN SHARE UPDATE EXCLUSIVE MODE", ct);
             var validated = await QueryStoreIntervalPartitions.ValidateAsync(connection, Wide, now, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, validated.Outcome);
             Assert.False((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckValid);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -580,12 +585,14 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         /* Promote: a reader of the parent blocks the ACCESS EXCLUSIVE LOCK; the transaction rolls back untouched. */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Parent} IN ACCESS SHARE MODE", ct);
             var promoted = await QueryStoreIntervalPartitions.PromoteAsync(connection, Wide, now, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, promoted.Outcome);
             var state = await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct);
             Assert.True(state.LegacyUnbounded);
             Assert.False(state.DefaultExists);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -595,10 +602,12 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         var expiredNow = now.AddDays(40);
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Parent} IN ACCESS SHARE MODE", ct);
             var dropped = await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Wide, expiredNow, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, dropped.Outcome);
             Assert.Contains(Wide.Legacy, (await PartitionsAsync(connection, Wide, ct)).Select(p => p.Name));
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 

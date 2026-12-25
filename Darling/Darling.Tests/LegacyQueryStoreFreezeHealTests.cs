@@ -52,7 +52,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[1].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
                 var moved = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(chunks[1].Start, moved.AnalyzeFrom);
                 Assert.Null(moved.HealedDay);

@@ -57,6 +57,9 @@ public static class QueryStoreIntervalPartitions
     /// <summary>The lock wait of every DDL step, in seconds.</summary>
     public const int LockTimeoutSeconds = 5;
 
+    /// <summary>Test seam: a shorter lock wait, in seconds, for the calling async flow only.</summary>
+    internal static readonly System.Threading.AsyncLocal<int?> LockTimeoutSecondsForTests = new();
+
     /// <summary>How many times an arm that hit a lock timeout is retried, and how far apart.</summary>
     public const int ArmRetries = 3;
 
@@ -538,7 +541,7 @@ SELECT COALESCE
     /* ANALYZE of the parent; ONLY (PostgreSQL 18+) leaves the partitions to autovacuum. */
     internal static string AnalyzeSql(IntervalTable table, bool only) => only ? $"ANALYZE ONLY {table.Parent};" : $"ANALYZE {table.Parent};";
 
-    private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSeconds}s';";
+    private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSecondsForTests.Value ?? LockTimeoutSeconds}s';";
 
     internal static string AddCheckSql(IntervalTable table, DateTime s) =>
         $"ALTER TABLE {table.Legacy} ADD CONSTRAINT {table.CheckName} CHECK ({table.KeyColumn} < '{table.Bound(s)}'::{table.KeyType}) NOT VALID;";

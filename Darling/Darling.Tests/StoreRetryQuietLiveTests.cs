@@ -33,7 +33,7 @@ namespace Darling.Tests;
 /// #11607: a plain <c>docker compose restart</c> starts the service and the store together, so the service can try the store before it
 /// accepts connections. The first few failed attempts must say so at Information with no exception (no stack trace), so a restart that
 /// recovers on the next attempt logs no Warning. A store that stays down past them still gets the Warning with the exception.
-/// These tests run the worker's real collection loop against a store address that refuses connections.
+/// These tests run the worker's real collection loop against a store that refuses its connections or closes them.
 /// </summary>
 [Collection("darling-config-env")]
 public sealed class StoreRetryQuietLiveTests
@@ -95,17 +95,17 @@ public sealed class StoreRetryQuietLiveTests
         var connectionString = new NpgsqlConnectionStringBuilder
         {
             Host = "127.0.0.1",
-            Port = FreeTcpPort(),
+            Port = FastFailingStore.Port,
             Database = "store_down",
             Username = "darling",
             Password = "unused",
         }.ConnectionString;
 
-        /* The fourth attempt is about fifteen seconds in, three retry delays after the first. */
         await RunLoopAsync(connectionString, logger, RetryLine, ct, stopAt: e => e.Level >= LogLevel.Warning && e.Message.Contains(RetryLine, StringComparison.Ordinal));
 
         var retries = logger.Entries.Where(e => e.Message.Contains(RetryLine, StringComparison.Ordinal)).ToList();
-        Assert.Equal(DarlingWorker.StoreRetryQuietAttempts + 1, retries.Count);
+        /* The loop can start one more attempt before the poll that watches the log stops it. */
+        Assert.True(retries.Count > DarlingWorker.StoreRetryQuietAttempts, $"only {retries.Count} failed attempts were logged");
         foreach (var quiet in retries.Take(DarlingWorker.StoreRetryQuietAttempts))
         {
             Assert.Equal(LogLevel.Information, quiet.Level);
@@ -139,7 +139,10 @@ public sealed class StoreRetryQuietLiveTests
 
             var worker = new DarlingWorker(
                 logger, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
-                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator());
+                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
+            {
+                StoreRetryDelayForTests = TimeSpan.FromMilliseconds(100),
+            };
             var loop = typeof(DarlingWorker).GetMethod("RunCollectionLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);

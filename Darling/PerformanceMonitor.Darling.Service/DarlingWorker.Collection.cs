@@ -45,6 +45,9 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal const int StoreRetryQuietAttempts = 3;
 
+    /// <summary>Test seam: a shorter wait after a failed store attempt than <see cref="StartupFailureTriage.RetryDelay"/>.</summary>
+    internal TimeSpan? StoreRetryDelayForTests { get; set; }
+
     /// <summary>
     /// Everything after the optional managed-Postgres bootstrap. Split from <see cref="ExecuteAsync"/> so the
     /// bootstrap's finally can stop the bundled server after this method's data source is disposed.
@@ -226,7 +229,10 @@ public sealed partial class DarlingWorker
                 /* #9794: startIsRetrying, because the line above already says the store cannot be reached: the row is written by the flush
                    after a later attempt or by the one that follows "Postgres store ready". */
                 await startRecorder.FlushAsync(postgres, _logger, stoppingToken, startIsRetrying: true);
-                await Task.Delay(StartupFailureTriage.RetryDelay, stoppingToken);
+                if (StoreRetryDelayForTests is { } shortDelay)
+                    await Task.Delay(shortDelay, stoppingToken);
+                else
+                    await Task.Delay(StartupFailureTriage.RetryDelay, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 && StartupFailureTriage.IsRetryable(ex))
