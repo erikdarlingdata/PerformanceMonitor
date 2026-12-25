@@ -20,17 +20,17 @@ public sealed partial class PgTargetRelationshipGraph
     private partial void BuildHostMemoryEdges()
     {
         /* The measured shortage leads to the arithmetic that predicted it. The predicate reads the sum's verdict
-           (BaseSeverity > 0: the configured worst case exceeds this host), never a ratio of its own; the bar is
+           (BaseSeverity > 0: the graded worst case exceeds this host), never a ratio of its own; the bar is
            PgTargetScorer.Memory.cs's with its lineage. When the sum fits the box, the pressure roots alone and its
-           advice says the memory is going to something the configuration did not budget. */
+           advice says the memory is going to something that sum did not budget. */
         AddEdge(PgTargetFactKeys.HostMemoryPressure, PgTargetFactKeys.ConfigMemoryOvercommit, HostMemoryCategory,
-            "The configured memory worst case exceeds this host: the arithmetic predicted the shortage the OS is reporting",
+            "The worst-case memory exceeds this host: the arithmetic predicted the shortage the OS is reporting",
             facts => facts.TryGetValue(PgTargetFactKeys.ConfigMemoryOvercommit, out var sum) && sum.BaseSeverity > 0);
 
         /* Lane 2's knob is one term of the sum. Both are 0.4 advisories on a quiet server; joined, the knob's card carries
            the composition as its leaf rather than two sizing cards standing beside each other. */
         AddEdge(PgTargetFactKeys.ConfigSharedBuffers, PgTargetFactKeys.ConfigMemoryOvercommit, HostMemoryCategory,
-            "shared_buffers is one term of a configured worst case that exceeds this host's memory",
+            "shared_buffers is one term of a worst-case memory sum that exceeds this host's memory",
             facts => facts.TryGetValue(PgTargetFactKeys.ConfigMemoryOvercommit, out var sum) && sum.BaseSeverity > 0);
     }
 

@@ -80,6 +80,9 @@ public sealed class PgSharedBuffersManagedByServiceTests
         Assert.Contains("128 MB", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("capacity", advice.Remediation, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("get_pg_cpu_utilization", advice.Remediation, StringComparison.Ordinal);
+        /* #13183: a provisioned instance can hold a fixed value, so the card does not say that the service always sets it. */
+        Assert.Contains("fixed value", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("the service sets it", advice.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]

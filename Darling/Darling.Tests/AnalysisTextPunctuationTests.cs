@@ -148,7 +148,7 @@ public sealed class AnalysisTextPunctuationTests
         Assert.True(fact.Severity > 0, "the default shared_buffers is a convention finding, so the row joins the headline to the remedy");
 
         var advice = FactAdvice.Compose(fact.Key, Lookup(fact));
-        var row = PgConfigAuditText.Compose(fact, "shared_buffers", "128 MB", advice, notApplicable: false, isAuroraCheckpointTimeout: false);
+        var row = PgConfigAuditText.Compose(fact, "shared_buffers", "128 MB", advice, notApplicable: false);
 
         Assert.StartsWith("shared_buffers is 128 MB", row, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(row, "shared_buffers is 128 MB"));
