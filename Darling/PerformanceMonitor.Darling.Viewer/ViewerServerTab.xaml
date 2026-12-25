@@ -5009,6 +5009,7 @@
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
                 <DataGrid Grid.Row="10" x:Name="PgSecurityChecksGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
+                          VirtualizingPanel.ScrollUnit="Pixel"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Check" Binding="{Binding Check}" Width="200"/>
@@ -5024,7 +5025,9 @@
                         <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*" MinWidth="320">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource FreeTextCell}">
-                                    <Setter Property="ToolTip" Value="{Binding Fix}"/>
+                                    <!-- The fix is the last sentence, so the cell wraps and is never cut (#13184). -->
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Setter Property="MaxHeight" Value="Infinity"/>
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>

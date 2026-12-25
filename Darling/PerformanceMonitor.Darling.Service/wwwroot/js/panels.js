@@ -516,7 +516,7 @@ export const VIZ = {
  */
 const NO_FIELDS_MSG = "No fields configured — edit this view and run Auto-detect fields.";
 
-/* table: desc = { rowsKey, columns:[{key,label,format,align,wrap,clamp,mono,pre,sevKey,statusSev,sortable,sortValue,csv,copy,copyValue,exportOnly}], sortable, sortId, onRow(row, tr), rowClass(row)|string, tools:false }
+/* table: desc = { rowsKey, columns:[{key,label,format,align,wrap,clamp,clampMin,mono,pre,sevKey,statusSev,sortable,sortValue,csv,copy,copyValue,exportOnly}], sortable, sortId, onRow(row, tr), rowClass(row)|string, tools:false }
 
    Column-header sort (#4843). A header click cycles ascending -> descending -> the server's own order, with a ▲/▼
    indicator and aria-sort; Enter and Space on the focused header do the same. The comparison reads the RAW row value
@@ -1655,7 +1655,7 @@ function cell(row, c) {
      `path: true` (a file path) cuts the START instead, so the file name at the end stays visible (#7533 review): see clampText.
      It does not open on a click, because a name is read and copied, not expanded. Copy cell and the CSV read the row, so they carry the whole name too. */
   if (c.name) return el("td", { class: cls.join(" ") || null }, [clampText(text, { expandable: false, path: c.path === true })]);
-  if (c.clamp) return el("td", { class: cls.join(" ") || null }, [clampText(text)]);
+  if (c.clamp) return el("td", { class: cls.join(" ") || null }, [clampText(text, { minChars: c.clampMin })]);
   /* #6154: `detailKey` names a field of the same row that holds the long explanation. The cell shows only its short value and the
      explanation opens under it on a click (a <details>, so the keyboard works), so a row stays one line tall. Text that is the same
      for every row belongs in the column's `hint` (the header tooltip) instead. */

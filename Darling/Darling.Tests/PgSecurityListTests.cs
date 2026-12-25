@@ -38,8 +38,6 @@ public sealed class PgSecurityListTests
         Assert.Equal(new long?[] { 0, 0, 0, null, null }, rows.Select(r => r.Found));
         Assert.Equal("", rows[0].Details);
         Assert.Equal("why", rows[3].Details);
-        Assert.Null(rows[3].Fix);
-        Assert.NotNull(rows[2].Fix);
     }
 
     [Fact]
@@ -67,20 +65,33 @@ public sealed class PgSecurityListTests
     {
         var roles = """[{"role":"a"},{"role":"b"},{"role":"c"},{"role":"d"}]""";
 
-        Assert.Equal("a, b, c and 57 more", Row("superuser_logins", "review", 60, roles).Details);
-        Assert.Equal(
+        Assert.Contains("a, b, c and 57 more", Row("superuser_logins", "review", 60, roles).Details, StringComparison.Ordinal);
+        Assert.Contains(
             "line 91 host all from 10.0.0.0/8",
-            Row("hba_no_password", "warning", 1, """[{"line":91,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0/8"}]""").Details);
-        Assert.Equal(
+            Row("hba_no_password", "warning", 1, """[{"line":91,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0/8"}]""").Details, StringComparison.Ordinal);
+        Assert.Contains(
             "app_user from 10.0.0.4 (3)",
-            Row("unencrypted_sessions", "warning", 1, """[{"user":"app_user","client_address":"10.0.0.4","sessions":3}]""").Details);
-        Assert.Equal(
+            Row("unencrypted_sessions", "warning", 1, """[{"user":"app_user","client_address":"10.0.0.4","sessions":3}]""").Details, StringComparison.Ordinal);
+        Assert.Contains(
             "r has pg_read_server_files",
-            Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details);
+            Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheWebPage_WritesTheSameWords()
+    [Theory]
+    [InlineData("""[{"role":"role_a"},{"role":"role_b"}]""", true)]
+    [InlineData("[]", false)]
+    [InlineData("not json", false)]
+    public void AFinding_HoldsTheMeaning_TheItems_AndTheFix(string items, bool named)
+    {
+        var details = Row("superuser_logins", "warning", 2, items).Details;
+
+        Assert.StartsWith(PgSecurityCheckText.WhatItMeans("superuser_logins"), details, StringComparison.Ordinal);
+        Assert.EndsWith(PgSecurityCheckText.HowToFix("superuser_logins")!, details, StringComparison.Ordinal);
+        Assert.Equal(named, details.Contains("role_a, role_b", StringComparison.Ordinal));
+        Assert.Equal("", Row("superuser_logins", "ok", 2, items).Details);
+    }
+
+    private static JsonElement RunPage()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "pg-security-list-harness.mjs"));
@@ -97,22 +108,42 @@ public sealed class PgSecurityListTests
             throw; // not reached: Assert.Skip throws
         }
 
-        JsonElement r;
         using (proc)
         {
-            var error = proc.StandardError.ReadToEnd();
+            /* Both pipes are read at once: node waits when one is full, and a Windows pipe holds less than this harness prints. */
+            var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEnd().Trim();
             Assert.True(proc.WaitForExit(30000), "the security list harness did not finish in 30 s");
-            Assert.True(proc.ExitCode == 0, "the security list harness failed: " + error);
-            r = JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+            Assert.True(proc.ExitCode == 0, "the security list harness failed: " + error.GetAwaiter().GetResult());
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
+    }
 
+    [Fact]
+    public void TheWebPage_WritesTheSameWords()
+    {
+        var r = RunPage();
         var states = r.GetProperty("states").EnumerateArray().ToArray();
         Assert.Equal(new[] { "OK", "Review", "Warning", "Not visible", "Does not apply" }, states.Select(s => s.GetProperty("state").GetString()));
         Assert.Equal(new[] { "Healthy", "Warning", "Warning", "Unknown", "Unknown" }, states.Select(s => s.GetProperty("sev").GetString()));
         Assert.Equal(new[] { "0", "0", "0", "", "" }, states.Select(s => s.GetProperty("found").GetString()));
-        Assert.Equal("a, b, c and 57 more", r.GetProperty("more").GetString());
-        Assert.Equal("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString());
+        Assert.Contains("a, b, c and 57 more", r.GetProperty("more").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString()!, StringComparison.Ordinal);
+        var longText = r.GetProperty("long").GetString();
+        Assert.All(r.GetProperty("longCells").EnumerateArray(), cell =>
+        {
+            Assert.True(cell.GetProperty("clamped").GetBoolean());
+            Assert.True(cell.GetProperty("opens").GetBoolean());
+            Assert.StartsWith(longText!, cell.GetProperty("copied").GetString(), StringComparison.Ordinal);
+        });
+        Assert.Equal(4, r.GetProperty("middleCells").GetArrayLength());
+        Assert.All(r.GetProperty("middleCells").EnumerateArray(), cell => Assert.True(cell.GetProperty("opens").GetBoolean()));
+        foreach (var part in new[] { "text", "copied" })
+        {
+            Assert.Matches("^It means this\\..*a, b.*Do that\\.$", r.GetProperty("warningCell").GetProperty(part).GetString());
+            Assert.Equal("", r.GetProperty("okCell").GetProperty(part).GetString());
+        }
+
         Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
         Assert.Equal("", r.GetProperty("ok").GetString());
         Assert.Equal("Unknown", r.GetProperty("oldSev").GetString());
