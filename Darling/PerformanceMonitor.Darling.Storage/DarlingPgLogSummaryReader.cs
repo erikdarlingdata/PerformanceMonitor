@@ -94,12 +94,13 @@ public static class DarlingPgLogSummaryReader
         """^((("trust"|password|GSSAPI|SSPI|Ident|Peer|PAM|BSD|LDAP|certificate|RADIUS|OAuth bearer) )?authentication failed for user "|no pg_hba\.conf entry for |pg_hba\.conf rejects |role ".*" (does not exist|is not permitted to log in)|role with OID [0-9]+ does not exist|connection requires a valid client certificate|empty password returned by client|no PostgreSQL user name specified in startup packet)""";
 
     /* #13193: the parts of a lock wait line, "process N still waiting for MODE on OBJECT after N ms". What is left after the strip is the
-       object's wording without its numbers. The table of a row lock is on the first context line. */
+       object's wording without its numbers. The table of a row lock is on the first context line, or on the
+       second after PostgreSQL 19's own "waiting for" line. */
     private const string LockModePattern = "^process [0-9]+ [a-z ]+ ([A-Z][A-Za-z]*Lock) on ";
     private const string LockStripPattern =
-        @"^process [0-9]+ [a-z ]+ [A-Z][A-Za-z]*Lock on |( by rearranging queue order)? after [0-9.]+ ms$| [\[(]?-?[0-9]+([,/][0-9]+)*[\])]?";
+        @"^process [0-9]+ [a-z ]+ [A-Z][A-Za-z]*Lock on |( by rearranging queue order)? after [0-9.]+ ms( at character [0-9]+)?$| [\[(]?-?[0-9]+([,/][0-9]+)*[\])]?";
     private const string LockRelationPattern = "relation ([0-9]{1,10} of database [0-9]{1,10}) ";
-    private const string LockContextPattern = """(?n)\Awhile [a-z ]+ tuple \([0-9]+,[0-9]+\) in relation "(.+)"$""";
+    private const string LockContextPattern = """(?n)\A(?:waiting for .+\n)?while (?:[a-z ]+ tuple \([0-9]+,[0-9]+\)|locking updated version \([0-9]+,[0-9]+\) of tuple) in relation "(.+)"$""";
 
     private static readonly int[] s_stepSeconds =
         { 1, 2, 3, 4, 5, 8, 10, 15, 20, 30, 40, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1800, 2400, 3600, 5400, 7200, 10800 };

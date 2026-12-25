@@ -96,7 +96,7 @@ internal static class PgLogSummaryRows
         }
 
         Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Describe(), l.Mode is null ? l.Relation : l.Describe(), l.Count,
-            null, null, l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
+            null, null, l.Mode is null && l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
         Add(rows, "Temp files", summary.TempFiles, t =>
         {
             var name = $"Statement in {t.Database ?? DarlingPgLogSummaryReader.NotRecorded}, {PgDisplay.Bytes(t.Bytes)}";

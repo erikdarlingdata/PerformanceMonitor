@@ -314,7 +314,7 @@ public sealed class PgLogSummaryLiveTests
     private static async Task StoreAsync(NpgsqlConnection connection, DateTime at, string[] messages, CancellationToken ct)
     {
         var stamp = at.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
-        var body = string.Concat(messages.Select((m, i) => $"{stamp} UTC [{4100 + i}] {m.Replace("\n", $"\n{stamp} UTC [{4100 + i}] ", StringComparison.Ordinal)}\n"));
+        var body = string.Concat(messages.Select((m, i) => $"{stamp} UTC [{4100 + i}] {m.Replace("\nCONTEXT", $"\n{stamp} UTC [{4100 + i}] CONTEXT", StringComparison.Ordinal)}\n"));
         var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
         Assert.Equal(messages.Length, events.Count);
         foreach (var e in events)
@@ -419,6 +419,9 @@ public sealed class PgLogSummaryLiveTests
             "LOG:  process 104 still waiting for AccessExclusiveLock on relation 16384 of database 5 after 1000.100 ms",
             "LOG:  process 105 avoided deadlock for AccessExclusiveLock on relation 16384 of database 5 by rearranging queue order after 1000.100 ms",
             "LOG:  process 106 still waiting for AccessExclusiveLock on relation 16390 of database 5 after 1000.100 ms",
+            "LOG:  process 120 still waiting for AccessShareLock on relation 16390 of database 5 after 1000.100 ms at character 15",
+            "LOG:  process 121 still waiting for ShareLock on transaction 813 after 1000.100 ms\nCONTEXT:  waiting for ShareLock on transaction 813\n\twhile updating tuple (0,7) in relation \"orders\"",
+            "LOG:  process 122 still waiting for ShareLock on transaction 814 after 1000.100 ms\nCONTEXT:  while locking updated version (0,8) of tuple in relation \"orders\"",
             "LOG:  process 107 still waiting for ExclusiveLock on extension of relation 16384 of database 5 after 1000.100 ms",
             "LOG:  process 108 still waiting for ExclusiveLock on page 4 of relation 16384 of database 5 after 1000.100 ms",
             "LOG:  process 109 still waiting for ExclusiveLock on tuple (0,7) of relation 16384 of database 5 after 1000.100 ms",
@@ -441,12 +444,13 @@ public sealed class PgLogSummaryLiveTests
         Assert.Equal(
             new[]
             {
-                "ShareLock|transaction|orders|-|-|3",
+                "ShareLock|transaction|orders|-|-|5",
                 $"AccessExclusiveLock|relation|{none}|16384|5|2",
                 $"ExclusiveLock|advisory lock|{none}|-|-|2",
                 $"ExclusiveLock|tuple of relation|{none}|16384|5|2",
                 $"AccessExclusiveLock|relation|{none}|16390|5|1",
                 $"AccessShareLock|object|{none}|-|-|1",
+                $"AccessShareLock|relation|{none}|16390|5|1",
                 $"ExclusiveLock|another kind of object|{none}|-|-|1",
                 $"ExclusiveLock|extension of relation|{none}|16384|5|1",
                 $"ExclusiveLock|page of relation|{none}|16384|5|1",
