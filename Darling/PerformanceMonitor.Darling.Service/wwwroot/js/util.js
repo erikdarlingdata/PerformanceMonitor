@@ -460,8 +460,8 @@ export function noteStrip(desc, note, data) {
   /* `noteShort` is a sentence, or a function of the read's data for a note that has two cases (Statement Evictions: unknown, or a pass count). */
   const short = desc && typeof desc.noteShort === "function" ? desc.noteShort(data) : desc && desc.noteShort;
   /* #7558: a panel whose note only explains the table (what a column counts, why a column is blank) names `noteQuiet`, and its note is the
-     quiet caption. Yellow stays for a note that warns about the data. */
-  const quiet = !!desc && desc.noteQuiet === true;
+     quiet caption. Yellow stays for a note that warns about the data. #13186: `noteQuiet: "short"` is quiet only under its short sentence. */
+  const quiet = !!desc && (desc.noteQuiet === true || (desc.noteQuiet === "short" && !!short));
   if (typeof short === "string" && short) return noticeStripWithDetail(short, note, quiet);
   return quiet ? captionStrip(note) : noticeStrip(note);
 }

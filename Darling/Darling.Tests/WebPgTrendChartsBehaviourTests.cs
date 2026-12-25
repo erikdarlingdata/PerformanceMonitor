@@ -115,7 +115,7 @@ public sealed class WebPgTrendChartsBehaviourTests
     {
         var r = Run("wait");
 
-        Assert.Equal(new[] { "Est. wait ms/sec" }, Labels(r.GetProperty("wait")));
+        Assert.Equal(new[] { "Wait ms/sec" }, Labels(r.GetProperty("wait")));
         Assert.Equal(1, r.GetProperty("wait").GetProperty("resets").GetInt32());
         Assert.Equal("Profile reset", r.GetProperty("wait").GetProperty("resetName").GetString());
         Assert.Contains("Profile reset", Assert.Single(Strings(r.GetProperty("keys"))));
@@ -128,7 +128,7 @@ public sealed class WebPgTrendChartsBehaviourTests
     {
         var r = Run("waitAurora");
 
-        Assert.Equal(new[] { "Est. wait ms/sec" }, Labels(r.GetProperty("wait")));
+        Assert.Equal(new[] { "Wait ms/sec" }, Labels(r.GetProperty("wait")));
         Assert.Equal(3, r.GetProperty("wait").GetProperty("points").GetInt32());
         var subtitle = Assert.Single(Strings(r.GetProperty("subtitles")), s => s.Contains("DataFileRead", StringComparison.Ordinal));
         Assert.Contains("measured", subtitle, StringComparison.Ordinal);

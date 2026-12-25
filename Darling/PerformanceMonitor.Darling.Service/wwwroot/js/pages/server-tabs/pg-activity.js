@@ -387,6 +387,27 @@ export function pgInstanceSignalsNoteShort(data) {
   return rows.length > 0 ? "Each row is the newest reading of one metric from CloudWatch or Azure Monitor, with its own time. A metric the engine does not publish has no row." : null;
 }
 
+/* #13186: the cluster and maintenance notes explain their rows by the read's field names, so the page says one sentence over rows. */
+export function pgClusterMembersNoteShort(data) {
+  return data && Array.isArray(data.cluster_members) && data.cluster_members.length > 0
+    ? "The newest snapshot of the cluster. Yes under Reboot pending means a changed setting waits for a restart."
+    : null;
+}
+
+export function pgPendingMaintenanceNoteShort(data) {
+  return data && Array.isArray(data.pending_maintenance) && data.pending_maintenance.length > 0
+    ? "Work the provider has queued, as of the newest snapshot."
+    : null;
+}
+
+/* #13186: what an empty Sequence Capacity grid says when the capture held sequences the login cannot read. Null leaves the panel's own sentence. */
+export function pgSequencesNotReadableText(data) {
+  const n = Number(data && data.summary && data.summary.not_readable) || 0;
+  return n > 0
+    ? "No sequence that the monitoring login can read is at or above 10 percent used in this window. It cannot read " + n + (n === 1 ? " other sequence." : " other sequences.")
+    : null;
+}
+
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
    num2 throughout: correlation lives between -1 and 1 and num1 would round most real values to 0.0 or 1.0,
    which is the difference between "clustered" and "not" rendered as the same number. */
