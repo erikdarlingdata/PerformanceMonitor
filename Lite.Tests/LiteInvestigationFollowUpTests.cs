@@ -44,7 +44,7 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteInvestigationFollowUpTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbInvestigationStore(_db, () => _now, DuckDbInvestigationStoreTests.TestLockBudget);
     }
 
@@ -193,8 +193,12 @@ VALUES ('{id}', 1, 7, 'srv-7', 'blocking', 'Blocking', TIMESTAMP '{opened:yyyy-M
     public async Task SchemaStepV75_AppliesToANewAndAnExistingDatabase_AndASecondRunChangesNothing()
     {
         const string ColumnsSql = "SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_name = 'investigation_requests' AND column_name IN ('follow_up_of', 'follow_up_at')";
-        Assert.Equal("follow_up_at,follow_up_of", Scalar(ColumnsSql));
-        Assert.Equal(DuckDbInitializer.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture), Scalar("SELECT max(version) FROM schema_version"));
+        using (var fresh = new DuckDbInitializer(Path.Combine(_tempDir, "fresh.duckdb")))
+        {
+            await fresh.InitializeAsync();
+            Assert.Equal("follow_up_at,follow_up_of", Scalar(ColumnsSql, fresh));
+            Assert.Equal(DuckDbInitializer.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture), Scalar("SELECT max(version) FROM schema_version", fresh));
+        }
 
         var path = Path.Combine(_tempDir, "old.duckdb");
         using (var old = new DuckDbInitializer(path))

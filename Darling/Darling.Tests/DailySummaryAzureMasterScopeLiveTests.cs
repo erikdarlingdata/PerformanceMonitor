@@ -212,6 +212,20 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
         Assert.Equal(3, span.Signals.BlockingEvents);     // day 1: its own report; day 2: the two DMV snapshots
     });
 
+    /// <summary>#13139: the graph read never waits for the connection of the scoped statement. A pool of one would fail it, and the days would
+    /// then be read unscoped.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_TheDaysAndTheSweepRead_StayScoped() => await WithStoreAsync(async (s, ct) =>
+    {
+        await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(ConnectionString!)) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+
+        var scoped = await RangeAsync(one, MasterId, Separate, ct);
+        var span = await DarlingHealthReader.GetWindowSignalsAsync(one, MasterId, Day1, Day2.AddDays(1), Separate, NullLogger.Instance, ct);
+
+        Assert.Equal(2, scoped[0].DeadlockCount);
+        Assert.Equal(2, span.Sum(row => row.DeadlockCount));
+    });
+
     [Fact]
     public async Task AScopedFailure_ReadsUnscopedRows_WithoutAFault() => await WithStoreAsync(async (s, ct) =>
     {

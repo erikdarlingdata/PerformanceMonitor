@@ -53,11 +53,20 @@ public sealed class McpDataDetailMasker
 
     private HashSet<string>? _selfMaskedKeys;
     private HashSet<string>? _selfMaskedRoots;
+    private McpToolField[]? _toolFields;
 
     private McpDataDetailMasker(McpDataDetail mode, PseudonymKey? key)
     {
         _mode = mode;
         _key = key;
+    }
+
+    /// <summary>Makes this the masker of an answer of <paramref name="toolName"/>, whose own fields (#13141,
+    /// <see cref="McpDataDetailToolFields"/>) <see cref="Json(string, bool)"/> masks beside the table's.</summary>
+    public McpDataDetailMasker ForTool(string? toolName)
+    {
+        _toolFields = McpDataDetailToolFields.For(toolName);
+        return this;
     }
 
     /// <summary>
@@ -112,7 +121,65 @@ public sealed class McpDataDetailMasker
     public string Json(string output, bool freeText = false)
     {
         if (_mode == McpDataDetail.Full || string.IsNullOrEmpty(output)) return output;
+        if (_toolFields is not null) output = ToolFields(output, _toolFields);
         return SensitiveStatements.JsonCore(output, (key, value) => Value(key, value, freeText), Xml, key => key, Refusal);
+    }
+
+    /// <summary><paramref name="output"/> with <paramref name="fields"/> masked, and the SAME instance when none is there. Text that
+    /// is not JSON comes back as it is, for the walker to judge.</summary>
+    private string ToolFields(string output, McpToolField[] fields)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(output);
+        }
+        catch (JsonException)
+        {
+            return output;
+        }
+
+        bool changed = false;
+        ToolFields(root, new List<JsonObject>(), fields, ref changed);
+        return changed ? root!.ToJsonString(McpHelpers.JsonOptions) : output;
+    }
+
+    private void ToolFields(JsonNode? node, List<JsonObject> enclosing, McpToolField[] fields, ref bool changed)
+    {
+        if (node is JsonArray items)
+        {
+            foreach (JsonNode? item in items) ToolFields(item, enclosing, fields, ref changed);
+        }
+        else if (node is JsonObject obj)
+        {
+            enclosing.Add(obj);
+            foreach (var (key, value) in obj.ToArray())
+            {
+                if (value is not JsonValue text || !text.TryGetValue(out string? held))
+                {
+                    ToolFields(value, enclosing, fields, ref changed);
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(held)) continue;
+                McpToolField? field = fields.FirstOrDefault(f => string.Equals(f.Key, key, StringComparison.Ordinal) && Selected(f, enclosing));
+                if (field is null) continue;
+                string masked = McpDataDetailToolFields.Apply(field, held, (cls, part) => Masked(cls, part));
+                if (string.Equals(masked, held, StringComparison.Ordinal)) continue;
+                obj[key] = masked;
+                changed = true;
+            }
+
+            enclosing.RemoveAt(enclosing.Count - 1);
+        }
+    }
+
+    /// <summary>True when the nearest enclosing object that has the field's selector gives it the field's value.</summary>
+    private static bool Selected(McpToolField field, List<JsonObject> enclosing)
+    {
+        if (field.Selector is null) return true;
+        JsonNode? selector = enclosing.LastOrDefault(o => o.ContainsKey(field.Selector))?[field.Selector];
+        return selector is JsonValue word && word.TryGetValue(out string? held) && string.Equals(held, field.SelectorValue, StringComparison.Ordinal);
     }
 
     /// <summary>

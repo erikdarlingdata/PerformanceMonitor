@@ -296,7 +296,7 @@ LIMIT 1";
     /// name reads the primary's rows.
     /// </summary>
     internal static async Task<SelectivityResult> ReadAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
+        NpgsqlDataSource postgres, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
         SchemaObjectDefinition definition, DateTime? at, CancellationToken cancellationToken)
     {
         /* A database of an availability group is read by the server that wrote its rows, whichever replica the caller named: that server's
@@ -321,7 +321,13 @@ LIMIT 1";
         }
 
         var keyTexts = keys.Select(DarlingSchemaCapture.KeyText).Distinct(StringComparer.Ordinal).ToArray();
-        var stored = await ColumnStatsStore.ReadForObjectAsync(connection, keyTexts, database, definition.ObjectId, cancellationToken);
+        IReadOnlyList<StoredPrefix> stored;
+        /* #13139: given back before the reads below take one each. */
+        await using (var connection = await postgres.OpenConnectionAsync(cancellationToken))
+        {
+            stored = await ColumnStatsStore.ReadForObjectAsync(connection, keyTexts, database, definition.ObjectId, cancellationToken);
+        }
+
         var run = await ReadNewestRunAsync(postgres, keyTexts, database, cancellationToken);
         var noGrant = await ReadServerRunHadNoGrantAsync(postgres, serverId, cancellationToken);
         var fullRead = await ReadLastFullReadAsync(postgres, keyTexts, database, serverId, cancellationToken);
@@ -344,12 +350,12 @@ LIMIT 1";
     /// <c>unavailable</c> with the reason and no numbers, and the failure is logged. A cancellation is not swallowed.
     /// </summary>
     internal static async Task<SelectivityResult> ReadOrUnavailableAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
+        NpgsqlDataSource postgres, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
         SchemaObjectDefinition definition, DateTime? at, CancellationToken cancellationToken)
     {
         try
         {
-            return await ReadAsync(postgres, connection, serverId, askedDatabase, database, keys, definition, at, cancellationToken);
+            return await ReadAsync(postgres, serverId, askedDatabase, database, keys, definition, at, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -1013,11 +1013,12 @@ FROM (
     /// <summary><see cref="ThrowIfRawHoldsNoneAsync(Exception, NpgsqlDataSource, IReadOnlyCollection{int}, DateTime, int, CancellationToken)"/> for a caller
     /// that still holds its connection, such as after a failed source decision: a second one could wait for a pool that has none left (#13070).</summary>
     /// <param name="connection">Opened again when the fault broke it, also for a window that needs no check: a caller without
-    /// <paramref name="aborted"/> may go on reading on it. A failed reopen rethrows <paramref name="tableFault"/>.</param>
+    /// <paramref name="aborted"/> may go on reading on it, unless <paramref name="readsOn"/> is false. A failed reopen rethrows <paramref name="tableFault"/>.</param>
     /// <param name="aborted">The transaction the fault may have aborted, which is rolled back first, or null when there is none to give up.</param>
+    /// <param name="readsOn">False for a caller that reads nothing more on the connection: a window that needs no check leaves it closed (#13136).</param>
     public static Task ThrowIfRawHoldsNoneOnConnectionAsync(
         Exception tableFault, NpgsqlConnection connection, NpgsqlTransaction? aborted, IReadOnlyCollection<int>? serverIds, DateTime windowEnd,
-        int commandTimeoutSeconds, CancellationToken cancellationToken)
+        int commandTimeoutSeconds, CancellationToken cancellationToken, bool readsOn = true)
     {
         ArgumentNullException.ThrowIfNull(connection);
         Task<bool> ReopenAsync() => TimescaleSupport.ReopenBrokenConnectionAsync(connection, logger: null, cancellationToken);
@@ -1036,7 +1037,7 @@ FROM (
             }
 
             return await ReopenAsync() && await RawHoldsAnyAsync(connection, serverIds, windowEnd, commandTimeoutSeconds, cancellationToken);
-        }, aborted is null ? ReopenAsync : null);
+        }, aborted is null && readsOn ? ReopenAsync : null);
     }
 
     private static async Task ThrowIfRawHoldsNoneAsync(Exception tableFault, DateTime windowEnd, Func<Task<bool>> rawHoldsAny, Func<Task<bool>>? reopen = null)

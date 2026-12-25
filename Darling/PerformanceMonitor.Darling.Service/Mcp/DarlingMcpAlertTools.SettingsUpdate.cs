@@ -357,6 +357,7 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             await transaction.CommitAsync();
+            await connection.CloseAsync(); // #13139: the re-read takes its own connection
 
             /* Re-read so the caller sees the authoritative merged state — the write fired the config-table trigger
                that self-bumps config_version, so the running service reloads this within one sweep. ONE snapshot
