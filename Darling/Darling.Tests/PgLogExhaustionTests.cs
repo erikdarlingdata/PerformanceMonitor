@@ -72,7 +72,12 @@ public sealed class PgLogExhaustionScoringTests
 
         var advice = Advise(fired);
         Assert.Contains("unmeasured", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("do not carry the client address", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("%h", advice.Investigation, StringComparison.Ordinal);
+        var withAddresses = Advise(Make(PgTargetFactKeys.PgLogAuthBurst, 25, (PgTargetScorer.LogAuthMaxPerMinuteKey, 20),
+            (PgTargetScorer.LogAuthWithAddressKey, 24), (PgTargetScorer.LogAuthAddressesKey, 3))).Investigation;
+        Assert.DoesNotContain("%h", withAddresses, StringComparison.Ordinal);
+        Assert.Contains("24", withAddresses, StringComparison.Ordinal);
+        Assert.Contains("get_pg_log_summary", withAddresses, StringComparison.Ordinal);
         Assert.Contains("pg_hba.conf", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("fail2ban", advice.Remediation, StringComparison.Ordinal);
     }
@@ -246,6 +251,15 @@ public sealed class PgLogExhaustionFactLiveTests
             var burst = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogAuthBurst);
             Assert.Equal(20, burst.Metadata[PgTargetScorer.LogAuthMaxPerMinuteKey]);
             Assert.Equal(39, burst.Value);
+            Assert.Equal(0, burst.Metadata[PgTargetScorer.LogAuthWithAddressKey]);
+
+            /* A later copy of two events carries the address. The copy adds no event and its address counts. */
+            await PlantAsync(connection, start.AddHours(1), "28P01", "FATAL", "password authentication failed for user \"app\"", "a0", ct, client: "192.0.2.1", collectedLater: true);
+            await PlantAsync(connection, start.AddHours(1).AddSeconds(3), "28P01", "FATAL", "password authentication failed for user \"app\"", "a1", ct, client: "192.0.2.1", collectedLater: true);
+            burst = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogAuthBurst);
+            Assert.Equal(39, burst.Value);
+            Assert.Equal(2, burst.Metadata[PgTargetScorer.LogAuthWithAddressKey]);
+            Assert.Equal(1, burst.Metadata[PgTargetScorer.LogAuthAddressesKey]);
             ok = true;
         }
         finally
@@ -444,15 +458,16 @@ public sealed class PgLogExhaustionFactLiveTests
         return await collector.CollectFactsAsync(context);
     }
 
-    /* collection_time is the event's time plus a minute: inside the window for every planted row. */
+    /* collection_time is the event's time plus a minute (two for a later copy): inside the window for every planted row. */
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string? message, string hash, CancellationToken ct, string family = "error")
+        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string? message, string hash, CancellationToken ct, string family = "error",
+        string? client = null, bool collectedLater = false)
     {
         using var command = new NpgsqlCommand(
-            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, message, raw_line_hash)
-VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9)", connection);
+            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, message, raw_line_hash, client_address)
+VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9,$11)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
-        command.Parameters.AddWithValue(at.AddMinutes(1));
+        command.Parameters.AddWithValue(at.AddMinutes(collectedLater ? 2 : 1));
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(ServerName);
         command.Parameters.AddWithValue(at);
@@ -461,6 +476,7 @@ VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9)", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)message ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         command.Parameters.AddWithValue(hash);
         command.Parameters.AddWithValue(family);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)client ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         await command.ExecuteNonQueryAsync(ct);
     }
 
