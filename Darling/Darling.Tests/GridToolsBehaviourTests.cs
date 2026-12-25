@@ -20,7 +20,7 @@ public sealed class GridToolsBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-tools-harness.mjs",
-        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "pickSurvivesRebuild",
+        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
         "pgInsightsLine");
 
     private static JsonElement Run(string scenario)
@@ -171,6 +171,28 @@ public sealed class GridToolsBehaviourTests
         var lines = Str(Run("schedulerExport"), "csv").Split("\r\n");
         Assert.Contains("begin", lines[1], System.StringComparison.OrdinalIgnoreCase);
         Assert.Contains("end", lines[2], System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    /* #13252: a cell that opens to its whole text holds the text's start and the text; Copy gives the text once. */
+    [Fact]
+    public void ACellThatOpensToItsWholeText_CopiesItOnce_AndStaysPickedAfterARebuild()
+    {
+        var r = Run("statementCells");
+        var texts = r.GetProperty("texts").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        var whole = Str(r, "long");
+        var oneLine = whole.Replace('\n', ' ');
+        Assert.Equal(whole, texts[0]);
+        Assert.Equal("SELECT 1", texts[1]);
+        var withheld = texts[2];
+        Assert.StartsWith("Statement text withheld", withheld);
+        Assert.Equal(0, withheld.LastIndexOf("Statement text withheld", System.StringComparison.Ordinal));
+        Assert.Equal("1\t" + oneLine, texts[3]);
+        Assert.Equal(new[] { "Id\tQuery", "1\t" + oneLine, "2\tSELECT 1", "3\t" + withheld, "4\t\u2014" }, texts[4].Split('\n'));
+        Assert.Contains("cell-picked", Str(r, "marked"));
+        Assert.Equal(whole, texts[5]);
+        Assert.Equal(Str(r, "advice"), texts[6]);
+        // A detail cell whose short word is not the paragraph's start keeps the word in front of it.
+        Assert.Equal(new[] { "F", "Bloat is unusual here. Look again.", "FineLow bloat. Nothing to do.", "1.2 GB. Never scanned.", "Bloat of this table cannot be estimated at all. Look again." }, texts[7].Split('\n'));
     }
 
     [Fact]

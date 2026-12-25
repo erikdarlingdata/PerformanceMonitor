@@ -654,7 +654,7 @@ function evidenceColumn() {
     label: "Evidence",
     wrap: true,
     copyValue: (w) => pretty(w.evidence),
-    render: (w) => disclosure(pretty(w.evidence), el("pre", { class: "sweep-evidence", text: pretty(w.evidence) })),
+    render: (w) => disclosure(pretty(w.evidence), el("pre", { class: "sweep-evidence", text: pretty(w.evidence) }), { whole: pretty(w.evidence) }),
   };
 }
 
