@@ -130,7 +130,8 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                      : MonitoredEngineKind.IsGooglePostgres(engineKind)
                      ? "cpu_percent and memory_percent come from Google Cloud Monitoring. cpu_percent is a share of the "
                      + "instance's vCPUs and is the saturation figure. memory_percent is the share of memory in use, the bucket's "
-                     + "highest sample, and is null on AlloyDB, for which Google gives none. The byte and ACU columns are always null here."
+                     + "highest sample, and is null on AlloyDB, for which Google gives none. memory_total_bytes is the memory size of a Cloud SQL instance. "
+                     + "The other byte columns and the ACU columns are always null here."
                      : "cpu_percent is os.cpuUtilization.total.avg from AWS Performance Insights - percent "
                      + "of the capacity CURRENTLY ALLOCATED, not of a fixed ceiling. On Aurora Serverless "
                      + "v2 the allocation is re-sized continuously, so a 1-vCPU instance reads 100% "

@@ -82,6 +82,30 @@ public sealed class AzureMonitorReadsTests
     }
 
     [Fact]
+    public void MemoryPercent_WithTheInstancesSize_KeepsThePercentShares_AndGivesTheTotalAndTheCompositionCheck()
+    {
+        const long Gb = 1024L * 1024 * 1024;
+        var samples = new[] { (70.0, (long?)null), (92.0, 8 * Gb), (95.0, 4 * Gb), (96.0, 8 * Gb) }
+            .Select(p => new PgTargetFactCollector.HostMemorySample(p.Item2, null, null, null, null, MemoryPercent: p.Item1)).ToList();
+        var facts = new System.Collections.Generic.List<PerformanceMonitor.Analysis.Fact>();
+        PgTargetFactCollector.EmitMemoryFacts(new AnalysisContext { ServerId = 1 }, facts, PgTargetFactCollector.SummariseHostMemory(samples, 3), PgTargetFactCollector.ReadTerms(
+            new System.Collections.Generic.Dictionary<string, (string?, string?)>
+            {
+                ["shared_buffers"] = ("16384", "8kB"), ["work_mem"] = ("4096", "kB"), ["max_connections"] = ("100", null),
+            }), 60, isAurora: false, isGoogle: true);
+
+        var pressure = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostMemoryPressure);
+        Assert.Equal(1, pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey]);
+        Assert.Equal(0.04, pressure.Value, 6);
+        Assert.Equal(0.08, pressure.Metadata[PgTargetScorer.HostMemorySustainedMinReclaimableShareKey], 6);
+        Assert.Equal(4.0 * Gb, pressure.Metadata[PgTargetScorer.MemoryTotalMinBytesKey]);
+        Assert.Equal(8.0 * Gb, pressure.Metadata[PgTargetScorer.MemoryTotalMaxBytesKey]);
+        /* 128 MB of shared_buffers and 100 connections of 4 MB, over the smallest size. */
+        var sum = Assert.Single(facts, f => f.Key == PgTargetFactKeys.ConfigMemoryOvercommit);
+        Assert.Equal(528.0 / 4096.0, sum.Value, 6);
+    }
+
+    [Fact]
     public void ZeroRows_OnAzureWithAnId_IsUnavailableNotNoSource_AndOnAPlainTargetStaysNoSource()
     {
         var empty = PgTargetFactCollector.SummariseHostMemory([], 3);

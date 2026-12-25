@@ -58,6 +58,7 @@ public static class PgConfigSizing
             IsAurora = Meta(registry, "is_aurora") > 0;
             IsAzure = Meta(registry, PgTargetScorer.IsAzureKey) > 0;
             IsGoogle = Meta(registry, PgTargetScorer.IsGoogleKey) > 0;
+            IsAlloyDb = Meta(registry, PgTargetScorer.IsAlloyDbKey) > 0;
             Overcommit = Find(PgTargetFactKeys.ConfigMemoryOvercommit);
             /* Both facts carry the smallest total in the window. */
             Terms = Overcommit ?? Find(PgTargetFactKeys.HostMemoryPressure);
@@ -71,6 +72,7 @@ public static class PgConfigSizing
         public bool IsAurora { get; }
         public bool IsAzure { get; }
         public bool IsGoogle { get; }
+        public bool IsAlloyDb { get; }
         public Fact? Overcommit { get; }
         public Fact? Terms { get; }
         public double? MemoryMb { get; }
@@ -84,7 +86,8 @@ public static class PgConfigSizing
     /* The facts do not tell an RDS instance from a self-hosted server, and RDS cannot install system_stats: the second text names both ways. */
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
         host.IsAzure ? "Azure Monitor gives host memory as a percent only, so no value can be sized from it."
-            : host.IsGoogle ? "Darling reads no memory size in bytes from Google Cloud, so no value can be sized."
+            : host.IsAlloyDb ? "Google Cloud Monitoring gives no memory size for an AlloyDB instance, so no value can be sized."
+            : host.IsGoogle ? "No memory size from Google Cloud Monitoring is stored for this server, so no value can be sized. Set the server's googleResourceName to read it."
             : host.IsAurora ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
             : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");

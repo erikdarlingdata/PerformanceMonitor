@@ -77,13 +77,15 @@ public sealed class GoogleMonitorCpuIngestorTests : IDisposable
         var memoryUpTo = 2;
         var handler = new FakeHandler(url => Json(url.Contains("cpu/utilization", StringComparison.Ordinal)
             ? Series([(At(1), "0.11"), (At(2), "0.12"), (At(3), "0.13")])
+            : url.Contains("memory/quota", StringComparison.Ordinal)
+            ? Series([(At(1), "1824522240"), (At(3), "1824522240")])
             : Series([.. Enumerable.Range(1, memoryUpTo).Select(m => (At(m), "0.4" + m))])));
         var ingestor = Ingestor(store, handler, new FakeToken());
 
         Assert.Equal(2, (await ingestor.IngestAsync(ServerId, "orders", CloudSql, false, ct)).Rows);
         Assert.Equal(new (DateTime, double?, double?)[] { (At(1), 11.0, 41.0), (At(2), 12.0, 42.0) }, await StoredAsync(store, ct));
 
-        Assert.Equal(2, handler.Urls.Count);
+        Assert.Equal(3, handler.Urls.Count);
         Assert.StartsWith("https://monitoring.googleapis.com/v3/projects/" + Project + "/timeSeries?", handler.Urls[0], StringComparison.Ordinal);
         Assert.Contains("resource.labels.database_id=\"orders-project:orders-db\"", handler.Urls[0], StringComparison.Ordinal);
         Assert.Contains("interval.startTime=2026-12-20T09:50:30Z&interval.endTime=2026-12-20T10:05:30Z", handler.Urls[0], StringComparison.Ordinal);
@@ -91,7 +93,14 @@ public sealed class GoogleMonitorCpuIngestorTests : IDisposable
         memoryUpTo = 3;
         Assert.Equal(1, (await ingestor.IngestAsync(ServerId, "orders", CloudSql, false, ct)).Rows);
         Assert.Equal<(DateTime, double?, double?)>((At(3), 13.0, 43.0), (await StoredAsync(store, ct))[^1]);
-        Assert.Contains("interval.startTime=2026-12-20T10:02:00Z", handler.Urls[2], StringComparison.Ordinal);
+        Assert.Contains("interval.startTime=2026-12-20T10:02:00Z", handler.Urls[3], StringComparison.Ordinal);
+        /* A minute with no size of its own is stored without one, and is not held back for it. */
+        await using (var sized = store.CreateCommand("SELECT array_agg(coalesce(memory_total_bytes, 0) ORDER BY sample_time) FROM collect.pg_cpu_utilization WHERE server_id = $1"))
+        {
+            sized.Parameters.AddWithValue(ServerId);
+            Assert.Equal(new long[] { 1824522240, 0, 1824522240 }, (long[])(await sized.ExecuteScalarAsync(ct))!);
+        }
+
         Assert.Equal(0, (await ingestor.IngestAsync(ServerId, "orders", CloudSql, false, ct)).Rows);
     });
 

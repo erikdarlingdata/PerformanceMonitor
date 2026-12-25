@@ -331,8 +331,8 @@ public static partial class PgTargetAdvice
         var sustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var s) ? s : (double?)null;
         var sustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
         var active = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemoryPeakActiveShareKey, out var a) ? a : (double?)null;
-        /* #12299: Azure Monitor and Google Cloud Monitoring report memory_percent, percent in use, and no bytes: the shares are the rest of the percent and no byte total is
-           stated, because none was measured. */
+        /* #12299: Azure Monitor and Google Cloud Monitoring report memory_percent, percent in use: the shares are the rest of the percent. Only a Cloud SQL server has a byte
+           total beside it. */
         if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryPercentSourceKey) >= 1.0)
         {
             var google = pressure.Metadata.GetValueOrDefault(PgTargetScorer.IsGoogleKey) > 0;
@@ -348,7 +348,9 @@ public static partial class PgTargetAdvice
                 Investigation = $"100 - memory_percent from pg_cpu_utilization, read from {source} (memory_percent is the share of the {machine}'s memory in use, one {(google ? "sample" : "average")} per minute). " +
                     $"Minimum {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))}, mean {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMeanReclaimableShareKey))} across {Num(samples)} rows." +
                     (pctSustained is { } pss ? $" The worst share held for {Num(pctSustain)} consecutive samples was {Share(pss)}: the graded figure." : $" No run of {Num(pctSustain)} consecutive samples exists, so nothing is graded.") +
-                    $" {source} gives a percent and Darling stores no byte figure, so no memory total is stated and the configured-memory composition check is not made for this server. " +
+                    (pressure.Metadata.TryGetValue(PgTargetScorer.MemoryTotalMinBytesKey, out var size)
+                        ? $" The {machine} has {KnobBytes(size)} of memory. "
+                        : $" No memory size in bytes is stored from {source} for this window, so no memory total is stated and the configured-memory composition check is not made for this server. ") +
                     "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
             };
         }
