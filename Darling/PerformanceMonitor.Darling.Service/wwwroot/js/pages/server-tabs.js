@@ -56,7 +56,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
@@ -963,7 +963,9 @@ export const SERVER_TABS = [
         "changes",
         DB_CHANGE_COLUMNS,
         "",
-        "No database configuration changed in this window."
+        "No database configuration changed in this window.",
+        2, null, null, null, null, null, null, false, null, false,
+        { rowsApart: true }
       ),
       tablePanel(
         "Trace Flag Changes",
@@ -999,6 +1001,7 @@ export const SERVER_TABS = [
           ownCollector: true,
           noteKey: "signals_note",
           noteShort: cloudMetricsNoteShort,
+          noteQuiet: cloudMetricsNoteQuiet,
           hideWhenNotCollected: true,
         },
         {
@@ -1009,7 +1012,7 @@ export const SERVER_TABS = [
           columns: PG_INSTANCE_MEMBER_COLUMNS,
           emptyText: "No instance snapshot to show in this window.",
           ownCollector: true,
-          noteQuiet: "short",
+          noteQuiet: cloudInstancesNoteQuiet,
           statusKey: "cluster_status",
           noteKey: "cluster_note",
           noteShort: cloudInstancesNoteShort,
@@ -1023,7 +1026,8 @@ export const SERVER_TABS = [
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
           emptyText: "No cloud maintenance to show in this window.",
           ownCollector: true,
-          noteQuiet: "short",
+          noteQuiet: cloudMaintenanceNoteQuiet,
+          noteForEmpty: true,
           statusKey: "cluster_status",
           noteKey: "pending_note",
           noteShort: cloudMaintenanceNoteShort,
@@ -1511,11 +1515,7 @@ export const POSTGRES_TABS = [
     /* #12278: nothing on this tab is Aurora-only. get_pg_blocking runs everywhere — including on
        standbys, where a recovery conflict is blocking that happens nowhere else — and get_pg_top_queries
        is fed by pg_statement_stats, which since #2625 reads aurora_stat_statements() on Aurora and the core
-       pg_stat_statements function elsewhere (AppliesTo is true for every target). It fills wherever the
-       extension is installed, and the panel says so when it is not. The note says it before the reader
-       clicks, because one empty grid among three could be read as a fault. */
-    note: "Top Query Shapes needs the pg_stat_statements extension.",
-    noteInfo: "Amazon Aurora uses aurora_stat_statements() instead. Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source and peak memory columns that are blank elsewhere. The WAL columns are filled wherever pg_stat_statements is 1.8 or later (PostgreSQL 13 and later) and blank on PostgreSQL 12 and older. The blocking panels work everywhere, standbys included.",
+       pg_stat_statements function elsewhere (AppliesTo is true for every target). */
     build: (server, ctx) => [
       /* One read, three panels, and the FIRST of them is the denominator. get_pg_blocking is a periodic SAMPLE,
          not an event log: PostgreSQL records nothing unless asked, so "no chains" is ambiguous between a quiet
@@ -1799,6 +1799,7 @@ export const POSTGRES_TABS = [
           ownCollector: true,
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,
+          noteQuiet: "short",
           hideWhenNotCollected: true,
         },
         /* The cluster shape and the queued maintenance (their own collector, so a refusal of rds:DescribePendingMaintenanceActions reads in
@@ -1827,6 +1828,7 @@ export const POSTGRES_TABS = [
           ownCollector: true,
           noteKey: "pending_note",
           noteShort: pgPendingMaintenanceNoteShort,
+          noteForEmpty: true,
           noteQuiet: "short",
           statusKey: "cluster_status",
           hideWhenNotCollected: true,

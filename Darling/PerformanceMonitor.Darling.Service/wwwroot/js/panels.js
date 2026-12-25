@@ -541,7 +541,8 @@ function vizTable(data, desc) {
      a function from the rows to the rows in the order to show. A header click still sorts from there. */
   const rows = typeof desc.orderRows === "function" && Array.isArray(read) ? desc.orderRows(read) : read;
   /* #12948: rows of another series make the reply data, so this table's own window says whether its zero was watched. */
-  const unwatched = desc.windowKey && !rows.length ? dataClaimStrip(data, desc) : null;
+  /* #13270: `rowsApart` is for a reply that is data through another list, so its own zero rows are judged as an empty reply's are. */
+  const unwatched = (desc.windowKey || desc.rowsApart) && !rows.length ? dataClaimStrip(data, desc) : null;
   if (unwatched) return unwatched;
   /* #5244: a filtered read that has a snapshot but no row for the chosen databases must not say there is no snapshot. */
   /* `noRowsFrom` words an empty table from the answer, for a read that cannot claim there is nothing (#12875). */

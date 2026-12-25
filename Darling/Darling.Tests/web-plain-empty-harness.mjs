@@ -263,18 +263,18 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
 
 /* #13186: panels of a PostgreSQL tab over one tool's canned answer: the text, the grid's rows and the class of the note's strip. */
 {
-  const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
-  const pgPanel = async (tab, tool, reply, title) => {
+  const { POSTGRES_TABS, SERVER_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const pgPanel = async (tab, tool, reply, title, tabs = POSTGRES_TABS) => {
     globalThis.fetch = async (url) => ({ ok: true, status: 200, headers: { get: () => null },
       text: async () => JSON.stringify(String(url).includes(tool) ? reply : { status: "unavailable", message: "n/a" }) });
     const nodes = [];
     const walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n) nodes.push(n); };
-    walk(POSTGRES_TABS.find((t) => t.id === tab).build("example-pg-01", { hours: 6, label: "last 6 hours", server: "example-pg-01" }));
+    walk(tabs.find((t) => t.id === tab).build("example-pg-01", { hours: 6, label: "last 6 hours", server: "example-pg-01" }));
     await new Promise((resolve) => setTimeout(resolve, 100));
     const panel = nodes.flatMap((n) => n.findAll((x) => x.attrs["data-title"] === title))[0];
     const body = panel.findAll((x) => String(x.className).includes("panel-body"))[0];
     const strips = body.findAll((x) => /^strip /.test(String(x.className)));
-    return { text: body.textContent, strip: strips.length ? strips[0].className : "", stripText: strips.length ? strips[0].textContent : "" };
+    return { text: body.textContent, strip: strips.length ? strips[0].className : "", stripText: strips.length ? strips[0].textContent : "", strips: strips.length };
   };
   const cluster = (members, maintenance, pendingNote) => ({
     events_returned: 0, events_status: null, events_note: null, events: [], instance_signals: [], signals_note: "SIGNALS-REASON",
@@ -288,6 +288,20 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   const nothingQueued = { ...cluster(refused.cluster_members, [], "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer."), pending_maintenance_read_at: "2026-12-20T10:00:00Z" };
   out.pendingNone = await pgPanel("activity", "get_pg_instance_events", nothingQueued, "Pending Maintenance");
   out.pendingRefused = await pgPanel("activity", "get_pg_instance_events", refused, "Pending Maintenance");
+  out.pendingNoNote = await pgPanel("activity", "get_pg_instance_events", { ...refused, pending_note: null }, "Pending Maintenance");
+  const signal = [{ metric: "storage_free", value: 5000, unit: "bytes", metric_time: "2026-12-20T10:03:00Z", age_minutes: 2, source_id: "orders-db" }];
+  const changes = (cut) => pgPanel("changes", "get_database_config_changes", { server: "example-pg-01", changes: [], status_change_count: 1,
+    status_changes: [{ setting_name: "log_reuse_wait_desc" }], window_truncated: cut, truncation_note: cut ? "Data starts 2026-12-20T09:00:00Z." : null }, "Database Configuration Changes", SERVER_TABS);
+  out.dbChangesCut = await changes(true);
+  out.dbChangesWatched = await changes(false);
+  const cloud = (reply, title) => pgPanel("changes", "get_instance_events", reply, title, SERVER_TABS);
+  out.pgSignals = await pgPanel("activity", "get_pg_instance_events", { ...full, instance_signals: signal }, "Instance Signals");
+  out.cloudMetrics = await cloud({ ...full, instance_signals: signal }, "Cloud Instance Metrics");
+  out.cloudMetricsNone = await cloud({ ...full, signals_note: "SIGNALS-REASON ".repeat(8) }, "Cloud Instance Metrics");
+  out.cloudQueueNone = await cloud(nothingQueued, "Cloud Maintenance");
+  out.cloudQueueAzure = await cloud({ ...refused, pending_note: "Darling reads no maintenance list from Azure." }, "Cloud Maintenance");
+  out.cloudQueueRefused = await cloud(refused, "Cloud Maintenance");
+  out.cloudQueueNoNote = await cloud({ ...refused, pending_note: null }, "Cloud Maintenance");
 
   const idle = (unreadable) => "No autovacuum worker ran in 300 readable samples of the 6-hour window ending 2026-12-20T10:00:00Z. Autovacuum is on with up to 3 workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples)."
     + (unreadable ? " 60 of the 360 samples were unreadable (the login could not see other backends) and are not counted." : "");
