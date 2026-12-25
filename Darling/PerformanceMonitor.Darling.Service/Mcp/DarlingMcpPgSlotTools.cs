@@ -156,8 +156,9 @@ public sealed class DarlingMcpPgSlotTools
                     omitted_slots_note = omittedNote,
                     finding = emptyNotice.QuietUnlessCut(
                         factual: omittedSlots.Count > 0
-                            ? "This instance has no replication slots in the collector's newest run; the slots in omitted_slots "
-                                + "were present earlier in the window and have been dropped since"
+                            ? "This instance has no replication slots in the collector's newest run; "
+                                + $"{CountText.Names(omittedSlots)} {CountText.WasOrWere(omittedSlots.Count)} present earlier in the window and "
+                                + $"{(omittedSlots.Count == 1 ? "has" : "have")} been dropped since"
                             : "This instance has no replication slots in the captures the store holds for the window",
                         coveredClaim: ", so it is not itself retaining WAL or pinning vacuum through one."),
                     scope = "Per-instance. Slots live on the writer, so if this target is a replica, check "

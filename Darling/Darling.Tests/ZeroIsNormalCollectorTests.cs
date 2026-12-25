@@ -112,4 +112,17 @@ public sealed class ZeroIsNormalCollectorTests
         Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_slru_stats", 71, now.AddHours(-6), now, 5));
         Assert.False(CollectorHealthClassifier.CanProduceThenStop("pg_slru_stats"));
     }
+
+    /// <summary>#13259: a source that has a row only when something happened is quiet after a productive run, not stopped.</summary>
+    [Theory]
+    [InlineData("pg_schema_changes", 60)]
+    [InlineData("pg_patroni_history", 5)]
+    [InlineData("pg_cron_job_runs", 5)]
+    [InlineData("ssrs_execution_log", 15)]
+    public void AQuietDayAfterAProductiveRun_IsNotAStop(string collector, int frequencyMinutes)
+    {
+        var now = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped(collector, 24 * 60 / frequencyMinutes, now.AddDays(-1), now, frequencyMinutes));
+    }
 }
