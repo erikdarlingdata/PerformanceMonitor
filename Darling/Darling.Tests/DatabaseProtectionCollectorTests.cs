@@ -273,7 +273,7 @@ public sealed class DatabaseProtectionCollectorTests
             .ToList();
 
         var overdue = Assert.Single(DatabaseProtectionBands.OverdueFacts(facts, Log));
-        Assert.Equal("UserDb", overdue.DatabaseName);
+        Assert.Equal("UserDb", overdue.Database);
         Assert.Equal(DatabaseProtectionBands.KindCheckDb, overdue.Kind);
     }
 
