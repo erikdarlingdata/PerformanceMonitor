@@ -103,6 +103,26 @@ export const spillWord = (text) => shortWord("spill", text);
 export const cacheWord = (text) => shortWord("cache", text);
 export const rollbackWord = (text) => shortWord("rollback", text);
 
+const CHANGE_NEEDS = {
+  postmaster: "restart",
+  backend: "reload, new connections",
+  "superuser-backend": "reload, new connections",
+  internal: "cannot be changed",
+  sighup: "reload",
+  superuser: "reload",
+  user: "reload",
+};
+
+/** What a change of a setting needs, from its pg_settings context. An unknown context shows as it is. */
+export const changeNeedsWord = (context) => (Object.hasOwn(CHANGE_NEEDS, context ?? "") ? CHANGE_NEEDS[context] : context || null);
+
+/** A log event family in words: "Lock wait" from "lock_wait". Links and requests keep the code name. */
+export function logFamilyWord(family) {
+  if (!family) return null;
+  const words = String(family).replaceAll("_", " ");
+  return words[0].toUpperCase() + words.slice(1);
+}
+
 /** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip. */
 export function detailColumn(key, label, word, hint, extra) {
   const short = (row) => word(row[key]);
@@ -111,7 +131,7 @@ export function detailColumn(key, label, word, hint, extra) {
 
 /**
  * #7410: the one sentence over Top Query Shapes in place of the eviction note. It is built from the read's own fields (`evictions.known`,
- * `evictions.eviction_passes_in_window` and `evictions.aurora_without_extension`), never from the note's text. Null when the counter was
+ * `evictions.eviction_passes_in_window`, `evictions.collector_ran` and `evictions.aurora_without_extension`), never from the note's text. Null when the counter was
  * read and no pass happened, so the strip then falls back to the note as given, which is also null.
  * #8075: on an Aurora target whose extension inventory shows pg_stat_statements created in no database, the unknown is the missing
  * extension (Aurora serves the statements without it), not an old major or an old extension version.
@@ -120,6 +140,7 @@ export function evictionNoteShort(data) {
   const e = data && typeof data === "object" ? data.evictions : null;
   if (!e || typeof e !== "object") return null;
   if (e.known === false) {
+    if (e.collector_ran === false) return "Eviction count unknown: no statement collection succeeded in this window.";
     if (e.aurora_without_extension === true) {
       return "This server does not report how often pg_stat_statements dropped entries. pg_stat_statements is not created in the database the collector connects to: Aurora serves the statements without it, and the eviction counter needs CREATE EXTENSION pg_stat_statements there.";
     }

@@ -90,6 +90,21 @@ public sealed class WebPgGridTextTests
         r.GetProperty(name).EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
 
     [Fact]
+    public void AServerSettingShowsWhatAChangeNeeds_AndALogEventShowsItsFamilyInWords()
+    {
+        var r = RunHarness(new
+        {
+            contexts = new[] { "postmaster", "backend", "superuser-backend", "internal", "sighup", "superuser", "user", "later", null },
+            families = new[] { "lock_wait", "error", "a_later_family", null },
+        });
+
+        Assert.Equal(
+            new[] { "restart", "reload, new connections", "reload, new connections", "cannot be changed", "reload", "reload", "reload", "later", "—" },
+            Strings(r, "changeNeeds"));
+        Assert.Equal(new[] { "Lock wait", "Error", "A later family", "—" }, Strings(r, "families"));
+    }
+
+    [Fact]
     public void TheEvictionSentence_IsBuiltFromTheReadsFields_NotFromItsNoteText()
     {
         var unknown = new DarlingPgStatementReader.PgEvictionInfo(false, null, null);
@@ -118,7 +133,8 @@ public sealed class WebPgGridTextTests
     {
         var aurora = PgStatementEvictionNoteTests.AuroraWithoutExtension();
         var elsewhere = new DarlingPgStatementReader.PgEvictionInfo(false, null, null);
-        var evictions = new[] { aurora, elsewhere }
+        var noRun = aurora with { CollectorRan = false };
+        var evictions = new[] { aurora, elsewhere, noRun }
             .Select(i => JsonSerializer.SerializeToElement(DarlingMcpPgStatementTools.BuildEvictions(i))).ToArray();
 
         var shown = Strings(RunHarness(new { evictions }), "evictionShort");
@@ -131,6 +147,10 @@ public sealed class WebPgGridTextTests
         Assert.StartsWith("This server does not report how often pg_stat_statements dropped entries.", shown[1], StringComparison.Ordinal);
         Assert.Contains("PostgreSQL 14", shown[1], StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE EXTENSION", shown[1], StringComparison.Ordinal);
+
+        Assert.Contains("unknown", shown[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("PostgreSQL 14", shown[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE EXTENSION", shown[2], StringComparison.Ordinal);
     }
 
     private static JsonElement RunHarness(object input)

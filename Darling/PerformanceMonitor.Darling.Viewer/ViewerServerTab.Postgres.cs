@@ -2452,7 +2452,7 @@ public partial class ViewerServerTab
                 "No disk usage snapshot was collected for this server in this window.",
                 "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.", startUtc, endUtc, timer)
             : new PanelNoteText("The latest snapshot. A blank part could not be read by the monitoring login, so it is unknown.",
-                "Free space on the volume is not shown because core PostgreSQL has no function that returns it."));
+                "This grid has no volume free space, because core PostgreSQL has no function that returns it. Capacity Forecast uses it where the host statistics or the cloud metrics collect it."));
     }
 
     /// <summary>

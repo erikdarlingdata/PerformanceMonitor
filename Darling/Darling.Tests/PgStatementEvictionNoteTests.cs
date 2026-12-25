@@ -134,6 +134,19 @@ public sealed class PgStatementEvictionNoteTests
     }
 
     [Fact]
+    public void Unknown_WithNoSuccessfulRun_NamesNoCauseOnTheServer_EvenOnAurora()
+    {
+        var info = AuroraWithoutExtension() with { CollectorRan = false };
+        var note = PgStatementEvictionNote.Build(info);
+
+        Assert.NotNull(note);
+        Assert.Contains("unknown", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("PostgreSQL before", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("EXTENSION", note, StringComparison.Ordinal);
+        Assert.False(JsonSerializer.SerializeToElement(DarlingMcpPgStatementTools.BuildEvictions(info)).GetProperty("collector_ran").GetBoolean());
+    }
+
+    [Fact]
     public void NoInfo_IsUnknown()
     {
         var note = PgStatementEvictionNote.Build(null);

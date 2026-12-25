@@ -66,6 +66,10 @@ const scenarios = {
     out.stepName = step.attrs["aria-label"];
     const last = links(card(page, "chart")).filter((a) => a.className === "pg-log-step")[2];
     out.lastTo = link.pgLogsRoute(last.attrs.href).to;
+    const key = links(card(page, "chart")).filter((a) => a.className !== "pg-log-step")[0];
+    out.familyShown = key.textContent;
+    out.familyFilter = link.pgLogsRoute(key.attrs.href).family;
+    out.familyChip = parts.buildChips({ ...route, family: "lock_wait" }).textContent;
     const row = links(card(page, "errors"))[0];
     out.rowSqlstate = link.pgLogsRoute(row.attrs.href).sqlstate;
   },

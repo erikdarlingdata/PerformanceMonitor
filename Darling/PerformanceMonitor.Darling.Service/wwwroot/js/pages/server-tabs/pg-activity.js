@@ -7,7 +7,7 @@
  */
 
 import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
+import { detailColumn, logFamilyWord, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
 import { panelSlot } from "../../refresh-in-place.js";
@@ -320,7 +320,7 @@ export const PG_DEADLOCK_COLUMNS = [
    is the statement's identity and get_pg_top_queries carries the shape's normalised text. */
 export const PG_LOG_EVENT_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
-  { key: "family", label: "Family", small: true },
+  { key: "family", label: "Family", small: true, display: (r) => logFamilyWord(r.family) ?? "—", sortValue: (r) => logFamilyWord(r.family) },
   { key: "severity", label: "Severity", format: "status", small: true },
   { key: "sqlstate", label: "SQLSTATE", small: true },
   { key: "database_name", label: "Database" },

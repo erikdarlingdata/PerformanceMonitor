@@ -263,7 +263,8 @@ public sealed class PgTargetGrowthTests
         Assert.Contains("get_pg_table_bloat for appdb shows whether the bytes are live rows or dead ones", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("retention or archival of the oldest rows", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("Partitioning the largest time-keyed tables by range", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("Disk free space is NOT collected for a PostgreSQL target, so this card cannot say when the volume fills: bring the volume's headroom to the 2.7 GB/day figure yourself.", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("get_pg_capacity_forecast", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("2.7 GB/day", block.Remediation, StringComparison.Ordinal);
         /* Every lever names its counter-objective. */
         Assert.Equal(2, Regex.Matches(block.Remediation, "counter-objective").Count);
         Assert.Null(block.RemediationTsql);

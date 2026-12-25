@@ -32,6 +32,7 @@
         </Style>
         <local:PgBytesConverter x:Key="PgBytes"/>
         <local:PgUtcTimeConverter x:Key="PgUtcTime"/>
+        <local:PgLogFamilyConverter x:Key="PgLogFamily"/>
         <Style x:Key="SectionHeader" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -4978,7 +4979,7 @@
                         <DataGridTextColumn Header="Scope" Binding="{Binding Scope}" Width="160"/>
                         <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="80"/>
                         <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="160"/>
-                        <DataGridTextColumn Header="Change Needs" Binding="{Binding Context}" Width="120"/>
+                        <DataGridTextColumn Header="Change Needs" Binding="{Binding ChangeNeeds}" Width="160"/>
                         <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="150"/>
                         <DataGridTextColumn Header="Description" Binding="{Binding ShortDescription}" MinWidth="200" Width="*"/>
                     </DataGrid.Columns>
@@ -5079,9 +5080,9 @@
                              that would rot at every major. -->
                         <DataGridTextColumn Header="Default" Binding="{Binding BootValue}" Width="140"/>
                         <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="150"/>
-                        <!-- postmaster / sighup / user: whether changing this needs a restart, a reload, or
-                             nothing. Half of what an operator wants the moment they decide to change it. -->
-                        <DataGridTextColumn Header="Change Needs" Binding="{Binding Context}" Width="120"/>
+                        <!-- Whether changing this needs a restart or a reload, or cannot be done.
+                             Half of what an operator wants the moment they decide to change it. -->
+                        <DataGridTextColumn Header="Change Needs" Binding="{Binding ChangeNeeds}" Width="160"/>
                         <DataGridTextColumn Header="Pending Restart" Binding="{Binding PendingRestart}" Width="120"/>
                         <DataGridTextColumn Header="Description" Binding="{Binding ShortDescription}" MinWidth="200" Width="*"/>
                         <!-- The snapshot these settings came from; every row shares it. -->
@@ -5350,7 +5351,7 @@
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="When" Binding="{Binding OccurredAtUtc, Converter={StaticResource PgUtcTime}}" SortMemberPath="OccurredAtUtc" Width="150"/>
-                                    <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="90"/>
+                                    <DataGridTextColumn Header="Family" Binding="{Binding Family, Converter={StaticResource PgLogFamily}}" SortMemberPath="Family" Width="110"/>
                                     <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="80"/>
                                     <DataGridTextColumn Header="SQLSTATE" Binding="{Binding SqlState}" Width="80"/>
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="110"/>

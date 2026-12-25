@@ -117,7 +117,7 @@ internal static class PgTimelineModel
                 reads.Schema.Truncated ? SchemaLimit : 0),
             MakeRow("restarts", "Restarts", "#ef5350", restartStatus, "None in this window.", restarts),
             MakeRow("logs", "Log errors", "#ef5350", reads.Logs.Status, NoneReported,
-                reads.Logs.Rows.Select(r => new Mark(r.OccurredAtUtc, r.Severity + " " + r.Family)),
+                reads.Logs.Rows.Select(r => new Mark(r.OccurredAtUtc, r.Severity + " " + PgDisplay.LogFamily(r.Family))),
                 reads.Logs.Truncated ? LogsLimit : 0),
             MakeRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.Vacuum.Status, NoneLogged,
                 reads.Vacuum.Rows.Select(r => new Mark(r.OccurredAtUtc, AutovacuumText(r))),

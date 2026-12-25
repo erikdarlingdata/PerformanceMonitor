@@ -48,7 +48,7 @@ public class ViewerPgTimelineTests
                 new("app", "table", "public", "orders", null, "altered", null, null, Start.AddHours(5)),
                 new("app", "index", "public", "orders_pkey", "public.orders", "size_jump", null, null, Start.AddHours(4)),
             ], Truncated: true),
-            new([LogRow(3)], Truncated: true),
+            new([LogRow(3) with { Family = "lock_wait" }], Truncated: true),
             None<DarlingPgLogEventReader.PgLogEventRow>(),
             None<DarlingPgInstanceEventsReader.PgInstanceEventRow>("Not collected in this window."),
             None<ViewerAlertRow>()), Start, End);
@@ -63,6 +63,7 @@ public class ViewerPgTimelineTests
         Assert.Equal("None reported in this window.", rows["deadlocks"].Note);
         Assert.Equal("Not collected in this window.", rows["events"].Note);
         Assert.Equal("newest 50 shown", rows["logs"].CapNote);
+        Assert.Contains("Lock wait", Assert.Single(rows["logs"].Marks).Text, StringComparison.Ordinal);
         Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders" }, rows["schema"].Marks.Select(m => m.Text));
         Assert.Contains("50", rows["schema"].CapNote);
         Assert.Equal(new[] { "Stats reset or crash restart", "Postmaster restart" }, rows["restarts"].Marks.Select(m => m.Text));

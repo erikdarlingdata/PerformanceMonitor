@@ -72,6 +72,7 @@ public sealed class ViewerPgSnapshotGridTimeTests
             Assert.Equal(Expected, row.CollectionTime);
             Assert.Equal(Utc, row.CollectionTimeUtc);
             Assert.Equal("work_mem", row.Name);
+            Assert.Equal("reload", row.ChangeNeeds);
         });
     }
 
