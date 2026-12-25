@@ -35,6 +35,9 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para><c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is 42501, recorded as PERMISSIONS, and the
 /// read names the grants.</para>
+///
+/// <para>pg_cron's row security shows a login only its own jobs, so a run that may miss others records
+/// <see cref="JobsHiddenMeasurement"/> (#13217).</para>
 /// </summary>
 public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgCronJobRunsCollector.Row>
 {
@@ -55,6 +58,23 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
 
     /// <summary>How far back the first collection of a server reads, and a collection whose high-water mark could not be read.</summary>
     public static readonly TimeSpan FirstCollectionWindow = TimeSpan.FromHours(24);
+
+    /// <summary>The grants the read needs. <c>pg_monitor</c> does not cover the <c>cron</c> schema.</summary>
+    public const string GrantStatements =
+        "GRANT USAGE ON SCHEMA cron TO <the monitoring login>; GRANT SELECT ON cron.job, cron.job_run_details TO <the monitoring login>;";
+
+    /// <summary>The policies that show the monitoring login every job and run, past pg_cron's own <c>username = CURRENT_USER</c> policy.</summary>
+    public const string PolicyStatements =
+        "CREATE POLICY monitoring_read_jobs ON cron.job FOR SELECT TO <the monitoring login> USING (true); "
+        + "CREATE POLICY monitoring_read_runs ON cron.job_run_details FOR SELECT TO <the monitoring login> USING (true);";
+
+    /// <summary>1 on a run whose login may not see every job or run. Readers match it in the run's <c>collection_log</c> row.</summary>
+    public const string JobsHiddenMeasurement = "cron_jobs_may_be_hidden";
+
+    /// <summary>What the run, the tool, the web page and the Viewer say when <see cref="JobsHiddenMeasurement"/> is recorded.</summary>
+    public const string JobsHiddenNote =
+        "Jobs of other logins may be hidden: row security on the pg_cron tables shows a login only the jobs it scheduled itself. "
+        + "To show every job, run these in the database that has pg_cron, as the owner of its tables or a superuser: " + PolicyStatements;
 
     /* The version gates come from upstream's extension scripts (github.com/citusdata/pg_cron): pg_cron--1.0--1.1.sql adds cron.job.active,
        and pg_cron--1.2--1.3.sql creates cron.job_run_details and adds cron.job.jobname in the same script. */
@@ -138,6 +158,31 @@ UNION ALL
     ORDER BY d.end_time, d.runid
 )";
 
+    /* One row with neither a job id nor a run id when a table's row security applies and no USING (true) policy covers this login.
+       row_security_active stays true under such a policy, so it does not decide alone. */
+    private const string HiddenBranch = @"
+UNION ALL
+SELECT
+    NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean,
+    NULL::bigint, NULL::text, NULL::text, NULL::timestamp, NULL::timestamp
+WHERE ";
+
+    private const string HiddenTest = @"
+(
+    row_security_active('{table}')
+    AND NOT EXISTS
+    (
+        SELECT 1
+        FROM pg_catalog.pg_policy AS p
+        WHERE p.polrelid = '{table}'::regclass
+        AND   p.polpermissive
+        AND   p.polcmd IN ('r', '*')
+        AND   pg_get_expr(p.polqual, p.polrelid) = 'true'
+        AND   (p.polroles = '{0}'::oid[]
+               OR EXISTS (SELECT 1 FROM unnest(p.polroles) AS r(role_oid) WHERE pg_has_role(current_user, r.role_oid, 'USAGE')))
+    )
+)";
+
     /* #12103: the cut is on end time, not on a row count. The host keeps one timestamp mark and reads strictly past it, so a run tied on end_time with the
        last run of a full page, but beyond the cap, would be skipped by the next read. rank() gives every run of a tie the rank of the first of them, so a tie
        that starts inside the cap is read whole (the page then holds a few more rows than the cap), and the mark moves past a time that is read completely.
@@ -161,6 +206,12 @@ UNION ALL
                 .Replace("{jactive}", hasActive ? "j.active" : "NULL::boolean", StringComparison.Ordinal)
                 .Replace("{max}", ReturnMessageMaxChars.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
                 .Replace("{cap}", maxRuns.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        }
+
+        text += HiddenBranch + HiddenTest.Replace("{table}", "cron.job", StringComparison.Ordinal);
+        if (hasRuns)
+        {
+            text += "\nOR " + HiddenTest.Replace("{table}", "cron.job_run_details", StringComparison.Ordinal);
         }
 
         return text;
@@ -231,6 +282,12 @@ UNION ALL
 
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (reader.IsDBNull(1) && reader.IsDBNull(7))
+            {
+                context.Measure(JobsHiddenMeasurement, 1);
+                continue;
+            }
+
             rows.Add(new Row(
                 DatabaseName: reader.IsDBNull(0) ? null : reader.GetString(0),
                 JobId: reader.IsDBNull(1) ? null : reader.GetInt64(1),

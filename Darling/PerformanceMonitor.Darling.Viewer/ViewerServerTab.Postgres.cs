@@ -2508,13 +2508,22 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL pg_cron jobs grid build", () => PgCronJobsGrid.ItemsSource = rows);
 
         var failing = rows.Count(r => r.Failures > 0);
+        var counts = $"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. ";
+
+        if (await Timed(timer, "PostgreSQL pg_cron hidden jobs read", _dataService.GetPgCronJobsHiddenAsync(_server.ServerId, startUtc, endUtc)))
+        {
+            ShowNote(PgCronJobsNote, new PanelNoteText(
+                (rows.Count == 0 ? string.Empty : counts) + "Jobs of other logins may be hidden.", PgCronJobRunsCollector.JobsHiddenNote));
+            return;
+        }
 
         ShowNote(PgCronJobsNote, rows.Count == 0
             ? await WatchedPanelNotePartsAsync("pg_cron_job_runs", 0,
                 "No pg_cron job or finished run was collected for this server in this window.",
                 "No pg_cron job or finished run was collected for this server in this window. pg_cron may not be installed, or the monitoring login may lack "
-                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. The collector runs every five minutes.", startUtc, endUtc, timer, setupInText: true)
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. "
+                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. "
+                + "It also needs a policy on each table to see the jobs of other logins: " + PgCronJobRunsCollector.PolicyStatements + " The collector runs every five minutes.", startUtc, endUtc, timer, setupInText: true)
+            : new PanelNoteText(counts
               + "Only finished runs are stored, so a job that hangs shows no failure until it ends.", null));
     }
 

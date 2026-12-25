@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -175,6 +176,31 @@ public static class DarlingPgCronJobReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc.AddDays(-2), DateTimeKind.Unspecified));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? (reader.GetInt64(0), reader.GetInt64(1)) : (0, 0);
+    }
+
+    /* $1 server_id, $2/$3 window (naive UTC). No row when no run is logged in the window. */
+    private const string CronJobsHiddenSql =
+        "SELECT coalesce(strpos(error_message, '" + PgCronJobRunsCollector.JobsHiddenMeasurement + "=') > 0, false)\n"
+        + "FROM collect.collection_log\n"
+        + "WHERE server_id = $1\n"
+        + "AND   collector_name = 'pg_cron_job_runs'\n"
+        + "AND   collection_time > $2\n"
+        + "AND   collection_time <= $3\n"
+        + "ORDER BY collection_time DESC\n"
+        + "LIMIT 1";
+
+    /// <summary>#13217: whether the newest run in the window recorded that row security may hide jobs of other logins.</summary>
+    public static async Task<bool> ReadJobsHiddenAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(CronJobsHiddenSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     public sealed record PgCronFailureRow(long JobId, string? DatabaseName, string? JobName, long Failures, DateTime LastFailureEnd, string? LastMessage);

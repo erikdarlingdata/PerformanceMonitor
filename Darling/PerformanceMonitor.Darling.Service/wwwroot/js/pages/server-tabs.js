@@ -1675,7 +1675,9 @@ export const POSTGRES_TABS = [
         "jobs",
         PG_CRON_JOB_COLUMNS,
         "failing jobs first, every 5 minutes",
-        "No pg_cron job or finished run in this window."
+        "No pg_cron job or finished run in this window.",
+        2, "jobs_hidden_note", null, null, null, null, null, false, null, false,
+        { noteShort: "Jobs of other logins may be hidden." }
       ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below

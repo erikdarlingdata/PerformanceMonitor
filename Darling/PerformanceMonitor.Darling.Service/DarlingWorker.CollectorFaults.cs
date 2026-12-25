@@ -467,6 +467,13 @@ public sealed partial class DarlingWorker
                 + "pg_monitor does NOT cover them: the extension grants them to its own role. Run, as a superuser, GRANT monitor_system_stats TO <the monitoring login>; "
                 + "the next run uses it."),
 
+            /* #13217: the policies are named with the grants, because a login with the grants alone reads no other login's job. */
+            CollectorTargetFault.Permissions when string.Equals(collectorName, PgCronJobRunsCollector.Instance.Name, StringComparison.Ordinal) => ("PERMISSIONS",
+                $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the monitoring login cannot read the pg_cron tables, and pg_monitor does NOT cover them. "
+                + "Run in the database that has pg_cron, as the owner of its tables or a superuser: "
+                + $"{PgCronJobRunsCollector.GrantStatements} {PgCronJobRunsCollector.PolicyStatements} "
+                + "Without the two policies the login sees only the jobs it scheduled itself."),
+
             CollectorTargetFault.Permissions => ("PERMISSIONS",
                 $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the monitoring login lacks a grant this "
                 + "source needs. pg_monitor covers every collector here; check that it is granted."),

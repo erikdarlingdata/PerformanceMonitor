@@ -38,9 +38,8 @@ public sealed class DarlingMcpPgCronTools
 
     private const string CollectorTable = "pg_cron_job_runs";
 
-    /// <summary>The grants a refused read needs. <c>pg_monitor</c> does not cover the <c>cron</c> schema.</summary>
-    internal const string GrantLines =
-        "GRANT USAGE ON SCHEMA cron TO <the monitoring login>; GRANT SELECT ON cron.job, cron.job_run_details TO <the monitoring login>;";
+    /// <summary>What a refused read needs: the grants, and the policies without which the login sees only its own jobs.</summary>
+    internal const string GrantLines = PgCronJobRunsCollector.GrantStatements + " " + PgCronJobRunsCollector.PolicyStatements;
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
@@ -52,6 +51,7 @@ public sealed class DarlingMcpPgCronTools
         "jobs[] lists failing jobs first: schedule, active, the database and role it runs as, runs and failures in the window (hours_back, default 24), average and longest duration in seconds, the last run with its status and the first line of its return message, and the last failure. " +
         "in_job_list false means the job is not in that stored list: it was unscheduled while its runs are still stored. A run that never finished (a backend that died) is not stored. The command text is never collected, and the return message is cut to its first line and 200 characters. " +
         "pg_cron not installed answers precondition naming CREATE EXTENSION pg_cron, to run in the one database cron.database_name names. The collector needs GRANT USAGE ON SCHEMA cron and GRANT SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover, and a refused read answers precondition naming them. " +
+        "pg_cron's row security also hides the jobs of other logins until a policy on each table lets the monitoring login read them: with no job stored the answer is then precondition with the CREATE POLICY statements, and with jobs stored jobs_hidden_note says so. " +
         "Aurora and RDS support pg_cron, so it applies there too. Reads the pg_cron_job_runs collector, never a monitored server.")]
     public static async Task<string> GetPgCronJobs(
         NpgsqlDataSource postgres,
@@ -75,6 +75,7 @@ public sealed class DarlingMcpPgCronTools
         try
         {
             var stored = await DarlingPgCronJobReader.ReadJobsAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var jobsHidden = await DarlingPgCronJobReader.ReadJobsHiddenAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
@@ -88,6 +89,13 @@ public sealed class DarlingMcpPgCronTools
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
                 if (unmet is not null) return unmet;
+
+                if (jobsHidden)
+                {
+                    return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
+                        $"No pg_cron job is stored for {resolved.DisplayName}, and this is not an all-clear. {PgCronJobRunsCollector.JobsHiddenNote}",
+                        new { reason = "pg_cron_jobs_hidden" });
+                }
 
                 var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
                 if (reported > 0 && installed == 0)
@@ -166,6 +174,7 @@ public sealed class DarlingMcpPgCronTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                jobs_hidden_note = jobsHidden ? PgCronJobRunsCollector.JobsHiddenNote : null,
                 failed_only,
                 summary,
                 jobs_returned = listed.Count,
