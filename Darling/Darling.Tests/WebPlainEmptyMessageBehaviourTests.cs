@@ -254,7 +254,13 @@ public sealed class WebPlainEmptyMessageBehaviourTests
             Assert.StartsWith("strip source", note.GetProperty("strip").GetString(), StringComparison.Ordinal);
         }
 
+        /* #13208: a list that was read and is empty is quiet, a refused read is not. */
+        var none = r.GetProperty("pendingNone");
+        Assert.StartsWith("strip source", none.GetProperty("strip").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("Nothing is queued", none.GetProperty("stripText").GetString(), StringComparison.Ordinal);
+
         var refused = r.GetProperty("pendingRefused");
+        Assert.DoesNotContain("Nothing is queued", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
         Assert.StartsWith("strip notice", refused.GetProperty("strip").GetString(), StringComparison.Ordinal);
         Assert.Contains("Grant the action.", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("pending_maintenance", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
@@ -275,6 +281,22 @@ public sealed class WebPlainEmptyMessageBehaviourTests
 
         Assert.Contains("300 readable samples", Line("workersUnreadable"), StringComparison.Ordinal);
         Assert.Contains("ran earlier", Line("workersEarlier"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AutovacuumWorkers_NameTheSettingOff_OnlyForAWatchedReadableWindow()
+    {
+        const string Off = "Autovacuum is off";
+        var r = Run();
+        string Line(string name) => r.GetProperty(name).GetProperty("text").GetString()!.Split("More detail")[0];
+
+        Assert.Contains(Off, Line("workersOff"), StringComparison.Ordinal);
+        Assert.Contains("More detail", r.GetProperty("workersOff").GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(Line("workersWatched"), Line("workersOn"));
+        foreach (var name in new[] { "workersOn", "workersOffUnreadable", "workersOffCut" })
+        {
+            Assert.DoesNotContain(Off, Line(name), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

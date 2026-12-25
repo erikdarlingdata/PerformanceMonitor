@@ -271,12 +271,19 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   const refused = cluster([{ member_id: "orders-db-1", role: "writer", pending_reboot: false }], [], "pending_maintenance is NOT read: the run that stored this snapshot ended as DEGRADED. Grant the action.");
   out.clusterNote = await pgPanel("activity", "get_pg_instance_events", full, "Cluster Members");
   out.pendingNote = await pgPanel("activity", "get_pg_instance_events", full, "Pending Maintenance");
+  const nothingQueued = { ...cluster(refused.cluster_members, [], "AWS reported no pending maintenance action in the newest snapshot, which is the quiet answer."), pending_maintenance_read_at: "2026-12-20T10:00:00Z" };
+  out.pendingNone = await pgPanel("activity", "get_pg_instance_events", nothingQueued, "Pending Maintenance");
   out.pendingRefused = await pgPanel("activity", "get_pg_instance_events", refused, "Pending Maintenance");
 
   const idle = (unreadable) => "No autovacuum worker ran in 300 readable samples of the 6-hour window ending 2026-12-20T10:00:00Z. Autovacuum is on with up to 3 workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples)."
     + (unreadable ? " 60 of the 360 samples were unreadable (the login could not see other backends) and are not counted." : "");
   const workers = (reply) => pgPanel("vacuum", "get_pg_autovacuum_workers", reply, "Autovacuum Workers");
   out.workersWatched = await workers({ status: "empty", message: idle(false), hints: { window_state: "all_clear" } });
+  const off = (unreadable, hints) => workers({ status: "empty", message: idle(unreadable).replace(/Autovacuum is on .*?samples\)\./, "The autovacuum setting is off, so no worker starts on its own."), hints, autovacuum_newest_sample: "off" });
+  out.workersOff = await off(false, { window_state: "all_clear" });
+  out.workersOffUnreadable = await off(true, { window_state: "all_clear" });
+  out.workersOffCut = await off(false, { window_state: "partly_watched", truncation_note: "Only 09:00 to 10:00 was watched, and nothing was found in it." });
+  out.workersOn = await workers({ status: "empty", message: idle(false), hints: { window_state: "all_clear" }, autovacuum_newest_sample: "on" });
   out.workersUnreadable = await workers({ status: "empty", message: idle(true), hints: { window_state: "all_clear" } });
   out.workersCut = await workers({ status: "empty", message: idle(false), hints: { window_state: "partly_watched", truncation_note: "Only 09:00 to 10:00 was watched, and nothing was found in it." } });
   out.workersUnwatched = await workers({ status: "unavailable", message: "No autovacuum worker sample in the 6-hour window ending 2026-12-20T10:00:00Z. The pg_autovacuum_workers collector runs every minute, so a server it has not reached yet has none.", hints: null });

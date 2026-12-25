@@ -394,10 +394,16 @@ export function pgClusterMembersNoteShort(data) {
     : null;
 }
 
+/* #13208: an empty list is quiet only with the time of a snapshot whose run read it. Otherwise the note says why the list is empty. */
 export function pgPendingMaintenanceNoteShort(data) {
-  return data && Array.isArray(data.pending_maintenance) && data.pending_maintenance.length > 0
-    ? "Work the provider has queued, as of the newest snapshot."
-    : null;
+  if (!data || !Array.isArray(data.pending_maintenance)) return null;
+  if (data.pending_maintenance.length > 0) return "Work the provider has queued, as of the newest snapshot.";
+  return data.pending_maintenance_read_at ? "Nothing is queued, as of the newest snapshot at " + data.pending_maintenance_read_at + "." : null;
+}
+
+/* #13208: names the setting when no worker ran. The setting can have changed inside the window, so the sentence says which sample it is from. */
+export function pgAutovacuumOffText(data) {
+  return data && data.autovacuum_newest_sample === "off" ? "No autovacuum worker ran in this window. Autovacuum is off in the newest sample." : null;
 }
 
 /* #13186: what an empty Sequence Capacity grid says when the capture held sequences the login cannot read. Null leaves the panel's own sentence. */
