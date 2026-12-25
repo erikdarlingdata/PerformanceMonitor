@@ -14,8 +14,8 @@ import { renderPanel } from "../../panels.js";
  * horizon tiles on the PostgreSQL Overview are the cases: the worst database and the winning holder are the latest reading,
  * and the window peaks and win shares sit in the grids beside the same tiles on the Vacuum tab.
  */
-export function momentStat(title, read, params, stats, subtitle, span = 1, emptyText) {
-  return renderPanel({ title, subtitle, read, params, viz: "stat", stats, span, emptyText, windowNote: false });
+export function momentStat(title, read, params, stats, subtitle, span = 1, emptyText, noRowsFrom = null) {
+  return renderPanel({ title, subtitle, read, params, viz: "stat", stats, span, emptyText, noRowsFrom, windowNote: false });
 }
 
 /* Stays local: the PostgreSQL CPU read draws one series, where the catalog entry for the SQL Server read draws three. */

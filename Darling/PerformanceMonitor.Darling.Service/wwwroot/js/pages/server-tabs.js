@@ -46,6 +46,7 @@ import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
 import { pgPlanColumn } from "./pg-plan-viewer.js";
+import { pgXminClearedText, pgXminNoRowsText } from "./pg-xmin-text.js";
 import { analysisFindingsTab } from "./analysis-findings.js";
 import { collectorRunBar, runNowColumns } from "./collector-run.js";
 import { windowParams } from "../time-slicer.js";
@@ -1332,7 +1333,8 @@ export const POSTGRES_TABS = [
         PG_XMIN_STATS,
         "",
         1,
-        "Nothing held the xmin horizon back in this window."
+        "Nothing held the xmin horizon back in this window.",
+        pgXminClearedText
       ),
       /* The counts are over the rows RETURNED, not over the database: the read ranks worst-first and caps at
          `limit`, and table_count / past_threshold_count / growing_count are all computed after that cap. So the
@@ -1833,6 +1835,7 @@ export const POSTGRES_TABS = [
           windowNote: false,
           stats: PG_XMIN_STATS,
           span: 2,
+          noRowsFrom: pgXminClearedText,
           emptyText:
             "Nothing held the xmin horizon back in this window. That is the healthy state. Vacuum can reclaim everything it finds.",
         },
@@ -1842,6 +1845,7 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "holders",
           columns: PG_XMIN_COLUMNS,
+          noRowsFrom: pgXminNoRowsText,
           emptyText:
             "No holder to list: nothing held the horizon back in this window.",
         },
