@@ -1443,6 +1443,8 @@ namespace PerformanceMonitor.Common
             "pg_lock_stats",
             "pg_session_states",
             "query_stats",
+            /* A row only when a report ran (#13259). It lists user databases, so it cannot be an event collector. */
+            "ssrs_execution_log",
         };
 
         /// <summary>
@@ -1515,6 +1517,10 @@ namespace PerformanceMonitor.Common
             "pg_log_events",
             "pg_plan_capture",
             "pg_blocking",
+            /* A row only when someone changed a schema (#13259). */
+            "pg_schema_changes",
+            /* A row only for a Patroni timeline the store does not hold, so only after a promotion (#13259). */
+            "pg_patroni_history",
             "pg_xmin_horizon",
             /* A row only when AWS reports a new control-plane event (#12144). */
             "pg_instance_events",

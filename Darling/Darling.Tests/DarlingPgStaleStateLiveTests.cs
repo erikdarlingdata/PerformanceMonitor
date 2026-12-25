@@ -91,6 +91,7 @@ public sealed class DarlingPgStaleStateLiveTests
             var cleared = root.GetProperty("cleared_holders").EnumerateArray().Single();
             Assert.Equal("session", cleared.GetProperty("source").GetString());
             Assert.Equal("holder_cleared", cleared.GetProperty("status").GetString());
+            AssertFindingNames(root, "session", "cleared_holders");
             Assert.Equal("42", cleared.GetProperty("last_holder").GetString());
             Assert.False(cleared.TryGetProperty("is_currently_winning", out _), root.ToString());
         });
@@ -270,7 +271,16 @@ public sealed class DarlingPgStaleStateLiveTests
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.Equal(["abandoned"], root.GetProperty("omitted_slots").EnumerateArray().Select(e => e.GetString()!).ToArray());
+            AssertFindingNames(root, "abandoned", "omitted_slots");
         });
+    }
+
+    /// <summary>#13259: the web page shows the finding, so it names the thing that went away and not the payload field.</summary>
+    private static void AssertFindingNames(System.Text.Json.JsonElement root, string name, string field)
+    {
+        var finding = root.GetProperty("finding").GetString();
+        Assert.Contains(name, finding, StringComparison.Ordinal);
+        Assert.DoesNotContain(field, finding, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------------ offline after the clear (#13180)
@@ -287,6 +297,7 @@ public sealed class DarlingPgStaleStateLiveTests
 
             var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(ds, Name, 24, as_of: AsOf(end)));
             Assert.Equal(["public.big"], Names(root, "cleared_tables", "table"));
+            AssertFindingNames(root, "public.big", "cleared_tables");
             AssertOfflineAfter(root);
         });
         await RunAsync(Name, "pg_replication_slots", "pg_replication_slot_stats", async (c, ds, end) =>

@@ -217,7 +217,8 @@ public sealed class DarlingMcpPgXminTools
                     finding = emptyNotice.QuietUnlessCut(
                         factual: clearedHolders.Count > 0
                             ? "The collector's newest capture in this window found nothing holding back the xmin horizon, and "
-                                + "the sources in cleared_holders held it earlier in the window and have cleared since"
+                                + $"{CountText.Names(clearedHolders.Select(h => h.source.Replace('_', ' ')).ToList())} held it earlier in the window and "
+                                + $"{(clearedHolders.Count == 1 ? "has" : "have")} cleared since"
                             : (emptyNotice.WindowTruncated
                                 ? "Nothing is holding back the xmin horizon in the captures the store holds"
                                 : "Nothing is holding back the xmin horizon in this window")

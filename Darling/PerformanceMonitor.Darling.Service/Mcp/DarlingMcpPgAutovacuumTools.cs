@@ -151,8 +151,9 @@ public sealed class DarlingMcpPgAutovacuumTools
                     finding = emptyNotice.QuietUnlessCut(
                         factual: cleared.Count > 0
                             ? "No table on this server has dead tuples, pending analyze work, inserts since its last vacuum, or "
-                                + "autovacuum disabled in the collector's newest complete capture; the tables in cleared_tables had it earlier "
-                                + "in the window and are not in that capture"
+                                + "autovacuum disabled in the collector's newest complete capture; "
+                                + $"{CountText.Names(cleared.Select(t => t.table).ToList())} had it earlier in the window and "
+                                + $"{(cleared.Count == 1 ? "is" : "are")} not in that capture"
                             : "No table on this server has dead tuples, pending analyze work, inserts since "
                             + "its last vacuum, or autovacuum disabled in the captures the store holds for the window",
                         coveredClaim: ". The collector records only tables with "
