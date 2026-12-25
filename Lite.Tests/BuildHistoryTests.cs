@@ -53,7 +53,7 @@ public sealed class BuildHistoryTests : IDisposable
     private async Task StartAsync(string full, DateTime nowUtc)
     {
         using var duckDb = new DuckDbInitializer(_dbPath);
-        await duckDb.InitializeFromTemplateAsync();
+        await duckDb.InitializeAsync();
         await BuildHistory.RecordStartAsync(
             duckDb, NewHistory(), NewHousekeeping(_dbPath), BuildHistory.StripHash(full), full, nowUtc);
     }
@@ -165,7 +165,7 @@ public sealed class BuildHistoryTests : IDisposable
     public async Task GetStoreHealth_ShowsTheBuildHistorySectionNewestFirstAndCappedAt20()
     {
         using var duckDb = new DuckDbInitializer(_dbPath);
-        await duckDb.InitializeFromTemplateAsync();
+        await duckDb.InitializeAsync();
         var history = NewHistory();
         for (var i = 1; i <= 25; i++)
         {
