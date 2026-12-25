@@ -201,7 +201,8 @@ public sealed class WebTopCompareByQueryLiveTests
 
     /// <summary>
     /// A query run by two procedures equally often in both halves of a day. The second is cheap in the first half, below the cut there. The
-    /// list has every execution of the query in both halves, from the hourly host rollup and from raw alike.
+    /// list has every execution of the query in both halves, from the hourly host rollup and from raw alike. A second query's newest text,
+    /// from one procedure, is not stored yet: the list shows the text the other procedure's rows have.
     /// </summary>
     [Fact]
     public Task TopQueries_CountsEveryHostObject_WhenOneRanksBelowTheCutInOneWindow() =>
@@ -217,6 +218,16 @@ public sealed class WebTopCompareByQueryLiveTests
                 FROM generate_series(1, 2) AS p
                 CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '10 minutes') AS t
                 """, start.AddHours(-2), end.AddHours(1), half);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, host_object_name, query_text_digest,
+                                                 delta_execution_count, delta_worker_time, delta_elapsed_time, last_execution_time, max_dop, sample_interval_seconds)
+                SELECT 916430000000 + row_number() OVER (ORDER BY p, t), t - (2 - p) * interval '1 minute', {TopQueriesHostHourlyLiveTests.ServerId}, '{server}', 'dbS', 'LATE_TEXT',
+                       'dbo.Host' || p, sha256(convert_to('SELECT late_text ' || p, 'UTF8')), 1, 10, 10, t - interval '2 minutes', 1, 600
+                FROM generate_series(1, 2) AS p
+                CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '10 minutes') AS t
+                """, start.AddHours(-2), end.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256(convert_to('SELECT late_text 1', 'UTF8')), 'SELECT late_text 1', $1)", end);
             await QueryStatsLedgerSeed.SeedAsync(connection, start.AddHours(-4), end.AddHours(3), ct);
 
             async Task<List<string>> CheckAsync(string source)
@@ -234,6 +245,7 @@ public sealed class WebTopCompareByQueryLiveTests
                     var grouped = await ReadAsync(scratch, "get_top_queries_by_cpu", server, 12, windowEnd, 100, byQuery: true);
                     Assert.False(plain.Truncated);
                     AssertSame(source, AddUp(plain).OrderBy(r => r.Hash, StringComparer.Ordinal), grouped.Rows.OrderBy(r => r.Hash, StringComparer.Ordinal));
+                    Assert.Equal("SELECT late_text 1", Assert.Single(grouped.Texts[("dbS", "LATE_TEXT")]));
                     pages.Add(grouped.Json);
                 }
 
